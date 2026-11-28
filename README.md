@@ -170,6 +170,11 @@ No keys in the repo. Providers read `ZAI_API_KEY` or `~/.zai_key` (Z.ai) and `AN
 MCP server secrets stay in `~/.claude.json` / the environment — metro's config only references them
 with `${VAR}`. `~/.config/metro/config.toml` is user-local (chmod 600) and never committed.
 
+## License
+
+MIT — see [LICENSE](LICENSE). Built for personal use; the Telegram MCP server keeps the
+`send_telegram` schema of the earlier hand-rolled server so both tools can share it.
+
 ## References
 
 - Design plan: `~/.claude/plans/clever-watching-sparrow.md`

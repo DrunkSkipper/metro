@@ -6,6 +6,8 @@ authors = [
     { email = "vfedyaev@ptsecurity.com" }
 ]
 requires-python = ">=3.12"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     # phase 1: Messages API streaming + tool use (built on httpx2)
     "anthropic>=2.14,<3",
