@@ -1,0 +1,97 @@
+"""bash tool: output format, exit codes, timeout/cancel kill the whole process group."""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import signal
+import time
+from pathlib import Path
+
+import pytest
+
+from metro.tools import ToolContext
+from metro.tools.bash import Bash
+
+
+def alive(pid: int) -> bool:
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+@pytest.fixture
+def ctx(tmp_path: Path) -> ToolContext:
+    return ToolContext(root=tmp_path, write_roots=[tmp_path])
+
+
+async def test_output_format_and_exit_code(ctx: ToolContext) -> None:
+    out = await Bash().run({"command": "echo out; echo err >&2; exit 3"}, ctx)
+    assert out.content.startswith("out\n[stderr]\nerr\n[exit 3]\n[")
+    out = await Bash().run({"command": "pwd"}, ctx)
+    assert str(ctx.root) in out.content
+    out = await Bash().run({"command": "echo $METRO"}, ctx)
+    assert out.content.startswith("1\n")
+    assert (await Bash().run({"command": "   "}, ctx)).is_error
+    assert (await Bash().run({"command": "echo x", "timeout": 0}, ctx)).is_error
+
+
+async def test_independent_calls_have_no_shared_state(ctx: ToolContext) -> None:
+    await Bash().run({"command": "export FOO=bar"}, ctx)
+    out = await Bash().run({"command": 'echo "${FOO:-unset}"'}, ctx)
+    assert out.content.startswith("unset")
+
+
+async def test_truncation(ctx: ToolContext) -> None:
+    out = await Bash().run({"command": "python3 -c \"print('x' * 100000)\""}, ctx)
+    assert out.truncated and "chars truncated" in out.content and len(out.content) < 31_000
+
+
+async def test_timeout_kills_the_process_group(tmp_path: Path) -> None:
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    pidfile = tmp_path / "pids"
+    # a background child in the same process group must die with the shell
+    cmd = f"sleep 30 & echo $! > {pidfile}; sleep 30"
+    t0 = time.monotonic()
+    out = await Bash().run({"command": cmd, "timeout": 1}, ctx)
+    assert time.monotonic() - t0 < 10
+    assert "timeout after 1s" in out.content
+    await asyncio.sleep(0.3)
+    child = int(pidfile.read_text().strip())
+    assert not alive(child), "background child survived the group kill"
+
+
+async def test_cancellation_kills_the_group(tmp_path: Path) -> None:
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    pidfile = tmp_path / "pid"
+    task = asyncio.create_task(Bash().run({"command": f"echo $$ > {pidfile}; sleep 30"}, ctx))
+    for _ in range(200):  # wait for the shell to write its pid
+        if pidfile.exists() and pidfile.read_text().strip():
+            break
+        await asyncio.sleep(0.05)
+    pid = int(pidfile.read_text().strip())
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.sleep(0.3)
+    assert not alive(pid), "shell survived cancellation"
+
+
+async def test_env_inherits_path(ctx: ToolContext) -> None:
+    out = await Bash().run({"command": "which zsh"}, ctx)
+    assert out.content.startswith("/bin/zsh") or out.content.startswith("/usr/bin/zsh")
+
+
+def test_kill_group_ignores_dead_processes() -> None:
+    class P:
+        pid = 999_999
+        returncode = 0
+
+    from metro.tools.bash import kill_group
+
+    kill_group(P())  # type: ignore[arg-type]
+    _ = signal.SIGTERM

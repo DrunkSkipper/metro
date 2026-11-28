@@ -100,7 +100,6 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
 }
 
 DEFAULT_PERMISSIONS: dict[str, list[str]] = {
-    "mode": [],
     "allow_tools": ["read_file", "list_dir", "glob", "grep", "Skill"],
     "ask_tools": ["write_file", "edit_file", "bash", "mcp__*"],
     "deny_tools": [],
@@ -251,7 +250,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
     perms = {k: list(v) for k, v in cfg.permissions.items()}
     for key, val in (data.get("permissions") or {}).items():
         if key == "mode":
-            perms["mode"] = [str(val)] if val else []
+            cfg = replace(cfg, permission_mode=str(val))
         elif key in perms:
             perms[key] = [str(x) for x in val]
         else:

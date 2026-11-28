@@ -36,6 +36,28 @@ def schema(
     }
 
 
+@dataclass(slots=True)
+class Probe:
+    exists: bool
+    is_dir: bool
+    is_file: bool
+    size: int = 0
+    mtime: float = 0.0
+
+
+async def probe(path: Path) -> Probe:
+    """One stat() for the async tools (keeps the event loop free for the status line)."""
+
+    def _stat() -> Probe:
+        try:
+            st = path.stat()
+        except OSError:
+            return Probe(False, False, False)
+        return Probe(True, path.is_dir(), path.is_file(), st.st_size, st.st_mtime)
+
+    return await asyncio.to_thread(_stat)
+
+
 _TYPES: dict[str, tuple[type, ...]] = {
     "string": (str,),
     "integer": (int,),
@@ -59,6 +81,9 @@ def validate_args(tool: Tool, args: Any) -> str | None:
         types = _TYPES.get(spec.get("type", ""))
         if value is not None and types and not isinstance(value, types):
             return f"argument '{key}' must be {spec['type']}, got {type(value).__name__}"
+        enum = spec.get("enum")
+        if value is not None and enum and value not in enum:
+            return f"argument '{key}' must be one of {enum}"
     return None
 
 
@@ -67,8 +92,8 @@ class ToolContext:
     root: Path
     write_roots: list[Path] = field(default_factory=list)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
-    read_files: dict[Path, float] = field(default_factory=dict)  # mtime at last read
-    skills: Any = None  # SkillRegistry (phase 2)
+    read_files: dict[Path, float] = field(default_factory=dict)  # resolved path -> mtime at read
+    skills: Any = None  # SkillRegistry
     env: dict[str, Any] = field(default_factory=dict)
 
     def resolve_read(self, arg: str) -> Path:
@@ -130,10 +155,12 @@ class ToolRegistry:
 
 
 __all__ = [
+    "Probe",
     "Tool",
     "ToolContext",
     "ToolRegistry",
     "ToolSpec",
+    "probe",
     "schema",
     "truncate",
     "validate_args",

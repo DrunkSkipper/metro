@@ -10,9 +10,9 @@ from dataclasses import replace
 from pathlib import Path
 
 from metro import __version__
-from metro.app import Runtime, build_runtime
+from metro.app import Runtime, build_runtime, expand_slash_skill
 from metro.config import Config, ConfigError, load_config
-from metro.render import Printer
+from metro.render import Printer, make_terminal_ask
 from metro.types import LoopError, TurnFinished
 
 VERBS = ("doctor", "sessions", "telegram", "mcp")
@@ -75,7 +75,11 @@ async def run_oneshot(
     cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime | None = None
 ) -> int:
     rt = runtime or build_runtime(cfg, cwd)
-    printer = Printer(context_limit=rt.cfg.active_provider().context_limit)
+    printer = Printer(
+        context_limit=rt.cfg.active_provider().context_limit,
+        ask=make_terminal_ask(rt.loop.permissions),
+    )
+    prompt = expand_slash_skill(rt, prompt)
     code = 0
     try:
         async for ev in rt.loop.run_turn(prompt):

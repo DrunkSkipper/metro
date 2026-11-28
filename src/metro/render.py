@@ -6,7 +6,7 @@ import asyncio
 import sys
 import time
 from collections.abc import Awaitable, Callable
-from typing import TextIO
+from typing import Any, TextIO
 
 from metro.types import (
     CompactionFinished,
@@ -42,16 +42,29 @@ def human_tokens(n: int) -> str:
     return str(n)
 
 
-async def tty_ask(req: PermissionRequest) -> bool:
-    """Default ask: y/N on a terminal, deny without one (fail-safe: scripts never hang)."""
-    if not sys.stdin.isatty():
-        print(f"  [denied: no terminal to ask] {req.call.name}: {req.preview}")
-        return False
-    try:
-        answer = (await asyncio.to_thread(input, "  Allow? [y]es [n]o: ")).strip().lower()
-    except EOFError:
-        answer = ""
-    return answer in ("y", "yes")
+def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = input) -> Ask:
+    """y / n / a(always, this session) on a terminal; deny without one (scripts never hang)."""
+
+    async def ask(req: PermissionRequest) -> bool:
+        if not sys.stdin.isatty():
+            print(f"  [denied: no terminal to ask] {req.call.name}: {req.preview}")
+            return False
+        choices = (
+            "  Allow? [y]es [n]o [a]lways (this session): " if policy else "  Allow? [y]es [n]o: "
+        )
+        try:
+            answer = (await asyncio.to_thread(input_fn, choices)).strip().lower()
+        except EOFError:
+            answer = ""
+        if answer in ("a", "always") and policy is not None:
+            policy.grant(req.call)
+            return True
+        return answer in ("y", "yes")
+
+    return ask
+
+
+tty_ask = make_terminal_ask()
 
 
 class Printer:

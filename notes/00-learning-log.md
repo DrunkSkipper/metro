@@ -15,9 +15,10 @@ One entry per work session. Format:
   design agent, reconciled) approved; uv package scaffold, Makefile, README skeleton, this log
 - learned: `mcp` 2.x replaced `ClientSession(read, write)` with `Client(...)`
   (`mcp/client/client.py`, verified in the sibling venvs) — most examples online still show the
-  1.x shape; `anthropic` 2.x (on `httpx2`) *yields* mid-stream `error` events instead of raising,
-  so `get_final_message()` can hand back `stop_reason=None` unless the loop checks; the Z.ai
-  coding plan answers a second `getUpdates` poller on the same bot token with 409
+  1.x shape; (correction, phase 1: the plan agent's claim that `anthropic` 2.x *yields*
+  mid-stream `error` events was wrong — `_streaming.py` raises via `_make_status_error`; the loop
+  still guards `stop_reason=None`); the Z.ai coding plan answers a second `getUpdates` poller on
+  the same bot token with 409
 - broke: nothing yet
 - next: phase 1 — provider + types + instructions/memory + `metro doctor`
 
@@ -36,3 +37,17 @@ One entry per work session. Format:
   for SSE fixtures
 - broke: doctor crashed on `_keys(None)` because I matched the raw names there too
 - next: phase 2 — tools (files/search/bash/Skill), permissions, skills
+
+## 2026-11-29 — phase 2: tools + permissions + skills
+- did: file/search/bash/Skill tools, permission policy (segment rule), skills discovery
+  (user/project/plugin via `installed_plugins.json` + `enabledPlugins`), one-shot `y/n/a` ask,
+  `/skill args` in one-shot prompts; 86 tests
+- learned: ripgrep's `-g` globs are last-match-wins — `!**/node_modules/**` must come *after*
+  the include glob or `*` re-includes everything; `asyncio` subprocess readers default to a
+  64 KiB line limit (`limit=` must be raised for tools that can emit long lines); Z.ai caches
+  identical prefixes on its own (`cache 6.9k` on turn 2 with `cache_control` off) — doctor's
+  isolated two-shot probe just didn't trigger it; the Claude Code auto-mode gate (correctly)
+  refused to launch metro with `-p yolo` from inside this session — yolo runs are the user's call
+- broke: MCP tools were caught by the `mcp__*` ask rule before the trust/annotation logic
+  (decision order); `(cd x && y)` left a trailing `)` in the last segment
+- next: phase 3 — REPL (prompt_toolkit, `patch_stdout`), status line, SIGINT semantics

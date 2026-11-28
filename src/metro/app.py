@@ -1,6 +1,5 @@
-"""Wiring: config -> provider, instructions/memory/skills -> frozen system prompt, session, loop.
-
-Everything a frontend (one-shot, REPL, Telegram) needs to get a running AgentLoop.
+"""Wiring: config -> provider, skills, instructions/memory -> frozen system prompt, tools,
+permissions, session, loop. Everything a frontend (one-shot, REPL, Telegram) needs to run a loop.
 """
 
 from __future__ import annotations
@@ -18,10 +17,16 @@ from metro.instructions import (
     render_instructions,
 )
 from metro.loop import AgentLoop
+from metro.permissions import PermissionPolicy
 from metro.prompts import compose_system_prompt
 from metro.provider import AnthropicProvider
 from metro.session import SessionStore
+from metro.skills import SkillRegistry
 from metro.tools import ToolContext, ToolRegistry
+from metro.tools.bash import Bash
+from metro.tools.files import builtin_tools
+from metro.tools.search import search_tools
+from metro.tools.skill import SkillTool
 
 
 @dataclass
@@ -32,7 +37,7 @@ class Runtime:
     session: SessionStore
     loop: AgentLoop
     system_prompt: str
-    skills: list[tuple[str, str]]
+    skills: SkillRegistry
 
     async def aclose(self) -> None:
         await self.provider.close()
@@ -53,25 +58,35 @@ def project_roots(cfg: Config, cwd: Path) -> list[Path]:
 
 
 def build_context(cfg: Config, cwd: Path) -> ToolContext:
-    return ToolContext(root=cwd.resolve(), write_roots=project_roots(cfg, cwd))
+    ctx = ToolContext(root=cwd.resolve(), write_roots=project_roots(cfg, cwd))
+    ctx.env["shell"] = cfg.shell
+    return ctx
 
 
-def build_skills(cfg: Config, cwd: Path) -> list[tuple[str, str]]:
-    return []  # phase 2: SkillRegistry.discover()
+def build_skills(cfg: Config, cwd: Path) -> SkillRegistry:
+    return SkillRegistry.discover(cwd)
 
 
-def build_tools(cfg: Config, cwd: Path, ctx: ToolContext) -> ToolRegistry:
-    return ToolRegistry()  # phase 2: files/search/bash/Skill; phase 6: MCP tools
+def build_tools(cfg: Config, cwd: Path, ctx: ToolContext, skills: SkillRegistry) -> ToolRegistry:
+    ctx.skills = skills
+    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), SkillTool(skills)])
 
 
-def build_permissions(cfg: Config):
-    return None
+def build_permissions(cfg: Config) -> PermissionPolicy:
+    rules = {k: v for k, v in cfg.permissions.items() if k != "mode"}
+    trust = {
+        name: str(spec["trust"])
+        for name, spec in cfg.mcp_servers.items()
+        if isinstance(spec, dict) and spec.get("trust")
+    }
+    return PermissionPolicy(mode=cfg.permission_mode, trust=trust, **rules)
 
 
 def compose_prompt(
     cfg: Config,
     cwd: Path,
     *,
+    skills: SkillRegistry | None = None,
     frontend: str = "terminal",
     now: dt.datetime | None = None,
 ) -> str:
@@ -81,7 +96,7 @@ def compose_prompt(
         instructions=render_instructions(docs),
         memory_dir=memory_dir(cwd),
         memory_index=load_memory_index(cwd),
-        skills=build_skills(cfg, cwd),
+        skills=(skills or SkillRegistry([])).model_listing(),
         frontend=frontend,
         now=now,
     )
@@ -102,7 +117,8 @@ def build_runtime(
     cwd = cwd.resolve()
     pc = cfg.active_provider()
     provider = provider or build_provider(cfg, pc)
-    system_prompt = system_prompt or compose_prompt(cfg, cwd, frontend=frontend)
+    skills = build_skills(cfg, cwd)
+    system_prompt = system_prompt or compose_prompt(cfg, cwd, skills=skills, frontend=frontend)
     session = session or SessionStore.create(
         cwd=cwd,
         model=pc.model,
@@ -112,14 +128,13 @@ def build_runtime(
         chat_id=chat_id,
     )
     ctx = build_context(cfg, cwd)
-    skills = build_skills(cfg, cwd)
     loop = AgentLoop(
         provider=provider,
         model=pc.model,
         fast_model=pc.fast_model,
         system=system_prompt,
         session=session,
-        tools=build_tools(cfg, cwd, ctx),
+        tools=build_tools(cfg, cwd, ctx, skills),
         permissions=build_permissions(cfg),
         compactor=None,  # phase 5
         context=ctx,
@@ -138,3 +153,15 @@ def build_runtime(
         system_prompt=system_prompt,
         skills=skills,
     )
+
+
+def expand_slash_skill(runtime: Runtime, prompt: str) -> str:
+    """/name args -> skill body + args: a one-shot prompt can start with a skill like the REPL."""
+    if not prompt.startswith("/"):
+        return prompt
+    head, _, rest = prompt.partition("\n")
+    name, _, args = head[1:].strip().partition(" ")
+    text = runtime.skills.load(name, args.strip())
+    if text is None:
+        return prompt
+    return text + ("\n\n" + rest.strip() if rest.strip() else "")

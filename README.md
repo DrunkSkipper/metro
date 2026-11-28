@@ -44,11 +44,12 @@ the transcript valid (every `tool_use` gets exactly one `tool_result`, even on e
 - [x] `metro doctor` — live provider compatibility probe + instruction/memory sizes
 - [x] minimal append-only `session.py` (records written; resume arrives in phase 4)
 
-### Phase 2 — tools + permissions + skills
-- [ ] `tools/` — read/write/edit/list, glob/grep, bash (process group, timeout, truncation), `Skill`
-- [ ] full loop: decide-then-execute, read-only calls concurrent, `finally` guard, cancellation
-- [ ] `permissions.py` — deny > allow > session grants > class default; segment-based bash prefixes
-- [ ] `skills.py` — user/project/plugin discovery, frontmatter parser, `Skill` tool, `/name args`
+### Phase 2 — tools + permissions + skills ✅
+- [x] `tools/` — read/write/edit/list, glob/grep (rg with pure-Python fallback), bash (own process
+      group, timeout + cancel kill the group, truncation), `Skill`
+- [x] full loop: permissions first in model order, read-only calls concurrent, `finally` guard
+- [x] `permissions.py` — deny > allow > session grants > class default; segment-based bash prefixes
+- [x] `skills.py` — user/project/plugin discovery, frontmatter parser, `Skill` tool, `/name args`
 
 ### Phase 3 — REPL + status line
 - [ ] `repl.py`/`render.py` — prompt_toolkit + rich, slash commands, SIGINT semantics, `patch_stdout`
@@ -93,6 +94,9 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | `cache_control = false` for the zai provider | accepted by the endpoint but `cache_read_input_tokens` stays 0 (doctor) — no point paying for a marker |
 | 2026-11-29 | Parsed stream events are matched by the plain SSE names (`message_start`, `content_block_delta`) | the `raw_*` literals are the wire union's discriminators; the SDK's `ParsedMessageStreamEvent` uses plain names plus accumulated `text`/`input_json` events |
 | 2026-11-29 | `doctor` is a permanent command, not a throwaway spike | the probe is reusable after every SDK/provider change and documents the compat facts |
+| 2026-11-29 | One-shot permission asks deny without a TTY (`[denied: no terminal to ask]`); the model adapts | fail-safe: piped/scripted runs never hang on a prompt |
+| 2026-11-29 | `rg` grep exclusions come *after* the include glob | ripgrep's last matching glob wins; exclusions first were silently overridden by `*` |
+| 2026-11-29 | Z.ai reports `cache_read_input_tokens` in the real loop even with `cache_control` off | the endpoint caches identical prefixes on its own; doctor's two-shot probe just missed it |
 
 ## Secrets policy
 
