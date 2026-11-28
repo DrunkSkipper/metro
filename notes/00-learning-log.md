@@ -75,3 +75,15 @@ One entry per work session. Format:
   Python keyword, so `args.continue` is a syntax error)
 - broke: `sent[0]` in a test (the first user message has no tool results)
 - next: phase 5 — compaction (`compact.py`), then MCP
+
+## 2026-11-29 — phase 5: compaction
+- did: `Compactor` (threshold, boundary-safe split, fast-model summary, record/replay),
+  `/compact [focus]`, summary usage priced on the fast model; 110 tests; live: `compacted 9.1k → 1.2k`
+- learned: `retry_call`'s `sleep` default must be resolved per call — a default arg bound at
+  definition time defeats test monkeypatching (the suite took 35 s until I noticed); the footer's
+  `ctx` was showing the turn's *summed* tokens — `TurnFinished.context_used` now carries the real
+  number; a background `metro` run hung for 8 minutes in `sys.stdin.read()` because stdin was an
+  idle open pipe — `_piped_stdin` now drains with `select` and a 200 ms idle timeout
+- broke: the compaction test expectations (compaction fires after the first over-threshold
+  response, not at turn start, so the kept tail includes the new user message and its tool pair)
+- next: phase 6 — MCP client (mcp 2.x `Client`), Claude config import, `metro mcp telegram`

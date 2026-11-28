@@ -52,8 +52,9 @@ COMMANDS = (
     "retry",
     "sessions",
     "resume",
+    "compact",
 )
-PHASE_NOTE = {"compact": 5, "mcp": 6}
+PHASE_NOTE = {"mcp": 6}
 _EXIT = object()
 
 
@@ -375,6 +376,21 @@ class Repl:
                 await self._turn(self.last_prompt)
             else:
                 p.message("nothing to retry")
+        elif cmd.name == "compact":
+            compactor = self.rt.loop.compactor
+            if compactor is None:
+                p.message("compaction is disabled (context limit 0)")
+            elif compactor.split_index(self.rt.loop.messages) is None:
+                p.message("nothing to compact yet")
+            else:
+                self.status.begin_turn()
+                try:
+                    async for ev in compactor.compact(self.rt.loop, focus=cmd.args):
+                        await self.printer.handle(ev)
+                except Exception as e:
+                    p.message(f"compaction failed: {e}")
+                finally:
+                    self.status.end_turn()
         elif cmd.name == "sessions":
             metas = list_sessions(cwd=self.cwd, limit=10)
             if not metas:

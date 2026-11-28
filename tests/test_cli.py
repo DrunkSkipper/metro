@@ -81,7 +81,9 @@ async def test_printer_handles_events(tmp_path: Path) -> None:
     await p.handle(TextDelta("lo\n"))
     await p.handle(ToolCallFinished("1", "bash", True, "exit 1", 1200.0, False))
     await p.handle(
-        TurnFinished(StopReason.END_TURN, Usage(input_tokens=10, output_tokens=5), 0.0, 1, False)
+        TurnFinished(
+            StopReason.END_TURN, Usage(input_tokens=10, output_tokens=5), 0.0, 1, False, 15
+        )
     )
     text = out.getvalue()
     assert (

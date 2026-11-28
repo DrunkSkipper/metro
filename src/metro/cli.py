@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import os
+import select
 import sys
 from dataclasses import replace
 from pathlib import Path
@@ -101,13 +103,24 @@ async def run_oneshot(
     return code
 
 
-def _piped_stdin() -> str:
+def _piped_stdin(idle: float = 0.2) -> str:
+    """Stdin content when piped; never blocks on an idle open pipe (background runs)."""
     if sys.stdin.isatty():
         return ""
+    fd = sys.stdin.fileno()
+    chunks: list[bytes] = []
     try:
-        return sys.stdin.read()
+        while True:
+            ready, _, _ = select.select([fd], [], [], idle)
+            if not ready:
+                break
+            data = os.read(fd, 65536)
+            if not data:
+                break
+            chunks.append(data)
     except (OSError, ValueError):
         return ""
+    return b"".join(chunks).decode("utf-8", errors="replace")
 
 
 def main(argv: list[str] | None = None) -> int:

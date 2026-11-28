@@ -64,8 +64,10 @@ the transcript valid (every `tool_use` gets exactly one `tool_result`, even on e
 - [x] `metro sessions [--cwd] [--limit N] [<id> [--dump|--usage]]` — rich table, transcript dump
 - [x] `[prices.<model>]` → `Usage.cost_usd` at `turn_end`, `$` in the bar/footer/`/usage`, aggregated per session
 
-### Phase 5 — compaction
-- [ ] `compact.py` — meter, trigger, boundary-safe split, fast-model summary, records/replay, `/compact`
+### Phase 5 — compaction ✅
+- [x] `compact.py` — meter (`loop.context_used` = last response usage), trigger at `limit × compact_at`,
+      split at the k-th-from-last real user turn (never inside a tool pair), summary via the fast
+      model with `SUMMARY_PROMPT`, `<summary>` as the first user message, record + replay, `/compact [focus]`
 
 ### Phase 6 — MCP + Claude config import + `metro mcp telegram`
 - [ ] `mcp_client.py` (`mcp` 2.x `Client`), import `~/.claude.json` + `.mcp.json`, `/mcp`
@@ -107,6 +109,8 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | SIGINT handler installed only while a turn runs; the loop swallows the task cancellation and finishes with `TurnFinished(cancelled=True)` | prompt_toolkit owns Ctrl-C while prompting; the transcript stays valid after a cancel |
 | 2026-11-29 | `thinking = adaptive` by default for the zai provider | without it GLM-5.4 writes its reasoning into the text channel ("The user wants… I'll…"); with it the answer is clean and thinking blocks are signed |
 | 2026-11-29 | Resume does not restore `read_files` | mtimes are not in the transcript; forcing a re-read before an edit is the safe default |
+| 2026-11-29 | A `<summary>` message does not count as a user turn for the split | repeated `/compact` would otherwise re-summarize the summary |
+| 2026-11-29 | Piped stdin is read only while data keeps arriving (200 ms idle → stop) | `sys.stdin.read()` blocks forever on an idle open pipe (background runs, the future Telegram daemon) |
 
 ## Secrets policy
 

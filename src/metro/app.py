@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from metro import __version__
+from metro.compact import Compactor
 from metro.config import Config, ProviderConfig
 from metro.instructions import (
     load_instructions,
@@ -137,7 +138,12 @@ def build_runtime(
         session=session,
         tools=build_tools(cfg, cwd, ctx, skills),
         permissions=build_permissions(cfg),
-        compactor=None,  # phase 5
+        compactor=Compactor(
+            limit=pc.context_limit,
+            compact_at=cfg.compact_at,
+            keep_turns=cfg.keep_turns,
+            fast_model=pc.fast_model,
+        ),
         context=ctx,
         max_turns=cfg.max_turns,
         max_tokens=pc.max_tokens,

@@ -73,7 +73,7 @@ def assert_pairing(messages: Sequence[Message]) -> None:
 
 
 class Compactor(Protocol):
-    def should_compact(self, messages: Sequence[Message]) -> bool: ...
+    def should_compact(self, loop: AgentLoop) -> bool: ...
 
     def compact(self, loop: AgentLoop) -> AsyncIterator[UIEvent]: ...
 
@@ -160,9 +160,10 @@ class AgentLoop:
         cancelled = False
         try:
             self._append(user_message(user_text))
-            if self.compactor is not None and self.compactor.should_compact(self.messages):
+            if self.compactor is not None and self.compactor.should_compact(self):
                 async for ev in self.compactor.compact(self):
                     yield ev
+                self._account_compaction(st)
             async for ev in self._steps(st):
                 yield ev
         except asyncio.CancelledError:
@@ -198,7 +199,7 @@ class AgentLoop:
             cost_usd=round(cost, 6),
             api_turns=st.api_turns,
         )
-        yield TurnFinished(st.stop, total, cost, st.api_turns, cancelled)
+        yield TurnFinished(st.stop, total, cost, st.api_turns, cancelled, self.context_used)
 
     async def _steps(self, st: _TurnState) -> AsyncIterator[UIEvent]:
         consecutive_bad = 0
@@ -251,10 +252,20 @@ class AgentLoop:
             consecutive_bad = 0
             async for ev in self._run_tools(calls):
                 yield ev
-            if self.compactor is not None and self.compactor.should_compact(self.messages):
+            if self.compactor is not None and self.compactor.should_compact(self):
                 async for ev in self.compactor.compact(self):
                     yield ev
+                self._account_compaction(st)
         raise MaxTurnsReached
+
+    def _account_compaction(self, st: _TurnState) -> None:
+        """Summary requests are billed on the fast model; keep them in the turn's usage/cost."""
+        last = getattr(self.compactor, "last", None)
+        if last is None or last.usage is None:
+            return
+        st.extra_usage = st.extra_usage + last.usage
+        model = getattr(self.compactor, "fast_model", None) or self.fast_model
+        st.extra_cost += last.usage.cost_usd(self.prices_for(model))
 
     async def _stream(self, st: _TurnState) -> AsyncIterator[UIEvent]:
         attempt = 0

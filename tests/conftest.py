@@ -171,6 +171,8 @@ class FakeProvider:
         self.complete_requests.append(
             {"model": model, "system": system, "messages": list(messages)}
         )
+        if self.script and isinstance(self.script[0], Fail):
+            raise self.script.pop(0).error
         return Message(
             role=Role.ASSISTANT,
             content=[TextBlock("summary")],
@@ -231,6 +233,7 @@ def make_loop(
     tools: list | None = None,
     permissions=None,
     max_turns: int = 10,
+    prices: dict | None = None,
 ) -> AgentLoop:
     session = SessionStore.create(cwd=tmp_path, model="fake", provider="fake", system_prompt="sys")
     registry = ToolRegistry(tools or [])
@@ -243,6 +246,7 @@ def make_loop(
         permissions=permissions or AllowAll(),
         context=ToolContext(root=tmp_path, write_roots=[tmp_path]),
         max_turns=max_turns,
+        prices=prices or {},
     )
 
 

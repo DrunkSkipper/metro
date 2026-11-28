@@ -1,0 +1,170 @@
+"""Compaction: threshold, boundary-safe split, fast-model summary, record + replay, failures."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from conftest import Call, Fail, FakeProvider, FakeTool, Say, collect, make_loop, retryable
+
+from metro.compact import Compactor, estimate_tokens, render_transcript
+from metro.loop import assert_pairing
+from metro.session import read_records, replay
+from metro.types import (
+    CompactionFinished,
+    CompactionStarted,
+    LoopError,
+    Message,
+    Prices,
+    Role,
+    StopReason,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+    TurnFinished,
+    Usage,
+    user_message,
+)
+
+
+def history(n_turns: int = 4) -> list[Message]:
+    """n user turns; the last ends in a tool pair — the boundary a split must never cut."""
+    msgs: list[Message] = []
+    for i in range(n_turns):
+        msgs.append(user_message(f"question {i}"))
+        if i == n_turns - 1:
+            msgs.append(
+                Message(
+                    role=Role.ASSISTANT,
+                    content=[
+                        TextBlock("let me check"),
+                        ToolUseBlock(f"t{i}", "echo", {"text": str(i)}),
+                    ],
+                    stop_reason=StopReason.TOOL_USE,
+                )
+            )
+            msgs.append(user_message(blocks=[ToolResultBlock(f"t{i}", "result")]))
+            msgs.append(
+                Message(
+                    role=Role.ASSISTANT,
+                    content=[TextBlock(f"final answer {i}")],
+                    stop_reason=StopReason.END_TURN,
+                )
+            )
+        else:
+            msgs.append(
+                Message(
+                    role=Role.ASSISTANT,
+                    content=[TextBlock(f"answer {i}")],
+                    stop_reason=StopReason.END_TURN,
+                )
+            )
+    return msgs
+
+
+def test_split_never_cuts_a_tool_pair() -> None:
+    msgs = history(4)
+    c = Compactor(limit=1000, keep_turns=2)
+    split = c.split_index(msgs)
+    assert split is not None and msgs[split].text == "question 2"
+    assert msgs[split - 1].role is Role.ASSISTANT and not msgs[split - 1].tool_uses()
+    kept = msgs[split:]
+    assert kept[-3].tool_uses() and kept[-2].tool_results()  # the pair stays together
+    assert Compactor(limit=1000, keep_turns=2).split_index(msgs[:2]) is None
+    assert Compactor(limit=1000, keep_turns=5).split_index(msgs) is None
+
+
+def test_render_and_estimate() -> None:
+    msgs = history(2)
+    text = render_transcript(msgs)
+    assert "[user] question 0" in text and "[assistant] answer 0" in text
+    assert '[assistant] → echo({"text": "1"})' in text and "[tool] result" in text
+    long = user_message(blocks=[ToolResultBlock("t", "x" * 1000)])
+    assert "…" in render_transcript([long])
+    assert estimate_tokens(msgs) > 0
+
+
+async def test_compaction_replaces_history_and_records(tmp_path: Path) -> None:
+    tool = FakeTool("echo")
+    fake = FakeProvider([Call("echo", {"text": "1"}), Say("done"), Say("again")])
+    loop = make_loop(fake, tmp_path, tools=[tool], prices={"fast": Prices(input=1.0)})
+    hist = history(4)
+    loop.messages[:] = hist
+    loop.turn = 4
+    compactor = Compactor(limit=130, compact_at=0.8, keep_turns=2, fast_model="fast")
+    loop.compactor = compactor
+    events = await collect(loop, "question 4")
+    kinds = [type(e).__name__ for e in events]
+    assert "CompactionStarted" in kinds and "CompactionFinished" in kinds
+    assert len(fake.complete_requests) == 1
+    req = fake.complete_requests[0]
+    assert (
+        req["model"] == "fast"
+        and "question 0" in req["messages"][0].text
+        and "answer 2" in req["messages"][0].text
+    )
+    assert "question 3" not in req["messages"][0].text  # kept turns are not summarized
+    msgs = loop.messages
+    assert msgs[0].text == "<summary>\nsummary\n</summary>"
+    assert [m.text for m in msgs if m.role is Role.USER and not m.tool_results()] == [
+        "<summary>\nsummary\n</summary>",
+        "question 3",
+        "question 4",
+    ]
+    assert_pairing(msgs)
+    rec = next(r for r in read_records(loop.session.path) if r["type"] == "compaction")
+    assert rec["summarized_ids"] == [m.id for m in hist[:6]]  # q0..q2 with their answers
+    # compaction fired after the first response pushed the context over the threshold, so the
+    # kept tail also carries this turn's user message and its tool pair
+    assert rec["kept_ids"][:4] == [m.id for m in hist[6:]] and len(rec["kept_ids"]) == 7
+    assert rec["before"] == 155 and rec["after"] > 0
+    assert rec["usage"]["input_tokens"] == 50
+    finished = [e for e in events if isinstance(e, TurnFinished)][-1]
+    assert finished.usage.total_input == 150 * 2 + 50  # two responses + the summary request
+    assert finished.cost_usd == pytest.approx(50 * 1.0 / 1e6)
+    # replay applies the record
+    replayed = replay(read_records(loop.session.path))
+    assert replayed[0].id == rec["summary_id"] and replayed[0].text.startswith("<summary>")
+
+
+async def test_forced_compaction_with_focus(tmp_path: Path) -> None:
+    fake = FakeProvider([Say("x")])
+    loop = make_loop(fake, tmp_path)
+    loop.messages[:] = history(3)
+    compactor = Compactor(limit=10**9, keep_turns=1)
+    loop.compactor = compactor
+    assert compactor.should_compact(loop) is False  # below the threshold
+    events = []
+    async for ev in compactor.compact(loop, focus="keep the ticket ids"):
+        events.append(ev)
+    assert isinstance(events[0], CompactionStarted) and isinstance(events[1], CompactionFinished)
+    assert "keep the ticket ids" in fake.complete_requests[0]["messages"][0].text
+    assert [m.text for m in loop.messages if m.role is Role.USER and not m.tool_results()] == [
+        "<summary>\nsummary\n</summary>",
+        "question 2",
+    ]
+    events = []
+    async for ev in compactor.compact(loop):
+        events.append(ev)
+    assert events == []  # nothing left to compact
+
+
+async def test_summary_failure_leaves_history_untouched(tmp_path: Path, fast_sleep: list) -> None:
+    fake = FakeProvider([Fail(retryable("fast model down")) for _ in range(6)])
+    loop = make_loop(fake, tmp_path)
+    loop.messages[:] = history(4)
+    loop.compactor = Compactor(limit=130, keep_turns=2)
+    loop.context_used = 130
+    loop.fast_model = "fast"
+    events = await collect(loop, "question 4")
+    errs = [e for e in events if isinstance(e, LoopError)]
+    assert errs and "fast model down" in errs[0].message
+    assert next(m.text for m in loop.messages if m.role is Role.USER) == "question 0"
+    assert not [r for r in read_records(loop.session.path) if r["type"] == "compaction"]
+
+
+def test_threshold() -> None:
+    assert Compactor(limit=1000, compact_at=0.8).threshold() == 800
+
+
+_ = Usage

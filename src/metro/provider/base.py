@@ -45,7 +45,7 @@ async def retry_call[T](
     *,
     on_retry: Callable[[int, float, str], None] | None = None,
     max_attempts: int = 6,
-    sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+    sleep: Callable[[float], Awaitable[None]] | None = None,  # resolved per call (tests patch it)
     delay: Callable[[int], float] = backoff_delay,
 ) -> T:
     """Retry a non-streaming call on retryable provider errors (pattern of mr_writer's glm.py)."""
@@ -58,7 +58,7 @@ async def retry_call[T](
             wait = delay(attempt)
             if on_retry is not None:
                 on_retry(attempt, wait, str(e))
-            await sleep(wait)
+            await (sleep or asyncio.sleep)(wait)
     raise AssertionError("unreachable")
 
 

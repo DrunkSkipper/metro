@@ -398,6 +398,7 @@ class TurnFinished:
     cost_usd: float
     api_turns: int
     cancelled: bool
+    context_used: int = 0  # tokens the next prompt will carry
 
 
 @dataclass(slots=True)

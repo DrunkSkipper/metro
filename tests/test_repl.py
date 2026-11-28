@@ -113,7 +113,7 @@ async def test_repl_yolo_banner_and_commands(tmp_path: Path) -> None:
     assert "yolo mode" in text
     assert "mode yolo" in text
     assert "model: glm-5.4" in text and "model set to glm-x" in text and "model: glm-x" in text
-    assert "arrives in phase 5" in text
+    assert "nothing to compact yet" in text
     assert "turns 1" in text and "in 150" in text
 
 

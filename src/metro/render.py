@@ -167,8 +167,7 @@ class Printer:
             parts = [
                 f"in {human_tokens(u.total_input)}",
                 f"out {human_tokens(u.output_tokens)}",
-                f"ctx {human_tokens(u.total_input + u.output_tokens)}"
-                f"/{human_tokens(self.context_limit)}",
+                f"ctx {human_tokens(ev.context_used)}/{human_tokens(self.context_limit)}",
             ]
             if u.cache_read_input_tokens:
                 parts.append(f"cache {human_tokens(u.cache_read_input_tokens)}")
