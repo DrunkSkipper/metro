@@ -334,6 +334,11 @@ class TurnStarted:
 
 
 @dataclass(slots=True)
+class TurnStep:
+    api_turn: int
+
+
+@dataclass(slots=True)
 class ToolCallStarted:
     id: str
     name: str
@@ -402,6 +407,7 @@ class LoopError:
 
 UIEvent = (
     TurnStarted
+    | TurnStep
     | TextDelta
     | ThinkingDelta
     | ToolCallStarted

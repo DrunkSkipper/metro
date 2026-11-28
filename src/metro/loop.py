@@ -41,6 +41,7 @@ from metro.types import (
     ToolResultBlock,
     TurnFinished,
     TurnStarted,
+    TurnStep,
     UIEvent,
     Usage,
     preview_of,
@@ -132,6 +133,8 @@ class AgentLoop:
         self.turn = 0
         self.usage = Usage()
         self.cost_usd = 0.0
+        self.context_used = 0  # tokens the next prompt will carry (last response usage)
+        self._active_tools = 0
         self._on_activity = on_activity
 
     # -- plumbing -------------------------------------------------------------------
@@ -202,6 +205,7 @@ class AgentLoop:
         for api_turn in range(1, self.max_turns + 1):
             assert_pairing(self.messages)
             st.api_turns = api_turn
+            yield TurnStep(api_turn)
             async for ev in self._stream(st):
                 yield ev
             msg = st.final
@@ -209,6 +213,8 @@ class AgentLoop:
             msg.api_turn = api_turn
             self._append(msg)
             st.usage = st.usage + (msg.usage or Usage())
+            if msg.usage is not None:
+                self.context_used = msg.usage.total_input + msg.usage.output_tokens
             stop = msg.stop_reason or StopReason.UNKNOWN
             calls = [ToolCall(b.id, b.name, b.input) for b in msg.tool_uses()]
             if stop is StopReason.MAX_TOKENS:
@@ -298,7 +304,7 @@ class AgentLoop:
             d = self.permissions.decide(call, tool, self.ctx) if self.permissions else Allow("yolo")
             if isinstance(d, Ask):
                 fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
-                self._activity(f"waiting for permission: {tool.name}")
+                self._activity(f"waiting for permission: {tool.name} {d.preview[:60]}")
                 try:
                     yield PermissionRequest(call, d.preview, fut)
                     allowed = await fut
@@ -368,7 +374,8 @@ class AgentLoop:
 
     async def _run_tool(self, tool: Tool, call: ToolCall) -> tuple[ToolOutput, float]:
         start = time.monotonic()
-        self._activity(f"⏵ {tool.name} {preview_of(tool.name, call.input)[:80]}")
+        self._active_tools += 1
+        self._activity(f"⏵ {tool.name} {preview_of(tool.name, call.input)[:60]}")
         try:
             out = await tool.run(call.input, self.ctx)
         except asyncio.CancelledError:
@@ -376,7 +383,10 @@ class AgentLoop:
         except Exception as e:
             out = ToolOutput(f"{type(e).__name__}: {e}", is_error=True)
         finally:
-            self._activity(None)
+            # concurrent read-only tools: the activity clears when the last one finishes
+            self._active_tools -= 1
+            if self._active_tools == 0:
+                self._activity(None)
         return out, (time.monotonic() - start) * 1000
 
     def _close_open_tool_uses(self, reason: str) -> None:

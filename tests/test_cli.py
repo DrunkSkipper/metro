@@ -42,14 +42,6 @@ def test_unknown_verb_and_future_verbs(capsys: pytest.CaptureFixture[str]) -> No
     assert main(["mcp", "telegram"]) == 1
 
 
-def test_repl_placeholder_without_prompt(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
-    assert main([]) == 1
-    assert "phase 3" in capsys.readouterr().err
-
-
 async def test_one_shot_with_injected_runtime(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

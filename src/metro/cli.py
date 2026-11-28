@@ -115,8 +115,15 @@ def main(argv: list[str] | None = None) -> int:
     prompt = " ".join(args.prompt).strip()
     if not prompt:
         if sys.stdin.isatty():
-            print("metro: the REPL arrives in phase 3 — pass a prompt for now", file=sys.stderr)
-            return 1
+            from metro.repl import Repl
+
+            try:
+                return asyncio.run(Repl(cfg, args.cwd).run())
+            except KeyboardInterrupt:
+                return 130
+            except ConfigError as e:
+                print(f"metro: {e}", file=sys.stderr)
+                return 2
         prompt = _piped_stdin().strip()
         if not prompt:
             print("metro: empty prompt", file=sys.stderr)

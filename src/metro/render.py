@@ -1,13 +1,15 @@
-"""Terminal rendering of UIEvents with plain ANSI (the REPL layer adds the status line later)."""
+"""Terminal rendering of UIEvents with plain ANSI, routed through the StatusBar during turns."""
 
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Callable
 from typing import Any, TextIO
 
+from metro.status import StatusBar, human_tokens
 from metro.types import (
     CompactionFinished,
     CompactionStarted,
@@ -24,8 +26,6 @@ from metro.types import (
     UIEvent,
 )
 
-Ask = Callable[[PermissionRequest], Awaitable[bool]]
-
 _RESET = "\x1b[0m"
 _BOLD = "\x1b[1m"
 _DIM = "\x1b[2m"
@@ -33,22 +33,15 @@ _RED = "\x1b[31m"
 _YELLOW = "\x1b[33m"
 _CYAN = "\x1b[36m"
 
-
-def human_tokens(n: int) -> str:
-    if n >= 1_000_000:
-        return f"{n / 1_000_000:.1f}M"
-    if n >= 1000:
-        return f"{n / 1000:.1f}k"
-    return str(n)
+__all__ = ["Printer", "human_tokens", "make_terminal_ask", "tty_ask"]
 
 
-def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = input) -> Ask:
+def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = input) -> Any:
     """y / n / a(always, this session) on a terminal; deny without one (scripts never hang)."""
 
     async def ask(req: PermissionRequest) -> bool:
         if not sys.stdin.isatty():
-            print(f"  [denied: no terminal to ask] {req.call.name}: {req.preview}")
-            return False
+            return False  # the Printer explains; scripts must never hang on a prompt
         choices = (
             "  Allow? [y]es [n]o [a]lways (this session): " if policy else "  Allow? [y]es [n]o: "
         )
@@ -68,39 +61,59 @@ tty_ask = make_terminal_ask()
 
 
 class Printer:
-    """Consumes UIEvents and prints them; permission asks go through `ask`."""
+    """Consumes UIEvents and prints them; permission asks go through `ask`.
+
+    When a `status` bar is attached, every write goes through it so the status line stays the
+    terminal's last line and output never interleaves with it.
+    """
 
     def __init__(
         self,
         out: TextIO | None = None,
         *,
         color: bool | None = None,
-        ask: Ask = tty_ask,
+        ask: Any = tty_ask,
         context_limit: int = 1_000_000,
         show_thinking: bool = True,
+        status: StatusBar | None = None,
     ) -> None:
         self.out = out or sys.stdout
         self.color = (self.out.isatty() if color is None else color) and not _no_color()
         self.ask = ask
         self.context_limit = context_limit
         self.show_thinking = show_thinking
+        self.status = status
         self._started = 0.0
         self._at_line_start = True
 
     # -- helpers ---------------------------------------------------------------------
 
+    def _write(self, text: str) -> None:
+        if self.status is not None and self.status.enabled:
+            self.status.print(text)
+        else:
+            self.out.write(text)
+        self.out.flush()
+
     def _c(self, code: str, text: str) -> str:
+        return self.colorize(code, text)
+
+    def colorize(self, code: str, text: str) -> str:
         return f"{code}{text}{_RESET}" if self.color else text
 
     def _newline(self) -> None:
         if not self._at_line_start:
-            self.out.write("\n")
+            self._write("\n")
             self._at_line_start = True
 
     def _line(self, text: str) -> None:
         self._newline()
-        self.out.write(text + "\n")
-        self.out.flush()
+        self._write(text + "\n")
+        self._at_line_start = True
+
+    def message(self, text: str) -> None:
+        """Plain line outside any turn (slash-command output, banners)."""
+        self._line(text)
 
     # -- events ----------------------------------------------------------------------
 
@@ -108,20 +121,19 @@ class Printer:
         if isinstance(ev, TurnStarted):
             self._started = time.monotonic()
         elif isinstance(ev, TextDelta):
-            self.out.write(ev.text)
-            self.out.flush()
+            self._write(ev.text)
             self._at_line_start = ev.text.endswith("\n")
         elif isinstance(ev, ThinkingDelta):
             if self.show_thinking:
-                self.out.write(self._c(_DIM, ev.text))
-                self.out.flush()
+                self._write(self._c(_DIM, ev.text))
                 self._at_line_start = ev.text.endswith("\n")
         elif isinstance(ev, ToolCallStarted):
-            self._line(
-                f"{self._c(_BOLD, '●')} {self._c(_CYAN, ev.name)}{self._c(_DIM, ' ' + ev.preview)}"
-            )
+            preview = self._c(_DIM, " " + ev.preview)
+            self._line(f"{self._c(_BOLD, '●')} {self._c(_CYAN, ev.name)}{preview}")
         elif isinstance(ev, PermissionRequest):
             self._line(f"  {self._c(_YELLOW, '⚠')} {self._c(_BOLD, ev.call.name)}: {ev.preview}")
+            if not sys.stdin.isatty():
+                self._line(self._c(_DIM, "  [no terminal to ask — denied]"))
             allowed = await self.ask(ev)
             if not ev.future.done():
                 ev.future.set_result(allowed)
@@ -170,6 +182,4 @@ class Printer:
 
 
 def _no_color() -> bool:
-    import os
-
     return bool(os.environ.get("NO_COLOR"))

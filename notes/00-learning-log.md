@@ -51,3 +51,15 @@ One entry per work session. Format:
 - broke: MCP tools were caught by the `mcp__*` ask rule before the trust/annotation logic
   (decision order); `(cd x && y)` left a trailing `)` in the last segment
 - next: phase 3 — REPL (prompt_toolkit, `patch_stdout`), status line, SIGINT semantics
+
+## 2026-11-28/29 — phase 3: REPL + status line
+- did: prompt_toolkit REPL (`patch_stdout` is `prompt_toolkit.patch_stdout`, not `patch_output`),
+  key bindings (Enter submits, `\` continues, Alt+Enter/Ctrl-J newline, Ctrl-D/Ctrl-C exit on an
+  empty buffer), slash commands, SIGINT→task.cancel during turns only, `StatusModel` + three
+  renderers, `StatusBar` last-line protocol; 98 tests
+- learned: a scripted pty (`script -q /dev/null`) is enough to smoke-test the REPL without a
+  real terminal (CPR warnings are harmless); ruff's RUF001 flags the `›` prompt glyph — noqa;
+  cancelling the consumer task is caught inside the async generator (`run_turn`), which then
+  yields `TurnFinished(cancelled=True)` normally — the task completes, no re-raise needed
+- broke: a test REPL whose scripted input ran out looped forever on empty input (now exits)
+- next: phase 4 — sessions: resume/repair, `metro sessions`, cost from `[prices]`

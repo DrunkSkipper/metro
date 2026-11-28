@@ -51,9 +51,12 @@ the transcript valid (every `tool_use` gets exactly one `tool_result`, even on e
 - [x] `permissions.py` — deny > allow > session grants > class default; segment-based bash prefixes
 - [x] `skills.py` — user/project/plugin discovery, frontmatter parser, `Skill` tool, `/name args`
 
-### Phase 3 — REPL + status line
-- [ ] `repl.py`/`render.py` — prompt_toolkit + rich, slash commands, SIGINT semantics, `patch_stdout`
-- [ ] `status.py` — bottom line (toolbar + turn-time redraw + title), Telegram text, cost segment
+### Phase 3 — REPL + status line ✅
+- [x] `repl.py`/`render.py` — prompt_toolkit + ANSI rendering, slash commands (`/help /exit /clear
+      /usage /skills /permissions /model /reload /retry` + `/skill args`), SIGINT cancels the turn
+      (second Ctrl-C skips the bash grace wait), `patch_stdout` keeps prompt and output apart
+- [x] `status.py` — one `StatusModel`, three renderers: bottom toolbar while prompting, last-line
+      bar during turns (cursor save/restore + erase-below), OSC title, Telegram text; cost segment
 
 ### Phase 4 — sessions + cost
 - [ ] resume/repair, `--resume/--continue`, `metro sessions`, `[prices]` → `$` in bar and `/usage`
@@ -97,6 +100,8 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | One-shot permission asks deny without a TTY (`[denied: no terminal to ask]`); the model adapts | fail-safe: piped/scripted runs never hang on a prompt |
 | 2026-11-29 | `rg` grep exclusions come *after* the include glob | ripgrep's last matching glob wins; exclusions first were silently overridden by `*` |
 | 2026-11-29 | Z.ai reports `cache_read_input_tokens` in the real loop even with `cache_control` off | the endpoint caches identical prefixes on its own; doctor's two-shot probe just missed it |
+| 2026-11-29 | Status bar via cursor save/restore (CSI s/u) + erase-below, redrawn ≤10 Hz | output may continue mid-line after a redraw; plain move-up-and-clear would break partial lines |
+| 2026-11-29 | SIGINT handler installed only while a turn runs; the loop swallows the task cancellation and finishes with `TurnFinished(cancelled=True)` | prompt_toolkit owns Ctrl-C while prompting; the transcript stays valid after a cancel |
 
 ## Secrets policy
 
