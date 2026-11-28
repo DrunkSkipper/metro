@@ -141,7 +141,10 @@ def make_prompt_ask(policy: Any) -> Callable[[PermissionRequest], Any]:
         has_always = policy is not None
         label = "Allow? (y/n/a) " if has_always else "Allow? (y/n) "
         session = PromptSession(label, key_bindings=kb)
-        answer = str(await session.prompt_async() or "").strip().lower()
+        try:
+            answer = str(await session.prompt_async() or "").strip().lower()
+        except (EOFError, KeyboardInterrupt):
+            answer = "n"  # a closed terminal or Ctrl-C at the prompt is a denial, never a crash
         if answer in ("a", "always") and has_always:
             policy.grant(req.call)
             return True
@@ -207,11 +210,11 @@ class Repl:
         self.status.update()
 
     async def _ask(self, req: PermissionRequest) -> bool:
-        self.status.clear()
+        self.status.suspend()  # the prompt owns the terminal; the ticker must not overwrite it
         try:
             return await self.asker(req)
         finally:
-            self.status.update(force=True)
+            self.status.resume()
 
     # -- lifecycle -------------------------------------------------------------------
 
@@ -251,8 +254,11 @@ class Repl:
         return self.exit_code
 
     async def _prompt(self) -> str | None:
-        with patch_stdout():
-            result = await self.pt.prompt_async()
+        try:
+            with patch_stdout():
+                result = await self.pt.prompt_async()
+        except (EOFError, KeyboardInterrupt):
+            raise _ExitSignal from None
         if result is _EXIT:
             raise _ExitSignal
         return result

@@ -344,3 +344,23 @@ async def test_pause_turn_with_tool_calls_runs_the_tools(tmp_path: Path) -> None
     assert tool.calls == [{"text": "x"}]
     assert_pairing(loop.messages)
     assert finished(events).stop_reason is StopReason.END_TURN
+
+
+def test_validate_args_accepts_type_arrays_and_null() -> None:
+    """Regression: codegraph schemas declare `"type": ["string", "null"]` — a list is unhashable."""
+    from metro.tools import validate_args
+
+    tool = FakeTool("cg")
+    tool.input_schema = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+            "focus": {"type": ["string", "null"], "enum": ["a", "b"]},
+        },
+        "required": ["query"],
+    }
+    assert validate_args(tool, {"query": "x", "focus": "a"}) is None
+    assert validate_args(tool, {"query": "x", "focus": None}) is None
+    assert "must be string/null" in (validate_args(tool, {"query": "x", "focus": 3}) or "")
+    assert "must be one of" in (validate_args(tool, {"query": "x", "focus": "zz"}) or "")
+    assert "must not be null" in (validate_args(tool, {"query": None}) or "")

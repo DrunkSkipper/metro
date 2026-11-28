@@ -230,7 +230,10 @@ def render_telegram(m: StatusModel, now: float | None = None) -> str:
 class StatusBar:
     """Keeps the status line as the terminal's last line while a turn runs.
 
-    Cursor save/restore (CSI s/u) + erase-below: output may continue mid-line after a redraw.
+    Scratch-row protocol: the line is written on the empty row that follows a completed output
+    line and wiped with `CR + erase-line` before any output continues there. No cursor motion,
+    no save/restore — those are not honoured by every terminal and corrupt the screen when they
+    are not. The line therefore only refreshes at line boundaries, never mid-line.
     """
 
     def __init__(
@@ -248,6 +251,7 @@ class StatusBar:
         self.color = color
         self.min_interval = min_interval
         self._shown = False
+        self._suspended = False
         self._at_line_start = True
         self._last_render = 0.0
         self._last_line = ""
@@ -256,8 +260,22 @@ class StatusBar:
     def active(self) -> bool:
         return self.enabled and self._shown
 
+    def suspend(self) -> None:
+        """Hide the line and stop updating while something else (a prompt) owns the terminal."""
+        self._suspended = True
+        self.clear()
+
+    def resume(self) -> None:
+        self._suspended = False
+        self._at_line_start = True
+        self.update(force=True)
+
+    @property
+    def at_line_start(self) -> bool:
+        return self._at_line_start
+
     def print(self, text: str) -> None:
-        """Write output, clearing the status line first if it is on screen."""
+        """Write output; a shown status line is wiped first (the row becomes the output row)."""
         if not self.enabled:
             self._write(text)
             return
@@ -266,30 +284,27 @@ class StatusBar:
         self._at_line_start = text.endswith("\n")
 
     def update(self, *, force: bool = False, now: float | None = None) -> None:
-        if not self.enabled:
-            return
+        if not self.enabled or self._suspended or not self._at_line_start:
+            return  # mid-line: the next line boundary brings the status back
         now = now or time.monotonic()
         if not force and now - self._last_render < self.min_interval:
             return
-        width = shutil.get_terminal_size().columns
+        width = shutil.get_terminal_size().columns - 1  # a full-width line would auto-wrap
         line = render_line(self.model, width, color=self.color, now=now)
         if self._shown and line == self._last_line:
             return
         self.clear()
-        if not self._at_line_start:
-            self._write("\x1b[s")  # remember the end of the partial line
-        self._write("\n" + line)
+        self._write(line)
         self._shown = True
         self._last_line = line
         self._last_render = now
         self.set_title(now)
 
     def clear(self) -> None:
-        if not self._shown:
-            return
-        self._write("\x1b[u\x1b[J" if not self._at_line_start else "\x1b[1A\x1b[2K\r")
-        self._shown = False
-        self._last_line = ""
+        if self._shown:
+            self._write("\r\x1b[2K")
+            self._shown = False
+            self._last_line = ""
 
     def begin_turn(self) -> None:
         self._at_line_start = True

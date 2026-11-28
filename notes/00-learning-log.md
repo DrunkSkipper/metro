@@ -144,3 +144,15 @@ One entry per work session. Format:
   character (a reversed `s[a:b]` slice is `""` — it shredded repl.py in the working tree; git
   checkout saved it); the cache-pricing test expectation must exclude cache reads
 - next: live Telegram once the user has `METRO_BOT_TOKEN`
+
+## 2026-11-29 — first real REPL run (user-reported)
+- did: three fixes from the user's first interactive run — `TypeError: unhashable type: 'list'`
+  (codegraph declares `"type": ["string", "null"]`; the validator hashed the type), the status
+  bar corrupting the terminal (it relied on `\x1b[s`/`\x1b[u` cursor save/restore, which the
+  user's terminal does not honour), and the permission prompt being invisible (the 10 Hz status
+  ticker overwrote its row); plus EOF/Ctrl-D at a prompt no longer crashes the REPL; 145 tests
+- learned: JSON-Schema `type` may be an array — never use it as a dict key; cursor
+  save/restore is not portable — the status bar now uses a scratch row (`CR + EL` only) and
+  only redraws at line boundaries; anything that writes to the terminal itself (a prompt)
+  must suspend the bar; the pty harness (`script`) sends EOF, which surfaced the EOFError crash
+- next: user re-runs the REPL; the dogfood task ("change the status bar bg colour") is theirs

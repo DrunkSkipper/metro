@@ -100,7 +100,9 @@ class Writer(io.StringIO):
         return super().write(s)
 
 
-def test_status_bar_cursor_protocol(tmp_path: Path) -> None:
+def test_status_bar_scratch_row_protocol(tmp_path: Path) -> None:
+    """No cursor motion: the line sits on the empty row after a completed output line and is
+    wiped with CR + erase-line before output continues there; never drawn mid-line."""
     out = Writer()
     title = re.compile(r"\x1b\][^\x07]*\x07")
     body = lambda: title.sub("", out.getvalue())  # noqa: E731
@@ -108,19 +110,44 @@ def test_status_bar_cursor_protocol(tmp_path: Path) -> None:
     bar = StatusBar(m, out.write, enabled=True, color=False, min_interval=0)
     assert bar.enabled and not bar.active
     bar.update(force=True)
-    assert body() == "\n" + render_line(m, color=False) and bar.active
-    assert title.search(out.getvalue()) and "metro — p" in title.search(out.getvalue()).group(0)
-    bar.print("hel")  # clears (at line start -> move up), then writes
-    assert body().endswith("\x1b[1A\x1b[2K\rhel")
-    bar.update(force=True)  # mid-line: save cursor, newline, line
-    assert body().endswith("\x1b[s\n" + render_line(m, color=False))
-    bar.print("lo\n")  # restores the cursor after "hel", erases below, then continues
-    assert body().endswith("\x1b[u\x1b[Jlo\n")
+    line = render_line(m, color=False)
+    wipe = "\r\x1b[2K"
+    assert body() == line and bar.active
+    assert (
+        "\x1b[s" not in out.getvalue()
+        and "\x1b[u" not in out.getvalue()
+        and "\x1b[1A" not in out.getvalue()
+    )
+    bar.print("hel")  # wipes the row, writes onto it
+    assert body() == line + wipe + "hel" and not bar.active and not bar.at_line_start
+    bar.update(force=True)  # mid-line: nothing is drawn
+    assert body() == line + wipe + "hel"
+    bar.print("lo\n")
+    assert body() == line + wipe + "hello\n" and bar.at_line_start
+    bar.update(force=True)
+    assert body() == line + wipe + "hello\n" + line
+    bar.print("next\n")  # wipe, then output continues on the row
+    assert body() == line + wipe + "hello\n" + line + wipe + "next\n"
     bar.update(force=True)
     bar.clear()
-    assert body().endswith("\x1b[1A\x1b[2K\r") and not bar.active
+    assert body().endswith("next\n" + line + wipe) and not bar.active
     bar.end_turn()
     assert "metro — p" in out.getvalue()  # OSC title
+
+
+def test_status_bar_suspend_hides_and_freezes(tmp_path: Path) -> None:
+    out = Writer()
+    title = re.compile(r"\x1b\][^\x07]*\x07")
+    m = StatusModel(cwd=tmp_path / "p")
+    bar = StatusBar(m, out.write, enabled=True, color=False, min_interval=0)
+    bar.update(force=True)
+    bar.suspend()
+    assert not bar.active and title.sub("", out.getvalue()).endswith("\r\x1b[2K")
+    before = out.getvalue()
+    bar.update(force=True)
+    assert out.getvalue() == before  # frozen while a prompt owns the terminal
+    bar.resume()
+    assert bar.active
 
 
 def test_status_bar_disabled_passes_through(tmp_path: Path) -> None:

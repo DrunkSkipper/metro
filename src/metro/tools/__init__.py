@@ -77,12 +77,20 @@ def validate_args(tool: Tool, args: Any) -> str | None:
     if missing:
         return f"missing required argument(s): {', '.join(missing)}"
     for key, spec in props.items():
+        if not isinstance(spec, dict):
+            continue
         value = args.get(key)
-        types = _TYPES.get(spec.get("type", ""))
-        if value is not None and types and not isinstance(value, types):
-            return f"argument '{key}' must be {spec['type']}, got {type(value).__name__}"
+        declared = spec.get("type", "")
+        union = declared if isinstance(declared, list) else [declared]
+        if value is not None:
+            checks = [_TYPES.get(t) for t in union]
+            if any(checks) and not any(isinstance(value, t) for t in checks if t):
+                wanted = "/".join(map(str, union))
+                return f"argument '{key}' must be {wanted}, got {type(value).__name__}"
+        elif "null" not in union:
+            return f"argument '{key}' must not be null"
         enum = spec.get("enum")
-        if value is not None and enum and value not in enum:
+        if value is not None and isinstance(enum, list) and value not in enum:
             return f"argument '{key}' must be one of {enum}"
     return None
 

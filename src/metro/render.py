@@ -102,9 +102,14 @@ class Printer:
         return f"{code}{text}{_RESET}" if self.color else text
 
     def _newline(self) -> None:
-        if not self._at_line_start:
+        at_start = (
+            self.status.at_line_start
+            if self.status is not None and self.status.enabled
+            else self._at_line_start
+        )
+        if not at_start:
             self._write("\n")
-            self._at_line_start = True
+        self._at_line_start = True
 
     def _line(self, text: str) -> None:
         self._newline()

@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 from pathlib import Path
 
 import pytest
 from conftest import Call, FakeProvider, FakeTool, Say
+from prompt_toolkit import PromptSession
 
 from metro.app import build_runtime
 from metro.config import Config
 from metro.repl import Repl, parse_slash
+from metro.status import StatusBar
 from metro.types import Message, Role, TextBlock, Usage, user_message
 
 
@@ -276,3 +279,57 @@ async def test_compact_is_cancel_safe_and_refreshes_ctx(tmp_path: Path) -> None:
     await repl.run()
     assert "compacted" in out.getvalue()
     assert repl.model.ctx_used == rt.loop.context_used != 1500
+
+
+async def test_permission_prompt_suspends_the_status_bar(tmp_path: Path) -> None:
+    from conftest import Call
+
+    from metro.types import PermissionRequest
+
+    tool = FakeTool("write_file", output="Wrote")
+    fake = FakeProvider([Call("write_file", {"text": "x"}), Say("done")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    rt.loop.tools.add(tool)
+    out = io.StringIO()
+    out.isatty = lambda: True  # type: ignore[attr-defined]
+    repl = ScriptedRepl(Config(), tmp_path, script=["go", ""], runtime=rt, out=out, history=None)
+    repl.status = StatusBar(repl.model, out.write, enabled=True, color=False, min_interval=0)
+    repl.printer.status = repl.status
+    seen: list[bool] = []
+
+    async def fake_ask(req: PermissionRequest) -> bool:
+        seen.append(repl.status.active)  # the bar must be hidden while the prompt is up
+        repl.status.update(force=True)
+        seen.append(repl.status.active)  # and must not come back under it
+        return True
+
+    repl.asker = fake_ask
+    await repl.run()
+    assert seen == [False, False] and tool.calls == [{"text": "x"}]
+    assert "done" in out.getvalue()
+
+
+async def test_closed_terminal_at_prompts_exits_cleanly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """EOF/Ctrl-D at the permission prompt is a denial; at the main prompt it exits the REPL."""
+    from metro.permissions import PermissionPolicy
+    from metro.repl import _ExitSignal, make_prompt_ask
+    from metro.types import PermissionRequest, ToolCall
+
+    async def boom(self: object) -> str:
+        raise EOFError
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(PromptSession, "prompt_async", boom)
+    ask = make_prompt_ask(PermissionPolicy())
+    req = PermissionRequest(
+        ToolCall("t", "bash", {"command": "ls"}), "ls", asyncio.get_running_loop().create_future()
+    )
+    assert await ask(req) is False
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("x")]))
+    repl = ScriptedRepl(
+        Config(), tmp_path, script=["unused"], runtime=rt, out=io.StringIO(), history=None
+    )
+    with pytest.raises(_ExitSignal):
+        await Repl._prompt(repl)  # the scripted subclass overrides _prompt
