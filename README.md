@@ -31,6 +31,33 @@ setup. Built by me, for me.
 The model **proposes** tool calls; **code decides the risk** (permissions), owns the loop, and keeps
 the transcript valid (every `tool_use` gets exactly one `tool_result`, even on error, denial or Ctrl-C).
 
+## Usage
+
+```
+metro "prompt"                     one-shot in the cwd (piped stdin is appended to the prompt)
+metro                              REPL when stdin is a TTY
+metro --resume <id>|latest "…"     continue a session (id or prefix); --continue = latest for this cwd
+metro sessions [--cwd] [--limit N] [<id> [--dump|--usage]]
+metro doctor                       live provider compatibility report
+metro mcp telegram [--poll]        the Telegram MCP server (register in Claude Code without --poll)
+metro telegram [--cwd DIR] [--allow CHAT_ID]…   headless, driven from Telegram
+```
+
+Flags: `--provider` `--model` `--base-url` `--max-tokens` `--max-turns` `-p/--permission-mode ask|yolo`
+`--no-mcp` `--no-status` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
+same parser (`--resume`/`--continue` and a prompt are ignored there).
+
+REPL: `/help /exit /quit /clear /compact [focus] /usage /skills /permissions /model <id> /reload
+/retry /sessions /resume [id] /mcp` and `/skill args`; Enter submits (trailing `\` continues the
+line, Alt+Enter / Ctrl-J insert a newline), Ctrl-D exits, Ctrl-C at an empty prompt exits (or clears
+the text), Ctrl-C during a turn cancels it (twice skips the bash grace wait); permission prompts take
+`y` / `n` / `a` (always, this session).
+
+Telegram: `/start /new /cd <dir> /mode ask|yolo /stop /status /usage /sessions /resume <id> /help`
+and `/skill args`; a message written as one `> ` quote block is unwrapped (the Claude-to-Claude
+prompt convention). metro needs its **own** bot token (`METRO_BOT_TOKEN`): Telegram allows one
+long-poller per token, so the old bridge and `metro telegram` cannot share a bot.
+
 ## Phases
 
 ### Phase 0 — bootstrap ✅
@@ -92,8 +119,10 @@ the transcript valid (every `tool_use` gets exactly one `tool_result`, even on e
       "message is not modified"
 - [ ] live end-to-end (needs metro's own `METRO_BOT_TOKEN`; the old bridge still polls the current bot)
 
-### Phase 8 — dogfood
-- [ ] use metro (from Telegram) to add a metro feature; README/decisions complete
+### Phase 8 — dogfood ✅ (terminal) / ⏳ (Telegram)
+- [x] metro reviewed its own README against `cli.py`/`repl.py` through the real loop (4 api turns,
+      42k cached tokens) — its findings fixed the `/help` text and produced the Usage section above
+- [ ] the same from Telegram, once metro has its own bot token
 
 Later: subagents (`~/.claude/agents/*.md`), hooks, OpenAI-compatible adapter, images, tool search,
 HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdown rendering.

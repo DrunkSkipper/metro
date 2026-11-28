@@ -115,3 +115,14 @@ One entry per work session. Format:
 - broke: `StatusModel(frontend=…)` (no such field); test tool schemas not matching call inputs
 - next: phase 8 — dogfood (metro reviews its own README/CLI), live Telegram once the user has a
   second bot token
+
+## 2026-11-29 — phase 8: dogfood
+- did: metro (one-shot, default ask mode, read-only tools auto-allowed) reviewed README vs
+  cli.py/repl.py on the real loop: 4 api turns, 72.5k in / 42.2k cached, 46 s; fixed `/help`,
+  added a Usage section; 127 tests
+- learned: dogfooding found real doc drift in one run; GLM-5.4 still puts some reasoning into the
+  text channel on longer tasks even with adaptive thinking on (model behaviour, not harness);
+  the live Telegram run is blocked on a second bot token (one poller per token)
+- broke: nothing this phase
+- next: user creates `METRO_BOT_TOKEN` → `metro telegram --allow <chat_id>` live check; then the
+  "Later" list (subagents, hooks, OpenAI-compatible adapter, http MCP, daemon mode)

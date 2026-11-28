@@ -331,9 +331,9 @@ class Repl:
             return True
         if cmd.name == "help":
             p.message(
-                "commands: /help /exit /clear /usage /skills /permissions /model <id> "
-                "/reload /retry + /name args for skills; "
-                "Ctrl-C cancels the running turn, Ctrl-D exits"
+                "commands: /help /exit /clear /compact [focus] /usage /skills /permissions "
+                "/model <id> /reload /retry /sessions /resume [id] /mcp + /skill args; "
+                "Ctrl-C cancels the turn (twice = no grace), Ctrl-D exits"
             )
         elif cmd.name == "clear":
             self.rt.session.append("session_end", reason="clear")
