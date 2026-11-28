@@ -185,6 +185,8 @@ def build_server(
                 chat_id, int(message_id), split_parts(text, combined_header(header))[0]
             )
         except TelegramError as e:
+            if "message is not modified" in str(e):
+                return "unchanged"  # a status ticker may rewrite the same line
             raise ToolError(f"error: {e}") from e
         return f"edited message {message_id}"
 
@@ -230,6 +232,42 @@ def build_server(
             return json.dumps(out, ensure_ascii=False)
 
         @mcp.tool(
+            name="post_status",
+            description="Post a plain status line (HTML, no header stamp); returns its message id.",
+        )
+        async def post_status(text: str) -> str:
+            chat_id = state.current_chat_id()
+            if not chat_id:
+                raise ToolError("error: no Telegram chat known yet")
+            try:
+                msg = await api.send_message(chat_id, text)
+            except TelegramError as e:
+                raise ToolError(f"error: {e}") from e
+            return str(msg.get("message_id"))
+
+        @mcp.tool(
+            name="ask_permission",
+            description=(
+                "Post a permission question with inline buttons ([[label, callback_data], ...]); "
+                "returns its message id."
+            ),
+        )
+        async def ask_permission(text: str, buttons: list[list[str]]) -> str:
+            chat_id = state.current_chat_id()
+            if not chat_id:
+                raise ToolError("error: no Telegram chat known yet")
+            keyboard = {
+                "inline_keyboard": [
+                    {"text": str(b[0]), "callback_data": str(b[1])} for b in buttons
+                ]
+            }
+            try:
+                msg = await api.send_message(chat_id, text, reply_markup=keyboard)
+            except TelegramError as e:
+                raise ToolError(f"error: {e}") from e
+            return str(msg.get("message_id"))
+
+        @mcp.tool(
             name="answer_callback",
             description="Acknowledge an inline-keyboard press (stops the spinner); optional text.",
         )
@@ -247,6 +285,7 @@ def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="metro mcp telegram")
     p.add_argument("--poll", action="store_true", help="also expose poll_telegram/answer_callback")
     p.add_argument("--chat-id", help="explicit chat id (default: ~/.claude/telegram_chat_id)")
+    p.add_argument("--chat-id-file", help="chat-id file (default: ~/.claude/telegram_chat_id)")
     p.add_argument("--allow", action="append", default=[], help="allowed chat id (repeatable)")
     args = p.parse_args(argv)
     try:
@@ -254,7 +293,7 @@ def main(argv: list[str] | None = None) -> int:
     except TelegramError as e:
         print(f"metro mcp telegram: {e}", file=sys.stderr)
         return 2
-    chat_file = claude_dir() / "telegram_chat_id"
+    chat_file = Path(args.chat_id_file) if args.chat_id_file else claude_dir() / "telegram_chat_id"
     mcp, _ = build_server(
         api=api,
         poll=args.poll,

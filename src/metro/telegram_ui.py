@@ -1,0 +1,618 @@
+"""`metro telegram`: the headless Telegram front-end.
+
+Prompts arrive as messages, turns run through the same AgentLoop, and every reply, status line and
+permission button goes back through the Telegram MCP server (`metro mcp telegram --poll`) via
+metro's own MCP client — MCP end to end, no tmux bridge, no Stop-hook pending markers.
+
+Safety: only allowed chats are served (config + `--allow` + the shared chat-id file); `/cd` stays
+inside `allowed_dirs`; a permission ask times out to Deny.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sys
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
+from metro.config import Config, expand_path, metro_dir
+from metro.mcp_client import MCPManager, ServerSpec
+from metro.permissions import PermissionPolicy
+from metro.render import human_tokens
+from metro.session import SessionError, find_session, format_usage, list_sessions
+from metro.status import StatusModel, render_telegram
+from metro.telegram_api import TelegramError, read_chat_id, resolve_token
+from metro.types import (
+    LoopError,
+    PermissionRequest,
+    TextDelta,
+    TurnFinished,
+    TurnStep,
+)
+
+HELP = (
+    "commands: /start (bind this chat to a session) · /new · /cd <dir> · /mode ask|yolo · "
+    "/stop (cancel the running turn) · /status · /usage · /sessions · /resume <id> · /help\n"
+    "anything else is a prompt; `/skill args` loads a skill"
+)
+POLL_SECONDS = 40
+
+
+class BusError(Exception):
+    pass
+
+
+class Bus:
+    """What the front-end needs from Telegram; the real one is the private MCP server."""
+
+    async def start(self) -> None: ...
+    async def stop(self) -> None: ...
+
+    async def poll(self, seconds: int) -> list[dict[str, Any]]:
+        raise NotImplementedError
+
+    async def send(self, text: str, header: str | None = None) -> None:
+        raise NotImplementedError
+
+    async def post_status(self, text: str) -> int:
+        raise NotImplementedError
+
+    async def edit(self, message_id: int, text: str) -> bool:
+        raise NotImplementedError
+
+    async def ask(self, text: str, buttons: list[tuple[str, str]]) -> int:
+        raise NotImplementedError
+
+    async def answer(self, callback_id: str, text: str | None = None) -> None:
+        raise NotImplementedError
+
+
+class MCPBus(Bus):
+    """Drives a private `metro mcp telegram --poll` child through metro's own MCP client."""
+
+    def __init__(
+        self,
+        token: str,
+        *,
+        allowed_chats: Sequence[str] = (),
+        chat_id_file: Path | None = None,
+        log_dir: Path | None = None,
+    ) -> None:
+        args = ["-m", "metro.telegram_mcp", "--poll"]
+        if chat_id_file is not None:
+            args += ["--chat-id-file", str(chat_id_file)]
+        for chat in allowed_chats:
+            args += ["--allow", str(chat)]
+        spec = ServerSpec(
+            "telegram",
+            sys.executable,
+            args,
+            env={"METRO_BOT_TOKEN": token},
+            startup_timeout=60,
+        )
+        self.manager = MCPManager(
+            [spec], log_dir=log_dir or metro_dir() / "logs", call_timeout=POLL_SECONDS + 30
+        )
+
+    async def start(self) -> None:
+        tools = await self.manager.connect_all()
+        if not any(t.name == "mcp__telegram__poll_telegram" for t in tools):
+            raise BusError(
+                "the private telegram MCP server did not start: "
+                + "; ".join(self.manager.summary())
+            )
+
+    async def stop(self) -> None:
+        await self.manager.aclose()
+
+    async def _call(self, tool: str, args: dict[str, Any]) -> str:
+        out = await self.manager.call("telegram", tool, args)
+        if out.is_error:
+            raise BusError(out.content)
+        return out.content
+
+    async def poll(self, seconds: int) -> list[dict[str, Any]]:
+        return json.loads(await self._call("poll_telegram", {"poll_seconds": seconds}))
+
+    async def send(self, text: str, header: str | None = None) -> None:
+        args: dict[str, Any] = {"text": text}
+        if header:
+            args["header"] = header
+        await self._call("send_telegram", args)
+
+    async def post_status(self, text: str) -> int:
+        return int(await self._call("post_status", {"text": text}))
+
+    async def edit(self, message_id: int, text: str) -> bool:
+        return (
+            await self._call("edit_telegram", {"message_id": message_id, "text": text})
+        ) != "unchanged"
+
+    async def ask(self, text: str, buttons: list[tuple[str, str]]) -> int:
+        return int(
+            await self._call(
+                "ask_permission", {"text": text, "buttons": [list(b) for b in buttons]}
+            )
+        )
+
+    async def answer(self, callback_id: str, text: str | None = None) -> None:
+        args: dict[str, Any] = {"callback_id": callback_id}
+        if text:
+            args["text"] = text
+        try:
+            await self._call("answer_callback", args)
+        except BusError:
+            pass  # the spinner may already have timed out client-side
+
+
+@dataclass
+class ChatState:
+    chat_id: str
+    cwd: Path
+    mode: str
+    queue: asyncio.Queue[str] = field(default_factory=asyncio.Queue)
+    worker: asyncio.Task | None = None
+    turn_task: asyncio.Task | None = None
+    runtime: Runtime | None = None
+    model: StatusModel | None = None
+    pending: dict[str, tuple[asyncio.Future[str], int]] = field(
+        default_factory=dict
+    )  # call id -> (future, msg)
+    session_id: str | None = None
+
+
+def unwrap_quote(text: str) -> str:
+    """A prompt written as one `> ` quote block (the Claude-to-Claude convention) → plain text."""
+    lines = text.split("\n")
+    nonempty = [ln for ln in lines if ln.strip()]
+    if nonempty and all(ln.startswith(">") for ln in nonempty):
+        return "\n".join(ln[1:].lstrip() for ln in lines).strip()
+    return text
+
+
+class TelegramFrontend:
+    def __init__(
+        self,
+        cfg: Config,
+        cwd: Path,
+        *,
+        bus: Bus,
+        allowed_chats: Sequence[str] = (),
+        allowed_dirs: Sequence[Path] = (),
+        status_interval: float = 2.0,
+        permission_timeout: float = 300.0,
+        state_file: Path | None = None,
+        runtime_factory: Callable[..., Runtime] | None = None,
+        out: Callable[[str], None] = lambda s: print(s, file=sys.stderr, flush=True),
+    ) -> None:
+        self.cfg = cfg
+        self.cwd = cwd.resolve()
+        self.bus = bus
+        self.allowed_chats = {str(c).strip() for c in allowed_chats if str(c).strip()}
+        self.allowed_dirs = [p.resolve() for p in allowed_dirs] or [self.cwd]
+        self.status_interval = max(1.0, status_interval)
+        self.permission_timeout = permission_timeout
+        self.state_file = state_file or metro_dir() / "telegram.json"
+        self._factory = runtime_factory or self._default_factory
+        self._out = out
+        self.chats: dict[str, ChatState] = {}
+        self.bindings: dict[str, dict[str, Any]] = {}
+        self.stopping = asyncio.Event()
+        self.errors: list[str] = []
+        self._tasks: set[asyncio.Task] = set()
+
+    # -- wiring ----------------------------------------------------------------------
+
+    def _default_factory(
+        self, cwd: Path, chat_id: str, session_id: str | None, mode: str
+    ) -> Runtime:
+        from dataclasses import replace
+
+        cfg = replace(self.cfg, permission_mode=mode)
+        if session_id:
+            try:
+                meta = find_session(session_id)
+                return resume_runtime(cfg, meta, cwd=cwd, frontend="telegram")
+            except SessionError:
+                pass
+        rt = build_runtime(cfg, cwd, frontend="telegram", chat_id=chat_id)
+        return rt
+
+    def _load(self) -> None:
+        try:
+            self.bindings = json.loads(self.state_file.read_text())
+        except (OSError, ValueError):
+            self.bindings = {}
+
+    def _save(self) -> None:
+        try:
+            self.state_file.parent.mkdir(parents=True, exist_ok=True)
+            self.state_file.write_text(json.dumps(self.bindings, indent=1))
+        except OSError as e:
+            self._out(f"telegram: cannot save bindings: {e}")
+
+    def _allowed(self, chat_id: str) -> bool:
+        return chat_id in self.allowed_chats
+
+    def _state(self, chat_id: str) -> ChatState:
+        if chat_id not in self.chats:
+            bound = self.bindings.get(chat_id, {})
+            self.chats[chat_id] = ChatState(
+                chat_id=chat_id,
+                cwd=Path(bound.get("cwd") or self.cwd),
+                mode=bound.get("mode") or self.cfg.permission_mode,
+                session_id=bound.get("session_id"),
+            )
+        return self.chats[chat_id]
+
+    def _bind(self, state: ChatState) -> None:
+        self.bindings[state.chat_id] = {
+            "session_id": state.runtime.session.id if state.runtime else state.session_id,
+            "cwd": str(state.cwd),
+            "mode": state.mode,
+        }
+        self._save()
+
+    async def _ensure_runtime(self, state: ChatState) -> Runtime:
+        if state.runtime is None:
+            state.model = StatusModel(cwd=state.cwd, mode=state.mode)
+            state.runtime = self._factory(state.cwd, state.chat_id, state.session_id, state.mode)
+            state.model.session_id = state.runtime.session.id
+            state.model.model = state.runtime.loop.model
+            state.runtime.loop.on_activity = state.model.set_activity
+            for note in await state.runtime.connect_mcp():
+                await self.bus.send(f"metro: {note}")
+            self._bind(state)
+        return state.runtime
+
+    def _reset_runtime(self, state: ChatState) -> None:
+        state.session_id = None
+        state.model = None
+        state.runtime = None
+
+    # -- main loop -----------------------------------------------------------------------
+
+    async def run(self) -> int:
+        await self.bus.start()
+        self._load()
+        chats = sorted(self.allowed_chats) or "(none)"
+        self._out(f"metro telegram: listening · cwd {self.cwd} · allowed chats {chats}")
+        backoff = 1.0
+        try:
+            while not self.stopping.is_set():
+                try:
+                    updates = await self.bus.poll(POLL_SECONDS)
+                except BusError as e:
+                    self._out(f"telegram: poll failed: {e} — retrying in {backoff:.0f}s")
+                    await asyncio.sleep(backoff)
+                    backoff = min(backoff * 2, 60)
+                    continue
+                backoff = 1.0
+                for upd in updates:
+                    self._dispatch(upd)
+        finally:
+            self.stopping.set()
+            for state in self.chats.values():
+                if state.turn_task and not state.turn_task.done():
+                    state.turn_task.cancel()
+                if state.worker and not state.worker.done():
+                    state.worker.cancel()
+            for state in self.chats.values():
+                if state.runtime is not None:
+                    await state.runtime.aclose()
+            await self.bus.stop()
+        return 1 if self.errors else 0
+
+    def _dispatch(self, upd: dict[str, Any]) -> None:
+        chat_id = str(upd.get("chat_id") or "")
+        if not self._allowed(chat_id):
+            self._out(f"telegram: ignored {upd.get('kind')} from chat {chat_id!r} (not allowed)")
+            return
+        if upd.get("kind") == "callback":
+            self._callback(upd)
+            return
+        text = str(upd.get("text") or "").strip()
+        if not text:
+            return
+        if text.startswith("/"):
+            self._spawn(self._command(self._state(chat_id), text))
+            return
+        self._enqueue(self._state(chat_id), unwrap_quote(text))
+
+    def _enqueue(self, state: ChatState, text: str) -> None:
+        if state.worker is None or state.worker.done():
+            state.worker = asyncio.create_task(self._worker(state))
+        state.queue.put_nowait(text)
+
+    async def _worker(self, state: ChatState) -> None:
+        while True:
+            text = await state.queue.get()
+            state.turn_task = asyncio.create_task(self._turn(state, text))
+            try:
+                await state.turn_task
+            except asyncio.CancelledError:
+                pass
+            state.turn_task = None
+
+    # -- commands --------------------------------------------------------------------------
+
+    async def _command(self, state: ChatState, text: str) -> None:
+        name, _, args = text[1:].strip().partition(" ")
+        name, args = name.split("@")[0].lower(), args.strip()
+        try:
+            if name == "start":
+                rt = await self._ensure_runtime(state)
+                await self.bus.send(
+                    f"metro {rt.session.id} ready · cwd `{state.cwd}` · mode {state.mode}\n{HELP}"
+                )
+            elif name == "new":
+                if state.runtime is not None:
+                    state.runtime.session.append("session_end", reason="/new")
+                    await state.runtime.aclose()
+                self._reset_runtime(state)
+                rt = await self._ensure_runtime(state)
+                await self.bus.send(f"new session {rt.session.id} · cwd `{state.cwd}`")
+            elif name == "cd":
+                target = expand_path(args or ".").resolve()
+                if any(target.is_relative_to(d) for d in self.allowed_dirs):
+                    state.cwd = target
+                    if state.runtime is not None:
+                        state.runtime.session.append("session_end", reason="/cd")
+                        await state.runtime.aclose()
+                        self._reset_runtime(state)
+                    await self.bus.send(
+                        f"cwd set to {target} (next prompt starts a new session there)"
+                    )
+                else:
+                    await self.bus.send(
+                        f"not allowed: {target} is outside {', '.join(map(str, self.allowed_dirs))}"
+                    )
+                self._bind(state)
+            elif name == "mode":
+                if args in ("ask", "yolo"):
+                    state.mode = args
+                    if state.runtime is not None:
+                        state.runtime.loop.permissions.mode = args
+                    await self.bus.send(f"mode set to {args}")
+                    self._bind(state)
+                else:
+                    await self.bus.send("usage: /mode ask|yolo")
+            elif name == "stop":
+                if state.turn_task and not state.turn_task.done():
+                    state.turn_task.cancel()
+                    while not state.queue.empty():
+                        state.queue.get_nowait()
+                    await self.bus.send("cancelling the running turn")
+                else:
+                    await self.bus.send("nothing is running")
+            elif name == "status":
+                if state.model and state.model.activity:
+                    await self.bus.send(render_telegram(state.model))
+                else:
+                    await self.bus.send(f"idle · cwd `{state.cwd}` · mode {state.mode}")
+            elif name == "usage":
+                if state.runtime is None:
+                    await self.bus.send("no session yet — /start")
+                else:
+                    loop = state.runtime.loop
+                    await self.bus.send(
+                        f"turns {loop.turn} · "
+                        + format_usage(
+                            loop.usage.total_input,
+                            loop.usage.output_tokens,
+                            loop.usage.cache_read_input_tokens,
+                            loop.cost_usd,
+                        )
+                        + f" · ctx {state.model.ctx_pct:.0f}%"
+                        if state.model
+                        else ""
+                    )
+            elif name == "sessions":
+                metas = list_sessions(cwd=state.cwd, limit=5)
+                await self.bus.send(
+                    "\n".join(f"{m.id} · {m.turns} turns · {m.first_prompt}" for m in metas)
+                    or "no sessions"
+                )
+            elif name == "resume":
+                meta = find_session(args or "latest", cwd=state.cwd)
+                if state.runtime is not None:
+                    await state.runtime.aclose()
+                state.session_id = meta.id
+                state.runtime = None
+                rt = await self._ensure_runtime(state)
+                await self.bus.send(f"resumed {rt.session.id} ({len(rt.loop.messages)} messages)")
+            elif name == "help":
+                await self.bus.send(HELP)
+            else:
+                rt = await self._ensure_runtime(state)
+                expanded = expand_slash_skill(rt, f"/{name} {args}".strip())
+                if expanded == f"/{name} {args}".strip():
+                    await self.bus.send(f"unknown command or skill: /{name} — /help")
+                    return
+                self._enqueue(state, expanded)
+        except (SessionError, BusError, TelegramError) as e:
+            msg = str(e)
+            await self._swallow(lambda: self.bus.send(f"error: {msg}"))
+
+    # -- a turn ------------------------------------------------------------------------------
+
+    async def _turn(self, state: ChatState, text: str) -> None:
+        try:
+            rt = await self._ensure_runtime(state)
+        except Exception as e:
+            self.errors.append(str(e))
+            msg = f"cannot start a session: {e}"
+            await self._swallow(lambda: self.bus.send(msg))
+            return
+        model = state.model
+        assert model is not None
+        loop = rt.loop
+        model.turn = loop.turn + 1
+        model.api_turn = 0
+        model.set_activity("streaming…")
+        status_id = await self._swallow(
+            lambda: self.bus.post_status("⏳ " + render_telegram(model))
+        )
+        ticker = asyncio.create_task(self._ticker(state, status_id))
+        pieces: list[str] = []
+        error: str | None = None
+        try:
+            async for ev in loop.run_turn(text):
+                if isinstance(ev, TurnStep):
+                    model.api_turn = ev.api_turn
+                elif isinstance(ev, TextDelta):
+                    pieces.append(ev.text)
+                elif isinstance(ev, PermissionRequest):
+                    await self._permission(state, ev)
+                elif isinstance(ev, TurnFinished):
+                    u = ev.usage
+                    model.ctx_used = ev.context_used
+                    model.tokens_in += u.total_input
+                    model.tokens_out += u.output_tokens
+                    model.cache_read += u.cache_read_input_tokens
+                    model.cost_usd += ev.cost_usd
+                    if ev.cancelled:
+                        error = "cancelled"
+                elif isinstance(ev, LoopError):
+                    error = ev.message
+        finally:
+            ticker.cancel()
+            model.set_activity(None)
+        answer = "".join(pieces).strip()
+        if answer:
+            await self._swallow(lambda: self.bus.send(answer))
+        if error:
+            await self._swallow(lambda: self.bus.send(f"✗ {error}"))
+        if status_id:
+            tail = f" · ⏹ {error}" if error else ""
+            summary = (
+                f"✅ turn {model.turn} · {model.api_turn} api turn(s) · "
+                f"in {human_tokens(model.tokens_in)} · out {human_tokens(model.tokens_out)}{tail}"
+            )
+            if model.cost_usd:
+                summary += f" · ${model.cost_usd:.4f}"
+            await self._swallow(lambda: self.bus.edit(status_id, summary))
+
+    async def _ticker(self, state: ChatState, status_id: int | None) -> None:
+        assert state.model is not None
+        while True:
+            await asyncio.sleep(self.status_interval)
+            if status_id:
+                await self._swallow(
+                    lambda: self.bus.edit(status_id, "⏳ " + render_telegram(state.model))
+                )
+
+    async def _permission(self, state: ChatState, req: PermissionRequest) -> None:
+        assert state.runtime is not None
+        policy: PermissionPolicy = state.runtime.loop.permissions
+        if state.mode == "yolo":
+            req.future.set_result(True)
+            return
+        buttons = [
+            ("Allow", f"allow:{req.call.id}"),
+            ("Deny", f"deny:{req.call.id}"),
+            ("Always (session)", f"always:{req.call.id}"),
+        ]
+        loop = asyncio.get_running_loop()
+        fut: asyncio.Future[str] = loop.create_future()
+        msg_id = await self._swallow(
+            lambda: self.bus.ask(
+                f"⚠ <b>{req.call.name}</b>\n<code>{_escape(req.preview)}</code>\nAllow?", buttons
+            )
+        )
+        if msg_id is None:
+            req.future.set_result(
+                False
+            )  # no TTY equivalent here: a chat we cannot reach cannot allow
+            return
+        state.pending[req.call.id] = (fut, msg_id)
+        decision = "timeout"
+        try:
+            decision = await asyncio.wait_for(fut, timeout=self.permission_timeout)
+        except TimeoutError:
+            pass
+        finally:
+            state.pending.pop(req.call.id, None)
+        allowed = decision in ("allow", "always")
+        if decision == "always":
+            policy.grant(req.call)
+        await self._swallow(
+            lambda: self.bus.edit(
+                msg_id, f"⚠ {req.call.name}: {_escape(req.preview)[:200]}\n→ {decision.upper()}"
+            )
+        )
+        if not req.future.done():
+            req.future.set_result(allowed)
+
+    def _callback(self, upd: dict[str, Any]) -> None:
+        data = str(upd.get("data") or "")
+        action, _, call_id = data.partition(":")
+        state = self._state(str(upd["chat_id"]))
+        entry = state.pending.get(call_id)
+        if entry is None:
+            self._spawn(self._swallow(lambda: self.bus.answer(str(upd["callback_id"]), "expired")))
+            return
+        fut, _ = entry
+        self._spawn(self._swallow(lambda: self.bus.answer(str(upd["callback_id"]), action.title())))
+        if not fut.done():
+            fut.set_result(action)
+
+    def _spawn(self, coro: Awaitable[Any]) -> None:
+        """Fire-and-forget with a kept reference (the loop may otherwise drop the task)."""
+        task = asyncio.ensure_future(coro)
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _swallow(self, coro_factory: Callable[[], Awaitable[Any]]) -> Any:
+        """Telegram delivery problems must never break a turn; None means 'not delivered'."""
+        try:
+            return await coro_factory()
+        except (BusError, TelegramError) as e:
+            self._out(f"telegram: {e}")
+            return None
+
+
+def _escape(text: str) -> str:
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+async def run_telegram(
+    cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus: Bus | None = None
+) -> int:
+    tg = cfg.telegram
+    try:
+        token = resolve_token(
+            str(tg.get("token_env") or "METRO_BOT_TOKEN"),
+            str(tg.get("fallback_token_env") or "TELEGRAM_BOT_TOKEN"),
+        )
+    except TelegramError as e:
+        print(
+            f"metro telegram: {e} (metro needs its own bot while the old bridge polls: "
+            "Telegram answers a second poller with 409)",
+            file=sys.stderr,
+        )
+        return 2
+    chat_file = expand_path(str(tg.get("chat_id_file") or "~/.claude/telegram_chat_id"))
+    allowed = {str(c) for c in [*tg.get("allowed_chats", []), *allow] if str(c).strip()}
+    if chat_file.exists():
+        learned = read_chat_id(chat_file)
+        if learned:
+            allowed.add(learned)
+    if tg.get("chat_id"):
+        allowed.add(str(tg["chat_id"]))
+    allowed_dirs = [expand_path(p) for p in tg.get("allowed_dirs", [])] or [cwd]
+    bus = bus or MCPBus(token, allowed_chats=sorted(allowed), chat_id_file=chat_file)
+    frontend = TelegramFrontend(
+        cfg,
+        cwd,
+        bus=bus,
+        allowed_chats=sorted(allowed),
+        allowed_dirs=allowed_dirs,
+        status_interval=float(tg.get("status_interval") or 2.0),
+        permission_timeout=float(tg.get("permission_timeout") or 300.0),
+    )
+    return await frontend.run()

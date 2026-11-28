@@ -101,3 +101,17 @@ One entry per work session. Format:
 - broke: markdown fences lost/gained newlines; `TELEGRAM_HTTP_PROXY` is set in the user's shell
   and overrode a test's `HTTPS_PROXY`
 - next: phase 7 — `metro telegram` front-end (chat-bound sessions, status message, buttons)
+
+## 2026-11-29 — phase 7: telegram front-end
+- did: `TelegramFrontend` + `MCPBus` (private `metro mcp telegram --poll` child), commands, live
+  status, permission buttons, `/stop`, bindings file, `post_status`/`ask_permission` server tools;
+  127 tests on a fake bus
+- learned: a dict pushed where a list of updates was expected made the poll loop iterate the
+  dict's *keys* and crash silently inside the task — tests must shape fakes exactly like the
+  wire; `asyncio.create_task` results must be kept referenced or the loop may drop them (RUF006
+  is right); late-binding lambdas in `except` blocks lose `e` once ruff strips the unused name —
+  bind `msg = str(e)` first; `main(["telegram"])` became a *real* verb and, with the user's
+  `TELEGRAM_BOT_TOKEN` in the shell, started polling Telegram from inside the test run
+- broke: `StatusModel(frontend=…)` (no such field); test tool schemas not matching call inputs
+- next: phase 8 — dogfood (metro reviews its own README/CLI), live Telegram once the user has a
+  second bot token

@@ -40,7 +40,6 @@ def test_unknown_verb_and_future_verbs(capsys: pytest.CaptureFixture[str]) -> No
     assert main(["sessions"]) == 0
     assert "no sessions" in capsys.readouterr().out
     assert main(["mcp"]) == 2 and "usage: metro mcp telegram" in capsys.readouterr().err
-    assert main(["telegram"]) == 1 and "phase 7" in capsys.readouterr().err
 
 
 async def test_one_shot_with_injected_runtime(

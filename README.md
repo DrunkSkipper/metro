@@ -81,9 +81,16 @@ the transcript valid (every `tool_use` gets exactly one `tool_result`, even on e
 - [x] `telegram_api.py` — Bot API over httpx2 with `telegram_lib.py`'s proxy rules, markdown→HTML,
       3800-char numbered parts
 
-### Phase 7 — Telegram front-end
-- [ ] `metro telegram` — chat-bound sessions, routing commands, live status message, permission
-      buttons, `/stop`, `allowed_chats` only
+### Phase 7 — Telegram front-end ✅
+- [x] `telegram_ui.py` — `metro telegram [--cwd DIR] [--allow CHAT_ID]…`: private `metro mcp telegram --poll`
+      child driven through metro's own MCP client; chat-bound sessions (`~/.metro/telegram.json`),
+      `/start /new /cd /mode /stop /status /usage /sessions /resume /help` + `/skill args`;
+      FIFO queue per chat; live status message (edited in place) that becomes `✅ turn N · …`;
+      permission asks as inline buttons `Allow / Deny / Always (session)` (timeout → Deny);
+      `> ` quote unwrapping; unknown chats ignored; reconnect with backoff
+- [x] server side: `post_status` and `ask_permission` (`--poll` only), `edit_telegram` tolerates
+      "message is not modified"
+- [ ] live end-to-end (needs metro's own `METRO_BOT_TOKEN`; the old bridge still polls the current bot)
 
 ### Phase 8 — dogfood
 - [ ] use metro (from Telegram) to add a metro feature; README/decisions complete
@@ -121,6 +128,8 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | MCP servers connect sequentially, in the caller's task | a `Client`'s anyio cancel scope must be exited by the task that entered it — `gather()` + a shared `AsyncExitStack` raises "exit cancel scope in a different task" |
 | 2026-11-29 | `.claude.json` is read from `$CLAUDE_CONFIG_DIR` when set, else `~/.claude.json` | without the env check the test suite imported and started the user's real codegraph/gitlab/telegram servers |
 | 2026-11-29 | `structured_content` is appended unless it is the SDK's `{"result": <text>}` wrapper | that wrapper just repeats the text content |
+| 2026-11-29 | The Telegram front-end talks to Telegram *only* through the private MCP server (`MCPBus`) | dogfoods the MCP client on the real path; one transport shared with Claude Code |
+| 2026-11-29 | Per-chat runtimes (each chat owns its MCP servers) | simplest correct v0; sharing one `MCPManager` across chats is a later optimisation |
 
 ## Secrets policy
 

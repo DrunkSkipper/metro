@@ -158,7 +158,14 @@ async def test_poll_tools_filter_and_learn(tmp_path: Path, monkeypatch: pytest.M
     )
     async with Client(server) as client:
         tools = {t.name for t in (await client.list_tools()).tools}
-        assert tools == {"send_telegram", "edit_telegram", "poll_telegram", "answer_callback"}
+        assert tools == {
+            "send_telegram",
+            "edit_telegram",
+            "poll_telegram",
+            "answer_callback",
+            "post_status",
+            "ask_permission",
+        }
         r = await client.call_tool("poll_telegram", {"poll_seconds": 5})
         batch = json.loads(r.content[0].text)
         assert batch == [

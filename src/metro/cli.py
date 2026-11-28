@@ -195,7 +195,28 @@ def _verb(argv: list[str]) -> int:
             return telegram_main(rest[1:])
         print("usage: metro mcp telegram [--poll]", file=sys.stderr)
         return 2
-    print("metro: 'telegram' arrives in phase 7", file=sys.stderr)
+    if verb == "telegram":
+        from metro.telegram_ui import run_telegram
+
+        p = build_parser()
+        p.add_argument(
+            "--allow",
+            action="append",
+            default=[],
+            metavar="CHAT_ID",
+            help="allowed chat id (repeatable)",
+        )
+        ns, _ = p.parse_known_args(rest)
+        try:
+            cfg = load_cfg(ns)
+        except ConfigError as e:
+            print(f"metro: {e}", file=sys.stderr)
+            return 2
+        try:
+            return asyncio.run(run_telegram(cfg, ns.cwd, allow=ns.allow))
+        except KeyboardInterrupt:
+            return 130
+    print(f"metro: unknown verb {verb!r}", file=sys.stderr)
     return 1
 
 
