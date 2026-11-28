@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from metro import __version__
 from metro.config import Config, ProviderConfig
 from metro.instructions import (
     load_instructions,
@@ -20,7 +21,7 @@ from metro.loop import AgentLoop
 from metro.permissions import PermissionPolicy
 from metro.prompts import compose_system_prompt
 from metro.provider import AnthropicProvider
-from metro.session import SessionStore
+from metro.session import SessionMeta, SessionStore, load_session
 from metro.skills import SkillRegistry
 from metro.tools import ToolContext, ToolRegistry
 from metro.tools.bash import Bash
@@ -153,6 +154,35 @@ def build_runtime(
         system_prompt=system_prompt,
         skills=skills,
     )
+
+
+def resume_runtime(
+    cfg: Config,
+    meta: SessionMeta,
+    *,
+    provider: AnthropicProvider | None = None,
+    cwd: Path | None = None,
+    reload_prompt: bool = False,
+    frontend: str = "terminal",
+    on_activity: Callable[[str | None], None] | None = None,
+) -> Runtime:
+    """Continue an existing transcript: same file (append), same frozen prompt, repaired tail."""
+    cwd = (cwd or Path(meta.cwd)).resolve()
+    messages = load_session(meta)
+    system_prompt = None if reload_prompt else meta.system_prompt
+    session = SessionStore(meta.path)
+    session.append("session_resume", metro_version=__version__)
+    rt = build_runtime(
+        cfg,
+        cwd,
+        frontend=frontend,
+        messages=messages,
+        session=session,
+        system_prompt=system_prompt,
+        provider=provider,
+        on_activity=on_activity,
+    )
+    return rt
 
 
 def expand_slash_skill(runtime: Runtime, prompt: str) -> str:

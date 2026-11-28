@@ -58,8 +58,11 @@ the transcript valid (every `tool_use` gets exactly one `tool_result`, even on e
 - [x] `status.py` — one `StatusModel`, three renderers: bottom toolbar while prompting, last-line
       bar during turns (cursor save/restore + erase-below), OSC title, Telegram text; cost segment
 
-### Phase 4 — sessions + cost
-- [ ] resume/repair, `--resume/--continue`, `metro sessions`, `[prices]` → `$` in bar and `/usage`
+### Phase 4 — sessions + cost ✅
+- [x] resume/repair (`--resume <id>|latest`, `--continue`, REPL `/resume`, `/sessions`), orphaned
+      `tool_use` tail gets "Interrupted" results; `read_files` is *not* restored (re-read before edit)
+- [x] `metro sessions [--cwd] [--limit N] [<id> [--dump|--usage]]` — rich table, transcript dump
+- [x] `[prices.<model>]` → `Usage.cost_usd` at `turn_end`, `$` in the bar/footer/`/usage`, aggregated per session
 
 ### Phase 5 — compaction
 - [ ] `compact.py` — meter, trigger, boundary-safe split, fast-model summary, records/replay, `/compact`
@@ -102,6 +105,8 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | Z.ai reports `cache_read_input_tokens` in the real loop even with `cache_control` off | the endpoint caches identical prefixes on its own; doctor's two-shot probe just missed it |
 | 2026-11-29 | Status bar via cursor save/restore (CSI s/u) + erase-below, redrawn ≤10 Hz | output may continue mid-line after a redraw; plain move-up-and-clear would break partial lines |
 | 2026-11-29 | SIGINT handler installed only while a turn runs; the loop swallows the task cancellation and finishes with `TurnFinished(cancelled=True)` | prompt_toolkit owns Ctrl-C while prompting; the transcript stays valid after a cancel |
+| 2026-11-29 | `thinking = adaptive` by default for the zai provider | without it GLM-5.4 writes its reasoning into the text channel ("The user wants… I'll…"); with it the answer is clean and thinking blocks are signed |
+| 2026-11-29 | Resume does not restore `read_files` | mtimes are not in the transcript; forcing a re-read before an edit is the safe default |
 
 ## Secrets policy
 

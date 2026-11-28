@@ -9,12 +9,13 @@ from __future__ import annotations
 import datetime as dt
 import json
 import secrets
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
 from metro import __version__
 from metro.config import metro_dir
-from metro.types import Message
+from metro.types import Message, Role, ToolResultBlock, user_message
 
 
 def sessions_dir(root: Path | None = None) -> Path:
@@ -82,6 +83,9 @@ class SessionStore:
         self.close()
 
 
+INTERRUPTED = "Interrupted: metro exited before this tool call completed"
+
+
 def read_records(path: Path) -> list[dict[str, Any]]:
     """Every record of a transcript, in order; a torn last line (crash mid-write) is dropped."""
     records: list[dict[str, Any]] = []
@@ -95,3 +99,166 @@ def read_records(path: Path) -> list[dict[str, Any]]:
             except json.JSONDecodeError:
                 continue
     return records
+
+
+# --- resume -------------------------------------------------------------------------
+
+
+@dataclass
+class SessionMeta:
+    id: str
+    path: Path
+    started: str
+    cwd: str
+    model: str
+    frontend: str
+    system_prompt: str
+    turns: int = 0
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cache_read: int = 0
+    cost_usd: float = 0.0
+    first_prompt: str = ""
+    last_ts: str = ""
+
+
+def scan_session(path: Path) -> SessionMeta | None:
+    """Summarize a transcript: header + turn_end aggregates (cost included)."""
+    records = read_records(path)
+    start = next((r for r in records if r.get("type") == "session_start"), None)
+    if start is None:
+        return None
+    meta = SessionMeta(
+        id=str(start.get("id") or path.stem),
+        path=path,
+        started=str(start.get("ts") or ""),
+        cwd=str(start.get("cwd") or ""),
+        model=str(start.get("model") or ""),
+        frontend=str(start.get("frontend") or "terminal"),
+        system_prompt=str(start.get("system_prompt") or ""),
+    )
+    for r in records:
+        if r.get("type") == "turn_end":
+            meta.turns += 1
+            usage = r.get("usage") or {}
+            meta.tokens_in += (
+                int(usage.get("input_tokens") or 0)
+                + int(usage.get("cache_read_input_tokens") or 0)
+                + int(usage.get("cache_creation_input_tokens") or 0)
+            )
+            meta.tokens_out += int(usage.get("output_tokens") or 0)
+            meta.cache_read += int(usage.get("cache_read_input_tokens") or 0)
+            meta.cost_usd += float(r.get("cost_usd") or 0.0)
+        elif r.get("type") == "message" and not meta.first_prompt and r.get("role") == "user":
+            first = next(
+                (b.get("text") for b in r.get("content", []) if b.get("type") == "text"), ""
+            )
+            meta.first_prompt = " ".join(str(first).split())[:80]
+        if r.get("ts"):
+            meta.last_ts = str(r["ts"])
+    return meta
+
+
+def list_sessions(
+    root: Path | None = None, *, cwd: str | None = None, limit: int = 20
+) -> list[SessionMeta]:
+    metas = []
+    for path in sorted(sessions_dir(root).glob("*.jsonl"), reverse=True):
+        meta = scan_session(path)
+        if meta is None:
+            continue
+        if cwd is not None and meta.cwd != str(Path(cwd).resolve()):
+            continue
+        metas.append(meta)
+    return metas[:limit]
+
+
+def find_session(ref: str, *, cwd: Path | None = None, root: Path | None = None) -> SessionMeta:
+    """`latest` (for cwd when given) or an id / id prefix."""
+    sessions = list_sessions(root, cwd=str(cwd.resolve()) if cwd else None, limit=10_000)
+    if ref == "latest":
+        if not sessions:
+            raise SessionError("no sessions found" + (f" for {cwd}" if cwd else ""))
+        return sessions[0]
+    matches = [m for m in sessions if m.id == ref or m.id.startswith(ref)]
+    if not matches:
+        raise SessionError(f"no session matches {ref!r}")
+    if len(matches) > 1:
+        raise SessionError(f"{ref!r} is ambiguous: " + ", ".join(m.id for m in matches[:5]))
+    return matches[0]
+
+
+class SessionError(Exception):
+    pass
+
+
+def replay(records: list[dict[str, Any]]) -> list[Message]:
+    """Rebuild the message list: messages in order, compaction records applied."""
+    messages: list[Message] = []
+    for rec in records:
+        kind = rec.get("type")
+        if kind == "message":
+            messages.append(Message.from_dict(rec))
+        elif kind == "compaction":
+            kept = set(rec.get("kept_ids") or [])
+            summary = user_message(f"<summary>\n{rec.get('summary', '')}\n</summary>")
+            summary.id = str(rec.get("summary_id") or summary.id)
+            messages = [summary, *[m for m in messages if m.id in kept]]
+    return messages
+
+
+def repair_tail(messages: list[Message], reason: str = INTERRUPTED) -> list[Message]:
+    """An assistant message with unanswered tool_use blocks (crash, kill -9) gets error results."""
+    out = list(messages)
+    if out and out[-1].role is Role.ASSISTANT and out[-1].tool_uses():
+        uses = out[-1].tool_uses()
+        out.append(user_message(blocks=[ToolResultBlock(u.id, reason, True) for u in uses]))
+    return out
+
+
+def load_session(meta: SessionMeta) -> list[Message]:
+    return repair_tail(replay(read_records(meta.path)))
+
+
+def format_usage(tokens_in: int, tokens_out: int, cache_read: int, cost_usd: float) -> str:
+    s = f"in {tokens_in} · out {tokens_out} · cache {cache_read}"
+    return s + (f" · ${cost_usd:.4f}" if cost_usd else "")
+
+
+def dump(records: list[dict[str, Any]]) -> str:
+    """Human-readable transcript."""
+    lines: list[str] = []
+    for rec in records:
+        kind = rec.get("type")
+        if kind == "message":
+            role = str(rec.get("role"))
+            for block in rec.get("content", []):
+                btype = block.get("type")
+                if btype == "text" and block.get("text", "").strip():
+                    lines.append(f"[{role}] {block['text'].strip()}")
+                elif btype == "tool_use":
+                    args = json.dumps(block.get("input"), ensure_ascii=False)[:200]
+                    lines.append(f"[{role}] → {block.get('name')} {args}")
+                elif btype == "tool_result":
+                    content = str(block.get("content", "")).strip()
+                    mark = "✗" if block.get("is_error") else "⎿"
+                    lines.append(f"[{role}] {mark} {' '.join(content.split())[:200]}")
+        elif kind == "turn_end":
+            usage = rec.get("usage") or {}
+            cost = float(rec.get("cost_usd") or 0.0)
+            lines.append(
+                f"--- turn {rec.get('turn')} · {rec.get('stop_reason')} · "
+                + format_usage(
+                    int(usage.get("input_tokens") or 0)
+                    + int(usage.get("cache_read_input_tokens") or 0),
+                    int(usage.get("output_tokens") or 0),
+                    int(usage.get("cache_read_input_tokens") or 0),
+                    cost,
+                )
+                + (" · cancelled" if rec.get("cancelled") else "")
+            )
+        elif kind == "compaction":
+            lines.append(
+                f"--- compacted: {len(rec.get('summarized_ids') or [])} message(s) summarized"
+            )
+    return "\n".join(lines)

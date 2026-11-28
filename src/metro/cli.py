@@ -10,9 +10,10 @@ from dataclasses import replace
 from pathlib import Path
 
 from metro import __version__
-from metro.app import Runtime, build_runtime, expand_slash_skill
+from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
 from metro.config import Config, ConfigError, load_config
 from metro.render import Printer, make_terminal_ask
+from metro.session import SessionError, find_session
 from metro.types import LoopError, TurnFinished
 
 VERBS = ("doctor", "sessions", "telegram", "mcp")
@@ -42,6 +43,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--permission-mode",
         choices=("ask", "yolo"),
         help="ask before risky tools (default) or allow all",
+    )
+    p.add_argument("--resume", metavar="ID", help="continue a session: id, id prefix or 'latest'")
+    p.add_argument(
+        "--continue",
+        dest="continue_last",
+        action="store_true",
+        help="continue the latest session for this cwd",
     )
     p.add_argument("--no-mcp", action="store_true", help="do not start MCP servers")
     p.add_argument("--no-status", action="store_true", help="hide the status line")
@@ -112,33 +120,41 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         print(f"metro: {e}", file=sys.stderr)
         return 2
-    prompt = " ".join(args.prompt).strip()
-    if not prompt:
+    prompt = " ".join(args.prompt).strip() or None
+    if prompt is None:
         if sys.stdin.isatty():
-            from metro.repl import Repl
-
-            try:
-                return asyncio.run(Repl(cfg, args.cwd).run())
-            except KeyboardInterrupt:
-                return 130
-            except ConfigError as e:
-                print(f"metro: {e}", file=sys.stderr)
+            prompt = None  # REPL
+        else:
+            prompt = _piped_stdin().strip()
+            if not prompt:
+                print("metro: empty prompt", file=sys.stderr)
                 return 2
-        prompt = _piped_stdin().strip()
         if not prompt:
             print("metro: empty prompt", file=sys.stderr)
             return 2
-    else:
-        extra = _piped_stdin().strip()
-        if extra:
-            prompt = f"{prompt}\n\n{extra}"
+    elif (extra := _piped_stdin().strip()) if prompt else False:
+        prompt = f"{prompt}\n\n{extra}"
     try:
-        return asyncio.run(run_oneshot(cfg, prompt, args.cwd))
+        return asyncio.run(_run(cfg, args, prompt))
     except KeyboardInterrupt:
         return 130
-    except ConfigError as e:
+    except (ConfigError, SessionError) as e:
         print(f"metro: {e}", file=sys.stderr)
         return 2
+
+
+async def _run(cfg: Config, args: argparse.Namespace, prompt: str | None) -> int:
+    """One-shot with a prompt, REPL without one (TTY); --resume/--continue continue a transcript."""
+    runtime = None
+    if args.resume or args.continue_last:
+        meta = find_session(args.resume or "latest", cwd=args.cwd if args.continue_last else None)
+        runtime = resume_runtime(cfg, meta, cwd=args.cwd if not args.continue_last else None)
+    if prompt is None:
+        from metro.repl import Repl
+
+        return await Repl(cfg, runtime.cwd if runtime else args.cwd, runtime=runtime).run()
+    assert prompt is not None
+    return await run_oneshot(cfg, prompt, runtime.cwd if runtime else args.cwd, runtime=runtime)
 
 
 def _verb(argv: list[str]) -> int:
@@ -155,9 +171,69 @@ def _verb(argv: list[str]) -> int:
             print(f"metro: {e}", file=sys.stderr)
             return 2
         return asyncio.run(doctor.run(cfg, verbose=getattr(ns, "verbose", False), cwd=ns.cwd))
-    phase = {"sessions": 4, "telegram": 7, "mcp": 6}[verb]
+    if verb == "sessions":
+        return _sessions(rest)
+    phase = {"telegram": 7, "mcp": 6}[verb]
     print(f"metro: '{verb}' arrives in phase {phase}", file=sys.stderr)
     return 1
+
+
+def _sessions(rest: list[str]) -> int:
+    p = argparse.ArgumentParser(prog="metro sessions")
+    p.add_argument("id", nargs="?", help="session id (prefix) to show")
+    p.add_argument("--cwd", type=Path, help="only sessions for this directory")
+    p.add_argument("--limit", type=int, default=20)
+    p.add_argument("--dump", action="store_true", help="print the transcript")
+    p.add_argument("--usage", action="store_true", help="print usage totals only")
+    ns = p.parse_args(rest)
+    from rich.console import Console
+    from rich.table import Table
+
+    from metro.session import dump, format_usage, read_records
+
+    console = Console()
+    if ns.id:
+        try:
+            meta = find_session(ns.id, cwd=ns.cwd)
+        except SessionError as e:
+            print(f"metro: {e}", file=sys.stderr)
+            return 2
+        records = read_records(meta.path)
+        if ns.dump:
+            console.print(dump(records), markup=False, highlight=False)
+            return 0
+        if not ns.usage:
+            console.print(
+                f"[bold]{meta.id}[/] · {meta.frontend} · {meta.model} · {meta.cwd}"
+                f"  (started {meta.started[:19]})"
+            )
+        console.print(
+            f"turns {meta.turns} · "
+            + format_usage(meta.tokens_in, meta.tokens_out, meta.cache_read, meta.cost_usd)
+        )
+        return 0
+    from metro.session import list_sessions
+
+    metas = list_sessions(cwd=ns.cwd, limit=ns.limit)
+    if not metas:
+        print("no sessions")
+        return 0
+    table = Table(show_lines=False, pad_edge=False)
+    for col in ("id", "started", "frontend", "turns", "in", "out", "cost", "prompt"):
+        table.add_column(col, no_wrap=col != "prompt")
+    for m in metas:
+        table.add_row(
+            m.id,
+            m.started[:16],
+            m.frontend,
+            str(m.turns),
+            f"{m.tokens_in / 1000:.1f}k",
+            f"{m.tokens_out / 1000:.1f}k",
+            f"${m.cost_usd:.4f}" if m.cost_usd else "-",
+            m.first_prompt,
+        )
+    console.print(table)
+    return 0
 
 
 if __name__ == "__main__":

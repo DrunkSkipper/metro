@@ -37,9 +37,10 @@ def test_parser_flags() -> None:
 
 
 def test_unknown_verb_and_future_verbs(capsys: pytest.CaptureFixture[str]) -> None:
-    assert main(["sessions"]) == 1
-    assert "phase 4" in capsys.readouterr().err
-    assert main(["mcp", "telegram"]) == 1
+    assert main(["sessions"]) == 0
+    assert "no sessions" in capsys.readouterr().out
+    assert main(["mcp"]) == 1 and "phase 6" in capsys.readouterr().err
+    assert main(["telegram"]) == 1 and "phase 7" in capsys.readouterr().err
 
 
 async def test_one_shot_with_injected_runtime(

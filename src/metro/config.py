@@ -88,6 +88,8 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
         context_limit=1_000_000,
         # accepted by the endpoint but cache_read_input_tokens stays 0 (doctor, 2026-11-29)
         cache_control=False,
+        # without it GLM writes its reasoning into the text channel (doctor: accepted, signed)
+        thinking={"type": "adaptive", "display": "summarized"},
     ),
     "anthropic": ProviderConfig(
         name="anthropic",

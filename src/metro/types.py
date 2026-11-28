@@ -223,8 +223,8 @@ class Message:
             content=[block_from_dict(b) for b in d.get("content", [])],
             id=d.get("id") or new_id(),
             ts=float(d.get("ts") or time.time()),
-            stop_reason=StopReason.parse(d.get("stop_reason")),
-            usage=Usage.from_dict(d.get("usage")),
+            stop_reason=StopReason.parse(d["stop_reason"]) if d.get("stop_reason") else None,
+            usage=Usage.from_dict(d["usage"]) if d.get("usage") else None,
             api_turn=d.get("api_turn"),
         )
 

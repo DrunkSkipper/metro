@@ -1,0 +1,243 @@
+"""Sessions: replay, tail repair, listing/finding, resume runtime, dump, cost aggregation."""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from conftest import Call, FakeProvider, Say, collect, make_loop
+
+from metro.app import build_runtime, resume_runtime
+from metro.config import Config
+from metro.loop import assert_pairing
+from metro.session import (
+    INTERRUPTED,
+    SessionError,
+    SessionStore,
+    dump,
+    find_session,
+    format_usage,
+    list_sessions,
+    read_records,
+    repair_tail,
+    replay,
+    scan_session,
+)
+from metro.types import (
+    Message,
+    Role,
+    StopReason,
+    ToolUseBlock,
+    Usage,
+    user_message,
+)
+
+
+def write_session(root: Path, sid: str, cwd: Path, *, prefix: str = "20260101T10") -> Path:
+    path = root / "sessions" / f"{sid}.jsonl"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    records = [
+        {
+            "ts": f"{prefix}:00.000",
+            "type": "session_start",
+            "id": sid,
+            "cwd": str(cwd),
+            "model": "m",
+            "provider": "p",
+            "frontend": "terminal",
+            "system_prompt": "SYS",
+        },
+        {
+            "ts": "x",
+            "type": "message",
+            "id": "u1",
+            "role": "user",
+            "content": [{"type": "text", "text": "first prompt"}],
+        },
+        {
+            "ts": "x",
+            "type": "message",
+            "id": "a1",
+            "role": "assistant",
+            "content": [{"type": "tool_use", "id": "t1", "name": "echo", "input": {"text": "x"}}],
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 10, "output_tokens": 2},
+        },
+        {
+            "ts": "x",
+            "type": "message",
+            "id": "u2",
+            "role": "user",
+            "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}],
+        },
+        {
+            "ts": "x",
+            "type": "message",
+            "id": "a2",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "answer"}],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 20, "output_tokens": 5},
+        },
+        {
+            "ts": "x",
+            "type": "turn_end",
+            "turn": 1,
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 30, "output_tokens": 7, "cache_read_input_tokens": 0},
+            "cost_usd": 0.0012,
+        },
+    ]
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    return path
+
+
+async def test_round_trip_through_real_store(tmp_path: Path) -> None:
+    loop = make_loop(FakeProvider([Say("hi")]), tmp_path)
+    await collect(loop, "hello")
+    records = read_records(loop.session.path)
+    messages = replay(records)
+    assert messages == loop.messages  # identical after serialization
+    assert_pairing(messages)
+    meta = scan_session(loop.session.path)
+    assert (
+        meta is not None
+        and meta.turns == 1
+        and meta.tokens_in == 150
+        and meta.first_prompt == "hello"
+    )
+    assert meta.model == "fake" and meta.frontend == "terminal"
+
+
+def test_replay_applies_compaction_and_repair_fixes_orphans(tmp_path: Path) -> None:
+    base = [
+        {"type": "message", "id": "u1", "role": "user", "content": [{"type": "text", "text": "a"}]},
+        {
+            "type": "message",
+            "id": "a1",
+            "role": "assistant",
+            "content": [{"type": "text", "text": "b"}],
+        },
+        {
+            "type": "compaction",
+            "summary": "SUMMARY",
+            "summary_id": "s1",
+            "summarized_ids": ["u1"],
+            "kept_ids": ["a1"],
+        },
+    ]
+    msgs = replay(base)
+    assert [m.id for m in msgs] == ["s1", "a1"] and msgs[0].text == "<summary>\nSUMMARY\n</summary>"
+    orphan = [
+        *base,
+        {
+            "type": "message",
+            "id": "a2",
+            "role": "assistant",
+            "content": [
+                {"type": "tool_use", "id": "t1", "name": "x", "input": {}},
+                {"type": "tool_use", "id": "t2", "name": "y", "input": {}},
+            ],
+            "stop_reason": "tool_use",
+        },
+    ]
+    repaired = repair_tail(replay(orphan))
+    assert repaired[-1].role is Role.USER
+    assert [b.tool_use_id for b in repaired[-1].tool_results()] == ["t1", "t2"]
+    assert all(b.is_error and b.content == INTERRUPTED for b in repaired[-1].tool_results())
+    assert_pairing(repaired)
+    assert [m.id for m in repair_tail(replay(base))] == ["s1", "a1"]  # nothing to do
+    assert repair_tail([]) == []
+
+
+def test_list_and_find(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root = tmp_path / "metro"
+    a = tmp_path / "a"
+    b = tmp_path / "b"
+    write_session(root, "20260101T100000-aaaa", a)
+    write_session(root, "20260102T100000-bbbb", b, prefix="20260102T10")
+    write_session(root, "20260103T100000-cccc", a, prefix="20260103T10")
+    metas = list_sessions(root)
+    assert [m.id for m in metas] == [
+        "20260103T100000-cccc",
+        "20260102T100000-bbbb",
+        "20260101T100000-aaaa",
+    ]
+    assert [m.id for m in list_sessions(root, cwd=a)] == [
+        "20260103T100000-cccc",
+        "20260101T100000-aaaa",
+    ]
+    assert list_sessions(root, limit=1)[0].id == "20260103T100000-cccc"
+    assert find_session("latest", cwd=a, root=root).id == "20260103T100000-cccc"
+    assert find_session("20260102", root=root).id == "20260102T100000-bbbb"
+    with pytest.raises(SessionError, match="ambiguous"):
+        find_session("2026010", root=root)
+    with pytest.raises(SessionError, match="no session matches"):
+        find_session("zzz", root=root)
+    with pytest.raises(SessionError, match="no sessions"):
+        find_session("latest", cwd=tmp_path / "nowhere", root=root)
+    meta = metas[-1]
+    assert meta.tokens_in == 30 and meta.tokens_out == 7 and meta.cost_usd == pytest.approx(0.0012)
+    assert meta.first_prompt == "first prompt"
+    text = dump(read_records(meta.path))
+    assert "[user] first prompt" in text and "[assistant] → echo" in text and "⎿ ok" in text
+    assert "turn 1 · end_turn · in 30 · out 7 · cache 0 · $0.0012" in text
+    assert format_usage(1, 2, 0, 0.0) == "in 1 · out 2 · cache 0"
+
+
+async def test_resume_runtime_appends_to_same_transcript(tmp_path: Path) -> None:
+    fake = FakeProvider([Say("first answer"), Say("second answer")])
+    cfg = Config()
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    await collect(rt.loop, "q1")
+    await rt.aclose()
+    meta = find_session("latest", cwd=tmp_path)
+    assert meta.system_prompt == rt.system_prompt
+    fake2 = FakeProvider([Say("second answer")])
+    rt2 = resume_runtime(cfg, meta, provider=fake2)
+    assert rt2.session.path == rt.session.path
+    assert [m.text for m in rt2.loop.messages if m.role is Role.USER] == ["q1"]
+    await collect(rt2.loop, "q2")
+    assert fake2.requests[0]["messages"][0].text == "q1"  # history replayed to the model
+    types = [r["type"] for r in read_records(rt2.session.path)]
+    assert "session_resume" in types and types.count("turn_end") == 2
+    assert find_session("latest", cwd=tmp_path).turns == 2
+
+
+async def test_resume_repairs_orphaned_tail(tmp_path: Path) -> None:
+    loop = make_loop(FakeProvider([Call("echo", {"text": "x"})]), tmp_path, tools=[])
+    loop.session.append("turn_start", turn=1)
+    loop.messages.append(user_message("q"))
+    loop.session.append_message(loop.messages[0])
+    loop.messages.append(
+        Message(
+            role=Role.ASSISTANT,
+            content=[ToolUseBlock("t1", "echo", {"text": "x"})],
+            stop_reason=StopReason.TOOL_USE,
+        )
+    )
+    loop.session.append_message(loop.messages[-1])
+    loop.session.close()
+    meta = find_session("latest", cwd=tmp_path)
+    fake = FakeProvider([Say("recovered")])
+    rt = resume_runtime(Config(), meta, provider=fake)
+    assert len(rt.loop.messages) == 3 and rt.loop.messages[-1].tool_results()[0].is_error
+    await collect(rt.loop, "continue")
+    sent = [m for m in fake.requests[0]["messages"] if m.role is Role.USER]
+    assert sent[1].tool_results()[0].content == INTERRUPTED and sent[-1].text == "continue"
+
+
+def test_store_close_and_torn_line(tmp_path: Path) -> None:
+    path = tmp_path / "s.jsonl"
+    store = SessionStore(path)
+    store.append("x", a=1)
+    store.close()
+    with path.open("a") as fh:
+        fh.write('{"type": "torn"')
+    assert [r["type"] for r in read_records(path)] == ["x"]
+
+
+_ = replace
+_ = Usage

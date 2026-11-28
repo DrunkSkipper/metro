@@ -20,9 +20,17 @@ from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.patch_stdout import patch_stdout
 
 from metro import __version__
-from metro.app import Runtime, build_runtime, build_skills, compose_prompt, expand_slash_skill
+from metro.app import (
+    Runtime,
+    build_runtime,
+    build_skills,
+    compose_prompt,
+    expand_slash_skill,
+    resume_runtime,
+)
 from metro.config import Config, metro_dir
 from metro.render import Printer
+from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusBar, StatusModel, render_toolbar
 from metro.types import (
     LoopError,
@@ -42,8 +50,10 @@ COMMANDS = (
     "model",
     "reload",
     "retry",
+    "sessions",
+    "resume",
 )
-PHASE_NOTE = {"compact": 5, "resume": 4, "sessions": 4, "mcp": 6}
+PHASE_NOTE = {"compact": 5, "mcp": 6}
 _EXIT = object()
 
 
@@ -365,6 +375,32 @@ class Repl:
                 await self._turn(self.last_prompt)
             else:
                 p.message("nothing to retry")
+        elif cmd.name == "sessions":
+            metas = list_sessions(cwd=self.cwd, limit=10)
+            if not metas:
+                p.message("no sessions for this directory")
+            for m in metas:
+                p.message(
+                    f"{m.id} · {m.frontend} · {m.turns} turns · "
+                    + format_usage(m.tokens_in, m.tokens_out, m.cache_read, m.cost_usd)
+                    + (f" · {m.first_prompt}" if m.first_prompt else "")
+                )
+        elif cmd.name == "resume":
+            try:
+                meta = find_session(cmd.args or "latest", cwd=self.cwd if not cmd.args else None)
+                await self.rt.provider.close()
+                self.rt = resume_runtime(
+                    self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity
+                )
+                self.asker = make_prompt_ask(self.rt.loop.permissions)
+                self.model.session_id = self.rt.session.id
+                self.model.turn = self.rt.loop.turn
+                self.model.tokens_in = sum(
+                    m.usage.total_input for m in self.rt.loop.messages if m.usage
+                )
+                p.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
+            except SessionError as e:
+                p.message(f"cannot resume: {e}")
         else:
             p.message(f"/{cmd.name} arrives in phase {PHASE_NOTE[cmd.name]}")
         return False

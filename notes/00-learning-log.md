@@ -63,3 +63,15 @@ One entry per work session. Format:
   yields `TurnFinished(cancelled=True)` normally — the task completes, no re-raise needed
 - broke: a test REPL whose scripted input ran out looped forever on empty input (now exits)
 - next: phase 4 — sessions: resume/repair, `metro sessions`, cost from `[prices]`
+
+## 2026-11-29 — phase 4: sessions + cost
+- did: session scan/list/find, replay with compaction records, tail repair, `--resume/--continue`,
+  REPL `/resume` `/sessions`, `metro sessions` (table / `--dump` / `--usage`), cost aggregation;
+  adaptive thinking on by default for zai; 104 tests
+- learned: GLM-5.4 without `thinking` dumps its chain of thought into the *text* stream — the
+  fix is the API's adaptive thinking (signed blocks, rendered dim), not prompt engineering;
+  `Message.from_dict` must keep `stop_reason`/`usage` as `None` when absent, otherwise a replayed
+  transcript is not equal to the live one; argparse `--continue` needs `dest=` (`continue` is a
+  Python keyword, so `args.continue` is a syntax error)
+- broke: `sent[0]` in a test (the first user message has no tool results)
+- next: phase 5 — compaction (`compact.py`), then MCP
