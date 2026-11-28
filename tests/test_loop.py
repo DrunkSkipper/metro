@@ -364,3 +364,4 @@ def test_validate_args_accepts_type_arrays_and_null() -> None:
     assert "must be string/null" in (validate_args(tool, {"query": "x", "focus": 3}) or "")
     assert "must be one of" in (validate_args(tool, {"query": "x", "focus": "zz"}) or "")
     assert "must not be null" in (validate_args(tool, {"query": None}) or "")
+    assert validate_args(tool, {"query": "x", "focus": None}) is None  # optional null = default

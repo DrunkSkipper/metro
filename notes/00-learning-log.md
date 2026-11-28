@@ -156,3 +156,17 @@ One entry per work session. Format:
   only redraws at line boundaries; anything that writes to the terminal itself (a prompt)
   must suspend the bar; the pty harness (`script`) sends EOF, which surfaced the EOFError crash
 - next: user re-runs the REPL; the dogfood task ("change the status bar bg colour") is theirs
+
+## 2026-11-29 — interactive REPL, round 2: live prompt, markdown, auto mode
+- did: rewrote the REPL around a prompt that stays live during turns (`patch_stdout` keeps the
+  toolbar as the last line; Enter queues; Ctrl-C binding cancels; y/n/a at the prompt), markdown
+  rendering of replies (buffered per message), auto mode (`AutoModeClassifier` on the ask bucket,
+  `auto_mode_model` per provider), optional-null arguments; 153 tests; live: classifier approved
+  `git -C … log` ("Read-only git log outside working directory"), markdown heading + bullets
+- learned: a status bar that must survive scrolling text is a screen-ownership problem — the
+  only portable answer here is prompt_toolkit's own prompt + `patch_stdout`; a scripted pty can
+  deliver Enter as `\n` (icrnl before raw mode) so the first CR becomes a continuation line —
+  harness artifact, not a bug; models send `null` for optional arguments — treat it as absent;
+  the classifier prompt must say "outside the working directory" explicitly or it asks
+- broke: the type-array validator rejected `"timeout": null` on the first live auto-mode call
+- next: user re-runs; tune the classifier prompt on real verdicts; bg colour for the toolbar

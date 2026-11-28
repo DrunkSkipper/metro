@@ -313,7 +313,7 @@ class AgentLoop:
             if tool is None:
                 decisions.append(Allow("default"))
                 continue
-            d = self.permissions.decide(call, tool, self.ctx) if self.permissions else Allow("yolo")
+            d = await self._decide(call, tool)
             if isinstance(d, Ask):
                 fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
                 self._activity(f"waiting for permission: {tool.name} {d.preview[:60]}")
@@ -324,12 +324,13 @@ class AgentLoop:
                     self._activity(None)
                 d = Allow("asked") if allowed else Deny("Permission denied by user")
             decisions.append(d)
+        self._account_auto(st=None)
         for call, d in zip(calls, decisions, strict=True):
             yield PermissionDecided(
                 call.id,
                 isinstance(d, Allow),
                 d.source if isinstance(d, Allow) else "rule",
-                d.reason if isinstance(d, Deny) else "",
+                d.reason,
             )
         results: list[ToolResultBlock | None] = [None] * len(calls)
         run: list[int] = []
@@ -383,6 +384,38 @@ class AgentLoop:
                 out.truncated,
             )
         self._append(user_message(blocks=[r for r in results if r is not None]))
+
+    async def _decide(self, call: ToolCall, tool: Tool) -> Decision:
+        if self.permissions is None:
+            return Allow("yolo")
+        decide_async = getattr(self.permissions, "decide_async", None)
+        if decide_async is None:
+            return self.permissions.decide(call, tool, self.ctx)
+        request = next(
+            (
+                m.text
+                for m in reversed(self.messages)
+                if m.role is Role.USER and not m.tool_results()
+            ),
+            "",
+        )
+        self._active_tools += 1
+        self._activity(f"auto-check: {tool.name}")
+        try:
+            return await decide_async(call, tool, self.ctx, request)
+        finally:
+            self._active_tools -= 1
+            if self._active_tools == 0:
+                self._activity(None)
+
+    def _account_auto(self, st: Any) -> None:
+        """Classifier calls are billed on their model; keep them in the turn's usage/cost."""
+        auto = getattr(self.permissions, "auto", None)
+        if auto is None or not auto.turn_usage.total_input:
+            return
+        usage, auto.turn_usage = auto.turn_usage, Usage()
+        self.usage = self.usage + usage
+        self.cost_usd += usage.cost_usd(self.prices_for(auto.model))
 
     async def _run_tool(self, tool: Tool, call: ToolCall) -> tuple[ToolOutput, float]:
         start = time.monotonic()

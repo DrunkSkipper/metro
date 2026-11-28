@@ -20,7 +20,8 @@ def test_defaults() -> None:
     assert (
         cfg.permissions["allow_tools"][0] == "read_file" and "sudo " in cfg.permissions["deny_bash"]
     )
-    assert cfg.permission_mode == "ask" and cfg.max_turns == 50
+    assert cfg.permission_mode == "auto" and cfg.max_turns == 50
+    assert pc.auto_mode_model == ""  # empty = the main model classifies
 
 
 def test_toml_merge_and_expansion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

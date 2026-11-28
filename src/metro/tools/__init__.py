@@ -73,7 +73,8 @@ def validate_args(tool: Tool, args: Any) -> str | None:
     if not isinstance(args, dict):
         return f"tool input is not an object: {args!r}"
     props = tool.input_schema.get("properties", {})
-    missing = [k for k in tool.input_schema.get("required", []) if k not in args]
+    required = tool.input_schema.get("required", [])
+    missing = [k for k in required if k not in args]
     if missing:
         return f"missing required argument(s): {', '.join(missing)}"
     for key, spec in props.items():
@@ -82,13 +83,14 @@ def validate_args(tool: Tool, args: Any) -> str | None:
         value = args.get(key)
         declared = spec.get("type", "")
         union = declared if isinstance(declared, list) else [declared]
-        if value is not None:
-            checks = [_TYPES.get(t) for t in union]
-            if any(checks) and not any(isinstance(value, t) for t in checks if t):
-                wanted = "/".join(map(str, union))
-                return f"argument '{key}' must be {wanted}, got {type(value).__name__}"
-        elif "null" not in union:
-            return f"argument '{key}' must not be null"
+        if value is None:
+            if key in required:  # models send null for "use the default" on optional arguments
+                return f"argument '{key}' must not be null"
+            continue
+        checks = [_TYPES.get(t) for t in union]
+        if any(checks) and not any(isinstance(value, t) for t in checks if t):
+            wanted = "/".join(map(str, union))
+            return f"argument '{key}' must be {wanted}, got {type(value).__name__}"
         enum = spec.get("enum")
         if value is not None and isinstance(enum, list) and value not in enum:
             return f"argument '{key}' must be one of {enum}"

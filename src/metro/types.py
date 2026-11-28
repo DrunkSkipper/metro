@@ -266,7 +266,8 @@ class ToolOutput:
 
 @dataclass(slots=True)
 class Allow:
-    source: str = "rule"  # rule | session | yolo | default | asked
+    source: str = "rule"  # rule | session | yolo | default | asked | auto
+    reason: str = ""
 
 
 @dataclass(slots=True)

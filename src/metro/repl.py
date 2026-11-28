@@ -1,20 +1,21 @@
-"""The REPL: prompt_toolkit input (patch_stdout), status line, slash commands, SIGINT semantics.
+"""The REPL: one live prompt_toolkit prompt whose bottom toolbar is the status line.
 
-One `asyncio.run`: prompt_toolkit owns the terminal only while the prompt is active; during a
-turn the Printer talks to the terminal directly and the StatusBar keeps the last line.
+The prompt stays up while a turn runs. Turn output goes through `patch_stdout`, so text scrolls
+*above* the prompt and the toolbar is always the last line — no ANSI cursor tricks of our own.
+Enter during a turn queues the next prompt (FIFO); Ctrl-C cancels the running turn; permission
+asks are answered with y / n / a at the same prompt. One `asyncio.run`.
 """
 
 from __future__ import annotations
 
 import asyncio
-import signal
 import sys
-from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
 from prompt_toolkit import PromptSession
+from prompt_toolkit.filters import Condition
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.patch_stdout import patch_stdout
@@ -31,13 +32,8 @@ from metro.app import (
 from metro.config import Config, metro_dir
 from metro.render import Printer
 from metro.session import SessionError, find_session, format_usage, list_sessions
-from metro.status import StatusBar, StatusModel, render_toolbar
-from metro.types import (
-    LoopError,
-    PermissionRequest,
-    TurnFinished,
-    TurnStep,
-)
+from metro.status import StatusModel, render_toolbar
+from metro.types import LoopError, PermissionRequest, TurnFinished, TurnStep
 
 COMMANDS = (
     "help",
@@ -64,8 +60,8 @@ def help_text() -> str:
     """Built from COMMANDS so the help cannot drift from the dispatch again."""
     names = " ".join(f"/{c}{_ARG_HINTS.get(c, '')}" for c in COMMANDS)
     return (
-        f"commands: {names}; /<skill-name> args loads a skill; "
-        "Ctrl-C cancels the turn (twice = no grace), Ctrl-D exits"
+        f"commands: {names}; /<skill-name> args loads a skill; Enter during a turn queues the "
+        "next prompt; Ctrl-C cancels the turn (or exits on an empty prompt); Ctrl-D exits"
     )
 
 
@@ -86,71 +82,13 @@ def parse_slash(text: str) -> Command | None:
     return None
 
 
-def build_key_bindings() -> KeyBindings:
-    kb = KeyBindings()
-
-    @kb.add("enter")
-    def _enter(event: Any) -> None:
-        buf = event.app.current_buffer
-        if buf.text.rstrip().endswith("\\"):  # backslash continuation
-            buf.delete_before_cursor(1)
-            buf.insert_text("\n")
-        else:
-            buf.validate_and_handle()
-
-    @kb.add("escape", "enter")
-    @kb.add("c-j")
-    def _newline(event: Any) -> None:
-        event.app.current_buffer.insert_text("\n")
-
-    @kb.add("c-d")
-    def _ctrl_d(event: Any) -> None:
-        buf = event.app.current_buffer
-        if buf.text.strip():
-            buf.delete(1)
-        else:
-            event.app.exit(result=_EXIT)
-
-    @kb.add("c-c")
-    def _ctrl_c(event: Any) -> None:
-        buf = event.app.current_buffer
-        if buf.text:
-            buf.reset()
-        else:
-            event.app.exit(result=_EXIT)
-
-    return kb
+def file_history(path: str) -> Any:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    return FileHistory(path)
 
 
-KEY_BINDINGS = build_key_bindings()
-
-
-def make_prompt_ask(policy: Any) -> Callable[[PermissionRequest], Any]:
-    """Single-key y / n / a through prompt_toolkit; deny without a terminal."""
-
-    async def ask(req: PermissionRequest) -> bool:
-        if not sys.stdin.isatty():
-            return False
-        kb = KeyBindings()
-        for key, value in (("y", "y"), ("n", "n"), ("a", "a"), ("escape", "n")):
-
-            @kb.add(key)
-            def choose(event: Any, value: str = value) -> None:
-                event.app.exit(result=value)
-
-        has_always = policy is not None
-        label = "Allow? (y/n/a) " if has_always else "Allow? (y/n) "
-        session = PromptSession(label, key_bindings=kb)
-        try:
-            answer = str(await session.prompt_async() or "").strip().lower()
-        except (EOFError, KeyboardInterrupt):
-            answer = "n"  # a closed terminal or Ctrl-C at the prompt is a denial, never a crash
-        if answer in ("a", "always") and has_always:
-            policy.grant(req.call)
-            return True
-        return answer in ("y", "yes")
-
-    return ask
+class _ExitSignal(Exception):
+    pass
 
 
 class Repl:
@@ -165,8 +103,7 @@ class Repl:
     ) -> None:
         self.cfg = cfg
         self.cwd = cwd
-        self.out = out or sys.stdout
-        self._on_activity_hook: Callable[[str | None], None] | None = None
+        self.out = out
         self.rt = runtime or build_runtime(cfg, cwd, on_activity=self._on_activity)
         pc = cfg.active_provider()
         self.model = StatusModel(
@@ -177,57 +114,142 @@ class Repl:
             mode=cfg.permission_mode,
             ctx_limit=pc.context_limit,
         )
-
-        def write(text: str) -> None:
-            self.out.write(text)
-            self.out.flush()
-
-        self.status = StatusBar(
-            self.model, write, enabled=self.out.isatty() and not cfg.no_status, color=self._color()
-        )
-        self.asker = make_prompt_ask(self.rt.loop.permissions)
-        self.printer = Printer(
-            self.out, ask=self._ask, context_limit=pc.context_limit, status=self.status
-        )
+        # The prompt's bottom toolbar is the status line; output must reach patch_stdout, so the
+        # printer writes to whatever sys.stdout is at call time.
+        self.printer = Printer(out, ask=self._ask, context_limit=pc.context_limit)
+        self.pending: PermissionRequest | None = None
+        self.turn_task: asyncio.Task | None = None
+        self.queue: asyncio.Queue[str] = asyncio.Queue()
+        self.last_prompt: str | None = None
+        self.exit_code = 0
+        self.exiting = False
+        self.serialize_prompts = False  # tests: wait for a turn before returning the next input
+        self._tasks: set[asyncio.Task] = set()
         self.pt = PromptSession(
             "› ",  # noqa: RUF001 — the prompt glyph is intentional
             multiline=True,
             history=history or file_history(str(metro_dir() / "history")),
-            key_bindings=KEY_BINDINGS,
+            key_bindings=self._bindings(),
             bottom_toolbar=lambda: render_toolbar(self.model),
             enable_open_in_editor=False,
         )
-        self.last_prompt: str | None = None
-        self.exit_code = 0
 
-    def _color(self) -> bool:
-        import os
+    # -- bindings -----------------------------------------------------------------------
 
-        return self.out.isatty() and not os.environ.get("NO_COLOR")
+    def _bindings(self) -> KeyBindings:
+        kb = KeyBindings()
+
+        @kb.add("enter")
+        def _enter(event: Any) -> None:
+            buf = event.app.current_buffer
+            if buf.text.rstrip().endswith("\\"):  # backslash continuation
+                buf.delete_before_cursor(1)
+                buf.insert_text("\n")
+            else:
+                buf.validate_and_handle()
+
+        @kb.add("escape", "enter")
+        @kb.add("c-j")
+        def _newline(event: Any) -> None:
+            event.app.current_buffer.insert_text("\n")
+
+        @kb.add("c-d")
+        def _ctrl_d(event: Any) -> None:
+            buf = event.app.current_buffer
+            if buf.text.strip():
+                buf.delete(1)
+            else:
+                event.app.exit(result=_EXIT)
+
+        @kb.add("c-c")
+        def _ctrl_c(event: Any) -> None:
+            if self._running():
+                self._cancel()
+            elif event.app.current_buffer.text:
+                event.app.current_buffer.reset()
+            else:
+                event.app.exit(result=_EXIT)
+
+        pending = Condition(lambda: self.pending is not None)
+        for key, value in (("y", "allow"), ("n", "deny"), ("a", "always"), ("escape", "deny")):
+
+            @kb.add(key, filter=pending)
+            def _answer(event: Any, value: str = value) -> None:
+                self._answer(value)
+
+        return kb
+
+    # -- plumbing -------------------------------------------------------------------------
+
+    def _invalidate(self) -> None:
+        app = getattr(self.pt, "app", None)
+        if app is not None:
+            try:
+                app.invalidate()
+            except Exception:
+                pass
 
     def _on_activity(self, text: str | None) -> None:
         self.model.set_activity(text)
-        self.status.update()
+        self._invalidate()
+
+    def _color(self, text: str, code: str) -> str:
+        return self.printer.colorize(code, text)
+
+    def _running(self) -> bool:
+        return self.turn_task is not None and not self.turn_task.done()
+
+    def _cancel(self) -> None:
+        if self._running():
+            assert self.turn_task is not None
+            self.turn_task.cancel()
+            while not self.queue.empty():
+                self.queue.get_nowait()
+            self.printer.message(self._color("cancelled", "\x1b[2m"))
+
+    async def _wait_idle(self) -> None:
+        if self.turn_task is not None:
+            await asyncio.gather(self.turn_task, return_exceptions=True)
+
+    def _answer(self, value: str) -> None:
+        req = self.pending
+        if req is None:
+            return
+        if value == "always":
+            policy = self.rt.loop.permissions
+            if policy is not None:
+                policy.grant(req.call)
+        self.pending = None
+        if not req.future.done():
+            req.future.set_result(value != "deny")
+        self._invalidate()
 
     async def _ask(self, req: PermissionRequest) -> bool:
-        self.status.suspend()  # the prompt owns the terminal; the ticker must not overwrite it
+        if not sys.stdin.isatty():
+            return False  # the Printer has already explained; scripts never hang on a prompt
+        self.printer.message(self._color("  Allow? [y]es [n]o [a]lways (this session)", "\x1b[2m"))
+        self.pending = req
+        self._invalidate()
         try:
-            return await self.asker(req)
+            return await req.future
         finally:
-            self.status.resume()
+            self.pending = None
+            self._invalidate()
 
-    # -- lifecycle -------------------------------------------------------------------
+    # -- lifecycle ------------------------------------------------------------------------
 
     async def run(self) -> int:
         self._banner()
         try:
             for note in await self.rt.connect_mcp():
-                self.printer.message(self.printer.colorize("\x1b[2m", note))
+                self.printer.message(self._color(f"metro: {note}", "\x1b[2m"))
             self._refresh_mcp_status()
-            while True:
+            while not self.exiting:
+                if self.serialize_prompts:
+                    await self._wait_idle()
                 self.model.refresh_git()
                 self.model.set_activity(None)
-                self.status.set_title()
+                self._invalidate()
                 try:
                     text = await self._prompt()
                 except _ExitSignal:
@@ -235,6 +257,10 @@ class Repl:
                 if not text or not text.strip():
                     continue
                 text = text.strip()
+                if self._running():
+                    self.queue.put_nowait(text)
+                    self.printer.message(self._color("  (queued)", "\x1b[2m"))
+                    continue
                 cmd = parse_slash(text)
                 if cmd is not None:
                     if await self._command(cmd):
@@ -243,17 +269,19 @@ class Repl:
                 if text.startswith("/"):
                     loaded = expand_slash_skill(self.rt, text)
                     if loaded == text:
-                        self.printer.message(
-                            f"unknown command or skill: {text.split()[0]} — /help lists commands"
-                        )
+                        self.printer.message(f"unknown command or skill: {text.split()[0]} — /help")
                         continue
                     text = loaded
-                await self._turn(text)
+                self._start_turn(text)
         finally:
+            self.exiting = True
+            if self._running():
+                self._cancel()
+            await self._wait_idle()
             await self.rt.aclose()
         return self.exit_code
 
-    async def _prompt(self) -> str | None:
+    async def _prompt(self) -> str:
         try:
             with patch_stdout():
                 result = await self.pt.prompt_async()
@@ -261,81 +289,55 @@ class Repl:
             raise _ExitSignal from None
         if result is _EXIT:
             raise _ExitSignal
-        return result
+        return str(result)
+
+    def _start_turn(self, text: str) -> None:
+        self.turn_task = asyncio.create_task(self._turn_queue(text))
+
+    async def _turn_queue(self, text: str) -> None:
+        await self._turn(text)
+        while not self.queue.empty():
+            await self._turn(self.queue.get_nowait())
 
     async def _turn(self, text: str) -> None:
         self.last_prompt = text
-        self.model.turn = self.rt.loop.turn + 1
+        loop = self.rt.loop
+        self.model.turn = loop.turn + 1
         self.model.api_turn = 0
-        self.status.begin_turn()
-        loop = asyncio.get_running_loop()
-        task = asyncio.create_task(self._consume(text))
+        self.model.set_activity("streaming…")
+        self._invalidate()
         ticker = asyncio.create_task(self._ticker())
-
-        def on_sigint() -> None:
-            task.cancel()  # a second Ctrl-C cancels again and skips the bash grace wait
-
-        self._set_sigint(loop, on_sigint)
         try:
-            await task
+            async for ev in loop.run_turn(text):
+                if isinstance(ev, TurnStep):
+                    self.model.api_turn = ev.api_turn
+                elif isinstance(ev, TurnFinished):
+                    u = ev.usage
+                    self.model.ctx_used = ev.context_used
+                    self.model.tokens_in += u.total_input
+                    self.model.tokens_out += u.output_tokens
+                    self.model.cache_read += u.cache_read_input_tokens
+                    self.model.cost_usd += ev.cost_usd
+                    if ev.cancelled:
+                        self.exit_code = 130
+                elif isinstance(ev, LoopError):
+                    self.exit_code = 1
+                await self.printer.handle(ev)
+                self._invalidate()
         finally:
-            self._set_sigint(loop, None)
             ticker.cancel()
-            self.status.end_turn()
-
-    @staticmethod
-    def _set_sigint(loop: asyncio.AbstractEventLoop, handler: Callable[[], None] | None) -> None:
-        try:
-            if handler is None:
-                loop.remove_signal_handler(signal.SIGINT)
-            else:
-                loop.add_signal_handler(signal.SIGINT, handler)
-        except (NotImplementedError, RuntimeError, ValueError):
-            pass
+            self.model.stream_chars = 0
+            self.model.set_activity(None)
+            self._invalidate()
 
     async def _ticker(self) -> None:
+        """Toolbar: elapsed seconds and streaming size; prompt_toolkit redraws on invalidation."""
         while True:
-            self.status.update()
-            await asyncio.sleep(0.1)
+            await asyncio.sleep(0.25)
+            self.model.stream_chars = self.printer.buffered_chars
+            self._invalidate()
 
-    async def _consume(self, text: str) -> None:
-        async for ev in self.rt.loop.run_turn(text):
-            if isinstance(ev, TurnStep):
-                self.model.api_turn = ev.api_turn
-            elif isinstance(ev, TurnFinished):
-                u = ev.usage
-                self.model.ctx_used = self.rt.loop.context_used
-                self.model.tokens_in += u.total_input
-                self.model.tokens_out += u.output_tokens
-                self.model.cache_read += u.cache_read_input_tokens
-                self.model.cost_usd += ev.cost_usd
-                if ev.cancelled:
-                    self.exit_code = 130
-            elif isinstance(ev, LoopError):
-                self.exit_code = 1
-            await self.printer.handle(ev)
-
-    # -- output helpers ----------------------------------------------------------------
-
-    async def _rebuild(self, runtime: Runtime) -> None:
-        """Swap in a fresh runtime: close the old one (MCP servers included), reconnect, rebind."""
-        await self.rt.aclose()
-        self.rt = runtime
-        self.asker = make_prompt_ask(self.rt.loop.permissions)
-        self.last_prompt = None
-        self.model.session_id = self.rt.session.id
-        self.model.tokens_in = self.model.tokens_out = self.model.cache_read = 0
-        self.model.cost_usd = 0.0
-        self.model.ctx_used = self.rt.loop.context_used
-        self.model.turn = self.rt.loop.turn
-        self.model.api_turn = 0
-        for note in await self.rt.connect_mcp():
-            self.printer.message(self.printer.colorize("\x1b[2m", note))
-        self._refresh_mcp_status()
-
-    async def _compact(self, compactor: Any, focus: str) -> None:
-        async for ev in compactor.compact(self.rt.loop, focus=focus):
-            await self.printer.handle(ev)
+    # -- output helpers --------------------------------------------------------------------
 
     def _refresh_mcp_status(self) -> None:
         mcp = self.rt.mcp
@@ -344,6 +346,7 @@ class Repl:
             return
         self.model.mcp_total = len(mcp.status)
         self.model.mcp_ok = sum(1 for s in mcp.status.values() if s.state == "ok")
+        self._invalidate()
 
     def _banner(self) -> None:
         pc = self.cfg.active_provider()
@@ -355,15 +358,14 @@ class Repl:
             )
         loaded = len(self.rt.skills)
         if loaded:
-            self.printer.message(
-                self.printer.colorize("\x1b[2m", f"{loaded} skill(s) loaded (/skills)")
-            )
+            self.printer.message(self._color(f"{loaded} skill(s) loaded (/skills)", "\x1b[2m"))
 
-    # -- commands ----------------------------------------------------------------------
+    # -- commands --------------------------------------------------------------------------
 
     async def _command(self, cmd: Command) -> bool:
         p = self.printer
         if cmd.name in ("exit", "quit"):
+            self.exiting = True
             return True
         if cmd.name == "help":
             p.message(help_text())
@@ -381,7 +383,7 @@ class Repl:
             )
         elif cmd.name == "skills":
             for skill in self.rt.skills.all():
-                flag = "" if not skill.disable_model_invocation else "  (slash only)"
+                flag = "  (slash only)" if skill.disable_model_invocation else ""
                 p.message(
                     f"{skill.qualified_name} [{skill.source}] — {skill.description[:100]}{flag}"
                 )
@@ -390,7 +392,11 @@ class Repl:
         elif cmd.name == "permissions":
             info = self.rt.loop.permissions.describe()
             grants = ", ".join(info["session_grants"]) or "(none)"
-            p.message(f"mode {info['mode']} · session grants: {grants}")
+            auto = getattr(self.rt.loop.permissions, "auto", None)
+            classifier = (
+                f" · classifier {auto.model}" if auto is not None and info["mode"] == "auto" else ""
+            )
+            p.message(f"mode {info['mode']}{classifier} · session grants: {grants}")
         elif cmd.name == "model":
             if not cmd.args:
                 p.message(f"model: {self.rt.loop.model} (fast: {self.rt.loop.fast_model})")
@@ -409,7 +415,7 @@ class Repl:
         elif cmd.name == "retry":
             if self.last_prompt:
                 p.message("retrying the last prompt")
-                await self._turn(self.last_prompt)
+                self._start_turn(self.last_prompt)
             else:
                 p.message("nothing to retry")
         elif cmd.name == "compact":
@@ -419,20 +425,7 @@ class Repl:
             elif compactor.split_index(self.rt.loop.messages) is None:
                 p.message("nothing to compact yet")
             else:
-                self.status.begin_turn()
-                loop = asyncio.get_running_loop()
-                task = asyncio.create_task(self._compact(compactor, cmd.args))
-                self._set_sigint(loop, task.cancel)  # Ctrl-C cancels the summary, not the REPL
-                try:
-                    await task
-                except asyncio.CancelledError:
-                    p.message("compaction cancelled")
-                except Exception as e:
-                    p.message(f"compaction failed: {e}")
-                finally:
-                    self._set_sigint(loop, None)
-                    self.model.ctx_used = self.rt.loop.context_used
-                    self.status.end_turn()
+                self.turn_task = asyncio.create_task(self._compact(compactor, cmd.args))
         elif cmd.name == "mcp":
             mcp = self.rt.mcp
             if mcp is None:
@@ -466,11 +459,34 @@ class Repl:
             p.message(f"/{cmd.name} arrives in phase {PHASE_NOTE[cmd.name]}")
         return False
 
+    async def _compact(self, compactor: Any, focus: str) -> None:
+        """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task."""
+        self.model.set_activity("compacting")
+        self._invalidate()
+        try:
+            async for ev in compactor.compact(self.rt.loop, focus=focus):
+                await self.printer.handle(ev)
+        except asyncio.CancelledError:
+            self.printer.message(self._color("compaction cancelled", "\x1b[2m"))
+        except Exception as e:
+            self.printer.message(f"compaction failed: {e}")
+        finally:
+            self.model.ctx_used = self.rt.loop.context_used
+            self.model.set_activity(None)
+            self._invalidate()
 
-class _ExitSignal(Exception):
-    pass
-
-
-def file_history(path: str) -> Any:
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    return FileHistory(path)
+    async def _rebuild(self, runtime: Runtime) -> None:
+        """Swap in a fresh runtime: close the old one (MCP servers included), reconnect, rebind."""
+        await self._wait_idle()
+        await self.rt.aclose()
+        self.rt = runtime
+        self.last_prompt = None
+        self.model.session_id = self.rt.session.id
+        self.model.tokens_in = self.model.tokens_out = self.model.cache_read = 0
+        self.model.cost_usd = 0.0
+        self.model.ctx_used = self.rt.loop.context_used
+        self.model.turn = self.rt.loop.turn
+        self.model.api_turn = 0
+        for note in await self.rt.connect_mcp():
+            self.printer.message(self._color(f"metro: {note}", "\x1b[2m"))
+        self._refresh_mcp_status()

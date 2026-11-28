@@ -1,0 +1,185 @@
+"""Auto mode: the classifier only sees the ask bucket; any failure falls back to asking."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from conftest import Call, Fail, FakeProvider, FakeTool, Say, collect, make_loop
+
+from metro.app import build_runtime
+from metro.auto_mode import AutoModeClassifier, parse_verdict
+from metro.config import DEFAULT_PERMISSIONS, Config
+from metro.permissions import PermissionPolicy
+from metro.tools import ToolContext
+from metro.tools.bash import Bash
+from metro.tools.files import ReadFile
+from metro.types import (
+    Allow,
+    Ask,
+    Deny,
+    Message,
+    PermissionDecided,
+    Role,
+    StopReason,
+    TextBlock,
+    ToolCall,
+    Usage,
+)
+
+
+class ClassifierProvider:
+    """Stands in for the provider on the classifier path: scripted verdicts."""
+
+    def __init__(self, verdicts: list[str]) -> None:
+        self.verdicts = list(verdicts)
+        self.requests: list[dict[str, Any]] = []
+
+    async def complete(
+        self, *, model: str, system: str, messages: list[Message], max_tokens: int
+    ) -> Message:
+        self.requests.append({"model": model, "system": system, "messages": messages})
+        text = (
+            self.verdicts.pop(0)
+            if self.verdicts
+            else '{"decision": "ask", "reason": "out of script"}'
+        )
+        return Message(
+            role=Role.ASSISTANT,
+            content=[TextBlock(text)],
+            stop_reason=StopReason.END_TURN,
+            usage=Usage(input_tokens=40, output_tokens=10),
+        )
+
+
+def test_parse_verdict() -> None:
+    assert parse_verdict('{"decision": "allow", "reason": "read-only"}') == parse_verdict(
+        'x\n{"decision":"allow","reason":"read-only"}\n'
+    )
+    assert parse_verdict('{"decision": "allow", "reason": "read-only"}').decision == "allow"
+    assert parse_verdict("no json here").decision == "ask"
+    assert parse_verdict('{"decision": "maybe"}').decision == "ask"
+    assert parse_verdict('{"decision": "deny", "reason": "rm -rf"}').reason == "rm -rf"
+
+
+async def test_classifier_caches_and_falls_back(tmp_path: Path) -> None:
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    bash, call = Bash(), ToolCall("t", "bash", {"command": "python3 -m pytest -q"})
+    provider = ClassifierProvider(['{"decision": "allow", "reason": "runs the project tests"}'] * 3)
+    auto = AutoModeClassifier(provider, "classifier-model")
+    v = await auto.classify(call, bash, ctx, "make the tests pass")
+    assert v.decision == "allow" and provider.requests[0]["model"] == "classifier-model"
+    assert (
+        "make the tests pass" in provider.requests[0]["messages"][0].text
+        and "pytest" in provider.requests[0]["messages"][0].text
+    )
+    await auto.classify(call, bash, ctx, "other request")
+    assert len(provider.requests) == 1  # cached by tool + arguments
+    assert auto.turn_usage.total_input == 40
+    broken = ClassifierProvider([])
+    v = await AutoModeClassifier(broken, "m").classify(call, bash, ctx, "")
+    assert v.decision == "ask"
+    failing = FakeProvider([Fail(RuntimeError("down"))])
+    v = await AutoModeClassifier(failing, "m").classify(call, bash, ctx, "")
+    assert v == parse_verdict('{"decision": "ask", "reason": "classifier unavailable"}')
+
+
+async def test_policy_auto_mode_only_classifies_the_ask_bucket(tmp_path: Path) -> None:
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    provider = ClassifierProvider(
+        [
+            '{"decision": "allow", "reason": "project tests"}',
+            '{"decision": "deny", "reason": "destructive"}',
+            '{"decision": "ask", "reason": "network"}',
+        ]
+    )
+    p = PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS)
+    p.auto = AutoModeClassifier(provider, "c")
+    bash = Bash()
+    # static allow: no classifier call
+    assert p.decide_async is not None
+    d = await p.decide_async(ToolCall("1", "read_file", {"path": "x"}), ReadFile(), ctx)
+    assert isinstance(d, Allow) and d.source == "rule" and not provider.requests
+    # static deny: no classifier call
+    d = await p.decide_async(ToolCall("2", "bash", {"command": "sudo ls"}), bash, ctx)
+    assert isinstance(d, Deny) and not provider.requests
+    # ask bucket -> classifier
+    d = await p.decide_async(
+        ToolCall("3", "bash", {"command": "python3 -m pytest -q"}), bash, ctx, "run tests"
+    )
+    assert isinstance(d, Allow) and d.source == "auto" and d.reason == "project tests"
+    d = await p.decide_async(ToolCall("4", "bash", {"command": "rm -rf build"}), bash, ctx)
+    assert isinstance(d, Deny) and "destructive" in d.reason
+    d = await p.decide_async(ToolCall("5", "bash", {"command": "curl x"}), bash, ctx)
+    assert isinstance(d, Ask)
+    # ask mode never calls the classifier
+    p.mode = "ask"
+    d = await p.decide_async(ToolCall("6", "bash", {"command": "curl y"}), bash, ctx)
+    assert isinstance(d, Ask) and len(provider.requests) == 3
+
+
+async def test_loop_auto_mode_runs_allowed_tools_without_prompt(tmp_path: Path) -> None:
+    tool = FakeTool("bash", output="ok")
+    loop = make_loop(
+        FakeProvider([Call("bash", {"text": "pytest"}), Say("done")]),
+        tmp_path,
+        tools=[tool],
+        permissions=PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS),
+    )
+    # bash is not in the static allow list with these args; the classifier approves
+    loop.permissions.allow_bash = []
+    loop.permissions.auto = AutoModeClassifier(
+        ClassifierProvider(['{"decision": "allow", "reason": "tests"}']), "c"
+    )
+    loop.prices = {"c": __import__("metro.types", fromlist=["Prices"]).Prices(input=1.0)}
+    events = await collect(loop, "go", answer=False)
+    assert tool.calls == [{"text": "pytest"}]
+    decided = [e for e in events if isinstance(e, PermissionDecided)]
+    assert (
+        decided
+        and decided[0].allowed
+        and decided[0].source == "auto"
+        and decided[0].reason == "tests"
+    )
+    assert loop.cost_usd == pytest.approx(40 / 1e6)  # the classifier call is billed on its model
+    # denied by the classifier -> error result, no prompt
+    tool2 = FakeTool("bash2", output="nope")
+    loop2 = make_loop(
+        FakeProvider([Call("bash2", {"text": "x"}), Say("ok")]),
+        tmp_path,
+        tools=[tool2],
+        permissions=PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS),
+    )
+    loop2.permissions.auto = AutoModeClassifier(
+        ClassifierProvider(['{"decision": "deny", "reason": "looks destructive"}']), "c"
+    )
+    events = await collect(loop2, "go", answer=False)
+    assert (
+        tool2.calls == []
+        and "auto mode: looks destructive" in loop2.messages[2].tool_results()[0].content
+    )
+    # classifier says ask -> the frontend is prompted
+    tool3 = FakeTool("bash3", output="nope")
+    loop3 = make_loop(
+        FakeProvider([Call("bash3", {"text": "x"}), Say("ok")]),
+        tmp_path,
+        tools=[tool3],
+        permissions=PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS),
+    )
+    loop3.permissions.auto = AutoModeClassifier(
+        ClassifierProvider(['{"decision": "ask", "reason": "unsure"}']), "c"
+    )
+    events = await collect(loop3, "go", answer=False)
+    assert tool3.calls == [] and "Permission denied" in loop3.messages[2].tool_results()[0].content
+
+
+async def test_runtime_attaches_classifier(tmp_path: Path) -> None:
+    fake = FakeProvider([Say("x")])
+    cfg = __import__("dataclasses", fromlist=["replace"]).replace(Config(), model="m1")
+    cfg.providers["zai"].auto_mode_model = ""
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    assert rt.loop.permissions.auto is not None and rt.loop.permissions.auto.model == "m1"
+    cfg.providers["zai"].auto_mode_model = "fast-c"
+    rt2 = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("x")]))
+    assert rt2.loop.permissions.auto.model == "fast-c" and rt2.cfg.permission_mode == "auto"

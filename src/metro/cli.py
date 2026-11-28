@@ -44,8 +44,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "-p",
         "--permission-mode",
-        choices=("ask", "yolo"),
-        help="ask before risky tools (default) or allow all",
+        choices=("auto", "ask", "yolo"),
+        help=(
+            "auto: a classifier model approves safe calls (default); ask: always prompt; "
+            "yolo: never ask"
+        ),
     )
     p.add_argument("--resume", metavar="ID", help="continue a session: id, id prefix or 'latest'")
     p.add_argument(

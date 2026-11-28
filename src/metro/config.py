@@ -52,6 +52,7 @@ class ProviderConfig:
     max_tokens: int = 64_000
     cache_control: bool = True
     thinking: dict[str, Any] | None = None
+    auto_mode_model: str = ""  # classifier model for -p auto; empty = the main model
 
     def resolve_key(self) -> str:
         if self.key_env and os.environ.get(self.key_env, "").strip():
@@ -155,7 +156,7 @@ class Config:
     model: str | None = None  # overrides the provider's model
     base_url: str | None = None  # overrides the provider's base_url
     max_tokens: int | None = None
-    permission_mode: str = "ask"  # ask | yolo
+    permission_mode: str = "auto"  # auto | ask | yolo
     max_turns: int = 50
     no_mcp: bool = False
     no_status: bool = False

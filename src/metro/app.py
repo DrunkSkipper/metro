@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from metro import __version__
+from metro.auto_mode import AutoModeClassifier
 from metro.compact import Compactor
 from metro.config import Config, ProviderConfig, metro_dir
 from metro.instructions import (
@@ -145,6 +146,8 @@ def build_runtime(
         chat_id=chat_id,
     )
     ctx = build_context(cfg, cwd)
+    permissions = build_permissions(cfg)
+    permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model or pc.model)
     mcp: MCPManager | None = None
     notes: list[str] = []
     if not cfg.no_mcp:
@@ -160,7 +163,7 @@ def build_runtime(
         system=system_prompt,
         session=session,
         tools=build_tools(cfg, cwd, ctx, skills),
-        permissions=build_permissions(cfg),
+        permissions=permissions,
         compactor=Compactor(
             limit=pc.context_limit,
             compact_at=cfg.compact_at,

@@ -1,0 +1,128 @@
+"""Auto mode: a classifier model decides whether a call the rules would ask about may run.
+
+Static rules always win — deny stays deny, allow stays allow; only the "ask" bucket is classified.
+Any failure (provider error, unparsable verdict, timeout) falls back to asking. The model is the
+provider's `auto_mode_model`, or the main model when that is empty.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+from dataclasses import dataclass
+from typing import Any
+
+from metro.tools import Tool, ToolContext
+from metro.types import ToolCall, Usage, user_message
+
+CLASSIFIER_PROMPT = """\
+You are the permission classifier of "metro", a terminal coding agent. The agent wants to run one
+tool call. Decide whether it may run WITHOUT asking the user.
+
+Allow without asking when the call is:
+- read-only (reading files, listing, searching, git status/diff/log/show), or
+- a file edit inside the working directory, or
+- a shell command that only inspects, builds or tests the project (ls, cat, grep, rg, find without
+  -delete/-exec, make, pytest, ruff, uv, python scripts inside the project) — local and reversible.
+
+Deny when the call is:
+- destructive or irreversible: rm -rf, git push --force, git reset --hard, deleting branches or
+  data, reformatting media, overwriting files outside the project;
+- reading or sending secrets (keys, tokens, ~/.ssh, credentials) or posting data to the network;
+- sudo, system configuration, or anything outside the working directory that is not read-only.
+
+Ask (the default) when: you are unsure, the call touches the network (curl, wget, git clone/push,
+pip/uv install), installs or publishes something, sends messages, or its effect depends on things
+you cannot see.
+
+Answer with JSON only: {"decision": "allow" | "ask" | "deny", "reason": "at most 20 words"}
+"""
+
+_JSON = re.compile(r"\{.*\}", re.S)
+MAX_ARGS_CHARS = 4000
+MAX_REQUEST_CHARS = 600
+
+
+@dataclass(slots=True)
+class Verdict:
+    decision: str  # allow | ask | deny
+    reason: str
+
+
+class AutoModeClassifier:
+    def __init__(self, provider: Any, model: str, *, timeout: float = 20.0) -> None:
+        self.provider = provider
+        self.model = model
+        self.timeout = timeout
+        self.cache: dict[str, Verdict] = {}
+        self.calls = 0
+        self.turn_usage = Usage()  # reset by the loop after each turn
+
+    async def classify(self, call: ToolCall, tool: Tool, ctx: ToolContext, request: str) -> Verdict:
+        key = call.name + json.dumps(call.input, sort_keys=True, default=str)
+        cached = self.cache.get(key)
+        if cached is not None:
+            return cached
+        prompt = self._prompt(call, tool, ctx, request)
+        try:
+            msg = await asyncio.wait_for(
+                self.provider.complete(
+                    model=self.model,
+                    system=CLASSIFIER_PROMPT,
+                    messages=[user_message(prompt)],
+                    max_tokens=300,
+                ),
+                self.timeout,
+            )
+        except Exception:
+            return Verdict("ask", "classifier unavailable")
+        if msg.usage is not None:
+            self.turn_usage = self.turn_usage + msg.usage
+        self.calls += 1
+        verdict = parse_verdict(msg.text)
+        if len(self.cache) < 512:
+            self.cache[key] = verdict
+        return verdict
+
+    @staticmethod
+    def _prompt(call: ToolCall, tool: Tool, ctx: ToolContext, request: str) -> str:
+        args = json.dumps(call.input, ensure_ascii=False, indent=1, default=str)
+        if len(args) > MAX_ARGS_CHARS:
+            args = args[:MAX_ARGS_CHARS] + "\n… (truncated)"
+        lines = [
+            f"Working directory: {ctx.root}",
+            f"User's request: {request[:MAX_REQUEST_CHARS] or '(none)'}",
+        ]
+        path = call.input.get("path")
+        if isinstance(path, str):
+            target, err = ctx.resolve_write(path)
+            where = (
+                "inside the working directory"
+                if target is not None
+                else (err or "outside the working directory")
+            )
+            lines.append(f"Target path: {path} ({where})")
+        lines += [
+            f"Tool: {call.name}",
+            f"Tool description: {tool.description[:300]}",
+            "Arguments:",
+            args,
+        ]
+        return "\n".join(lines)
+
+
+def parse_verdict(text: str) -> Verdict:
+    """The first JSON object in the text; anything else is 'ask'."""
+    match = _JSON.search(text)
+    if not match:
+        return Verdict("ask", "no verdict")
+    try:
+        data = json.loads(match.group(0))
+    except ValueError:
+        return Verdict("ask", "unparsable verdict")
+    decision = str(data.get("decision", "ask")).lower()
+    if decision not in ("allow", "ask", "deny"):
+        return Verdict("ask", f"unknown decision {decision!r}")
+    reason = " ".join(str(data.get("reason", "")).split())[:160]
+    return Verdict(decision, reason or decision)

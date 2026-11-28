@@ -36,7 +36,8 @@ from metro.types import (
 
 HELP = (
     "commands: /start (bind this chat to a session) · /new · /cd <dir> · /mode ask|yolo · "
-    "/stop (cancel the running turn) · /status · /usage · /sessions · /resume <id> · /help\n"
+    "/stop (cancel the running turn) · /mode auto|ask|yolo · /status · /usage · /sessions\n"
+    "/resume <id> · /help\n"
     "anything else is a prompt; `/skill args` loads a skill"
 )
 POLL_SECONDS = 40
@@ -375,14 +376,14 @@ class TelegramFrontend:
                     )
                 self._bind(state)
             elif name == "mode":
-                if args in ("ask", "yolo"):
+                if args in ("auto", "ask", "yolo"):
                     state.mode = args
                     if state.runtime is not None:
                         state.runtime.loop.permissions.mode = args
                     await self.bus.send(f"mode set to {args}")
                     self._bind(state)
                 else:
-                    await self.bus.send("usage: /mode ask|yolo")
+                    await self.bus.send("usage: /mode auto|ask|yolo")
             elif name == "stop":
                 if state.turn_task and not state.turn_task.done():
                     state.turn_task.cancel()

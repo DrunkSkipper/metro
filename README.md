@@ -43,17 +43,27 @@ metro mcp telegram [--poll]        the Telegram MCP server (register in Claude C
 metro telegram [--cwd DIR] [--allow CHAT_ID]…   headless, driven from Telegram
 ```
 
-Flags: `--provider` `--model` `--base-url` `--max-tokens` `--max-turns` `-p/--permission-mode ask|yolo`
+Flags: `--provider` `--model` `--base-url` `--max-tokens` `--max-turns` `-p/--permission-mode auto|ask|yolo`
 `--no-mcp` `--no-status` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
 same parser (`--resume`/`--continue` and a prompt are ignored there).
 
-REPL: `/help /exit /quit /clear /compact [focus] /usage /skills /permissions /model <id> /reload
-/retry /sessions /resume [id] /mcp` and `/skill args`; Enter submits (trailing `\` continues the
-line, Alt+Enter / Ctrl-J insert a newline), Ctrl-D exits, Ctrl-C at an empty prompt exits (or clears
-the text), Ctrl-C during a turn cancels it (twice skips the bash grace wait); permission prompts take
-`y` / `n` / `a` (always, this session).
+REPL: the prompt stays live during turns — text scrolls above it and the toolbar is the status
+line; Enter during a turn queues the next prompt. `/help /exit /quit /clear /compact [focus] /usage
+/skills /permissions /model <id> /reload /retry /sessions /resume [id] /mcp` and `/<skill-name> args`
+load a skill. Enter submits (trailing `\` continues the line, Alt+Enter / Ctrl-J insert a newline),
+Ctrl-D exits, Ctrl-C cancels the running turn (or exits on an empty prompt); permission asks are
+answered at the prompt with `y` / `n` / `a` (always, this session). Replies render as markdown;
+the model's thinking streams dim above them.
 
-Telegram: `/start /new /cd <dir> /mode ask|yolo /stop /status /usage /sessions /resume <id> /help`
+Permission modes (`-p`, config `permission_mode`):
+- `auto` (default) — static rules first (deny > allow > session grants > class default); only the
+  calls the rules would *ask* about go to a classifier model that answers allow / ask / deny.
+  Every verdict is printed (`⚡ auto-allowed: …` / `⚡ auto-denied: …`). Classifier failures fall
+  back to asking. The model is `[providers.<name>] auto_mode_model`, or the main model when empty.
+- `ask` — always prompt for risky calls.
+- `yolo` — never ask.
+
+Telegram: `/start /new /cd <dir> /mode auto|ask|yolo /stop /status /usage /sessions /resume <id> /help`
 and `/skill args`; a message written as one `> ` quote block is unwrapped (the Claude-to-Claude
 prompt convention). metro needs its **own** bot token (`METRO_BOT_TOKEN`): Telegram allows one
 long-poller per token, so the old bridge and `metro telegram` cannot share a bot.
@@ -82,8 +92,9 @@ long-poller per token, so the old bridge and `metro telegram` cannot share a bot
 - [x] `repl.py`/`render.py` — prompt_toolkit + ANSI rendering, slash commands (`/help /exit /clear
       /usage /skills /permissions /model /reload /retry` + `/skill args`), SIGINT cancels the turn
       (second Ctrl-C skips the bash grace wait), `patch_stdout` keeps prompt and output apart
-- [x] `status.py` — one `StatusModel`, three renderers: bottom toolbar while prompting, last-line
-      bar during turns (cursor save/restore + erase-below), OSC title, Telegram text; cost segment
+- [x] `status.py` — one `StatusModel`, three renderers: bottom toolbar while prompting, a
+      scratch-row bar during turns (no cursor motion; hidden while text streams), OSC title,
+      Telegram text; cost segment
 
 ### Phase 4 — sessions + cost ✅
 - [x] resume/repair (`--resume <id>|latest`, `--continue`, REPL `/resume`, `/sessions`), orphaned
@@ -148,7 +159,7 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | One-shot permission asks deny without a TTY (`[denied: no terminal to ask]`); the model adapts | fail-safe: piped/scripted runs never hang on a prompt |
 | 2026-11-29 | `rg` grep exclusions come *after* the include glob | ripgrep's last matching glob wins; exclusions first were silently overridden by `*` |
 | 2026-11-29 | Z.ai reports `cache_read_input_tokens` in the real loop even with `cache_control` off | the endpoint caches identical prefixes on its own; doctor's two-shot probe just missed it |
-| 2026-11-29 | Status bar via cursor save/restore (CSI s/u) + erase-below, redrawn ≤10 Hz | output may continue mid-line after a redraw; plain move-up-and-clear would break partial lines |
+| 2026-11-29 | Status bar on a scratch row (`CR` + erase-line, no cursor motion), hidden while model text streams, `✻` glyph | cursor save/restore is not portable (corrupted the user's terminal) and a bar that flashes at every line boundary reads as a zsh prompt |
 | 2026-11-29 | SIGINT handler installed only while a turn runs; the loop swallows the task cancellation and finishes with `TurnFinished(cancelled=True)` | prompt_toolkit owns Ctrl-C while prompting; the transcript stays valid after a cancel |
 | 2026-11-29 | `thinking = adaptive` by default for the zai provider | without it GLM-5.4 writes its reasoning into the text channel ("The user wants… I'll…"); with it the answer is clean and thinking blocks are signed |
 | 2026-11-29 | Resume does not restore `read_files` | mtimes are not in the transcript; forcing a re-read before an edit is the safe default |
@@ -162,6 +173,9 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | Bash allow-prefixes never auto-allow commands with substitutions, backticks, redirects, background jobs or newlines; deny prefixes are also checked inside `$(...)`; `find` left out of the defaults | review: `git status\nrm -rf x`, `git status & rm -rf x`, `git status "$(rm -rf x)"` all rode a `git status` allow; `find -delete` ran under a plain `find` |
 | 2026-11-29 | The Telegram server learns a chat only with `--learn` | a bot is reachable by anyone; the first stranger must not become the trusted chat (the shared `~/.claude/telegram_chat_id` covers the usual case) |
 | 2026-11-29 | `/help` is generated from `COMMANDS` | three hand-maintained copies had already drifted |
+| 2026-11-29 | The REPL keeps the prompt live during turns (`patch_stdout`); the toolbar is the status line | a bar that must stay the last line while text scrolls needs an owner of the screen bottom — prompt_toolkit already is one; our own ANSI (cursor save/restore, scratch row) corrupted terminals or flashed like a zsh prompt |
+| 2026-11-29 | Assistant text is buffered and rendered as markdown when the message completes | rich `Markdown` cannot stream token-by-token under a live prompt; the toolbar shows streaming size instead |
+| 2026-11-29 | Auto mode: a classifier model decides the "ask" bucket; model = `auto_mode_model` or the main model | static prefix rules cannot cover real commands (`git -C … log`), and a prompt for every one of them is unusable |
 
 ## Secrets policy
 

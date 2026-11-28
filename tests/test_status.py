@@ -54,7 +54,7 @@ def test_render_line_plain_has_every_segment(tmp_path: Path) -> None:
     m = sample(tmp_path)
     m.set_activity("⏵ bash ls")
     line = strip(render_line(m, color=False))
-    assert line.startswith("➜ harness git:(main)✗ glm-5.4 ⏵ bash ls")
+    assert line.startswith("✻ harness git:(main)✗ glm-5.4 ⏵ bash ls")
     assert "turn 3 · 2" in line and "ctx 12%" in line and "in 1.2k · out 567 · cache 9.9k" in line
     assert "$0.0123" in line and " ask " in line and "mcp 2/3" in line and "#20261129" in line
     assert "⏵ bash ls" in render_title(m) and "turn 3" in render_title(m)
@@ -71,12 +71,12 @@ def test_render_line_truncates_and_colors(tmp_path: Path) -> None:
     assert len(strip(colored)) == len(strip(render_line(m, color=False)))
     frags = render_toolbar(m)
     assert isinstance(frags, list) and all(isinstance(t, str) for _, t in frags)
-    assert "".join(t for _, t in frags).startswith("➜ harness")
+    assert "".join(t for _, t in frags).startswith("✻ harness")
 
 
 def test_segments_hide_empty_parts(tmp_path: Path) -> None:
     m = StatusModel(cwd=tmp_path / "x")
-    assert strip(render_line(m, color=False)).startswith("➜ x")
+    assert strip(render_line(m, color=False)).startswith("✻ x")
     assert "ctx" not in strip(render_line(m, color=False)) and "in " not in strip(
         render_line(m, color=False)
     )
@@ -160,3 +160,22 @@ def test_status_bar_disabled_passes_through(tmp_path: Path) -> None:
 
 
 _ = Seg
+
+
+def test_status_bar_hidden_while_text_streams(tmp_path: Path) -> None:
+    out = Writer()
+    title = re.compile(r"\x1b\][^\x07]*\x07")
+    body = lambda: title.sub("", out.getvalue())  # noqa: E731
+    m = StatusModel(cwd=tmp_path / "p", model="m")
+    bar = StatusBar(m, out.write, enabled=True, color=False, min_interval=0)
+    bar.update(force=True)
+    line = render_line(m, color=False)
+    bar.begin_text()
+    assert not bar.active and body().endswith("\r\x1b[2K")
+    bar.print("line one\n")
+    bar.update(force=True)  # line boundary during streaming: still nothing
+    assert body().endswith("\r\x1b[2Kline one\n") and not bar.active
+    bar.print("line two\n")
+    bar.end_text()  # a tool call starts: the bar is allowed back
+    bar.update(force=True)
+    assert bar.active and body().endswith("line two\n" + line)

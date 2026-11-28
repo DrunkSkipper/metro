@@ -51,6 +51,7 @@ class StatusModel:
     api_turn: int = 0
     activity: str | None = None  # None = idle
     activity_started: float | None = None
+    stream_chars: int = 0  # chars of the current message buffered so far (rendered at the end)
     mcp_ok: int = 0
     mcp_total: int = 0
 
@@ -66,7 +67,8 @@ class StatusModel:
         elapsed = ""
         if self.activity_started is not None and now - self.activity_started >= 1:
             elapsed = f" {now - self.activity_started:.0f}s"
-        return f"{self.activity}{elapsed}"
+        size = f" {human_tokens(self.stream_chars)} chars" if self.stream_chars else ""
+        return f"{self.activity}{elapsed}{size}"
 
     @property
     def ctx_pct(self) -> float:
@@ -109,7 +111,8 @@ class Seg:
 
 def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
     now = now or time.monotonic()
-    segs: list[Seg] = [Seg("➜ ", "green"), Seg(m.cwd.name, "cyan")]
+    # ✻ rather than the robbyrussell ➜: the bar must never be mistaken for the zsh prompt
+    segs: list[Seg] = [Seg("✻ ", "green"), Seg(m.cwd.name, "cyan")]
     if m.git_branch:
         segs += [Seg(" ", "dim"), Seg("git:(", "blue"), Seg(m.git_branch, "blue"), Seg(")", "blue")]
         if m.git_dirty:
@@ -252,6 +255,7 @@ class StatusBar:
         self.min_interval = min_interval
         self._shown = False
         self._suspended = False
+        self._text = False  # model text is streaming: stay out of the way
         self._at_line_start = True
         self._last_render = 0.0
         self._last_line = ""
@@ -270,6 +274,14 @@ class StatusBar:
         self._at_line_start = True
         self.update(force=True)
 
+    def begin_text(self) -> None:
+        """Model text is arriving: hide the line and keep it hidden until the text stops."""
+        self._text = True
+        self.clear()
+
+    def end_text(self) -> None:
+        self._text = False
+
     @property
     def at_line_start(self) -> bool:
         return self._at_line_start
@@ -284,8 +296,8 @@ class StatusBar:
         self._at_line_start = text.endswith("\n")
 
     def update(self, *, force: bool = False, now: float | None = None) -> None:
-        if not self.enabled or self._suspended or not self._at_line_start:
-            return  # mid-line: the next line boundary brings the status back
+        if not self.enabled or self._suspended or self._text or not self._at_line_start:
+            return  # hidden: a prompt owns the terminal, text is streaming, or mid-line
         now = now or time.monotonic()
         if not force and now - self._last_render < self.min_interval:
             return
@@ -311,6 +323,7 @@ class StatusBar:
         self.update(force=True)
 
     def end_turn(self) -> None:
+        self._text = False
         self.clear()
         self.model.set_activity(None)
         self.set_title()
