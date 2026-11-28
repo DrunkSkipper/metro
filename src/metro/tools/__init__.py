@@ -1,0 +1,140 @@
+"""Tool protocol, context, registry and shared helpers. The model proposes; tools execute.
+
+Risk classes drive permission defaults: read-only tools run without asking and may run concurrently.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol, runtime_checkable
+
+from metro.types import ToolOutput, ToolSpec
+
+
+def truncate(text: str, limit: int) -> tuple[str, bool]:
+    """Head 80% + marker + tail 20%; returns (text, was_truncated)."""
+    if len(text) <= limit:
+        return text, False
+    head = int(limit * 0.8)
+    tail = limit - head
+    omitted = len(text) - head - tail
+    return text[:head] + f"\n… [{omitted} chars truncated] …\n" + text[-tail:], True
+
+
+def schema(
+    properties: dict[str, Any], required: Sequence[str], description: str = ""
+) -> dict[str, Any]:
+    return {
+        "type": "object",
+        "properties": properties,
+        "required": list(required),
+        "additionalProperties": False,
+        **({"description": description} if description else {}),
+    }
+
+
+_TYPES: dict[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "array": (list,),
+    "object": (dict,),
+}
+
+
+def validate_args(tool: Tool, args: Any) -> str | None:
+    """Required keys + basic JSON-Schema type check on untrusted model output."""
+    if not isinstance(args, dict):
+        return f"tool input is not an object: {args!r}"
+    props = tool.input_schema.get("properties", {})
+    missing = [k for k in tool.input_schema.get("required", []) if k not in args]
+    if missing:
+        return f"missing required argument(s): {', '.join(missing)}"
+    for key, spec in props.items():
+        value = args.get(key)
+        types = _TYPES.get(spec.get("type", ""))
+        if value is not None and types and not isinstance(value, types):
+            return f"argument '{key}' must be {spec['type']}, got {type(value).__name__}"
+    return None
+
+
+@dataclass
+class ToolContext:
+    root: Path
+    write_roots: list[Path] = field(default_factory=list)
+    cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
+    read_files: dict[Path, float] = field(default_factory=dict)  # mtime at last read
+    skills: Any = None  # SkillRegistry (phase 2)
+    env: dict[str, Any] = field(default_factory=dict)
+
+    def resolve_read(self, arg: str) -> Path:
+        p = Path(arg).expanduser()
+        return p if p.is_absolute() else (self.root / p)
+
+    def resolve_write(self, arg: str) -> tuple[Path | None, str | None]:
+        """Confine writes to the write roots (cwd + memory dir by default)."""
+        p = Path(arg).expanduser()
+        if not p.is_absolute():
+            p = self.root / p
+        try:
+            target = p.resolve()
+        except OSError:
+            return None, f"cannot resolve path: {arg}"
+        for root in self.write_roots:
+            try:
+                if target.is_relative_to(root.resolve()):
+                    return target, None
+            except OSError:
+                continue
+        return None, f"path escapes the write roots: {arg}"
+
+
+@runtime_checkable
+class Tool(Protocol):
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+    is_read_only: bool
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput: ...
+
+
+class ToolRegistry:
+    def __init__(self, tools: Sequence[Tool] = ()) -> None:
+        self._tools: dict[str, Tool] = {t.name: t for t in tools}
+
+    def add(self, tool: Tool) -> None:
+        self._tools[tool.name] = tool
+
+    def get(self, name: str) -> Tool | None:
+        return self._tools.get(name)
+
+    def names(self) -> list[str]:
+        return sorted(self._tools)
+
+    def specs(self) -> list[ToolSpec]:
+        # sorted by name: a deterministic tool order keeps the cached prefix stable
+        return [
+            ToolSpec(t.name, t.description, t.input_schema) for _, t in sorted(self._tools.items())
+        ]
+
+    def __len__(self) -> int:
+        return len(self._tools)
+
+    def __iter__(self):
+        return iter(self._tools.values())
+
+
+__all__ = [
+    "Tool",
+    "ToolContext",
+    "ToolRegistry",
+    "ToolSpec",
+    "schema",
+    "truncate",
+    "validate_args",
+]

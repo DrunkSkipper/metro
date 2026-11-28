@@ -1,0 +1,388 @@
+"""AgentLoop: one user turn = stream -> (tools)* -> answer, keeping the transcript valid.
+
+Invariants: every tool_use gets exactly one tool_result in the immediately following user message
+(success, error, denial or interruption); a partial assistant message is never appended; the pairing
+is asserted before every API call.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from collections.abc import AsyncIterator, Callable, Sequence
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Protocol
+
+from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
+from metro.session import SessionStore
+from metro.tools import Tool, ToolContext, ToolRegistry, validate_args
+from metro.types import (
+    Allow,
+    Ask,
+    Decision,
+    Deny,
+    LoopError,
+    Message,
+    MessageDone,
+    PermissionDecided,
+    PermissionRequest,
+    Prices,
+    RetryScheduled,
+    Role,
+    StopReason,
+    TextDelta,
+    ThinkingDelta,
+    ToolCall,
+    ToolCallFinished,
+    ToolCallStarted,
+    ToolInputDelta,
+    ToolOutput,
+    ToolResultBlock,
+    TurnFinished,
+    TurnStarted,
+    UIEvent,
+    Usage,
+    preview_of,
+    user_message,
+)
+
+MAX_STREAM_ATTEMPTS = 6
+MAX_RETRY_AFTER = 60.0
+
+
+class PairingError(AssertionError):
+    pass
+
+
+def assert_pairing(messages: Sequence[Message]) -> None:
+    for i, m in enumerate(messages):
+        uses = m.tool_uses()
+        if m.role is not Role.ASSISTANT or not uses:
+            continue
+        nxt = messages[i + 1] if i + 1 < len(messages) else None
+        if nxt is None or nxt.role is not Role.USER:
+            raise PairingError(
+                f"message {i} has tool_use blocks without a following tool_result turn"
+            )
+        got = {b.tool_use_id for b in nxt.tool_results()}
+        want = {b.id for b in uses}
+        if got != want:
+            raise PairingError(f"tool_use/tool_result mismatch at message {i}: {want ^ got}")
+
+
+class Compactor(Protocol):
+    def should_compact(self, messages: Sequence[Message]) -> bool: ...
+
+    def compact(self, loop: AgentLoop) -> AsyncIterator[UIEvent]: ...
+
+
+class MaxTurnsReached(Exception):
+    pass
+
+
+@dataclass
+class _TurnState:
+    final: Message | None = None
+    usage: Usage = field(default_factory=Usage)
+    api_turns: int = 0
+    stop: StopReason = StopReason.UNKNOWN
+    extra_usage: Usage = field(default_factory=Usage)  # compaction summaries
+    extra_cost: float = 0.0
+
+
+def _result_preview(content: str, width: int = 160) -> str:
+    lines = [ln for ln in content.strip().splitlines() if ln.strip()]
+    s = " ⏎ ".join(lines[:2]) if lines else "(empty)"
+    return s if len(s) <= width else s[: width - 1] + "…"
+
+
+class AgentLoop:
+    def __init__(
+        self,
+        *,
+        provider: Provider,
+        model: str,
+        system: str,
+        session: SessionStore,
+        tools: ToolRegistry | None = None,
+        permissions: Any = None,  # PermissionPolicy (phase 2)
+        compactor: Compactor | None = None,
+        context: ToolContext | None = None,
+        max_turns: int = 50,
+        max_tokens: int = 64_000,
+        prices: dict[str, Prices] | None = None,
+        fast_model: str | None = None,
+        messages: list[Message] | None = None,
+        on_activity: Callable[[str | None], None] | None = None,
+    ) -> None:
+        self.provider = provider
+        self.model = model
+        self.fast_model = fast_model or model
+        self.system = system
+        self.session = session
+        self.tools = tools or ToolRegistry()
+        self.permissions = permissions
+        self.compactor = compactor
+        self.ctx = context or ToolContext(root=Path.cwd())
+        self.max_turns = max_turns
+        self.max_tokens = max_tokens
+        self.prices = prices or {}
+        self.messages: list[Message] = list(messages or [])
+        self.turn = 0
+        self.usage = Usage()
+        self.cost_usd = 0.0
+        self._on_activity = on_activity
+
+    # -- plumbing -------------------------------------------------------------------
+
+    def _activity(self, text: str | None) -> None:
+        if self._on_activity is not None:
+            self._on_activity(text)
+
+    def _append(self, message: Message) -> None:
+        self.messages.append(message)
+        self.session.append_message(message)
+
+    def prices_for(self, model: str) -> Prices:
+        return self.prices.get(model, Prices())
+
+    # -- the turn -------------------------------------------------------------------
+
+    async def run_turn(self, user_text: str) -> AsyncIterator[UIEvent]:
+        self.turn += 1
+        self.session.append("turn_start", turn=self.turn)
+        yield TurnStarted(self.turn)
+        st = _TurnState()
+        cancelled = False
+        try:
+            self._append(user_message(user_text))
+            if self.compactor is not None and self.compactor.should_compact(self.messages):
+                async for ev in self.compactor.compact(self):
+                    yield ev
+            async for ev in self._steps(st):
+                yield ev
+        except asyncio.CancelledError:
+            cancelled = True
+        except MaxTurnsReached:
+            st.stop = StopReason.UNKNOWN
+            yield LoopError(f"max turns reached ({self.max_turns}); raise --max-turns to continue")
+        except ProviderError as e:
+            st.stop = StopReason.UNKNOWN
+            yield LoopError(str(e))
+        except PairingError as e:
+            st.stop = StopReason.UNKNOWN
+            yield LoopError(f"transcript invariant violated: {e}")
+        except Exception as e:
+            st.stop = StopReason.UNKNOWN
+            yield LoopError(f"{type(e).__name__}: {e}")
+        finally:
+            self._close_open_tool_uses(
+                "Interrupted: the turn was cancelled"
+                if cancelled
+                else "Interrupted: the turn ended before this tool call completed"
+            )
+        total = st.usage + st.extra_usage
+        cost = st.usage.cost_usd(self.prices_for(self.model)) + st.extra_cost
+        self.usage = self.usage + total
+        self.cost_usd += cost
+        self.session.append(
+            "turn_end",
+            turn=self.turn,
+            stop_reason=st.stop.value,
+            cancelled=cancelled,
+            usage=total.to_dict(),
+            cost_usd=round(cost, 6),
+            api_turns=st.api_turns,
+        )
+        yield TurnFinished(st.stop, total, cost, st.api_turns, cancelled)
+
+    async def _steps(self, st: _TurnState) -> AsyncIterator[UIEvent]:
+        consecutive_bad = 0
+        for api_turn in range(1, self.max_turns + 1):
+            assert_pairing(self.messages)
+            st.api_turns = api_turn
+            async for ev in self._stream(st):
+                yield ev
+            msg = st.final
+            assert msg is not None
+            msg.api_turn = api_turn
+            self._append(msg)
+            st.usage = st.usage + (msg.usage or Usage())
+            stop = msg.stop_reason or StopReason.UNKNOWN
+            calls = [ToolCall(b.id, b.name, b.input) for b in msg.tool_uses()]
+            if stop is StopReason.MAX_TOKENS:
+                consecutive_bad += 1
+                if not calls:
+                    st.stop = stop
+                    return
+                # a truncated tool input must never run: answer with errors, let the model re-issue
+                self._append(
+                    user_message(
+                        blocks=[
+                            ToolResultBlock(
+                                c.id,
+                                "tool input truncated at max_tokens; re-issue with smaller args",
+                                True,
+                            )
+                            for c in calls
+                        ]
+                    )
+                )
+                if consecutive_bad >= 2:
+                    raise ProviderError("two consecutive responses hit max_tokens")
+                continue
+            if stop is StopReason.PAUSE_TURN:
+                consecutive_bad += 1
+                if consecutive_bad >= 2:
+                    raise ProviderError("two consecutive pause_turn responses")
+                continue
+            if stop is StopReason.UNKNOWN:
+                raise ProviderError("response without a stop_reason")
+            if not calls:
+                st.stop = stop
+                return
+            consecutive_bad = 0
+            async for ev in self._run_tools(calls):
+                yield ev
+            if self.compactor is not None and self.compactor.should_compact(self.messages):
+                async for ev in self.compactor.compact(self):
+                    yield ev
+        raise MaxTurnsReached
+
+    async def _stream(self, st: _TurnState) -> AsyncIterator[UIEvent]:
+        attempt = 0
+        while True:
+            shown = False
+            try:
+                self._activity("streaming…")
+                async for ev in self.provider.stream(
+                    model=self.model,
+                    system=self.system,
+                    messages=self.messages,
+                    tools=self.tools.specs(),
+                    max_tokens=self.max_tokens,
+                ):
+                    if isinstance(ev, (TextDelta, ThinkingDelta, ToolInputDelta)):
+                        shown = True
+                    if isinstance(ev, MessageDone):
+                        st.final = ev.message
+                    elif isinstance(ev, (TextDelta, ThinkingDelta)):
+                        yield ev
+                return
+            except ProviderError as e:
+                err = wrap_stream_error(e, shown)
+                retry_after = getattr(e, "retry_after", None)
+                if not err.retryable or attempt >= MAX_STREAM_ATTEMPTS:
+                    raise err from None
+                attempt += 1
+                wait = backoff_delay(attempt)
+                if retry_after:
+                    try:
+                        wait = min(float(retry_after), MAX_RETRY_AFTER)
+                    except ValueError:
+                        pass
+                yield RetryScheduled(attempt, round(wait, 1), str(err))
+                await asyncio.sleep(wait)
+            finally:
+                self._activity(None)
+
+    async def _run_tools(self, calls: list[ToolCall]) -> AsyncIterator[UIEvent]:
+        tools = [self.tools.get(c.name) for c in calls]
+        # permissions first, in model order: prompts appear in order and one `n` blocks nothing else
+        decisions: list[Decision] = []
+        for call, tool in zip(calls, tools, strict=True):
+            if tool is None:
+                decisions.append(Allow("default"))
+                continue
+            d = self.permissions.decide(call, tool, self.ctx) if self.permissions else Allow("yolo")
+            if isinstance(d, Ask):
+                fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
+                self._activity(f"waiting for permission: {tool.name}")
+                try:
+                    yield PermissionRequest(call, d.preview, fut)
+                    allowed = await fut
+                finally:
+                    self._activity(None)
+                d = Allow("asked") if allowed else Deny("Permission denied by user")
+            decisions.append(d)
+        for call, d in zip(calls, decisions, strict=True):
+            yield PermissionDecided(
+                call.id,
+                isinstance(d, Allow),
+                d.source if isinstance(d, Allow) else "rule",
+                d.reason if isinstance(d, Deny) else "",
+            )
+        results: list[ToolResultBlock | None] = [None] * len(calls)
+        run: list[int] = []
+        for i, (call, tool, d) in enumerate(zip(calls, tools, decisions, strict=True)):
+            if isinstance(d, Deny):
+                results[i] = ToolResultBlock(call.id, f"Permission denied: {d.reason}", True)
+            elif tool is None:
+                results[i] = ToolResultBlock(call.id, f"unknown tool: {call.name}", True)
+            elif (err := validate_args(tool, call.input)) is not None:
+                results[i] = ToolResultBlock(call.id, f"invalid arguments: {err}", True)
+            else:
+                run.append(i)
+        for i in run:
+            yield ToolCallStarted(
+                calls[i].id,
+                calls[i].name,
+                calls[i].input,
+                preview_of(calls[i].name, calls[i].input),
+            )
+        finished: dict[int, tuple[ToolOutput, float]] = {}
+
+        async def one(i: int) -> None:
+            finished[i] = await self._run_tool(tools[i], calls[i])
+
+        # read-only tools are parallel-safe; everything else runs sequentially in model order
+        read_only = [i for i in run if tools[i].is_read_only]
+        rest = [i for i in run if not tools[i].is_read_only]
+        if read_only:
+            await asyncio.gather(*(one(i) for i in read_only))
+        for i in rest:
+            await one(i)
+        for i in run:
+            out, ms = finished[i]
+            results[i] = ToolResultBlock(calls[i].id, out.content, out.is_error)
+            d = decisions[i]
+            self.session.append(
+                "tool_result",
+                tool_use_id=calls[i].id,
+                name=calls[i].name,
+                is_error=out.is_error,
+                truncated=out.truncated,
+                duration_ms=round(ms),
+                permission=d.source if isinstance(d, Allow) else "rule",
+            )
+            yield ToolCallFinished(
+                calls[i].id,
+                calls[i].name,
+                out.is_error,
+                _result_preview(out.content),
+                ms,
+                out.truncated,
+            )
+        self._append(user_message(blocks=[r for r in results if r is not None]))
+
+    async def _run_tool(self, tool: Tool, call: ToolCall) -> tuple[ToolOutput, float]:
+        start = time.monotonic()
+        self._activity(f"⏵ {tool.name} {preview_of(tool.name, call.input)[:80]}")
+        try:
+            out = await tool.run(call.input, self.ctx)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            out = ToolOutput(f"{type(e).__name__}: {e}", is_error=True)
+        finally:
+            self._activity(None)
+        return out, (time.monotonic() - start) * 1000
+
+    def _close_open_tool_uses(self, reason: str) -> None:
+        """Guarantee the transcript never ends in unanswered tool_use blocks (resume safety)."""
+        if not self.messages or self.messages[-1].role is not Role.ASSISTANT:
+            return
+        uses = self.messages[-1].tool_uses()
+        if uses:
+            self._append(user_message(blocks=[ToolResultBlock(u.id, reason, True) for u in uses]))

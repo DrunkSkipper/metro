@@ -1,0 +1,120 @@
+"""Config loading: defaults, TOML merge, ${VAR} expansion, key resolution, overrides."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import pytest
+
+from metro.config import Config, ConfigError, apply_toml, load_config
+from metro.types import Prices
+
+
+def test_defaults() -> None:
+    cfg = Config()
+    pc = cfg.active_provider()
+    assert pc.name == "zai" and pc.auth == "bearer" and pc.model == "glm-5.4"
+    assert pc.cache_control is False and pc.fast_model == "glm-5.3-flash"
+    assert pc.base_url == "https://api.z.ai/api/anthropic" and pc.context_limit == 1_000_000
+    assert (
+        cfg.permissions["allow_tools"][0] == "read_file" and "sudo " in cfg.permissions["deny_bash"]
+    )
+    assert cfg.permission_mode == "ask" and cfg.max_turns == 50
+
+
+def test_toml_merge_and_expansion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("SECRET_TOKEN", "s3cret")
+    f = tmp_path / "c.toml"
+    f.write_text(
+        """
+provider = "anthropic"
+model = "claude-sonnet-5-5"
+max_turns = 7
+[providers.zai]
+model = "glm-5.3-flash[1m]"
+cache_control = false
+[prices."glm-5.4[1m]"]
+input = 2.0
+output = 8.0
+cache_read = 0.4
+[permissions]
+allow_bash = ["ls"]
+deny_tools = ["mcp__gitlab__*"]
+[tools]
+read_roots = ["~/src"]
+write_roots = ["/tmp/w"]
+[mcp.servers.echo]
+command = "echo"
+args = ["${SECRET_TOKEN}"]
+[telegram]
+allowed_chats = ["123"]
+"""
+    )
+    cfg = load_config([f])
+    assert cfg.provider == "anthropic" and cfg.model == "claude-sonnet-5-5" and cfg.max_turns == 7
+    assert (
+        cfg.providers["zai"].model == "glm-5.3-flash[1m]"
+        and cfg.providers["zai"].cache_control is False
+    )
+    assert cfg.providers["zai"].base_url  # untouched by the partial section
+    assert cfg.prices["glm-5.4[1m]"] == Prices(2.0, 8.0, 0.4)
+    assert cfg.permissions["allow_bash"] == ["ls"] and cfg.permissions["deny_tools"] == [
+        "mcp__gitlab__*"
+    ]
+    assert cfg.permissions["allow_tools"]  # defaults survive partial sections
+    assert cfg.read_roots == [Path.home() / "src"] and cfg.write_roots == [Path("/tmp/w")]
+    assert cfg.mcp_servers["echo"]["args"] == ["s3cret"]
+    assert cfg.telegram["allowed_chats"] == ["123"] and cfg.telegram["status_interval"] == 2.0
+    assert cfg.config_paths == [f]
+    pc = cfg.active_provider()
+    assert pc.name == "anthropic" and pc.model == "claude-sonnet-5-5"
+
+
+def test_unknown_provider_and_keys(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="unknown provider"):
+        apply_toml(Config(), {"provider": "nope"}).active_provider()
+    with pytest.raises(ConfigError, match="unknown keys"):
+        apply_toml(Config(), {"providers": {"zai": {"bogus": 1}}})
+    with pytest.raises(ConfigError, match="unknown key"):
+        apply_toml(Config(), {"permissions": {"bogus": []}})
+    with pytest.raises(ConfigError, match="not found"):
+        load_config([tmp_path / "missing.toml"])
+
+
+def test_missing_explicit_config_but_default_optional(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    assert load_config().config_paths == []
+
+
+def test_key_resolution_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    key_file = tmp_path / "k"
+    cfg = apply_toml(Config(), {"providers": {"zai": {"key_file": str(key_file)}}})
+    monkeypatch.delenv("ZAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "noclaude"))
+    with pytest.raises(ConfigError, match="no API key"):
+        cfg.active_provider().resolve_key()
+    key_file.write_text("from-file\n")
+    assert cfg.active_provider().resolve_key() == "from-file"
+    monkeypatch.setenv("ZAI_API_KEY", "from-env")
+    assert cfg.active_provider().resolve_key() == "from-env"
+    # last resort: the token Claude Code injects, read from its settings.json
+    monkeypatch.delenv("ZAI_API_KEY")
+    key_file.unlink()
+    (tmp_path / "claude").mkdir()
+    (tmp_path / "claude" / "settings.json").write_text(
+        json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "from-claude"}})
+    )
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    assert cfg.active_provider().resolve_key() == "from-claude"
+
+
+def test_base_url_empty_means_default(tmp_path: Path) -> None:
+    cfg = apply_toml(Config(), {"providers": {"anthropic": {"base_url": ""}}})
+    assert cfg.providers["anthropic"].base_url is None
+    cfg = apply_toml(cfg, {"base_url": "http://x", "max_tokens": 1000})
+    pc = cfg.active_provider()
+    assert pc.base_url == "http://x" and pc.max_tokens == 1000

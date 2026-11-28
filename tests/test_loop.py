@@ -1,0 +1,333 @@
+"""AgentLoop invariants with the scripted FakeProvider: pairing, denial, cancellation, retries."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from pathlib import Path
+
+import pytest
+from conftest import (
+    Call,
+    Calls,
+    FakeProvider,
+    FakeTool,
+    Say,
+    Stop,
+    collect,
+    make_loop,
+    retryable,
+)
+
+from metro.loop import PairingError, assert_pairing
+from metro.provider import ProviderError
+from metro.session import read_records
+from metro.types import (
+    Allow,
+    Ask,
+    Deny,
+    LoopError,
+    Message,
+    PermissionDecided,
+    PermissionRequest,
+    RetryScheduled,
+    Role,
+    StopReason,
+    TextDelta,
+    ToolCallFinished,
+    ToolCallStarted,
+    ToolResultBlock,
+    ToolUseBlock,
+    TurnFinished,
+    user_message,
+)
+
+
+def text_of(events: list) -> str:
+    return "".join(e.text for e in events if isinstance(e, TextDelta))
+
+
+def finished(events: list) -> TurnFinished:
+    return [e for e in events if isinstance(e, TurnFinished)][-1]
+
+
+async def test_text_only_turn(tmp_path: Path) -> None:
+    loop = make_loop(FakeProvider([Say("Hello")]), tmp_path)
+    events = await collect(loop, "hi")
+    assert text_of(events) == "Hello"
+    f = finished(events)
+    assert f.stop_reason is StopReason.END_TURN and f.api_turns == 1 and not f.cancelled
+    assert [m.role for m in loop.messages] == [Role.USER, Role.ASSISTANT]
+    assert loop.messages[0].text == "hi"
+    types = [r["type"] for r in read_records(loop.session.path)]
+    assert types == ["session_start", "turn_start", "message", "message", "turn_end"]
+    assert loop.usage.total_input == 150  # message_start + final usage of one response
+
+
+async def test_tool_round_trip_keeps_pairing(tmp_path: Path) -> None:
+    tool = FakeTool("echo", output="pong")
+    loop = make_loop(
+        FakeProvider([Call("echo", {"text": "ping"}), Say("pong!")]), tmp_path, tools=[tool]
+    )
+    events = await collect(loop, "hi")
+    assert tool.calls == [{"text": "ping"}]
+    assert [m.role for m in loop.messages] == [Role.USER, Role.ASSISTANT, Role.USER, Role.ASSISTANT]
+    results = loop.messages[2].tool_results()
+    assert len(results) == 1 and results[0].content == "pong" and not results[0].is_error
+    assert_pairing(loop.messages)
+    started = [e for e in events if isinstance(e, ToolCallStarted)]
+    done = [e for e in events if isinstance(e, ToolCallFinished)]
+    assert len(started) == 1 and started[0].preview == '{"text": "ping"}'
+    assert len(done) == 1 and done[0].is_error is False
+    # the provider saw the tool spec
+    assert [t.name for t in loop.provider.requests[0]["tools"]] == ["echo"]
+    rec = [r for r in read_records(loop.session.path) if r["type"] == "tool_result"]
+    assert rec[0]["permission"] == "yolo" and rec[0]["is_error"] is False
+
+
+async def test_multiple_tool_uses_in_one_user_message(tmp_path: Path) -> None:
+    a, b = FakeTool("a", output="A"), FakeTool("b", output="B")
+    loop = make_loop(
+        FakeProvider([Calls(("a", {"text": "1"}), ("b", {"text": "2"})), Say("done")]),
+        tmp_path,
+        tools=[a, b],
+    )
+    await collect(loop, "hi")
+    results = loop.messages[2].tool_results()
+    assert [r.content for r in results] == ["A", "B"]
+    assert [r.tool_use_id for r in results] == [u.id for u in loop.messages[1].tool_uses()]
+    assert a.calls == [{"text": "1"}] and b.calls == [{"text": "2"}]
+
+
+async def test_unknown_tool_and_invalid_args_are_errors_not_crashes(tmp_path: Path) -> None:
+    good = FakeTool("good")
+    loop = make_loop(
+        FakeProvider([Calls(("nope", {}), ("good", {"wrong": 1})), Say("ok")]),
+        tmp_path,
+        tools=[good],
+    )
+    events = await collect(loop, "hi")
+    results = loop.messages[2].tool_results()
+    assert results[0].is_error and "unknown tool: nope" in results[0].content
+    assert results[1].is_error and "missing required argument" in results[1].content
+    assert good.calls == []
+    assert finished(events).stop_reason is StopReason.END_TURN
+
+
+async def test_tool_exception_becomes_error_result(tmp_path: Path) -> None:
+    boom = FakeTool("boom", error=RuntimeError("exploded"))
+    loop = make_loop(FakeProvider([Call("boom", {"text": "x"}), Say("ok")]), tmp_path, tools=[boom])
+    events = await collect(loop, "hi")
+    r = loop.messages[2].tool_results()[0]
+    assert r.is_error and "RuntimeError: exploded" in r.content
+    assert next(e for e in events if isinstance(e, ToolCallFinished)).is_error
+
+
+class DenyAll:
+    def decide(self, call, tool, ctx):
+        return Deny("policy says no")
+
+
+async def test_denied_tool_never_runs(tmp_path: Path) -> None:
+    tool = FakeTool("write_file")
+    loop = make_loop(
+        FakeProvider([Call("write_file", {"text": "x"}), Say("ok")]),
+        tmp_path,
+        tools=[tool],
+        permissions=DenyAll(),
+    )
+    events = await collect(loop, "hi")
+    assert tool.calls == []
+    r = loop.messages[2].tool_results()[0]
+    assert r.is_error and "Permission denied: policy says no" in r.content
+    decided = [e for e in events if isinstance(e, PermissionDecided)]
+    assert decided and decided[0].allowed is False and decided[0].reason == "policy says no"
+
+
+class AskAlways:
+    def decide(self, call, tool, ctx):
+        return Ask(f"{tool.name} preview")
+
+
+async def test_permission_ask_resolved_by_frontend(tmp_path: Path) -> None:
+    tool = FakeTool("bash")
+    loop = make_loop(
+        FakeProvider([Call("bash", {"text": "ls"}), Say("ok")]),
+        tmp_path,
+        tools=[tool],
+        permissions=AskAlways(),
+    )
+    events = await collect(loop, "hi", answer=True)
+    reqs = [e for e in events if isinstance(e, PermissionRequest)]
+    assert len(reqs) == 1 and reqs[0].preview == "bash preview" and reqs[0].future.done()
+    assert tool.calls == [{"text": "ls"}]
+    rec = next(r for r in read_records(loop.session.path) if r["type"] == "tool_result")
+    assert rec["permission"] == "asked"
+
+
+async def test_permission_ask_answered_no(tmp_path: Path) -> None:
+    tool = FakeTool("bash")
+    loop = make_loop(
+        FakeProvider([Call("bash", {"text": "ls"}), Say("ok")]),
+        tmp_path,
+        tools=[tool],
+        permissions=AskAlways(),
+    )
+    await collect(loop, "hi", answer=False)
+    assert tool.calls == []
+    assert "Permission denied" in loop.messages[2].tool_results()[0].content
+
+
+async def test_max_tokens_tool_use_is_never_run(tmp_path: Path) -> None:
+    tool = FakeTool("echo")
+    loop = make_loop(
+        FakeProvider(
+            [Stop(StopReason.MAX_TOKENS, tool=("echo", {"text": "partial"})), Say("retried")]
+        ),
+        tmp_path,
+        tools=[tool],
+    )
+    events = await collect(loop, "hi")
+    assert tool.calls == []
+    r = loop.messages[2].tool_results()[0]
+    assert r.is_error and "truncated at max_tokens" in r.content
+    assert finished(events).stop_reason is StopReason.END_TURN
+
+
+async def test_two_consecutive_max_tokens_stop_the_turn(tmp_path: Path) -> None:
+    tool = FakeTool("echo")
+    loop = make_loop(
+        FakeProvider(
+            [
+                Stop(StopReason.MAX_TOKENS, tool=("echo", {"text": "a"})),
+                Stop(StopReason.MAX_TOKENS, tool=("echo", {"text": "b"})),
+            ]
+        ),
+        tmp_path,
+        tools=[tool],
+    )
+    events = await collect(loop, "hi")
+    errs = [e for e in events if isinstance(e, LoopError)]
+    assert errs and "max_tokens" in errs[0].message
+    assert_pairing(loop.messages)
+
+
+async def test_max_turns(tmp_path: Path) -> None:
+    tool = FakeTool("echo")
+    loop = make_loop(
+        FakeProvider([Call("echo", {"text": "x"}) for _ in range(10)]),
+        tmp_path,
+        tools=[tool],
+        max_turns=3,
+    )
+    events = await collect(loop, "hi")
+    errs = [e for e in events if isinstance(e, LoopError)]
+    assert errs and "max turns" in errs[0].message
+    # the last assistant tool_use got interrupted results, so the transcript stays resumable
+    assert_pairing(loop.messages)
+    assert loop.messages[-1].role is Role.USER  # every tool_use was answered before stopping
+    assert not loop.messages[-1].tool_results()[0].is_error
+
+
+async def test_cancel_during_tool_closes_tool_uses(tmp_path: Path) -> None:
+    gate = asyncio.Event()  # never set: the tool blocks until the cancel
+    slow = FakeTool("slow", block=gate)
+    loop = make_loop(
+        FakeProvider([Call("slow", {"text": "x"}), Say("never")]), tmp_path, tools=[slow]
+    )
+
+    async def run() -> list:
+        return await collect(loop, "hi")
+
+    task = asyncio.create_task(run())
+    await asyncio.sleep(0.05)
+    task.cancel()
+    events = await task
+    f = finished(events)
+    assert f.cancelled and f.stop_reason is StopReason.UNKNOWN
+    assert_pairing(loop.messages)
+    r = loop.messages[-1].tool_results()[0]
+    assert r.is_error and "cancelled" in r.content
+    assert len(loop.messages) == 3  # no partial assistant message appended
+
+
+async def test_retry_before_any_delta(tmp_path: Path, fast_sleep: list) -> None:
+    from conftest import Fail
+
+    loop = make_loop(FakeProvider([Fail(retryable("429")), Say("ok")]), tmp_path)
+    events = await collect(loop, "hi")
+    assert text_of(events) == "ok"
+    sched = [e for e in events if isinstance(e, RetryScheduled)]
+    assert len(sched) == 1 and sched[0].attempt == 1
+    assert len(loop.provider.requests) == 2
+
+
+async def test_no_retry_after_deltas(tmp_path: Path, fast_sleep: list) -> None:
+    from conftest import FailAfter
+
+    loop = make_loop(FakeProvider([FailAfter("partial", retryable("stream died"))]), tmp_path)
+    events = await collect(loop, "hi")
+    assert text_of(events) == "partial"
+    errs = [e for e in events if isinstance(e, LoopError)]
+    assert errs and "stream died" in errs[0].message
+    assert not [e for e in events if isinstance(e, RetryScheduled)]
+    assert len(loop.provider.requests) == 1
+
+
+async def test_non_retryable_error_surfaces(tmp_path: Path) -> None:
+    from conftest import Fail
+
+    loop = make_loop(FakeProvider([Fail(ProviderError("400 bad"))]), tmp_path)
+    events = await collect(loop, "hi")
+    assert next(e for e in events if isinstance(e, LoopError)).message == "400 bad"
+    assert len(loop.provider.requests) == 1
+
+
+async def test_read_only_tools_run_concurrently(tmp_path: Path) -> None:
+    a, b = FakeTool("a", is_read_only=True), FakeTool("b", is_read_only=True)
+    a.delay = b.delay = 0.05
+    loop = make_loop(
+        FakeProvider([Calls(("a", {"text": "1"}), ("b", {"text": "2"})), Say("done")]),
+        tmp_path,
+        tools=[a, b],
+    )
+    t0 = time.monotonic()
+    await collect(loop, "hi")
+    assert time.monotonic() - t0 < 0.09
+
+
+async def test_write_tools_run_sequentially(tmp_path: Path) -> None:
+    order: list[str] = []
+
+    async def mark(name: str) -> None:
+        order.append(f"{name}:start")
+        await asyncio.sleep(0.02)
+        order.append(f"{name}:end")
+
+    a, b = FakeTool("a", on_run=lambda: mark("a")), FakeTool("b", on_run=lambda: mark("b"))
+
+    loop = make_loop(
+        FakeProvider([Calls(("a", {"text": "1"}), ("b", {"text": "2"})), Say("done")]),
+        tmp_path,
+        tools=[a, b],
+    )
+    await collect(loop, "hi")
+    assert order == ["a:start", "a:end", "b:start", "b:end"]
+
+
+def test_assert_pairing_detects_violations() -> None:
+    msgs = [
+        user_message("hi"),
+        Message(role=Role.ASSISTANT, content=[ToolUseBlock("t", "x", {})]),
+    ]
+    with pytest.raises(PairingError):
+        assert_pairing(msgs)
+    msgs.append(user_message(blocks=[ToolResultBlock("other", "x")]))
+    with pytest.raises(PairingError):
+        assert_pairing(msgs)
+    msgs[-1] = user_message(blocks=[ToolResultBlock("t", "x")])
+    assert_pairing(msgs)
+
+
+def test_allow_defaults() -> None:
+    assert Allow().source == "rule"

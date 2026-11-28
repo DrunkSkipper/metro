@@ -36,14 +36,13 @@ the transcript valid (every `tool_use` gets exactly one `tool_result`, even on e
 ### Phase 0 — bootstrap ✅
 - [x] repo (git `main`), uv package scaffold, `.gitignore`, Makefile, README, learning log, secrets policy
 
-### Phase 1 — provider + types + instructions/memory + `metro doctor`
-- [ ] `types.py` (provider-neutral blocks/messages/events), `prompts.py`, `instructions.py`
+### Phase 1 — provider + types + instructions/memory + `metro doctor` ✅
+- [x] `types.py` (provider-neutral blocks/messages/events), `prompts.py`, `instructions.py`
       (CLAUDE.md hierarchy + rules + @imports + memory dir/contract), `config.py`
-- [ ] `provider/` — `Provider` protocol, `AnthropicProvider` (streaming, conversion, cache_control,
-      metro-owned retries), one-shot `metro "prompt"`
-- [ ] `metro doctor` — live provider compatibility probe (SSE shapes, tool input streaming,
-      stop reasons, thinking, cache_control, limits, 429s) + instruction/memory sizes
-- [ ] minimal append-only `session.py`
+- [x] `provider/` — `Provider` protocol, `AnthropicProvider` (streaming, conversion, metro-owned
+      retries), one-shot `metro "prompt"`; full `AgentLoop` with the pairing guard (tools arrive next)
+- [x] `metro doctor` — live provider compatibility probe + instruction/memory sizes
+- [x] minimal append-only `session.py` (records written; resume arrives in phase 4)
 
 ### Phase 2 — tools + permissions + skills
 - [ ] `tools/` — read/write/edit/list, glob/grep, bash (process group, timeout, truncation), `Skill`
@@ -90,6 +89,10 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-28 | Same CLAUDE.md hierarchy, memory dir, skills and MCP config as Claude Code | one setup for both tools; no duplicated instructions or servers |
 | 2026-11-28 | One `StatusModel`, three surfaces (terminal bottom line, Telegram status, cost segment) | same facts everywhere; the line is the single last terminal line so output never interleaves |
 | 2026-11-28 | JSONL sessions under `~/.metro`, append-only, write-through | crash-safe resume; the transcript is the audit log |
+| 2026-11-29 | Model ids without the `[1m]` suffix (`glm-5.4`, `glm-5.3-flash`) | Z.ai answers `1211 Unknown Model`; `[1m]` is Claude Code's client-side context-window alias marker |
+| 2026-11-29 | `cache_control = false` for the zai provider | accepted by the endpoint but `cache_read_input_tokens` stays 0 (doctor) — no point paying for a marker |
+| 2026-11-29 | Parsed stream events are matched by the plain SSE names (`message_start`, `content_block_delta`) | the `raw_*` literals are the wire union's discriminators; the SDK's `ParsedMessageStreamEvent` uses plain names plus accumulated `text`/`input_json` events |
+| 2026-11-29 | `doctor` is a permanent command, not a throwaway spike | the probe is reusable after every SDK/provider change and documents the compat facts |
 
 ## Secrets policy
 

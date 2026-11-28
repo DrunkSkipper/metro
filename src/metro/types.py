@@ -1,0 +1,436 @@
+"""Provider-neutral data model: blocks, messages, usage, tools, decisions and events.
+
+The only shared vocabulary: loop, session, compaction and UI never import `anthropic`.
+Assistant messages are append-only (never edited, thinking blocks never stripped).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+import uuid
+from dataclasses import dataclass, field
+from enum import StrEnum
+from typing import Any
+
+
+def new_id() -> str:
+    return uuid.uuid4().hex[:12]
+
+
+class Role(StrEnum):
+    USER = "user"
+    ASSISTANT = "assistant"
+
+
+class StopReason(StrEnum):
+    END_TURN = "end_turn"
+    TOOL_USE = "tool_use"
+    MAX_TOKENS = "max_tokens"
+    STOP_SEQUENCE = "stop_sequence"
+    PAUSE_TURN = "pause_turn"
+    REFUSAL = "refusal"
+    UNKNOWN = "unknown"
+
+    @classmethod
+    def parse(cls, value: str | None) -> StopReason:
+        try:
+            return cls(value) if value else cls.UNKNOWN
+        except ValueError:
+            return cls.UNKNOWN
+
+
+# --- content blocks -------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class TextBlock:
+    text: str
+
+
+@dataclass(slots=True)
+class ThinkingBlock:
+    thinking: str
+    signature: str = ""
+
+
+@dataclass(slots=True)
+class ToolUseBlock:
+    id: str
+    name: str
+    input: dict[str, Any]
+
+
+@dataclass(slots=True)
+class ToolResultBlock:
+    tool_use_id: str
+    content: str
+    is_error: bool = False
+
+
+@dataclass(slots=True)
+class RawBlock:
+    """A block metro does not model natively (redacted_thinking, server tools, ...), kept as-is."""
+
+    type: str
+    data: dict[str, Any]
+
+
+Block = TextBlock | ThinkingBlock | ToolUseBlock | ToolResultBlock | RawBlock
+
+
+def block_to_dict(b: Block) -> dict[str, Any]:
+    if isinstance(b, RawBlock):
+        return dict(b.data)
+    match b:
+        case TextBlock(text=text):
+            return {"type": "text", "text": text}
+        case ThinkingBlock(thinking=t, signature=s):
+            return {"type": "thinking", "thinking": t, "signature": s}
+        case ToolUseBlock(id=i, name=n, input=inp):
+            return {"type": "tool_use", "id": i, "name": n, "input": inp}
+        case ToolResultBlock(tool_use_id=tid, content=c, is_error=err):
+            d: dict[str, Any] = {"type": "tool_result", "tool_use_id": tid, "content": c}
+            if err:
+                d["is_error"] = True
+            return d
+    return {"type": "text", "text": ""}
+
+
+def block_from_dict(d: dict[str, Any]) -> Block:
+    match d.get("type"):
+        case "text":
+            return TextBlock(d.get("text", ""))
+        case "thinking":
+            return ThinkingBlock(d.get("thinking", ""), d.get("signature", ""))
+        case "tool_use":
+            inp = d.get("input")
+            if not isinstance(inp, dict):
+                # the SDK's tolerant parser can hand back a partial/scalar value at max_tokens
+                inp = {"_raw": inp}
+            return ToolUseBlock(d.get("id", ""), d.get("name", ""), inp)
+        case "tool_result":
+            content = d.get("content", "")
+            if not isinstance(content, str):
+                content = str(content)
+            return ToolResultBlock(
+                d.get("tool_use_id", ""), content, bool(d.get("is_error", False))
+            )
+        case other:
+            return RawBlock(other or "unknown", dict(d))
+
+
+# --- usage / cost ---------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Prices:
+    """USD per million tokens."""
+
+    input: float = 0.0
+    output: float = 0.0
+    cache_read: float = 0.0
+
+
+@dataclass(slots=True)
+class Usage:
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cache_read_input_tokens: int = 0
+    cache_creation_input_tokens: int = 0
+
+    @property
+    def total_input(self) -> int:
+        return self.input_tokens + self.cache_read_input_tokens + self.cache_creation_input_tokens
+
+    def __add__(self, other: Usage) -> Usage:
+        return Usage(
+            input_tokens=self.input_tokens + other.input_tokens,
+            output_tokens=self.output_tokens + other.output_tokens,
+            cache_read_input_tokens=self.cache_read_input_tokens + other.cache_read_input_tokens,
+            cache_creation_input_tokens=self.cache_creation_input_tokens
+            + other.cache_creation_input_tokens,
+        )
+
+    def cost_usd(self, prices: Prices) -> float:
+        return (
+            self.input_tokens * prices.input
+            + self.output_tokens * prices.output
+            + self.cache_read_input_tokens * prices.cache_read
+        ) / 1e6
+
+    def to_dict(self) -> dict[str, int]:
+        return {
+            "input_tokens": self.input_tokens,
+            "output_tokens": self.output_tokens,
+            "cache_read_input_tokens": self.cache_read_input_tokens,
+            "cache_creation_input_tokens": self.cache_creation_input_tokens,
+        }
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any] | None) -> Usage:
+        d = d or {}
+        return cls(
+            input_tokens=int(d.get("input_tokens") or 0),
+            output_tokens=int(d.get("output_tokens") or 0),
+            cache_read_input_tokens=int(d.get("cache_read_input_tokens") or 0),
+            cache_creation_input_tokens=int(d.get("cache_creation_input_tokens") or 0),
+        )
+
+
+# --- messages -------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Message:
+    role: Role
+    content: list[Block]
+    id: str = field(default_factory=new_id)
+    ts: float = field(default_factory=time.time)
+    stop_reason: StopReason | None = None
+    usage: Usage | None = None
+    api_turn: int | None = None
+
+    @property
+    def text(self) -> str:
+        return "".join(b.text for b in self.content if isinstance(b, TextBlock))
+
+    def tool_uses(self) -> list[ToolUseBlock]:
+        return [b for b in self.content if isinstance(b, ToolUseBlock)]
+
+    def tool_results(self) -> list[ToolResultBlock]:
+        return [b for b in self.content if isinstance(b, ToolResultBlock)]
+
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {
+            "id": self.id,
+            "role": self.role.value,
+            "content": [block_to_dict(b) for b in self.content],
+            "ts": self.ts,
+        }
+        if self.stop_reason is not None:
+            d["stop_reason"] = self.stop_reason.value
+        if self.usage is not None:
+            d["usage"] = self.usage.to_dict()
+        if self.api_turn is not None:
+            d["api_turn"] = self.api_turn
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> Message:
+        return cls(
+            role=Role(d["role"]),
+            content=[block_from_dict(b) for b in d.get("content", [])],
+            id=d.get("id") or new_id(),
+            ts=float(d.get("ts") or time.time()),
+            stop_reason=StopReason.parse(d.get("stop_reason")),
+            usage=Usage.from_dict(d.get("usage")),
+            api_turn=d.get("api_turn"),
+        )
+
+
+def user_message(text: str | None = None, *, blocks: list[Block] | None = None) -> Message:
+    if blocks is None:
+        blocks = [TextBlock(text or "")]
+    return Message(role=Role.USER, content=blocks)
+
+
+# --- tools ----------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class ToolSpec:
+    """Exactly what the model sees."""
+
+    name: str
+    description: str
+    input_schema: dict[str, Any]
+
+
+@dataclass(slots=True)
+class ToolCall:
+    id: str
+    name: str
+    input: dict[str, Any]
+
+
+@dataclass(slots=True)
+class ToolOutput:
+    content: str
+    is_error: bool = False
+    truncated: bool = False
+
+
+# --- permission decisions -------------------------------------------------------
+
+
+@dataclass(slots=True)
+class Allow:
+    source: str = "rule"  # rule | session | yolo | default | asked
+
+
+@dataclass(slots=True)
+class Deny:
+    reason: str
+
+
+@dataclass(slots=True)
+class Ask:
+    preview: str
+
+
+Decision = Allow | Deny | Ask
+
+
+# --- provider stream events -----------------------------------------------------
+
+
+@dataclass(slots=True)
+class MessageStart:
+    usage: Usage
+
+
+@dataclass(slots=True)
+class TextDelta:
+    text: str
+
+
+@dataclass(slots=True)
+class ThinkingDelta:
+    text: str
+
+
+@dataclass(slots=True)
+class ToolUseStart:
+    id: str
+    name: str
+
+
+@dataclass(slots=True)
+class ToolInputDelta:
+    id: str
+    partial_json: str
+
+
+@dataclass(slots=True)
+class MessageDone:
+    message: Message
+
+
+ProviderEvent = (
+    MessageStart | TextDelta | ThinkingDelta | ToolUseStart | ToolInputDelta | MessageDone
+)
+
+# events that mean "text is already on screen" — a failure after them must not be auto-retried
+DELTA_EVENTS = (TextDelta, ThinkingDelta, ToolInputDelta)
+
+
+# --- UI events ------------------------------------------------------------------
+
+
+@dataclass(slots=True)
+class TurnStarted:
+    turn: int
+
+
+@dataclass(slots=True)
+class ToolCallStarted:
+    id: str
+    name: str
+    input: dict[str, Any]
+    preview: str
+
+
+@dataclass(slots=True)
+class PermissionRequest:
+    """The loop awaits `future` (True = allow); the frontend resolves it."""
+
+    call: ToolCall
+    preview: str
+    future: asyncio.Future[bool]
+
+
+@dataclass(slots=True)
+class PermissionDecided:
+    call_id: str
+    allowed: bool
+    source: str
+    reason: str = ""
+
+
+@dataclass(slots=True)
+class ToolCallFinished:
+    id: str
+    name: str
+    is_error: bool
+    preview: str
+    duration_ms: float
+    truncated: bool
+
+
+@dataclass(slots=True)
+class RetryScheduled:
+    attempt: int
+    delay_s: float
+    reason: str
+
+
+@dataclass(slots=True)
+class CompactionStarted:
+    pass
+
+
+@dataclass(slots=True)
+class CompactionFinished:
+    before: int
+    after: int
+
+
+@dataclass(slots=True)
+class TurnFinished:
+    stop_reason: StopReason
+    usage: Usage
+    cost_usd: float
+    api_turns: int
+    cancelled: bool
+
+
+@dataclass(slots=True)
+class LoopError:
+    message: str
+
+
+UIEvent = (
+    TurnStarted
+    | TextDelta
+    | ThinkingDelta
+    | ToolCallStarted
+    | PermissionRequest
+    | PermissionDecided
+    | ToolCallFinished
+    | RetryScheduled
+    | CompactionStarted
+    | CompactionFinished
+    | TurnFinished
+    | LoopError
+)
+
+
+def preview_of(name: str, args: dict[str, Any]) -> str:
+    """One-line human summary of a tool call for rendering and permission prompts."""
+    if name == "bash":
+        s = str(args.get("command", ""))
+    elif "path" in args:
+        s = str(args.get("path", ""))
+        extra = {
+            k: v
+            for k, v in args.items()
+            if k != "path" and isinstance(v, (str, int, float, bool)) and len(repr(v)) <= 40
+        }
+        s = s + (" " + " ".join(f"{k}={v!r}" for k, v in extra.items()) if extra else "")
+    else:
+        import json
+
+        s = json.dumps(args, ensure_ascii=False, default=str)
+    s = " ".join(s.split())
+    return s if len(s) <= 200 else s[:197] + "..."

@@ -1,0 +1,92 @@
+"""CLAUDE.md hierarchy, @imports, memory slug/directory — the Claude Code-compatible loading."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from metro.instructions import (
+    expand_imports,
+    load_instructions,
+    load_memory_index,
+    memory_dir,
+    render_instructions,
+    slug,
+)
+
+
+def make_tree(root: Path) -> tuple[Path, Path]:
+    claude = root / "claude"
+    claude.mkdir()
+    (claude / "CLAUDE.md").write_text("global instructions\n")
+    proj = root / "work" / "proj"
+    (proj / ".claude" / "rules").mkdir(parents=True)
+    (root / "work" / "CLAUDE.md").write_text("parent dir instructions\n")
+    (proj / "CLAUDE.md").write_text(
+        "project root\n@./docs/style.md\n@missing/file.md\ncontact me@example.com\n"
+    )
+    (proj / ".claude" / "CLAUDE.md").write_text("project .claude\n")
+    (proj / "CLAUDE.local.md").write_text("local private\n")
+    (proj / ".claude" / "rules" / "b.md").write_text("rule b\n")
+    (proj / ".claude" / "rules" / "a.md").write_text("rule a\n")
+    (proj / "docs").mkdir()
+    (proj / "docs" / "style.md").write_text("style guide\n@./more.md\n")
+    (proj / "docs" / "more.md").write_text("nested import content\n")
+    return claude, proj
+
+
+def test_hierarchy_order_and_dedup(tmp_path: Path) -> None:
+    claude, proj = make_tree(tmp_path)
+    docs = load_instructions(proj, claude)
+    kinds = [d.kind for d in docs]
+    assert kinds == ["global", "project", "project", "project", "local", "rule", "rule"]
+    texts = [d.text for d in docs]
+    assert texts[0] == "global instructions\n"
+    assert texts[1] == "parent dir instructions\n"
+    assert "project root" in texts[2] and texts[3] == "project .claude\n"
+    assert texts[4] == "local private\n" and texts[5] == "rule a\n" and texts[6] == "rule b\n"
+    rendered = render_instructions(docs)
+    assert rendered.count("# Instructions from") == 7
+
+
+def test_imports_inlined_one_level_deep_and_missing_left_alone(tmp_path: Path) -> None:
+    claude, proj = make_tree(tmp_path)
+    root = next(d for d in load_instructions(proj, claude) if d.path == proj / "CLAUDE.md")
+    assert "<!-- from " in root.text and "style guide" in root.text
+    assert "nested import content" in root.text  # one nesting level is expanded
+    assert "@missing/file.md" in root.text  # missing targets stay as written
+    assert "me@example.com" in root.text  # emails are not imports
+    assert root.text.index("style guide") < root.text.index("nested import content")
+
+
+def test_expand_imports_relative_and_depth(tmp_path: Path) -> None:
+    base = tmp_path / "a.md"
+    base.write_text("x\n@./home.md\n@b.md\n")
+    (tmp_path / "home.md").write_text("from home\n")
+    assert expand_imports(base.read_text(), base) == (
+        "x\n<!-- from " + str(tmp_path / "home.md") + " -->\nfrom home\n\n@b.md\n"
+    )
+    assert (
+        expand_imports("top\n@./home.md", base, depth=0)
+        == "top\n<!-- from " + str(tmp_path / "home.md") + " -->\nfrom home\n"
+    )
+
+
+def test_memory_slug_and_dir(tmp_path: Path) -> None:
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    proj = tmp_path / "work" / "my.project"
+    proj.mkdir(parents=True)
+    assert slug(proj) == str(proj.resolve()).replace("/", "-").replace(".", "-")
+    assert slug(proj).startswith("-")
+    d = memory_dir(proj, claude)
+    assert d == claude / "projects" / slug(proj) / "memory"
+    assert load_memory_index(proj, claude) is None
+    d.mkdir(parents=True)
+    (d / "MEMORY.md").write_text("- [x](x.md)\n")
+    assert load_memory_index(proj, claude) == "- [x](x.md)\n"
+
+
+def test_empty_when_nothing_exists(tmp_path: Path) -> None:
+    claude = tmp_path / "claude"
+    claude.mkdir()
+    assert load_instructions(tmp_path, claude) == []

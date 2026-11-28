@@ -1,0 +1,262 @@
+"""Shared fixtures: isolated metro/claude dirs, a loop factory, a fake tool."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from metro.loop import AgentLoop
+from metro.provider import RetryableProviderError
+from metro.session import SessionStore
+from metro.tools import ToolContext, ToolRegistry
+from metro.types import (
+    Message,
+    MessageDone,
+    MessageStart,
+    ProviderEvent,
+    Role,
+    StopReason,
+    TextBlock,
+    TextDelta,
+    ToolInputDelta,
+    ToolOutput,
+    ToolSpec,
+    ToolUseBlock,
+    ToolUseStart,
+    Usage,
+)
+
+
+@pytest.fixture(autouse=True)
+def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Keep tests off the real ~/.metro and ~/.claude."""
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.delenv("ZAI_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    return tmp_path
+
+
+@pytest.fixture
+def fast_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """Make asyncio.sleep instant inside the loop and record the requested delays."""
+
+    delays: list[float] = []
+
+    async def fake_sleep(delay: float) -> None:
+        delays.append(delay)
+
+    monkeypatch.setattr(asyncio, "sleep", fake_sleep)
+    return delays
+
+
+# --- scripted provider -------------------------------------------------------------
+
+
+class Say:
+    def __init__(self, text: str, *, stop: StopReason = StopReason.END_TURN) -> None:
+        self.text, self.stop = text, stop
+
+
+class Call:
+    def __init__(self, name: str, input: dict[str, Any], *, text: str = "") -> None:
+        self.text, self.calls = text, [(name, input)]
+
+
+class Calls:
+    def __init__(self, *calls: tuple[str, dict[str, Any]], text: str = "") -> None:
+        self.text, self.calls = text, list(calls)
+
+
+class Stop:
+    def __init__(
+        self, reason: StopReason, *, tool: tuple[str, dict[str, Any]] | None = None, text: str = ""
+    ) -> None:
+        self.reason, self.tool, self.text = reason, tool, text
+
+
+class Fail:
+    def __init__(self, error: Exception) -> None:
+        self.error = error
+
+
+class FailAfter:
+    def __init__(self, text: str, error: Exception) -> None:
+        self.text, self.error = text, error
+
+
+Step = Say | Call | Calls | Stop | Fail | FailAfter
+
+
+class FakeProvider:
+    """Scripted provider: each stream() call consumes one step; records every request."""
+
+    def __init__(self, script: list[Step], *, chunk: int = 4) -> None:
+        self.script = list(script)
+        self.chunk = chunk
+        self.requests: list[dict[str, Any]] = []
+        self.complete_requests: list[dict[str, Any]] = []
+        self._n = 0
+
+    async def stream(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[Message],
+        tools: list[ToolSpec],
+        max_tokens: int,
+    ) -> AsyncIterator[ProviderEvent]:
+        self.requests.append(
+            {
+                "model": model,
+                "system": system,
+                "messages": list(messages),
+                "tools": list(tools),
+                "max_tokens": max_tokens,
+            }
+        )
+        if not self.script:
+            raise RuntimeError("FakeProvider: script exhausted")
+        step = self.script.pop(0)
+        if isinstance(step, Fail):
+            raise step.error
+        yield MessageStart(Usage(input_tokens=10))
+        text = getattr(step, "text", "")
+        calls: list[tuple[str, dict[str, Any]]] = []
+        if isinstance(step, Call):
+            calls = step.calls
+        elif isinstance(step, Calls):
+            calls = step.calls
+        elif isinstance(step, Stop):
+            calls = [step.tool] if step.tool else []
+        for i in range(0, len(text), self.chunk):
+            yield TextDelta(text[i : i + self.chunk])
+        if isinstance(step, FailAfter):
+            raise step.error
+        blocks: list[Any] = [TextBlock(text)] if text else []
+        for name, inp in calls:
+            self._n += 1
+            tid = f"toolu_{self._n}"
+            yield ToolUseStart(tid, name)
+            yield ToolInputDelta(tid, json.dumps(inp))
+            blocks.append(ToolUseBlock(tid, name, inp))
+        stop = (
+            step.stop
+            if isinstance(step, Say)
+            else step.reason
+            if isinstance(step, Stop)
+            else StopReason.TOOL_USE
+        )
+        msg = Message(
+            role=Role.ASSISTANT,
+            content=blocks,
+            stop_reason=stop,
+            usage=Usage(input_tokens=100, output_tokens=5, cache_read_input_tokens=50),
+        )
+        yield MessageDone(msg)
+
+    async def close(self) -> None:
+        return None
+
+    async def complete(
+        self, *, model: str, system: str, messages: list[Message], max_tokens: int
+    ) -> Message:
+        self.complete_requests.append(
+            {"model": model, "system": system, "messages": list(messages)}
+        )
+        return Message(
+            role=Role.ASSISTANT,
+            content=[TextBlock("summary")],
+            stop_reason=StopReason.END_TURN,
+            usage=Usage(input_tokens=50, output_tokens=5),
+        )
+
+
+class FakeTool:
+    def __init__(
+        self,
+        name: str,
+        *,
+        output: str = "ok",
+        is_read_only: bool = False,
+        error: Exception | None = None,
+        delay: float = 0.0,
+        block: asyncio.Event | None = None,
+        on_run: Any = None,
+    ) -> None:
+        self.name = name
+        self.block, self.on_run = block, on_run
+        self.description = f"fake {name}"
+        self.input_schema = {
+            "type": "object",
+            "properties": {"text": {"type": "string"}},
+            "required": ["text"],
+            "additionalProperties": False,
+        }
+        self.is_read_only = is_read_only
+        self.calls: list[dict[str, Any]] = []
+        self.output, self.error, self.delay = output, error, delay
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
+        self.calls.append(args)
+        if self.on_run is not None:
+            await self.on_run()
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.block is not None:
+            await self.block.wait()
+        if self.error is not None:
+            raise self.error
+        return ToolOutput(self.output)
+
+
+class AllowAll:
+    def decide(self, call, tool, ctx):
+        from metro.types import Allow
+
+        return Allow("yolo")
+
+
+def make_loop(
+    provider: FakeProvider,
+    tmp_path: Path,
+    *,
+    tools: list | None = None,
+    permissions=None,
+    max_turns: int = 10,
+) -> AgentLoop:
+    session = SessionStore.create(cwd=tmp_path, model="fake", provider="fake", system_prompt="sys")
+    registry = ToolRegistry(tools or [])
+    return AgentLoop(
+        provider=provider,
+        model="fake",
+        system="sys",
+        session=session,
+        tools=registry,
+        permissions=permissions or AllowAll(),
+        context=ToolContext(root=tmp_path, write_roots=[tmp_path]),
+        max_turns=max_turns,
+    )
+
+
+async def collect(loop: AgentLoop, prompt: str, *, answer: bool = True) -> list[Any]:
+    """Run a turn, auto-answering permission asks; returns the UI events."""
+    from metro.types import PermissionRequest
+
+    events: list[Any] = []
+    async for ev in loop.run_turn(prompt):
+        if isinstance(ev, PermissionRequest) and answer is not None:
+            ev.future.set_result(answer)
+        events.append(ev)
+    return events
+
+
+def retryable(msg: str = "overloaded") -> RetryableProviderError:
+    return RetryableProviderError(msg)

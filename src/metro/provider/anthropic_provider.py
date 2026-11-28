@@ -1,0 +1,236 @@
+"""Anthropic Messages API provider: SDK streaming, dataclass<->SDK conversion, cache_control.
+
+Works against real Anthropic and against Z.ai's Anthropic-compatible endpoint (base_url +
+Bearer auth). The SDK has no typed error events in 2.x: mid-stream `event: error` raises from
+the iterator, which `map_sdk_error` turns into metro's retryable / fatal classes.
+"""
+
+from __future__ import annotations
+
+import copy
+from collections.abc import AsyncIterator, Sequence
+from typing import Any
+
+import anthropic
+from anthropic import AsyncAnthropic
+
+from metro.provider.base import Provider, ProviderError, RetryableProviderError
+from metro.types import (
+    Message,
+    MessageDone,
+    MessageStart,
+    ProviderEvent,
+    Role,
+    StopReason,
+    TextDelta,
+    ThinkingDelta,
+    ToolInputDelta,
+    ToolSpec,
+    ToolUseStart,
+    Usage,
+    block_from_dict,
+    block_to_dict,
+)
+
+RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
+RETRYABLE_ERROR_TYPES = {"overloaded_error", "api_error", "rate_limit_error", "timeout_error"}
+
+
+def describe(e: BaseException) -> str:
+    # SDK messages already embed the response body; keep the type for the UI/log
+    msg = getattr(e, "message", None) or str(e)
+    return f"{type(e).__name__}: {msg}"
+
+
+def map_sdk_error(e: BaseException) -> BaseException:
+    if isinstance(
+        e, anthropic.RateLimitError | anthropic.InternalServerError | anthropic.APIConnectionError
+    ):
+        return RetryableProviderError(describe(e))
+    if isinstance(e, anthropic.APIStatusError):
+        body = getattr(e, "body", None)
+        etype = body.get("error", {}).get("type") if isinstance(body, dict) else None
+        # mid-stream `event: error` arrives on a 200 response: classify by the error type instead
+        retryable = e.status_code in RETRYABLE_STATUS or etype in RETRYABLE_ERROR_TYPES
+        cls = RetryableProviderError if retryable else ProviderError
+        err = cls(describe(e))
+        err.retry_after = e.response.headers.get("retry-after") if e.response is not None else None
+        return err
+    return e
+
+
+def usage_from_sdk(u: Any) -> Usage:
+    return Usage(
+        input_tokens=int(getattr(u, "input_tokens", 0) or 0),
+        output_tokens=int(getattr(u, "output_tokens", 0) or 0),
+        cache_read_input_tokens=int(getattr(u, "cache_read_input_tokens", 0) or 0),
+        cache_creation_input_tokens=int(getattr(u, "cache_creation_input_tokens", 0) or 0),
+    )
+
+
+def as_dict(obj: Any) -> dict[str, Any]:
+    if hasattr(obj, "model_dump"):
+        d = obj.model_dump()
+    elif hasattr(obj, "to_dict"):
+        d = obj.to_dict()
+    else:
+        d = dict(obj)
+    return {k: v for k, v in d.items() if v is not None}
+
+
+def message_from_sdk(m: Any) -> Message:
+    blocks = [block_from_dict(as_dict(b)) for b in m.content]
+    return Message(
+        role=Role.ASSISTANT,
+        content=blocks,
+        stop_reason=StopReason.parse(m.stop_reason),
+        usage=usage_from_sdk(m.usage),
+    )
+
+
+def to_sdk_messages(messages: Sequence[Message], *, cache_last: bool) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        blocks = [copy.deepcopy(block_to_dict(b)) for b in m.content]
+        out.append({"role": m.role.value, "content": blocks})
+    if cache_last and out and out[-1]["content"]:
+        out[-1]["content"][-1]["cache_control"] = {"type": "ephemeral"}
+    return out
+
+
+def to_sdk_tools(tools: Sequence[ToolSpec]) -> list[dict[str, Any]]:
+    # sorted by name: deterministic order keeps the cached prefix (tools render before system)
+    return [
+        {"name": t.name, "description": t.description, "input_schema": t.input_schema}
+        for t in sorted(tools, key=lambda t: t.name)
+    ]
+
+
+class AnthropicProvider:
+    def __init__(
+        self,
+        *,
+        api_key: str | None = None,
+        auth_token: str | None = None,
+        base_url: str | None = None,
+        cache_control: bool = True,
+        thinking: dict[str, Any] | None = None,
+        http_client: Any = None,
+        timeout: Any = None,
+    ) -> None:
+        self._client = AsyncAnthropic(
+            api_key=api_key,
+            auth_token=auth_token,
+            base_url=base_url or None,
+            timeout=timeout or anthropic.Timeout(600.0, connect=10.0, read=180.0, write=30.0),
+            max_retries=0,
+            http_client=http_client,
+        )
+        self.cache_control = cache_control
+        self.thinking = thinking
+
+    async def close(self) -> None:
+        await self._client.close()
+
+    @property
+    def client(self) -> AsyncAnthropic:
+        return self._client
+
+    def _params(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: Sequence[Message],
+        tools: Sequence[ToolSpec],
+        max_tokens: int,
+    ) -> dict[str, Any]:
+        system_block: dict[str, Any] = {"type": "text", "text": system}
+        if self.cache_control:
+            system_block["cache_control"] = {"type": "ephemeral"}
+        params: dict[str, Any] = {
+            "model": model,
+            "max_tokens": max_tokens,
+            "system": [system_block],
+            "messages": to_sdk_messages(messages, cache_last=self.cache_control),
+        }
+        sdk_tools = to_sdk_tools(tools)
+        if sdk_tools:
+            params["tools"] = sdk_tools
+        if self.thinking:
+            params["thinking"] = self.thinking
+        return params
+
+    async def stream(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[Message],
+        tools: list[ToolSpec],
+        max_tokens: int,
+    ) -> AsyncIterator[ProviderEvent]:
+        params = self._params(
+            model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens
+        )
+        final = None
+        try:
+            async with self._client.messages.stream(**params) as s:
+                current_tool_id = ""
+                # parsed events use the plain SSE names, not the raw_* wire union
+                async for ev in s:
+                    t = ev.type
+                    if t == "message_start":
+                        yield MessageStart(usage_from_sdk(ev.message.usage))
+                    elif t == "content_block_start":
+                        cb = ev.content_block
+                        if getattr(cb, "type", "") == "tool_use":
+                            current_tool_id = cb.id
+                            yield ToolUseStart(cb.id, cb.name)
+                    elif t == "content_block_delta":
+                        d = ev.delta
+                        if d.type == "text_delta":
+                            yield TextDelta(d.text)
+                        elif d.type == "thinking_delta":
+                            yield ThinkingDelta(d.thinking)
+                        elif d.type == "input_json_delta":
+                            yield ToolInputDelta(current_tool_id, d.partial_json)
+                    elif t == "error":
+                        raise RetryableProviderError(str(getattr(ev, "error", ev)))
+                final = await s.get_final_message()
+        except Exception as e:
+            raise map_sdk_error(e) from e
+        if final is None or final.stop_reason is None:
+            raise RetryableProviderError("stream closed without a stop_reason")
+        yield MessageDone(message_from_sdk(final))
+
+    async def complete(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[Message],
+        max_tokens: int,
+        tools: list[ToolSpec] | None = None,
+    ) -> Message:
+        params = self._params(
+            model=model, system=system, messages=messages, tools=tools or [], max_tokens=max_tokens
+        )
+        params.pop("stream", None)
+        try:
+            msg = await self._client.messages.create(**params)
+        except Exception as e:
+            raise map_sdk_error(e) from e
+        return message_from_sdk(msg)
+
+
+__all__ = [
+    "AnthropicProvider",
+    "Provider",
+    "ProviderError",
+    "RetryableProviderError",
+    "message_from_sdk",
+    "to_sdk_messages",
+    "to_sdk_tools",
+    "usage_from_sdk",
+]

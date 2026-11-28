@@ -1,0 +1,353 @@
+"""AnthropicProvider against recorded SSE served through httpx2.MockTransport — no network."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx2
+import pytest
+from anthropic import DefaultAsyncHttpxClient
+
+from metro.provider import (
+    AnthropicProvider,
+    ProviderError,
+    RetryableProviderError,
+    StreamInterrupted,
+    retry_call,
+    wrap_stream_error,
+)
+from metro.provider.anthropic_provider import to_sdk_messages, to_sdk_tools
+from metro.types import (
+    Message,
+    MessageDone,
+    MessageStart,
+    Role,
+    StopReason,
+    TextDelta,
+    ThinkingBlock,
+    ToolResultBlock,
+    ToolSpec,
+    ToolUseBlock,
+    Usage,
+    user_message,
+)
+
+USAGE_IN = {
+    "input_tokens": 10,
+    "cache_creation_input_tokens": 0,
+    "cache_read_input_tokens": 0,
+    "output_tokens": 1,
+}
+
+
+def sse(*events: tuple[str, dict[str, Any]]) -> bytes:
+    return "".join(f"event: {n}\ndata: {json.dumps(d)}\n\n" for n, d in events).encode()
+
+
+def text_events(text: str = "Hi", stop: str = "end_turn") -> list[tuple[str, dict[str, Any]]]:
+    return [
+        (
+            "message_start",
+            {
+                "type": "message_start",
+                "message": {
+                    "id": "msg_1",
+                    "type": "message",
+                    "role": "assistant",
+                    "model": "m",
+                    "content": [],
+                    "stop_reason": None,
+                    "stop_sequence": None,
+                    "usage": USAGE_IN,
+                },
+            },
+        ),
+        (
+            "content_block_start",
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "text", "text": ""},
+            },
+        ),
+        (
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "text_delta", "text": text},
+            },
+        ),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop, "stop_sequence": None},
+                "usage": {"output_tokens": 3},
+            },
+        ),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+
+
+def tool_events(
+    stop: str = "tool_use", partial: str | None = '{"text": "ping"}'
+) -> list[tuple[str, dict[str, Any]]]:
+    evs = text_events("", stop="tool_use")[:1]
+    evs += [
+        (
+            "content_block_start",
+            {
+                "type": "content_block_start",
+                "index": 0,
+                "content_block": {"type": "thinking", "thinking": ""},
+            },
+        ),
+        (
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "thinking_delta", "thinking": "hmm"},
+            },
+        ),
+        (
+            "content_block_delta",
+            {
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": {"type": "signature_delta", "signature": "sig"},
+            },
+        ),
+        ("content_block_stop", {"type": "content_block_stop", "index": 0}),
+        (
+            "content_block_start",
+            {
+                "type": "content_block_start",
+                "index": 1,
+                "content_block": {"type": "tool_use", "id": "toolu_1", "name": "echo", "input": {}},
+            },
+        ),
+    ]
+    if partial is not None:
+        half = len(partial) // 2
+        for piece in (partial[:half], partial[half:]):
+            evs.append(
+                (
+                    "content_block_delta",
+                    {
+                        "type": "content_block_delta",
+                        "index": 1,
+                        "delta": {"type": "input_json_delta", "partial_json": piece},
+                    },
+                )
+            )
+    evs += [
+        ("content_block_stop", {"type": "content_block_stop", "index": 1}),
+        (
+            "message_delta",
+            {
+                "type": "message_delta",
+                "delta": {"stop_reason": stop, "stop_sequence": None},
+                "usage": {"output_tokens": 7},
+            },
+        ),
+        ("message_stop", {"type": "message_stop"}),
+    ]
+    return evs
+
+
+class Recorder:
+    def __init__(self, *responses: httpx2.Response) -> None:
+        self.responses = list(responses)
+        self.requests: list[dict[str, Any]] = []
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        self.requests.append(json.loads(request.content))
+        return self.responses.pop(0)
+
+
+def ok(*events: tuple[str, dict[str, Any]]) -> httpx2.Response:
+    return httpx2.Response(200, headers={"content-type": "text/event-stream"}, content=sse(*events))
+
+
+def json_message(text: str = "Hi", stop: str = "end_turn") -> httpx2.Response:
+    return httpx2.Response(
+        200,
+        json={
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "model": "m",
+            "content": [{"type": "text", "text": text}],
+            "stop_reason": stop,
+            "stop_sequence": None,
+            "usage": {**USAGE_IN, "output_tokens": 3},
+        },
+    )
+
+
+def make_provider(recorder: Recorder, **kw: Any) -> AnthropicProvider:
+    client = DefaultAsyncHttpxClient(transport=httpx2.MockTransport(recorder))
+    return AnthropicProvider(api_key="test-key", http_client=client, **kw)
+
+
+async def drain(provider: AnthropicProvider, **kw: Any) -> tuple[list[Any], MessageDone]:
+    events = []
+    async for ev in provider.stream(
+        model="m",
+        system=kw.pop("system", "sys"),
+        messages=kw.pop("messages", [user_message("hi")]),
+        tools=kw.pop("tools", []),
+        max_tokens=64,
+    ):
+        events.append(ev)
+    done = events[-1]
+    assert isinstance(done, MessageDone)
+    return events[:-1], done
+
+
+async def test_text_stream_assembles_message_and_usage() -> None:
+    rec = Recorder(ok(*text_events("Hi there")))
+    provider = make_provider(rec)
+    events, done = await drain(provider)
+    assert isinstance(events[0], MessageStart)
+    deltas = [e for e in events if isinstance(e, TextDelta)]
+    assert "".join(d.text for d in deltas) == "Hi there"
+    msg = done.message
+    assert msg.role is Role.ASSISTANT and msg.text == "Hi there"
+    assert msg.stop_reason is StopReason.END_TURN
+    assert msg.usage == Usage(input_tokens=10, output_tokens=3)
+
+
+async def test_thinking_signature_and_tool_input_streaming() -> None:
+    rec = Recorder(ok(*tool_events()))
+    provider = make_provider(rec)
+    events, done = await drain(provider, tools=[ToolSpec("echo", "Echo", {"type": "object"})])
+    kinds = [type(e).__name__ for e in events]
+    assert "ThinkingDelta" in kinds and "ToolUseStart" in kinds and "ToolInputDelta" in kinds
+    thinking, use = done.message.content
+    assert (
+        isinstance(thinking, ThinkingBlock)
+        and thinking.thinking == "hmm"
+        and thinking.signature == "sig"
+    )
+    assert isinstance(use, ToolUseBlock) and use.name == "echo" and use.input == {"text": "ping"}
+    assert done.message.stop_reason is StopReason.TOOL_USE
+    # request shape: cache_control on the system block, tools sorted by name
+    req = rec.requests[0]
+    assert req["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert [t["name"] for t in req["tools"]] == ["echo"]
+    assert req["max_tokens"] == 64
+
+
+async def test_replay_preserves_thinking_and_tool_result_shape() -> None:
+    rec = Recorder(ok(*text_events("done")))
+    provider = make_provider(rec)
+    last = ToolResultBlock("toolu_9", "bad", is_error=True)
+    history = [
+        user_message("ping"),
+        Message(
+            role=Role.ASSISTANT,
+            content=[
+                ThinkingBlock("hmm", "sig"),
+                ToolUseBlock("toolu_1", "echo", {"text": "ping"}),
+            ],
+        ),
+        user_message(blocks=[ToolResultBlock("toolu_1", "pong"), last]),
+    ]
+    await drain(provider, messages=history)
+    msgs = rec.requests[0]["messages"]
+    assert msgs[1]["content"][0] == {"type": "thinking", "thinking": "hmm", "signature": "sig"}
+    assert msgs[2]["content"][0] == {
+        "type": "tool_result",
+        "tool_use_id": "toolu_1",
+        "content": "pong",
+    }
+    assert msgs[2]["content"][1]["is_error"] is True
+    # the last block of the last message carries the cache marker; stored messages stay clean
+    assert msgs[2]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert history[2].content[-1] is last  # stored messages are never annotated
+
+
+def test_to_sdk_tools_sorted_and_cache_off() -> None:
+    specs = [ToolSpec("b", "B", {}), ToolSpec("a", "A", {})]
+    assert [t["name"] for t in to_sdk_tools(specs)] == ["a", "b"]
+    msgs = to_sdk_messages([user_message("x")], cache_last=False)
+    assert "cache_control" not in msgs[0]["content"][0]
+
+
+async def test_max_tokens_mid_tool_input_is_parsed_but_flagged() -> None:
+    rec = Recorder(ok(*tool_events(stop="max_tokens", partial='{"text": "pi')))
+    provider = make_provider(rec)
+    _, done = await drain(provider)
+    assert done.message.stop_reason is StopReason.MAX_TOKENS
+    assert isinstance(done.message.content[-1], ToolUseBlock)
+
+
+async def _no_sleep(_delay: float) -> None:
+    return None
+
+
+async def test_retryable_status_then_success() -> None:
+    rec = Recorder(
+        httpx2.Response(
+            529,
+            json={"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}},
+        ),
+        json_message(),
+    )
+    provider = make_provider(rec)
+    seen: list[tuple[int, float, str]] = []
+    msg = await retry_call(
+        lambda: provider.complete(
+            model="m", system="s", messages=[user_message("hi")], max_tokens=16
+        ),
+        on_retry=lambda a, d, r: seen.append((a, d, r)),
+        sleep=_no_sleep,
+    )
+    assert msg.text == "Hi" and len(rec.requests) == 2
+    assert seen and seen[0][0] == 1 and "overloaded" in seen[0][2].lower()
+
+
+async def test_non_retryable_400_fails_fast() -> None:
+    rec = Recorder(
+        httpx2.Response(
+            400,
+            json={"type": "error", "error": {"type": "invalid_request_error", "message": "bad"}},
+        )
+    )
+    provider = make_provider(rec)
+    with pytest.raises(ProviderError) as exc:
+        await provider.complete(model="m", system="s", messages=[user_message("hi")], max_tokens=16)
+    assert not exc.value.retryable and len(rec.requests) == 1
+
+
+async def test_mid_stream_error_event_raises_retryable() -> None:
+    overloaded = (
+        "error",
+        {"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}},
+    )
+    evs = [*text_events("")[:2], overloaded]
+    provider = make_provider(Recorder(ok(*evs)))
+    with pytest.raises(ProviderError) as exc:
+        await drain(provider)
+    assert exc.value.retryable
+
+
+async def test_complete_non_stream() -> None:
+    rec = Recorder(json_message("Hi"))
+    provider = make_provider(rec)
+    msg = await provider.complete(
+        model="m", system="s", messages=[user_message("hi")], max_tokens=16
+    )
+    assert msg.text == "Hi" and msg.stop_reason is StopReason.END_TURN
+    assert rec.requests[0]["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_stream_error_wraps_after_deltas() -> None:
+    e = RetryableProviderError("x")
+    assert isinstance(wrap_stream_error(e, True), StreamInterrupted)
+    assert wrap_stream_error(e, False) is e
