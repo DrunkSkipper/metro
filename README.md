@@ -159,6 +159,9 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | `structured_content` is appended unless it is the SDK's `{"result": <text>}` wrapper | that wrapper just repeats the text content |
 | 2026-11-29 | The Telegram front-end talks to Telegram *only* through the private MCP server (`MCPBus`) | dogfoods the MCP client on the real path; one transport shared with Claude Code |
 | 2026-11-29 | Per-chat runtimes (each chat owns its MCP servers) | simplest correct v0; sharing one `MCPManager` across chats is a later optimisation |
+| 2026-11-29 | Bash allow-prefixes never auto-allow commands with substitutions, backticks, redirects, background jobs or newlines; deny prefixes are also checked inside `$(...)`; `find` left out of the defaults | review: `git status\nrm -rf x`, `git status & rm -rf x`, `git status "$(rm -rf x)"` all rode a `git status` allow; `find -delete` ran under a plain `find` |
+| 2026-11-29 | The Telegram server learns a chat only with `--learn` | a bot is reachable by anyone; the first stranger must not become the trusted chat (the shared `~/.claude/telegram_chat_id` covers the usual case) |
+| 2026-11-29 | `/help` is generated from `COMMANDS` | three hand-maintained copies had already drifted |
 
 ## Secrets policy
 

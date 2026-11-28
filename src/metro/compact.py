@@ -80,7 +80,7 @@ class Compactor:
     ) -> None:
         self.limit = limit
         self.compact_at = compact_at
-        self.keep_turns = keep_turns
+        self.keep_turns = max(1, keep_turns)  # 0 would split at the very first turn (a no-op trap)
         self.fast_model = fast_model
         self.summary_max_tokens = summary_max_tokens
         self.last: Compaction | None = None

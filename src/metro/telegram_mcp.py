@@ -102,12 +102,14 @@ class TelegramState:
         chat_id_file: Path | None = None,
         chat_id: str | None = None,
         allowed_chats: tuple[str, ...] = (),
-        learn_first_chat: bool = True,
+        learn_first_chat: bool = False,
     ) -> None:
         self.api = api
         self.chat_id_file = chat_id_file
         self.chat_id = chat_id
         self.allowed = {str(c) for c in allowed_chats if str(c).strip()}
+        # off by default: a bot is reachable by anyone who finds it, so the first stranger must not
+        # become the trusted chat; the shared ~/.claude/telegram_chat_id covers the usual case
         self.learn_first_chat = learn_first_chat
         self.offset: int | None = None
 
@@ -122,7 +124,7 @@ class TelegramState:
         if not self.allowed and self.chat_id_file is not None and self.learn_first_chat:
             if (
                 self.current_chat_id() is None
-            ):  # first contact: learn the chat id like the old bridge
+            ):  # first contact with --learn: trust this chat and remember it
                 try:
                     self.chat_id_file.parent.mkdir(parents=True, exist_ok=True)
                     self.chat_id_file.write_text(chat_id + "\n")
@@ -141,11 +143,16 @@ def build_server(
     chat_id_file: Path | None = None,
     chat_id: str | None = None,
     allowed_chats: tuple[str, ...] = (),
+    learn_first_chat: bool = False,
 ) -> tuple[MCPServer, TelegramState]:
     api = api or TelegramAPI(resolve_token(), proxy=resolve_proxy())
     mcp = MCPServer("telegram", version=__version__)
     state = TelegramState(
-        api, chat_id_file=chat_id_file, chat_id=chat_id, allowed_chats=allowed_chats
+        api,
+        chat_id_file=chat_id_file,
+        chat_id=chat_id,
+        allowed_chats=allowed_chats,
+        learn_first_chat=learn_first_chat,
     )
 
     @mcp.tool(name="send_telegram", description=SEND_DESCRIPTION)
@@ -287,6 +294,11 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--chat-id", help="explicit chat id (default: ~/.claude/telegram_chat_id)")
     p.add_argument("--chat-id-file", help="chat-id file (default: ~/.claude/telegram_chat_id)")
     p.add_argument("--allow", action="append", default=[], help="allowed chat id (repeatable)")
+    p.add_argument(
+        "--learn",
+        action="store_true",
+        help="trust the first chat that messages the bot (writes the chat-id file)",
+    )
     args = p.parse_args(argv)
     try:
         api = TelegramAPI(resolve_token(), proxy=resolve_proxy())
@@ -300,6 +312,7 @@ def main(argv: list[str] | None = None) -> int:
         chat_id_file=chat_file,
         chat_id=args.chat_id,
         allowed_chats=tuple(args.allow),
+        learn_first_chat=args.learn,
     )
     mcp.run(transport="stdio")
     return 0

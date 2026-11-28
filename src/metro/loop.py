@@ -239,7 +239,8 @@ class AgentLoop:
                 if consecutive_bad >= 2:
                     raise ProviderError("two consecutive responses hit max_tokens")
                 continue
-            if stop is StopReason.PAUSE_TURN:
+            if stop is StopReason.PAUSE_TURN and not calls:
+                # nothing of ours to run: re-send unchanged (bounded); with tool calls it is a step
                 consecutive_bad += 1
                 if consecutive_bad >= 2:
                     raise ProviderError("two consecutive pause_turn responses")

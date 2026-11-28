@@ -81,12 +81,15 @@ class MCPBus(Bus):
         allowed_chats: Sequence[str] = (),
         chat_id_file: Path | None = None,
         log_dir: Path | None = None,
+        learn_first_chat: bool = False,
     ) -> None:
         args = ["-m", "metro.telegram_mcp", "--poll"]
         if chat_id_file is not None:
             args += ["--chat-id-file", str(chat_id_file)]
         for chat in allowed_chats:
             args += ["--allow", str(chat)]
+        if learn_first_chat:
+            args.append("--learn")
         spec = ServerSpec(
             "telegram",
             sys.executable,
@@ -219,8 +222,7 @@ class TelegramFrontend:
                 return resume_runtime(cfg, meta, cwd=cwd, frontend="telegram")
             except SessionError:
                 pass
-        rt = build_runtime(cfg, cwd, frontend="telegram", chat_id=chat_id)
-        return rt
+        return build_runtime(cfg, cwd, frontend="telegram", chat_id=chat_id)
 
     def _load(self) -> None:
         try:
@@ -605,7 +607,12 @@ async def run_telegram(
     if tg.get("chat_id"):
         allowed.add(str(tg["chat_id"]))
     allowed_dirs = [expand_path(p) for p in tg.get("allowed_dirs", [])] or [cwd]
-    bus = bus or MCPBus(token, allowed_chats=sorted(allowed), chat_id_file=chat_file)
+    bus = bus or MCPBus(
+        token,
+        allowed_chats=sorted(allowed),
+        chat_id_file=chat_file,
+        learn_first_chat=bool(tg.get("learn_first_chat", False)),
+    )
     frontend = TelegramFrontend(
         cfg,
         cwd,

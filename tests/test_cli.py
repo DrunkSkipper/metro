@@ -92,3 +92,30 @@ async def test_printer_handles_events(tmp_path: Path) -> None:
         and "in 10" in text
         and "ctx 15/1.0k" in text
     )
+
+
+def test_short_permission_flag() -> None:
+    ns = build_parser().parse_args(["-p", "yolo", "hi"])
+    assert ns.permission_mode == "yolo" and ns.prompt == ["hi"]
+
+
+def test_bare_metro_on_a_tty_reaches_the_repl(
+    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Regression: a leftover empty-prompt check made bare `metro` exit 2 (no REPL)."""
+    import metro.repl as repl_mod
+
+    calls: list[Path] = []
+
+    class FakeRepl:
+        def __init__(self, cfg, cwd, **kw):
+            calls.append(cwd)
+
+        async def run(self) -> int:
+            return 0
+
+    monkeypatch.setattr(repl_mod, "Repl", FakeRepl)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    assert main(["--cwd", str(tmp_path)]) == 0
+    assert calls == [tmp_path]
+    assert "empty prompt" not in capsys.readouterr().err

@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from metro.config import DEFAULT_PERMISSIONS
-from metro.permissions import PermissionPolicy, segments
+from metro.permissions import PermissionPolicy, complexities, segments
 from metro.tools import ToolContext
 from metro.tools.bash import Bash
 from metro.tools.files import ReadFile, WriteFile
@@ -113,3 +113,42 @@ def test_describe_roundtrip() -> None:
     p = policy()
     p.grant(call("bash", command="ls"))
     assert p.describe()["session_grants"] == ["ls"]
+
+
+def test_bash_allow_rule_cannot_be_ridden_by_shell_constructs() -> None:
+    """Each of these starts with an allowed prefix yet must never be auto-allowed."""
+    p = policy()
+    for cmd in [
+        "git status\nrm -rf build",  # newline is a separator
+        "git status & rm -rf build",  # background job
+        'git status "$(rm -rf build)"',  # substitution inside double quotes still runs
+        "git status `rm -rf build`",
+        "git status > important.txt",  # redirection
+        "git status 2>/dev/null",
+        "find . -name x -delete",  # find is not auto-allowed any more
+    ]:
+        assert isinstance(p.decide(call("bash", command=cmd), bash, None), Ask), cmd
+    # the inside of a substitution is checked against deny prefixes
+    assert isinstance(p.decide(call("bash", command='git status "$(sudo ls)"'), bash, None), Deny)
+    # single quotes really do suppress expansion, and plain chains still pass
+    assert p.decide(call("bash", command="git status '$(x)' && ls"), bash, None).source == "rule"
+    assert (
+        p.decide(call("bash", command='FOO="a b" git status --short; ls -la'), bash, None).source
+        == "rule"
+    )
+
+
+def test_quoted_separators_are_not_separators() -> None:
+    p = policy()
+    # a `;` inside quotes is text, so this is not a deny (it used to be a false deny)
+    assert isinstance(
+        p.decide(call("bash", command='git commit -m "fix; sudo typo"'), bash, None), Ask
+    )
+    assert segments('echo "a && b"') == ['echo "a && b"']
+    assert segments("echo 'a | b'") == ["echo 'a | b'"]
+    assert complexities('echo "a && b"') == []
+    assert complexities("git status \\& ls") == []
+
+
+def test_find_is_not_in_the_default_allow_list() -> None:
+    assert "find" not in DEFAULT_PERMISSIONS["allow_bash"]

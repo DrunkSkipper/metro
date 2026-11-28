@@ -1,7 +1,9 @@
 """Permission policy: deny rules > allow rules > session grants > class default.
 
 Pure and testable — the frontend injects the interactive ask. "The model proposes, code decides
-the risk": a bash allow-prefix must cover *every* `&&`/`||`/`;`/`|` segment, a deny prefix any one.
+the risk": a bash allow-prefix must cover *every* shell segment, a deny prefix any one (including
+the inside of `$(...)`/backticks), and a command using constructs a prefix cannot reason about
+(command substitution, backticks, redirection, background jobs, newlines) is never auto-allowed.
 """
 
 from __future__ import annotations
@@ -15,15 +17,86 @@ from typing import Any
 from metro.tools import Tool, ToolContext
 from metro.types import Allow, Ask, Decision, Deny, ToolCall, preview_of
 
-_SEG_SPLIT = re.compile(r"\s*(?:&&|\|\||;|\|)\s*")
+_SEPARATORS = re.compile(r"&&|\|\||;|\n|\r|&|\|")
+_QUOTES = "'\""
 _ASSIGN_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=(?:\"[^\"]*\"|'[^']*'|\S*)\s+")
 
 
-def segments(command: str) -> list[str]:
-    """Split a shell command into the segments an allow/deny prefix is checked against."""
+def _escaped(text: str, i: int) -> bool:
+    backslashes = 0
+    j = i - 1
+    while j >= 0 and text[j] == "\\":
+        backslashes += 1
+        j -= 1
+    return backslashes % 2 == 1
+
+
+def _split_outside_quotes(text: str) -> list[tuple[str, bool]]:
+    """(token, is_separator) pairs; separators inside quotes are plain text."""
+    out: list[tuple[str, bool]] = []
+    buf: list[str] = []
+    quote: str | None = None
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == quote and not _escaped(text, i):
+                quote = None
+            buf.append(ch)
+            i += 1
+            continue
+        if ch in _QUOTES and not _escaped(text, i):
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "\\" and i + 1 < len(text):
+            buf.append(text[i : i + 2])
+            i += 2
+            continue
+        m = _SEPARATORS.match(text, i)
+        if m:
+            if buf:
+                out.append(("".join(buf), False))
+            out.append((m.group(0), True))
+            buf = []
+            i = m.end()
+            continue
+        buf.append(ch)
+        i += 1
+    if buf:
+        out.append(("".join(buf), False))
+    return out
+
+
+def _outside_quotes(text: str, opaque: str = _QUOTES) -> str:
+    """The command with quoted text removed; `opaque` = quote chars that suppress expansion."""
     out: list[str] = []
-    for seg in _SEG_SPLIT.split(" ".join(command.split())):
-        seg = seg.strip().strip("({)}").strip()
+    quote: str | None = None
+    i = 0
+    while i < len(text):
+        ch = text[i]
+        if quote:
+            if ch == quote and not _escaped(text, i):
+                quote = None
+        elif ch in opaque and not _escaped(text, i):
+            quote = ch
+        elif ch == "\\" and i + 1 < len(text) and text[i + 1] in "&<>|;":
+            i += 2  # an escaped operator is a literal character
+            continue
+        else:
+            out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def segments(command: str) -> list[str]:
+    """Shell segments an allow/deny prefix is checked against (quote-aware; newlines separate)."""
+    out: list[str] = []
+    for token, is_sep in _split_outside_quotes(command):
+        if is_sep:
+            continue
+        seg = " ".join(token.strip().strip("({)}").strip().split())
         while True:
             m = _ASSIGN_RE.match(seg)
             if not m:
@@ -32,6 +105,62 @@ def segments(command: str) -> list[str]:
         if seg:
             out.append(seg)
     return out
+
+
+def substitution_bodies(command: str) -> list[str]:
+    """Text inside $(...) and backticks — deny prefixes are checked against it too.
+
+    Only single quotes suppress expansion, so double-quoted text is scanned as well.
+    """
+    bodies: list[str] = []
+    depth = 0
+    start = -1
+    in_single = False
+    i = 0
+    while i < len(command):
+        ch = command[i]
+        if in_single:
+            if ch == "'" and not _escaped(command, i):
+                in_single = False
+            i += 1
+            continue
+        if ch == "'" and not _escaped(command, i):
+            in_single = True
+        elif command.startswith("$(", i):
+            if depth == 0:
+                start = i + 2
+            depth += 1
+            i += 2
+            continue
+        elif ch == ")" and depth:
+            depth -= 1
+            if depth == 0:
+                bodies.append(command[start:i])
+        elif ch == "`":
+            end = command.find("`", i + 1)
+            if end > 0:
+                bodies.append(command[i + 1 : end])
+                i = end + 1
+                continue
+        i += 1
+    return bodies
+
+
+def complexities(command: str) -> list[str]:
+    """Shell constructs a prefix rule cannot reason about; any of them forbids auto-allow."""
+    found: list[str] = []
+    if "$(" in _outside_quotes(command, opaque="'"):
+        found.append("command substitution")
+    if "`" in _outside_quotes(command, opaque="'"):
+        found.append("backticks")
+    bare = _outside_quotes(command)
+    if "<" in bare or ">" in bare:
+        found.append("redirection")
+    if "&" in bare.replace("&&", ""):
+        found.append("background job")
+    if "\n" in command or "\r" in command:
+        found.append("newline")
+    return found
 
 
 def _prefix_match(segment: str, prefix: str) -> bool:
@@ -89,11 +218,14 @@ class PermissionPolicy:
         return Ask(preview_of(name, call.input))
 
     def _decide_bash(self, call: ToolCall) -> Decision:
-        command = " ".join(str(call.input.get("command", "")).split())
-        segs = segments(command)
-        if any(_prefix_match(s, d) for d in self.deny_bash for s in segs):
+        raw = str(call.input.get("command", ""))
+        command = " ".join(raw.split())
+        segs = segments(raw)
+        inner = [s for body in substitution_bodies(raw) for s in segments(body)]
+        if any(_prefix_match(s, d) for d in self.deny_bash for s in [*segs, *inner]):
             return Deny("denied by rule (bash command matches a deny prefix)")
-        if segs and all(any(_prefix_match(s, a) for a in self.allow_bash) for s in segs):
+        simple = not complexities(raw)
+        if simple and segs and all(any(_prefix_match(s, a) for a in self.allow_bash) for s in segs):
             return Allow("rule")
         if command in self.session_grants:
             return Allow("session")

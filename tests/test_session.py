@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import Call, FakeProvider, Say, collect, make_loop
+from conftest import Call, FakeProvider, FakeTool, Say, collect, make_loop
 
 from metro.app import build_runtime, resume_runtime
 from metro.config import Config
@@ -27,10 +27,10 @@ from metro.session import (
 )
 from metro.types import (
     Message,
+    Prices,
     Role,
     StopReason,
     ToolUseBlock,
-    Usage,
     user_message,
 )
 
@@ -239,5 +239,16 @@ def test_store_close_and_torn_line(tmp_path: Path) -> None:
     assert [r["type"] for r in read_records(path)] == ["x"]
 
 
-_ = replace
-_ = Usage
+async def test_resume_runtime_restores_totals_and_context(tmp_path: Path) -> None:
+    fake = FakeProvider([Call("echo", {"text": "x"}), Say("answer")])
+    cfg = replace(Config(), model="fake", prices={"fake": Prices(input=1.0)})
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("echo"))
+    await collect(rt.loop, "q1")
+    await rt.aclose()
+    meta = find_session("latest", cwd=tmp_path)
+    rt2 = resume_runtime(cfg, meta, provider=FakeProvider([Say("ok")]))
+    assert rt2.loop.turn == 1
+    assert rt2.loop.usage.output_tokens == 10 and rt2.loop.usage.total_input == 300
+    assert rt2.loop.cost_usd == pytest.approx(200 / 1e6)  # uncached input only
+    assert rt2.loop.context_used == 155  # the last response is what the next prompt carries

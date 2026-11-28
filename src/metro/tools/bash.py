@@ -24,24 +24,32 @@ GRACE = 2.0
 _ESCALATIONS: set[asyncio.Task] = set()  # keep SIGTERM->SIGKILL timers alive
 
 
-def kill_group(proc: asyncio.subprocess.Process, *, grace: float = GRACE) -> None:
-    """SIGTERM the whole process group (the child is a session leader), SIGKILL after a grace."""
-    if proc.returncode is not None:
+def kill_group(
+    proc: asyncio.subprocess.Process,
+    *,
+    grace: float = GRACE,
+    force: bool = False,
+    kill_signal: int = signal.SIGTERM,
+) -> None:
+    """Signal the whole process group (the child is a session leader), SIGKILL after a grace period.
+
+    `force` signals even when the leader already exited: an orphan in the group is exactly what
+    keeps the pipes open and `communicate()` from returning.
+    """
+    if proc.returncode is not None and not force:
         return
 
     def sig(kill_signal: int) -> None:
         with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(proc.pid, kill_signal)
 
-    sig(signal.SIGTERM)
+    sig(kill_signal)
     if grace <= 0:
-        sig(signal.SIGKILL)
         return
 
     async def escalate() -> None:
         await asyncio.sleep(grace)
-        if proc.returncode is None:
-            sig(signal.SIGKILL)
+        sig(signal.SIGKILL)
 
     try:
         loop = asyncio.get_running_loop()
@@ -51,6 +59,19 @@ def kill_group(proc: asyncio.subprocess.Process, *, grace: float = GRACE) -> Non
     task = loop.create_task(escalate())
     _ESCALATIONS.add(task)
     task.add_done_callback(_ESCALATIONS.discard)
+
+
+async def kill_and_drain(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
+    """Kill the group and collect whatever output there is, within a bounded time."""
+    kill_group(proc, force=True)
+    try:
+        return await asyncio.wait_for(proc.communicate(), GRACE + 1)
+    except TimeoutError:
+        kill_group(proc, force=True, grace=0, kill_signal=signal.SIGKILL)
+        try:
+            return await asyncio.wait_for(proc.communicate(), 2)
+        except TimeoutError:
+            return b"", b"[output unavailable: the process group did not exit]"
 
 
 class Bash:
@@ -104,12 +125,10 @@ class Bash:
             stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout)
         except TimeoutError:
             timed_out = True
-            kill_group(proc)
-            stdout, stderr = await proc.communicate()
+            stdout, stderr = await kill_and_drain(proc)
         except asyncio.CancelledError:
-            kill_group(proc, grace=0.2)
-            with contextlib.suppress(Exception):
-                await asyncio.shield(proc.communicate())
+            with contextlib.suppress(Exception, asyncio.CancelledError):
+                await asyncio.shield(kill_and_drain(proc))
             raise
         out = stdout.decode("utf-8", errors="replace")
         err = stderr.decode("utf-8", errors="replace")

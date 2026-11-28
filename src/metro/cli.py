@@ -42,6 +42,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-turns", type=int, help="stop after N API turns per user turn (default: 50)"
     )
     p.add_argument(
+        "-p",
         "--permission-mode",
         choices=("ask", "yolo"),
         help="ask before risky tools (default) or allow all",
@@ -144,9 +145,6 @@ def main(argv: list[str] | None = None) -> int:
             if not prompt:
                 print("metro: empty prompt", file=sys.stderr)
                 return 2
-        if not prompt:
-            print("metro: empty prompt", file=sys.stderr)
-            return 2
     elif (extra := _piped_stdin().strip()) if prompt else False:
         prompt = f"{prompt}\n\n{extra}"
     try:

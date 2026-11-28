@@ -154,7 +154,10 @@ async def test_poll_tools_filter_and_learn(tmp_path: Path, monkeypatch: pytest.M
     ]
     fake = FakeTelegram(updates=updates)
     server, state = tm.build_server(
-        api=TelegramAPI("TOK", transport=fake.transport), poll=True, chat_id_file=chat_file
+        api=TelegramAPI("TOK", transport=fake.transport),
+        poll=True,
+        chat_id_file=chat_file,
+        learn_first_chat=True,
     )
     async with Client(server) as client:
         tools = {t.name for t in (await client.list_tools()).tools}
@@ -210,3 +213,17 @@ def test_main_without_token(
 
 
 _ = pytest
+
+
+async def test_no_learning_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tm, "_ident", (None, None))
+    chat_file = tmp_path / "telegram_chat_id"
+    updates = [[{"update_id": 1, "message": {"message_id": 1, "chat": {"id": 5}, "text": "hi"}}]]
+    fake = FakeTelegram(updates=updates)
+    server, _ = tm.build_server(
+        api=TelegramAPI("TOK", transport=fake.transport), poll=True, chat_id_file=chat_file
+    )
+    async with Client(server) as client:
+        r = await client.call_tool("poll_telegram", {})
+    # a stranger messaging first must not become the trusted chat
+    assert json.loads(r.content[0].text) == [] and not chat_file.exists()

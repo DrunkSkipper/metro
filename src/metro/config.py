@@ -117,12 +117,12 @@ DEFAULT_PERMISSIONS: dict[str, list[str]] = {
         "tail",
         "rg",
         "grep",
-        "find",
         "which",
         "make test",
         "uv run pytest",
         "uv run ruff",
     ],
+    # find is deliberately absent: -delete/-exec run arbitrary commands under a plain prefix
     "deny_bash": [
         "sudo ",
         "rm -rf /",

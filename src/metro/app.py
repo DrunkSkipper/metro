@@ -30,6 +30,7 @@ from metro.tools.bash import Bash
 from metro.tools.files import builtin_tools
 from metro.tools.search import search_tools
 from metro.tools.skill import SkillTool
+from metro.types import Usage
 
 
 @dataclass
@@ -212,6 +213,17 @@ def resume_runtime(
         provider=provider,
         on_activity=on_activity,
     )
+    # what the next prompt will carry, and the session totals so far, from the transcript
+    last = next((m for m in reversed(messages) if m.usage is not None), None)
+    if last is not None and last.usage is not None:
+        rt.loop.context_used = last.usage.total_input + last.usage.output_tokens
+    rt.loop.turn = meta.turns
+    rt.loop.usage = Usage(
+        input_tokens=max(0, meta.tokens_in - meta.cache_read),
+        cache_read_input_tokens=meta.cache_read,
+        output_tokens=meta.tokens_out,
+    )
+    rt.loop.cost_usd = meta.cost_usd
     return rt
 
 

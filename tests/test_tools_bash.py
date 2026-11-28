@@ -95,3 +95,18 @@ def test_kill_group_ignores_dead_processes() -> None:
 
     kill_group(P())  # type: ignore[arg-type]
     _ = signal.SIGTERM
+
+
+async def test_timeout_with_orphaned_background_child_does_not_hang(tmp_path: Path) -> None:
+    """`sleep & ` with no wait: the shell exits, the orphan keeps the pipes open — must not hang."""
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    marker = tmp_path / "pid"
+    t0 = time.monotonic()
+    out = await asyncio.wait_for(
+        Bash().run({"command": f"sleep 30 & echo $! > {marker}; echo started", "timeout": 1}, ctx),
+        10,
+    )
+    assert time.monotonic() - t0 < 6
+    assert "timeout after 1s" in out.content
+    await asyncio.sleep(0.3)
+    assert not alive(int(marker.read_text().strip())), "orphan survived the group kill"

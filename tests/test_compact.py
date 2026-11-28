@@ -168,3 +168,10 @@ def test_threshold() -> None:
 
 
 _ = Usage
+
+
+def test_keep_turns_is_clamped_to_one() -> None:
+    msgs = history(3)
+    assert Compactor(limit=10, keep_turns=0).split_index(msgs) == Compactor(
+        limit=10, keep_turns=1
+    ).split_index(msgs)

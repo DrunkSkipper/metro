@@ -126,3 +126,21 @@ One entry per work session. Format:
 - broke: nothing this phase
 - next: user creates `METRO_BOT_TOKEN` → `metro telegram --allow <chat_id>` live check; then the
   "Later" list (subagents, hooks, OpenAI-compatible adapter, http MCP, daemon mode)
+
+## 2026-11-29 — review + verify + tests
+- did: full review (standard `code-review` agent + OCR delegate pass, 34/34 reviewable files
+  covered), every finding reproduced with a test before fixing; 141 tests (14 new)
+- fixed (confirmed by tests): bare `metro` could not reach the REPL (leftover empty-prompt check
+  from phase 4 — the Phase-3 pty check predated it); `-p` had never actually been added (the
+  "unrecognized arguments: -p" I had blamed on the safety gate); `/clear`+`/resume` closed only
+  the provider — MCP servers leaked, the new runtime's MCP never connected, the model kept the
+  old numbers and `/retry` re-sent the previous session's prompt; `/compact` was not Ctrl-C
+  safe and did not refresh ctx; five bash allow-rule bypasses (newline, `&`, `$(...)` inside
+  double quotes, backticks, redirects) plus `find -delete` and a false deny on quoted `;`;
+  the bash tool hung forever when a background child outlived the shell; `pause_turn` with
+  tool calls broke the pairing invariant; `keep_turns=0`; Telegram learned any first chat
+- learned: double quotes do NOT suppress `$(...)` in shells — only single quotes do, so the
+  complexity scan must treat `"` as transparent; `str.replace("", x)` inserts x between every
+  character (a reversed `s[a:b]` slice is `""` — it shredded repl.py in the working tree; git
+  checkout saved it); the cache-pricing test expectation must exclude cache reads
+- next: live Telegram once the user has `METRO_BOT_TOKEN`

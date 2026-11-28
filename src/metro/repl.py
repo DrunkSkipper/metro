@@ -57,6 +57,16 @@ COMMANDS = (
 )
 PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
+_ARG_HINTS = {"compact": " [focus]", "model": " <id>", "resume": " [id]"}
+
+
+def help_text() -> str:
+    """Built from COMMANDS so the help cannot drift from the dispatch again."""
+    names = " ".join(f"/{c}{_ARG_HINTS.get(c, '')}" for c in COMMANDS)
+    return (
+        f"commands: {names}; /<skill-name> args loads a skill; "
+        "Ctrl-C cancels the turn (twice = no grace), Ctrl-D exits"
+    )
 
 
 @dataclass
@@ -301,6 +311,26 @@ class Repl:
 
     # -- output helpers ----------------------------------------------------------------
 
+    async def _rebuild(self, runtime: Runtime) -> None:
+        """Swap in a fresh runtime: close the old one (MCP servers included), reconnect, rebind."""
+        await self.rt.aclose()
+        self.rt = runtime
+        self.asker = make_prompt_ask(self.rt.loop.permissions)
+        self.last_prompt = None
+        self.model.session_id = self.rt.session.id
+        self.model.tokens_in = self.model.tokens_out = self.model.cache_read = 0
+        self.model.cost_usd = 0.0
+        self.model.ctx_used = self.rt.loop.context_used
+        self.model.turn = self.rt.loop.turn
+        self.model.api_turn = 0
+        for note in await self.rt.connect_mcp():
+            self.printer.message(self.printer.colorize("\x1b[2m", note))
+        self._refresh_mcp_status()
+
+    async def _compact(self, compactor: Any, focus: str) -> None:
+        async for ev in compactor.compact(self.rt.loop, focus=focus):
+            await self.printer.handle(ev)
+
     def _refresh_mcp_status(self) -> None:
         mcp = self.rt.mcp
         if mcp is None:
@@ -330,22 +360,10 @@ class Repl:
         if cmd.name in ("exit", "quit"):
             return True
         if cmd.name == "help":
-            p.message(
-                "commands: /help /exit /clear /compact [focus] /usage /skills /permissions "
-                "/model <id> /reload /retry /sessions /resume [id] /mcp + /skill args; "
-                "Ctrl-C cancels the turn (twice = no grace), Ctrl-D exits"
-            )
+            p.message(help_text())
         elif cmd.name == "clear":
             self.rt.session.append("session_end", reason="clear")
-            await self.rt.provider.close()
-            self.rt = build_runtime(self.cfg, self.cwd, on_activity=self._on_activity)
-            self.asker = make_prompt_ask(self.rt.loop.permissions)
-            self.model.session_id = self.rt.session.id
-            self.model.tokens_in = self.model.tokens_out = self.model.cache_read = 0
-            self.model.cost_usd = 0.0
-            self.model.ctx_used = 0
-            self.model.turn = 0
-            self.model.api_turn = 0
+            await self._rebuild(build_runtime(self.cfg, self.cwd, on_activity=self._on_activity))
             p.message("started a new session")
         elif cmd.name == "usage":
             loop = self.rt.loop
@@ -396,12 +414,18 @@ class Repl:
                 p.message("nothing to compact yet")
             else:
                 self.status.begin_turn()
+                loop = asyncio.get_running_loop()
+                task = asyncio.create_task(self._compact(compactor, cmd.args))
+                self._set_sigint(loop, task.cancel)  # Ctrl-C cancels the summary, not the REPL
                 try:
-                    async for ev in compactor.compact(self.rt.loop, focus=cmd.args):
-                        await self.printer.handle(ev)
+                    await task
+                except asyncio.CancelledError:
+                    p.message("compaction cancelled")
                 except Exception as e:
                     p.message(f"compaction failed: {e}")
                 finally:
+                    self._set_sigint(loop, None)
+                    self.model.ctx_used = self.rt.loop.context_used
                     self.status.end_turn()
         elif cmd.name == "mcp":
             mcp = self.rt.mcp
@@ -425,19 +449,13 @@ class Repl:
         elif cmd.name == "resume":
             try:
                 meta = find_session(cmd.args or "latest", cwd=self.cwd if not cmd.args else None)
-                await self.rt.provider.close()
-                self.rt = resume_runtime(
-                    self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity
-                )
-                self.asker = make_prompt_ask(self.rt.loop.permissions)
-                self.model.session_id = self.rt.session.id
-                self.model.turn = self.rt.loop.turn
-                self.model.tokens_in = sum(
-                    m.usage.total_input for m in self.rt.loop.messages if m.usage
-                )
-                p.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
             except SessionError as e:
                 p.message(f"cannot resume: {e}")
+                return False
+            await self._rebuild(
+                resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity)
+            )
+            p.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
         else:
             p.message(f"/{cmd.name} arrives in phase {PHASE_NOTE[cmd.name]}")
         return False

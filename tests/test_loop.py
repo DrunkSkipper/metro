@@ -331,3 +331,16 @@ def test_assert_pairing_detects_violations() -> None:
 
 def test_allow_defaults() -> None:
     assert Allow().source == "rule"
+
+
+async def test_pause_turn_with_tool_calls_runs_the_tools(tmp_path: Path) -> None:
+    tool = FakeTool("echo")
+    loop = make_loop(
+        FakeProvider([Stop(StopReason.PAUSE_TURN, tool=("echo", {"text": "x"})), Say("done")]),
+        tmp_path,
+        tools=[tool],
+    )
+    events = await collect(loop, "hi")
+    assert tool.calls == [{"text": "x"}]
+    assert_pairing(loop.messages)
+    assert finished(events).stop_reason is StopReason.END_TURN
