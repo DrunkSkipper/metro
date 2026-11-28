@@ -1,0 +1,350 @@
+"""MCP client: stdio servers from metro's config and from Claude Code's ~/.claude.json / .mcp.json.
+
+Uses the mcp 2.x `Client(...)` API. The `mcp` package is imported lazily (`--no-mcp` and `--version`
+stay fast). Server stderr goes to ~/.metro/logs/mcp-<name>.log, never the terminal. A server that
+fails to start is one warning line; the others are unaffected.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import time
+from collections.abc import Callable
+from contextlib import AsyncExitStack
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from metro import __version__
+from metro.config import Config, claude_dir, expand_vars
+from metro.tools import ToolContext, ToolOutput, truncate
+
+MAX_RESULT_CHARS = 30_000
+
+
+@dataclass
+class ServerSpec:
+    name: str
+    command: str
+    args: list[str] = field(default_factory=list)
+    env: dict[str, str] = field(default_factory=dict)
+    cwd: str | None = None
+    startup_timeout: float = 30.0
+    trust: str | None = None  # read_only | all | none
+
+
+@dataclass
+class ServerStatus:
+    name: str
+    state: str = "pending"  # pending | ok | failed
+    tools: int = 0
+    error: str | None = None
+    connect_ms: float = 0.0
+
+
+def _strip_refs(node: Any) -> Any:
+    """Drop $ref/$defs and friends: the Messages API rejects them and MCP tools rarely need them."""
+    if isinstance(node, dict):
+        return {k: _strip_refs(v) for k, v in node.items() if not k.startswith("$")}
+    if isinstance(node, list):
+        return [_strip_refs(v) for v in node]
+    return node
+
+
+def sanitize_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}, "required": []}
+    out = _strip_refs(dict(schema))
+    out["type"] = "object"
+    props = out.get("properties")
+    out["properties"] = props if isinstance(props, dict) else {}
+    required = out.get("required")
+    out["required"] = (
+        [r for r in required if isinstance(r, str)] if isinstance(required, list) else []
+    )
+    return out
+
+
+def format_content(content: list[Any], structured: Any) -> str:
+    parts: list[str] = []
+    for block in content:
+        kind = getattr(block, "type", type(block).__name__)
+        if kind == "text" or hasattr(block, "text"):
+            parts.append(str(getattr(block, "text", "")))
+        elif kind == "image":
+            size = len(getattr(block, "data", "") or "")
+            parts.append(
+                f"[image {getattr(block, 'mime_type', '?')}, {size} bytes base64; "
+                "images arrive in a later phase]"
+            )
+        elif kind == "audio":
+            parts.append(
+                f"[audio {getattr(block, 'mime_type', '?')}; audio arrives in a later phase]"
+            )
+        elif kind in ("resource", "embedded_resource") or hasattr(block, "resource"):
+            res = getattr(block, "resource", None)
+            text = getattr(res, "text", None) if res is not None else None
+            parts.append(
+                text
+                if isinstance(text, str)
+                else f"[resource {getattr(res, 'mime_type', getattr(res, 'uri', '?'))}]"
+            )
+        else:
+            try:
+                parts.append(json.dumps(block.model_dump(), ensure_ascii=False, default=str)[:4000])
+            except Exception:
+                parts.append(str(block)[:4000])
+    if structured and not (
+        isinstance(structured, dict)
+        and list(structured) == ["result"]
+        and str(structured["result"]) in parts
+    ):
+        # the SDK wraps plain return values as {"result": <text>} — that is the text again, not data
+        parts.append(json.dumps(structured, ensure_ascii=False, default=str))
+    return "\n".join(p for p in parts if p)
+
+
+class MCPTool:
+    def __init__(self, manager: MCPManager, server: str, tool: Any) -> None:
+        self.manager = manager
+        self.server = server
+        self.tool_name = tool.name
+        self.name = f"mcp__{server}__{tool.name}"
+        self.description = (
+            getattr(tool, "description", None) or f"MCP tool {tool.name} (server {server})"
+        ).strip()
+        self.input_schema = sanitize_schema(getattr(tool, "input_schema", None))
+        ann = getattr(tool, "annotations", None)
+        self.is_read_only = bool(ann is not None and getattr(ann, "read_only_hint", False))
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
+        return await self.manager.call(self.server, self.tool_name, args)
+
+
+def _describe(e: BaseException) -> str:
+    return f"{type(e).__name__}: {e}"[:300]
+
+
+class MCPManager:
+    def __init__(
+        self,
+        specs: list[ServerSpec],
+        *,
+        log_dir: Path,
+        call_timeout: float = 120.0,
+        warn: Callable[[str], None] | None = None,
+    ) -> None:
+        self.specs = specs
+        self.log_dir = log_dir
+        self.call_timeout = call_timeout
+        self._warn = warn
+        self.status: dict[str, ServerStatus] = {s.name: ServerStatus(s.name) for s in specs}
+        self._clients: dict[str, Any] = {}
+        self._stack: AsyncExitStack | None = None
+
+    @property
+    def connected(self) -> bool:
+        return self._stack is not None
+
+    async def connect_all(self) -> list[MCPTool]:
+        """Start every server, hand-shake, list tools; returns the metro tool wrappers."""
+        self._stack = AsyncExitStack()
+        await self._stack.__aenter__()
+        try:
+            # sequential on purpose: a Client's anyio cancel scope must be exited by the task that
+            # entered it, so the handshakes (and later aclose) all happen in the caller's task
+            for spec in self.specs:
+                await self._connect(spec)
+            tools: list[MCPTool] = []
+            for spec in self.specs:
+                client = self._clients.get(spec.name)
+                if client is None:
+                    continue
+                try:
+                    listed = await self._list_all(client)
+                except Exception as e:
+                    self._fail(spec.name, e)
+                    continue
+                self.status[spec.name].tools = len(listed)
+                tools.extend(MCPTool(self, spec.name, t) for t in listed)
+            return tools
+        except BaseException:
+            await self.aclose()
+            raise
+
+    async def _connect(self, spec: ServerSpec) -> None:
+        t0 = time.monotonic()
+        try:
+            from mcp import Client, Implementation, StdioServerParameters
+            from mcp.client.stdio import stdio_client
+
+            self.log_dir.mkdir(parents=True, exist_ok=True)
+            log = await asyncio.to_thread(
+                open, self.log_dir / f"mcp-{spec.name}.log", "a", encoding="utf-8"
+            )
+            assert self._stack is not None
+            self._stack.callback(log.close)
+            params = StdioServerParameters(
+                command=spec.command,
+                args=list(spec.args),
+                env={**os.environ, **spec.env},
+                cwd=spec.cwd,
+            )
+            client = Client(
+                stdio_client(params, errlog=log),
+                read_timeout_seconds=spec.startup_timeout,
+                client_info=Implementation(name="metro", version=__version__),
+            )
+            await self._stack.enter_async_context(client)
+            self._clients[spec.name] = client
+            self.status[spec.name] = ServerStatus(
+                spec.name, "ok", connect_ms=(time.monotonic() - t0) * 1000
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self._fail(spec.name, e)
+
+    def _fail(self, name: str, e: BaseException) -> None:
+        self.status[name] = ServerStatus(name, "failed", error=_describe(e))
+        self._clients.pop(name, None)
+        if self._warn is not None:
+            self._warn(f"mcp: server '{name}' failed: {_describe(e)}")
+
+    @staticmethod
+    async def _list_all(client: Any) -> list[Any]:
+        tools: list[Any] = []
+        cursor = None
+        while True:
+            page = await client.list_tools(cursor=cursor)
+            tools.extend(page.tools)
+            cursor = page.next_cursor
+            if not cursor:
+                return tools
+
+    async def call(self, server: str, name: str, args: dict[str, Any]) -> ToolOutput:
+        client = self._clients.get(server)
+        if client is None:
+            return ToolOutput(f"MCP server '{server}' is not connected", True)
+        from mcp import MCPError
+
+        try:
+            result = await client.call_tool(name, args, read_timeout_seconds=self.call_timeout)
+        except MCPError as e:
+            return ToolOutput(f"MCP error from {server}/{name}: {getattr(e, 'message', e)}", True)
+        except TimeoutError:
+            return ToolOutput(
+                f"MCP call timed out after {self.call_timeout:.0f}s: {server}/{name}", True
+            )
+        except Exception as e:
+            return ToolOutput(f"{type(e).__name__} calling {server}/{name}: {e}", True)
+        content, truncated = truncate(
+            format_content(list(result.content or []), result.structured_content), MAX_RESULT_CHARS
+        )
+        return ToolOutput(content, bool(result.is_error), truncated)
+
+    async def aclose(self) -> None:
+        if self._stack is not None:
+            stack, self._stack = self._stack, None
+            await stack.aclose()
+        self._clients.clear()
+
+    def summary(self) -> list[str]:
+        lines = []
+        for s in self.status.values():
+            if s.state == "ok":
+                lines.append(f"{s.name}: ok · {s.tools} tool(s) · {s.connect_ms:.0f} ms")
+            elif s.state == "failed":
+                lines.append(f"{s.name}: failed — {s.error}")
+            else:
+                lines.append(f"{s.name}: not connected")
+        return lines
+
+
+# --- server specs: metro's config + Claude Code's ------------------------------------
+
+
+def load_server_specs(
+    cfg: Config, cwd: Path, claude: Path | None = None, notes: list[str] | None = None
+) -> list[ServerSpec]:
+    """metro `[mcp.servers.*]` wins by name; otherwise Claude Code's stdio servers are imported."""
+    notes = notes if notes is not None else []
+    raw: dict[str, tuple[dict[str, Any], str]] = {}
+    if cfg.mcp_import_claude:
+        claude = claude or claude_dir()
+        # Claude Code keeps .claude.json in the home dir (or $CLAUDE_CONFIG_DIR when set)
+        config_file = (
+            claude / ".claude.json"
+            if os.environ.get("CLAUDE_CONFIG_DIR")
+            else Path.home() / ".claude.json"
+        )
+        if config_file.is_file():
+            try:
+                data = json.loads(config_file.read_text())
+            except (OSError, ValueError):
+                data = {}
+                notes.append(f"{config_file}: unreadable")
+            _absorb(raw, notes, data.get("mcpServers") or {}, "user")
+            # Claude Code's local scope lives under projects/<cwd>.mcpServers
+            project = (data.get("projects") or {}).get(str(cwd.resolve()))
+            if isinstance(project, dict):
+                _absorb(raw, notes, project.get("mcpServers") or {}, "local")
+        project_file = cwd / ".mcp.json"
+        if project_file.is_file():
+            try:
+                _absorb(
+                    raw,
+                    notes,
+                    json.loads(project_file.read_text()).get("mcpServers") or {},
+                    "project",
+                )
+            except (OSError, ValueError):
+                notes.append(f"{project_file}: unreadable")
+    specs: dict[str, ServerSpec] = {}
+    for name, (s, scope) in raw.items():
+        if name in cfg.mcp_disabled:
+            notes.append(f"{name}: disabled")
+            continue
+        if name in cfg.mcp_servers:
+            continue
+        specs[name] = _spec(name, s, scope)
+    for name, s in cfg.mcp_servers.items():
+        if name in cfg.mcp_disabled:
+            notes.append(f"{name}: disabled")
+            continue
+        specs[name] = _spec(name, s, "metro")
+    return list(specs.values())
+
+
+def _absorb(
+    raw: dict[str, tuple[dict[str, Any], str]],
+    notes: list[str],
+    servers: dict[str, Any],
+    scope: str,
+) -> None:
+    for name, s in servers.items():
+        if not isinstance(s, dict):
+            continue
+        kind = s.get("type") or "stdio"
+        if kind != "stdio":
+            notes.append(f"{name} ({scope}): {kind} transport arrives in a later phase")
+            continue
+        raw[name] = (s, scope)
+
+
+def _spec(name: str, s: dict[str, Any], scope: str) -> ServerSpec:
+    s = expand_vars(dict(s))
+    command = str(s.get("command") or "")
+    if not command:
+        raise ValueError(f"MCP server '{name}' ({scope}) has no command")
+    return ServerSpec(
+        name=name,
+        command=command,
+        args=[str(a) for a in (s.get("args") or [])],
+        env={str(k): str(v) for k, v in (s.get("env") or {}).items()},
+        cwd=str(s["cwd"]) if s.get("cwd") else None,
+        startup_timeout=float(s.get("startup_timeout") or 30.0),
+        trust=str(s["trust"]) if s.get("trust") else None,
+    )

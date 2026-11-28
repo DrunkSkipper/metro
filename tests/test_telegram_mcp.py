@@ -1,0 +1,205 @@
+"""Telegram: markdown→HTML, 3800-char parts, the MCP server (send/edit/poll/callback) on mocks."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx2
+import pytest
+from mcp import Client
+
+import metro.telegram_mcp as tm
+from metro.telegram_api import (
+    TelegramAPI,
+    markdown_to_html,
+    resolve_proxy,
+    resolve_token,
+    split_parts,
+)
+
+
+def test_markdown_to_html() -> None:
+    md = (
+        "# Title\n\nSome **bold** and `code <x>` and [link](https://a.b/c).\n"
+        "```py\nif a < b:\n    pass\n```\n__it__"
+    )
+    html = markdown_to_html(md)
+    assert html.startswith("<b>Title</b>")
+    assert "<b>bold</b>" in html and "<code>code &lt;x&gt;</code>" in html
+    assert '<a href="https://a.b/c">link</a>' in html
+    assert '<pre><code class="language-py">if a &lt; b:\n    pass</code></pre>' in html
+    assert "<i>it</i>" in html and "**" not in html
+
+
+def test_split_parts_header_and_numbering() -> None:
+    assert split_parts("short", "H") == ["<b>H</b>\nshort"]
+    paras = "\n\n".join(f"paragraph {i} " + "word " * 400 for i in range(6))
+    parts = split_parts(paras, "**s**")
+    assert len(parts) > 1
+    for i, p in enumerate(parts, 1):
+        assert len(p) <= 3800 and p.startswith("<b>**s**</b>\n")
+        assert f"<b>({i}/{len(parts)})</b>" in p
+    huge = "x" * 9000
+    parts = split_parts(huge)
+    assert (
+        len(parts) >= 3
+        and all(len(p) <= 3800 for p in parts)
+        and "".join(parts).replace("<b>", "").replace("</b>", "").count("x") == 9000
+    )
+
+
+def test_resolve_token_and_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("METRO_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    with pytest.raises(Exception, match="no bot token"):
+        resolve_token()
+    monkeypatch.setenv("TELEGRAM_BOT_TOKEN", "fallback")
+    assert resolve_token() == "fallback"
+    monkeypatch.setenv("METRO_BOT_TOKEN", "main")
+    assert resolve_token() == "main"
+    monkeypatch.delenv("TELEGRAM_HTTP_PROXY", raising=False)
+    for var in ("https_proxy", "ALL_PROXY", "all_proxy"):
+        monkeypatch.delenv(var, raising=False)
+    monkeypatch.setenv("HTTPS_PROXY", "http://p:1")
+    assert resolve_proxy() == "http://p:1"
+    assert resolve_proxy("none") is None and resolve_proxy("socks5://x") == "socks5://x"
+
+
+class FakeTelegram:
+    """MockTransport-backed Bot API: records posts, answers from a queue."""
+
+    def __init__(self, updates: list | None = None) -> None:
+        self.posts: list[tuple[str, dict]] = []
+        self.updates = list(updates or [])
+        self.next_message_id = 100
+        self.transport = httpx2.MockTransport(self)
+
+    def __call__(self, request: httpx2.Request) -> httpx2.Response:
+        method = request.url.path.rsplit("/", 1)[-1]
+        payload = json.loads(request.content or b"{}")
+        self.posts.append((method, payload))
+        if method == "getUpdates":
+            upd = self.updates.pop(0) if self.updates else []
+            return httpx2.Response(200, json={"ok": True, "result": upd})
+        if method == "sendMessage" and payload.get("chat_id") == "bad":
+            return httpx2.Response(
+                400, json={"ok": False, "description": "Bad Request: chat not found"}
+            )
+        result: dict | bool = True
+        if method in ("sendMessage", "editMessageText"):
+            self.next_message_id += 1
+            result = {"message_id": self.next_message_id, "chat": {"id": payload["chat_id"]}}
+        return httpx2.Response(200, json={"ok": True, "result": result})
+
+
+async def test_send_telegram_tool_matches_old_contract(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tm, "_ident", (None, None))
+    fake = FakeTelegram()
+    server, _ = tm.build_server(api=TelegramAPI("TOK", transport=fake.transport), chat_id="42")
+    async with Client(server) as client:
+        tools = {t.name: t for t in (await client.list_tools()).tools}
+        assert set(tools) == {"send_telegram", "edit_telegram"}  # no poll tools without --poll
+        schema = tools["send_telegram"].input_schema
+        assert schema["required"] == ["text"] and set(schema["properties"]) == {"text", "header"}
+        r = await client.call_tool("send_telegram", {"text": "**hi** there", "header": "report"})
+        assert not r.is_error and r.content[0].text == "sent 1/1 part(s)"
+        method, payload = fake.posts[-1]
+        assert (
+            method == "sendMessage"
+            and payload["chat_id"] == "42"
+            and payload["parse_mode"] == "HTML"
+        )
+        assert payload["text"].startswith("<b>report</b>\n<b>hi</b> there")
+        r = await client.call_tool("send_telegram", {"text": "   "})
+        assert r.is_error and "error: empty text" in r.content[0].text
+        r = await client.call_tool("edit_telegram", {"message_id": 7, "text": "edited"})
+        assert not r.is_error and fake.posts[-1][1]["message_id"] == 7
+    # no chat known -> the old hint
+    fake2 = FakeTelegram()
+    server2, _ = tm.build_server(
+        api=TelegramAPI("TOK", transport=fake2.transport), chat_id_file=tmp_path / "none"
+    )
+    async with Client(server2) as client:
+        r = await client.call_tool("send_telegram", {"text": "x"})
+        assert r.is_error and "message the bot once" in r.content[0].text
+
+
+async def test_poll_tools_filter_and_learn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tm, "_ident", (None, None))
+    chat_file = tmp_path / "telegram_chat_id"
+    updates = [
+        [
+            {
+                "update_id": 10,
+                "message": {"message_id": 1, "chat": {"id": 111}, "text": "hello", "date": 1},
+            }
+        ],
+        [
+            {
+                "update_id": 11,
+                "message": {"message_id": 2, "chat": {"id": 999}, "text": "intruder"},
+            },
+            {
+                "update_id": 12,
+                "callback_query": {
+                    "id": "cb1",
+                    "data": "allow",
+                    "message": {"message_id": 5, "chat": {"id": 111}},
+                },
+            },
+        ],
+    ]
+    fake = FakeTelegram(updates=updates)
+    server, state = tm.build_server(
+        api=TelegramAPI("TOK", transport=fake.transport), poll=True, chat_id_file=chat_file
+    )
+    async with Client(server) as client:
+        tools = {t.name for t in (await client.list_tools()).tools}
+        assert tools == {"send_telegram", "edit_telegram", "poll_telegram", "answer_callback"}
+        r = await client.call_tool("poll_telegram", {"poll_seconds": 5})
+        batch = json.loads(r.content[0].text)
+        assert batch == [
+            {"kind": "message", "chat_id": "111", "message_id": 1, "text": "hello", "date": 1}
+        ]
+        assert chat_file.read_text().strip() == "111"  # first contact learned, like the old bridge
+        assert state.offset == 11 and fake.posts[-1][1]["offset"] is None
+        r = await client.call_tool("poll_telegram", {"poll_seconds": 5})
+        batch = json.loads(r.content[0].text)
+        assert (
+            [b["kind"] for b in batch] == ["callback"]
+            and batch[0]["data"] == "allow"
+            and batch[0]["chat_id"] == "111"
+        )
+        assert fake.posts[-1][1]["offset"] == 11 and state.offset == 13
+        r = await client.call_tool("answer_callback", {"callback_id": "cb1", "text": "ok"})
+        assert not r.is_error and fake.posts[-1][0] == "answerCallbackQuery"
+        r = await client.call_tool("poll_telegram", {"poll_seconds": 5})
+        assert json.loads(r.content[0].text) == []
+    # explicit allow list: no learning, others dropped
+    fake2 = FakeTelegram(
+        updates=[[{"update_id": 1, "message": {"message_id": 1, "chat": {"id": 5}, "text": "x"}}]]
+    )
+    server2, _ = tm.build_server(
+        api=TelegramAPI("TOK", transport=fake2.transport),
+        poll=True,
+        chat_id_file=tmp_path / "f2",
+        allowed_chats=("7",),
+    )
+    async with Client(server2) as client:
+        r = await client.call_tool("poll_telegram", {})
+        assert json.loads(r.content[0].text) == [] and not (tmp_path / "f2").exists()
+
+
+def test_main_without_token(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.delenv("METRO_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    assert tm.main(["--poll"]) == 2
+    assert "no bot token" in capsys.readouterr().err
+
+
+_ = pytest

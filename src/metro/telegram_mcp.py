@@ -1,0 +1,270 @@
+"""`metro mcp telegram [--poll]`: the Telegram MCP server over stdio.
+
+`send_telegram` keeps the exact schema and reply text of ~/.claude/telegram-mcp/server.py, so Claude
+Code sessions (and the CLAUDE.md instructions that mention the tool) keep working. `--poll` adds the
+receive side used only by `metro telegram` — Telegram allows one long-poller per bot token.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+from mcp.server import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
+
+from metro import __version__
+from metro.config import claude_dir
+from metro.telegram_api import (
+    TelegramAPI,
+    TelegramError,
+    read_chat_id,
+    resolve_proxy,
+    resolve_token,
+    split_parts,
+)
+
+SEND_DESCRIPTION = (
+    "Send a markdown-formatted message to the user's Telegram chat. "
+    "Use for mid-turn progress updates, results, and questions while "
+    "working. Do NOT send the final answer of a Telegram-initiated "
+    "task — the bridge delivers it automatically at turn end (a "
+    "tool send would duplicate it). Long texts are split into "
+    "numbered parts automatically. This session's name is always "
+    "stamped first in the header; an explicit header is appended "
+    "after it — don't repeat the session name yourself. "
+    "Pre-format for Telegram: bold "
+    "headings, code refs in backticks, no wide tables (use labeled "
+    "lists instead)."
+)
+POLL_DESCRIPTION = (
+    "Long-poll Telegram for the next updates (messages and callback queries) as a JSON list; "
+    "empty when nothing arrives within `poll_seconds` seconds. Only allowed chats are delivered."
+)
+
+_ident: tuple[str | None, str | None] | None = None
+
+
+def session_identity() -> tuple[str | None, str | None]:
+    """(sessionId, name) of an owning Claude Code process, from its session registry.
+
+    Ported from the old server so pushes from Claude Code sessions keep their `**name**` stamp.
+    """
+    global _ident
+    if _ident is None:
+        reg = claude_dir() / "sessions"
+        pid = os.getppid()
+        for _ in range(5):
+            try:
+                entry = json.loads((reg / f"{pid}.json").read_text())
+                os.kill(pid, 0)  # the registry keeps dead leftovers — require liveness
+                sid = entry.get("sessionId")
+                if sid:
+                    _ident = (sid, entry.get("name") or sid[:8])
+                    break
+            except (OSError, ValueError):
+                pass
+            try:
+                out = subprocess.run(
+                    ["ps", "-o", "ppid=", "-p", str(pid)],
+                    capture_output=True,
+                    text=True,
+                    timeout=5,
+                    check=False,
+                ).stdout
+                pid = int(out.strip())
+            except (ValueError, subprocess.SubprocessError):
+                break
+            if pid <= 1:
+                break
+    return _ident or (None, None)
+
+
+def combined_header(user_header: str | None) -> str | None:
+    sid, name = session_identity()
+    label = f"**{name or sid[:8]}**" if sid else None
+    user_header = (user_header or "").strip()
+    if label and user_header:
+        return f"{label} — {user_header}"
+    return label or user_header or None
+
+
+class TelegramState:
+    def __init__(
+        self,
+        api: TelegramAPI,
+        *,
+        chat_id_file: Path | None = None,
+        chat_id: str | None = None,
+        allowed_chats: tuple[str, ...] = (),
+        learn_first_chat: bool = True,
+    ) -> None:
+        self.api = api
+        self.chat_id_file = chat_id_file
+        self.chat_id = chat_id
+        self.allowed = {str(c) for c in allowed_chats if str(c).strip()}
+        self.learn_first_chat = learn_first_chat
+        self.offset: int | None = None
+
+    def current_chat_id(self) -> str | None:
+        if self.chat_id:
+            return self.chat_id
+        return read_chat_id(self.chat_id_file) if self.chat_id_file else None
+
+    def _allow(self, chat_id: str) -> bool:
+        if chat_id in self.allowed:
+            return True
+        if not self.allowed and self.chat_id_file is not None and self.learn_first_chat:
+            if (
+                self.current_chat_id() is None
+            ):  # first contact: learn the chat id like the old bridge
+                try:
+                    self.chat_id_file.parent.mkdir(parents=True, exist_ok=True)
+                    self.chat_id_file.write_text(chat_id + "\n")
+                    self.chat_id_file.chmod(0o600)
+                except OSError:
+                    pass
+                return True
+            return chat_id == self.current_chat_id()
+        return False
+
+
+def build_server(
+    *,
+    api: TelegramAPI | None = None,
+    poll: bool = False,
+    chat_id_file: Path | None = None,
+    chat_id: str | None = None,
+    allowed_chats: tuple[str, ...] = (),
+) -> tuple[MCPServer, TelegramState]:
+    api = api or TelegramAPI(resolve_token(), proxy=resolve_proxy())
+    mcp = MCPServer("telegram", version=__version__)
+    state = TelegramState(
+        api, chat_id_file=chat_id_file, chat_id=chat_id, allowed_chats=allowed_chats
+    )
+
+    @mcp.tool(name="send_telegram", description=SEND_DESCRIPTION)
+    async def send_telegram(text: str, header: str | None = None) -> str:
+        text = (text or "").strip()
+        if not text:
+            raise ToolError("error: empty text")
+        chat_id = state.current_chat_id()
+        if not chat_id:
+            raise ToolError(
+                "error: no Telegram chat known yet — message the bot once from Telegram so it can "
+                "learn the chat id (~/.claude/telegram_chat_id)"
+            )
+        parts = split_parts(text, combined_header(header))
+        sent, errors = 0, []
+        for part in parts:
+            try:
+                await api.send_message(chat_id, part)
+                sent += 1
+            except TelegramError as e:
+                errors.append(str(e))
+        summary = f"sent {sent}/{len(parts)} part(s)" + ("; " + "; ".join(errors) if errors else "")
+        if errors:
+            raise ToolError(summary)
+        return summary
+
+    @mcp.tool(
+        name="edit_telegram",
+        description="Edit a sent Telegram message in place (one part, same markdown handling).",
+    )
+    async def edit_telegram(message_id: int, text: str, header: str | None = None) -> str:
+        chat_id = state.current_chat_id()
+        if not chat_id:
+            raise ToolError("error: no Telegram chat known yet")
+        try:
+            await api.edit_message_text(
+                chat_id, int(message_id), split_parts(text, combined_header(header))[0]
+            )
+        except TelegramError as e:
+            raise ToolError(f"error: {e}") from e
+        return f"edited message {message_id}"
+
+    if poll:
+
+        @mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
+        async def poll_telegram(poll_seconds: int = 50) -> str:
+            try:
+                updates = await api.get_updates(state.offset, max(1, min(int(poll_seconds), 50)))
+            except TelegramError as e:
+                raise ToolError(f"error: {e}") from e
+            out: list[dict[str, Any]] = []
+            for upd in updates:
+                state.offset = int(upd["update_id"]) + 1
+                msg = upd.get("message") or upd.get("edited_message")
+                cb = upd.get("callback_query")
+                if msg:
+                    chat = str(msg["chat"]["id"])
+                    if not state._allow(chat):
+                        continue
+                    out.append(
+                        {
+                            "kind": "message",
+                            "chat_id": chat,
+                            "message_id": msg["message_id"],
+                            "text": msg.get("text") or "",
+                            "date": msg.get("date"),
+                        }
+                    )
+                elif cb:
+                    chat = str((cb.get("message") or {}).get("chat", {}).get("id", ""))
+                    if chat and not state._allow(chat):
+                        continue
+                    out.append(
+                        {
+                            "kind": "callback",
+                            "callback_id": str(cb["id"]),
+                            "chat_id": chat,
+                            "message_id": (cb.get("message") or {}).get("message_id"),
+                            "data": cb.get("data") or "",
+                        }
+                    )
+            return json.dumps(out, ensure_ascii=False)
+
+        @mcp.tool(
+            name="answer_callback",
+            description="Acknowledge an inline-keyboard press (stops the spinner); optional text.",
+        )
+        async def answer_callback(callback_id: str, text: str | None = None) -> str:
+            try:
+                await api.answer_callback_query(str(callback_id), text)
+            except TelegramError as e:
+                raise ToolError(f"error: {e}") from e
+            return "ok"
+
+    return mcp, state
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="metro mcp telegram")
+    p.add_argument("--poll", action="store_true", help="also expose poll_telegram/answer_callback")
+    p.add_argument("--chat-id", help="explicit chat id (default: ~/.claude/telegram_chat_id)")
+    p.add_argument("--allow", action="append", default=[], help="allowed chat id (repeatable)")
+    args = p.parse_args(argv)
+    try:
+        api = TelegramAPI(resolve_token(), proxy=resolve_proxy())
+    except TelegramError as e:
+        print(f"metro mcp telegram: {e}", file=sys.stderr)
+        return 2
+    chat_file = claude_dir() / "telegram_chat_id"
+    mcp, _ = build_server(
+        api=api,
+        poll=args.poll,
+        chat_id_file=chat_file,
+        chat_id=args.chat_id,
+        allowed_chats=tuple(args.allow),
+    )
+    mcp.run(transport="stdio")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -92,6 +92,8 @@ async def run_oneshot(
     prompt = expand_slash_skill(rt, prompt)
     code = 0
     try:
+        for note in await rt.connect_mcp():
+            print(f"metro: {note}", file=sys.stderr)
         async for ev in rt.loop.run_turn(prompt):
             if isinstance(ev, LoopError):
                 code = 1
@@ -186,8 +188,14 @@ def _verb(argv: list[str]) -> int:
         return asyncio.run(doctor.run(cfg, verbose=getattr(ns, "verbose", False), cwd=ns.cwd))
     if verb == "sessions":
         return _sessions(rest)
-    phase = {"telegram": 7, "mcp": 6}[verb]
-    print(f"metro: '{verb}' arrives in phase {phase}", file=sys.stderr)
+    if verb == "mcp":
+        if rest and rest[0] == "telegram":
+            from metro.telegram_mcp import main as telegram_main
+
+            return telegram_main(rest[1:])
+        print("usage: metro mcp telegram [--poll]", file=sys.stderr)
+        return 2
+    print("metro: 'telegram' arrives in phase 7", file=sys.stderr)
     return 1
 
 

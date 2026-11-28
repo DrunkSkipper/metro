@@ -69,10 +69,17 @@ the transcript valid (every `tool_use` gets exactly one `tool_result`, even on e
       split at the k-th-from-last real user turn (never inside a tool pair), summary via the fast
       model with `SUMMARY_PROMPT`, `<summary>` as the first user message, record + replay, `/compact [focus]`
 
-### Phase 6 — MCP + Claude config import + `metro mcp telegram`
-- [ ] `mcp_client.py` (`mcp` 2.x `Client`), import `~/.claude.json` + `.mcp.json`, `/mcp`
-- [ ] `telegram_mcp.py` — `send_telegram` (same schema as the old server), `edit_telegram`,
-      `--poll` → `poll_telegram`/`answer_callback`
+### Phase 6 — MCP + Claude config import + `metro mcp telegram` ✅
+- [x] `mcp_client.py` — mcp 2.x `Client`, sequential hand-shakes (anyio cancel scopes are per task),
+      paginated `list_tools`, namespaced `mcp__<server>__<tool>` tools with sanitized schemas,
+      server stderr → `~/.metro/logs/mcp-<name>.log`, per-server failure isolation, `/mcp`
+- [x] Claude config import: `~/.claude.json` (user + `projects/<cwd>` local scope) and `<cwd>/.mcp.json`,
+      stdio only (http noted as later); metro's `[mcp.servers.*]` wins by name
+- [x] `telegram_mcp.py` — `metro mcp telegram [--poll]`: `send_telegram` (identical schema and reply
+      text to the old hand-rolled server, session-name stamp ported), `edit_telegram`, and with
+      `--poll` `poll_telegram` (allowed chats only, learns the chat id like the old bridge) + `answer_callback`
+- [x] `telegram_api.py` — Bot API over httpx2 with `telegram_lib.py`'s proxy rules, markdown→HTML,
+      3800-char numbered parts
 
 ### Phase 7 — Telegram front-end
 - [ ] `metro telegram` — chat-bound sessions, routing commands, live status message, permission
@@ -111,6 +118,9 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | Resume does not restore `read_files` | mtimes are not in the transcript; forcing a re-read before an edit is the safe default |
 | 2026-11-29 | A `<summary>` message does not count as a user turn for the split | repeated `/compact` would otherwise re-summarize the summary |
 | 2026-11-29 | Piped stdin is read only while data keeps arriving (200 ms idle → stop) | `sys.stdin.read()` blocks forever on an idle open pipe (background runs, the future Telegram daemon) |
+| 2026-11-29 | MCP servers connect sequentially, in the caller's task | a `Client`'s anyio cancel scope must be exited by the task that entered it — `gather()` + a shared `AsyncExitStack` raises "exit cancel scope in a different task" |
+| 2026-11-29 | `.claude.json` is read from `$CLAUDE_CONFIG_DIR` when set, else `~/.claude.json` | without the env check the test suite imported and started the user's real codegraph/gitlab/telegram servers |
+| 2026-11-29 | `structured_content` is appended unless it is the SDK's `{"result": <text>}` wrapper | that wrapper just repeats the text content |
 
 ## Secrets policy
 

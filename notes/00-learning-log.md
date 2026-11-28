@@ -87,3 +87,17 @@ One entry per work session. Format:
 - broke: the compaction test expectations (compaction fires after the first over-threshold
   response, not at turn start, so the kept tail includes the new user message and its tool pair)
 - next: phase 6 — MCP client (mcp 2.x `Client`), Claude config import, `metro mcp telegram`
+
+## 2026-11-29 — phase 6: MCP + Claude config import + metro mcp telegram
+- did: `MCPManager` on the mcp 2.x `Client(stdio_client(...))` path, Claude config import (user +
+  local scope + `.mcp.json`), `/mcp`, `metro mcp telegram` (send/edit, `--poll` tools),
+  `telegram_api.py`; 120 tests; live: imported the 3 stdio servers verbatim, drove the user's
+  existing telegram server and metro's own `--poll` server through metro's client
+- learned: the anyio cancel-scope rule above (cost one debug round); `ToolError` lives in
+  `mcp.server.mcpserver.exceptions`; `MCPServer.run(transport="stdio")` is the whole stdio server;
+  the SDK wraps plain tool returns as `{"result": …}` in `structured_content`; in tests,
+  `CLAUDE_CONFIG_DIR` isolates `~/.claude` but NOT `~/.claude.json` — the test run spawned the
+  user's real MCP servers until the lookup learned about the env var
+- broke: markdown fences lost/gained newlines; `TELEGRAM_HTTP_PROXY` is set in the user's shell
+  and overrode a test's `HTTPS_PROXY`
+- next: phase 7 — `metro telegram` front-end (chat-bound sessions, status message, buttons)

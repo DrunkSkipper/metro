@@ -41,6 +41,7 @@ from metro.types import (
 
 COMMANDS = (
     "help",
+    "mcp",
     "exit",
     "quit",
     "clear",
@@ -54,7 +55,7 @@ COMMANDS = (
     "resume",
     "compact",
 )
-PHASE_NOTE = {"mcp": 6}
+PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
 
 
@@ -207,6 +208,9 @@ class Repl:
     async def run(self) -> int:
         self._banner()
         try:
+            for note in await self.rt.connect_mcp():
+                self.printer.message(self.printer.colorize("\x1b[2m", note))
+            self._refresh_mcp_status()
             while True:
                 self.model.refresh_git()
                 self.model.set_activity(None)
@@ -296,6 +300,14 @@ class Repl:
             await self.printer.handle(ev)
 
     # -- output helpers ----------------------------------------------------------------
+
+    def _refresh_mcp_status(self) -> None:
+        mcp = self.rt.mcp
+        if mcp is None:
+            self.model.mcp_ok = self.model.mcp_total = 0
+            return
+        self.model.mcp_total = len(mcp.status)
+        self.model.mcp_ok = sum(1 for s in mcp.status.values() if s.state == "ok")
 
     def _banner(self) -> None:
         pc = self.cfg.active_provider()
@@ -391,6 +403,15 @@ class Repl:
                     p.message(f"compaction failed: {e}")
                 finally:
                     self.status.end_turn()
+        elif cmd.name == "mcp":
+            mcp = self.rt.mcp
+            if mcp is None:
+                p.message("MCP is disabled (--no-mcp)")
+            elif not mcp.connected:
+                p.message("MCP servers are not connected")
+            else:
+                for line in mcp.summary():
+                    p.message(line)
         elif cmd.name == "sessions":
             metas = list_sessions(cwd=self.cwd, limit=10)
             if not metas:

@@ -6,12 +6,12 @@ from __future__ import annotations
 
 import datetime as dt
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from metro import __version__
 from metro.compact import Compactor
-from metro.config import Config, ProviderConfig
+from metro.config import Config, ProviderConfig, metro_dir
 from metro.instructions import (
     load_instructions,
     load_memory_index,
@@ -19,6 +19,7 @@ from metro.instructions import (
     render_instructions,
 )
 from metro.loop import AgentLoop
+from metro.mcp_client import MCPManager, load_server_specs
 from metro.permissions import PermissionPolicy
 from metro.prompts import compose_system_prompt
 from metro.provider import AnthropicProvider
@@ -40,8 +41,21 @@ class Runtime:
     loop: AgentLoop
     system_prompt: str
     skills: SkillRegistry
+    mcp: MCPManager | None = None
+    mcp_notes: list[str] = field(default_factory=list)
+
+    async def connect_mcp(self) -> list[str]:
+        """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""
+        if self.mcp is None or self.mcp.connected:
+            return list(self.mcp_notes)
+        tools = await self.mcp.connect_all()
+        for tool in tools:
+            self.loop.tools.add(tool)
+        return list(self.mcp_notes)
 
     async def aclose(self) -> None:
+        if self.mcp is not None:
+            await self.mcp.aclose()
         await self.provider.close()
         self.session.close()
 
@@ -130,6 +144,14 @@ def build_runtime(
         chat_id=chat_id,
     )
     ctx = build_context(cfg, cwd)
+    mcp: MCPManager | None = None
+    notes: list[str] = []
+    if not cfg.no_mcp:
+        try:
+            specs = load_server_specs(cfg, cwd, notes=notes)
+        except ValueError as e:
+            specs, notes = [], [f"mcp: {e}"]
+        mcp = MCPManager(specs, log_dir=metro_dir() / "logs", warn=notes.append)
     loop = AgentLoop(
         provider=provider,
         model=pc.model,
@@ -159,6 +181,8 @@ def build_runtime(
         loop=loop,
         system_prompt=system_prompt,
         skills=skills,
+        mcp=mcp,
+        mcp_notes=notes,
     )
 
 
