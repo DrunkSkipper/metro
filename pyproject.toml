@@ -1,0 +1,46 @@
+[project]
+name = "metro"
+version = "0.1.0"
+description = "metro: a from-scratch LLM agent harness (Claude-Code-style terminal coding agent)"
+authors = [
+    { email = "vfedyaev@ptsecurity.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    # phase 1: Messages API streaming + tool use (built on httpx2)
+    "anthropic>=2.14,<3",
+    # phase 2/3: one-shot ask, REPL input (patch_stdout), terminal rendering
+    "prompt-toolkit>=3.0.51",
+    "rich>=13.9",
+    # phase 6: MCP stdio client + the bundled telegram MCP server (lazy import)
+    "mcp>=2.3,<3",
+]
+
+[project.scripts]
+metro = "metro.cli:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "pytest-asyncio>=1",
+    "ruff>=0.6",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.uv]
+package = true
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "ASYNC", "RUF"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

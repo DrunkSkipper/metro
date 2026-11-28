@@ -1,0 +1,105 @@
+# metro
+
+**Goal:** a from-scratch LLM agent harness — a Claude-Code-style terminal coding agent for daily use
+on my own repos, also drivable from Telegram (no tmux send-keys bridge, no Stop-hook pending markers).
+Same CLAUDE.md instructions, memory, skills and MCP servers as Claude Code, so both tools share one
+setup. Built by me, for me.
+
+## Architecture
+
+```
+ terminal ── REPL (prompt_toolkit + status line)     Telegram ── metro telegram (headless)
+     │ input                                   │            │ poll / send / edit / callback (MCP tool calls)
+     ▼                                         │            ▼
+   cli.py ────────────────► repl.py + render.py + status.py      ui/telegram.py
+     │                                         │            │
+     ▼                                         ▼ UIEvents   ▼
+   loop.py  AgentLoop.run_turn()  ◄────────────────────────────┘
+     ├─► provider/       Provider protocol → AnthropicProvider (SDK streaming, cache_control, retries)
+     ├─► compact.py      token metering, trigger, split point, fast-model summary
+     ├─► permissions.py  pure rules → Allow | Deny | Ask (ask callback injected per frontend)
+     ├─► tools/          files, search, bash, Skill (+ MCPTool wrappers) → ToolOutput
+     ├─► skills.py       instructions.py   (CLAUDE.md hierarchy, rules, memory dir) → prompts.py
+     ├─► session.py      JSONL transcript, resume repair, usage + cost totals
+     ├─► mcp_client.py   MCPManager: stdio Client per server; imports ~/.claude.json + .mcp.json
+     └─► telegram_mcp.py `metro mcp telegram [--poll]`: the Telegram MCP server
+                              └─► telegram_api.py  Bot API over httpx2, markdown→HTML, 3800-char splits
+   config.py — ~/.config/metro/config.toml (${VAR}, flag overrides, key resolution, prices)
+   types.py  — the only shared vocabulary; loop/session/compact/UI never import `anthropic`
+```
+
+The model **proposes** tool calls; **code decides the risk** (permissions), owns the loop, and keeps
+the transcript valid (every `tool_use` gets exactly one `tool_result`, even on error, denial or Ctrl-C).
+
+## Phases
+
+### Phase 0 — bootstrap ✅
+- [x] repo (git `main`), uv package scaffold, `.gitignore`, Makefile, README, learning log, secrets policy
+
+### Phase 1 — provider + types + instructions/memory + `metro doctor`
+- [ ] `types.py` (provider-neutral blocks/messages/events), `prompts.py`, `instructions.py`
+      (CLAUDE.md hierarchy + rules + @imports + memory dir/contract), `config.py`
+- [ ] `provider/` — `Provider` protocol, `AnthropicProvider` (streaming, conversion, cache_control,
+      metro-owned retries), one-shot `metro "prompt"`
+- [ ] `metro doctor` — live provider compatibility probe (SSE shapes, tool input streaming,
+      stop reasons, thinking, cache_control, limits, 429s) + instruction/memory sizes
+- [ ] minimal append-only `session.py`
+
+### Phase 2 — tools + permissions + skills
+- [ ] `tools/` — read/write/edit/list, glob/grep, bash (process group, timeout, truncation), `Skill`
+- [ ] full loop: decide-then-execute, read-only calls concurrent, `finally` guard, cancellation
+- [ ] `permissions.py` — deny > allow > session grants > class default; segment-based bash prefixes
+- [ ] `skills.py` — user/project/plugin discovery, frontmatter parser, `Skill` tool, `/name args`
+
+### Phase 3 — REPL + status line
+- [ ] `repl.py`/`render.py` — prompt_toolkit + rich, slash commands, SIGINT semantics, `patch_stdout`
+- [ ] `status.py` — bottom line (toolbar + turn-time redraw + title), Telegram text, cost segment
+
+### Phase 4 — sessions + cost
+- [ ] resume/repair, `--resume/--continue`, `metro sessions`, `[prices]` → `$` in bar and `/usage`
+
+### Phase 5 — compaction
+- [ ] `compact.py` — meter, trigger, boundary-safe split, fast-model summary, records/replay, `/compact`
+
+### Phase 6 — MCP + Claude config import + `metro mcp telegram`
+- [ ] `mcp_client.py` (`mcp` 2.x `Client`), import `~/.claude.json` + `.mcp.json`, `/mcp`
+- [ ] `telegram_mcp.py` — `send_telegram` (same schema as the old server), `edit_telegram`,
+      `--poll` → `poll_telegram`/`answer_callback`
+
+### Phase 7 — Telegram front-end
+- [ ] `metro telegram` — chat-bound sessions, routing commands, live status message, permission
+      buttons, `/stop`, `allowed_chats` only
+
+### Phase 8 — dogfood
+- [ ] use metro (from Telegram) to add a metro feature; README/decisions complete
+
+Later: subagents (`~/.claude/agents/*.md`), hooks, OpenAI-compatible adapter, images, tool search,
+HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdown rendering.
+
+## Decisions log
+
+| Date | Decision | Why |
+|---|---|---|
+| 2026-11-28 | Python 3.12 + uv as an installable package (`src/metro/`, `[project.scripts]`) | multi-module interactive tool; siblings' `package = false` numbered-script layout fits pipelines, not a REPL |
+| 2026-11-28 | Anthropic Messages format via the official `anthropic` SDK with `base_url` override | one protocol reaches GLM through Z.ai's `/api/anthropic` and real Claude by swapping base URL + key; native `tool_use` blocks and cache controls |
+| 2026-11-28 | Provider-neutral dataclasses + `RawBlock` passthrough in `types.py` | transcripts, compaction and UI must survive a second adapter; the SDK went 0.x→1.x→2.x within a year, so conversion lives in one file |
+| 2026-11-28 | metro owns retries (`max_retries=0` on the SDK client) | retries can be shown in the UI and never duplicate text that is already on screen |
+| 2026-11-28 | Client-side summarization compaction (fast model) | portable across providers; server-side compaction can plug in behind the same interface later |
+| 2026-11-28 | Permissions: deny > allow > session grants > class default; bash allow-prefix must cover every `&&`/`\|\|`/`;`/`\|` segment | `echo hi && rm -rf x` must never ride on an `echo` allow |
+| 2026-11-28 | Telegram MCP end-to-end: `metro mcp telegram` + `metro telegram` front-end through metro's own MCP client | one transport shared with Claude Code (same `send_telegram` schema); dogfoods the MCP client; no tmux |
+| 2026-11-28 | Same CLAUDE.md hierarchy, memory dir, skills and MCP config as Claude Code | one setup for both tools; no duplicated instructions or servers |
+| 2026-11-28 | One `StatusModel`, three surfaces (terminal bottom line, Telegram status, cost segment) | same facts everywhere; the line is the single last terminal line so output never interleaves |
+| 2026-11-28 | JSONL sessions under `~/.metro`, append-only, write-through | crash-safe resume; the transcript is the audit log |
+
+## Secrets policy
+
+No keys in the repo. Providers read `ZAI_API_KEY` or `~/.zai_key` (Z.ai) and `ANTHROPIC_API_KEY`
+(Anthropic) at runtime; Telegram reads `METRO_BOT_TOKEN` (metro's own bot) or `TELEGRAM_BOT_TOKEN`.
+MCP server secrets stay in `~/.claude.json` / the environment — metro's config only references them
+with `${VAR}`. `~/.config/metro/config.toml` is user-local (chmod 600) and never committed.
+
+## References
+
+- Design plan: `~/.claude/plans/clever-watching-sparrow.md`
+- Claude API reference (skill): `claude-api` (Python README, streaming, tool use)
+- Siblings for house style: `~/work/ml/mr_writer`, `~/work/ml/dale-macos`

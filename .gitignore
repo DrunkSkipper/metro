@@ -1,0 +1,10 @@
+# local code index (SurrealDB)
+.codegraph/
+.DS_Store
+# python / uv
+.venv/
+__pycache__/
+*.pyc
+dist/
+.pytest_cache/
+.ruff_cache/
