@@ -2,6 +2,10 @@
 
 Untrusted event text (model output, tool results) is sanitised here (`safe_text`), and every
 write ends in a newline: under `patch_stdout` a partial line is erased by the next redraw.
+
+The one rewrite of an already-printed row is `Printer._recolor`: a finished call's `●` turns
+green (ok) or red (error) in place. It repaints from that row down with the same rows and ends
+at the same cursor position, so prompt_toolkit's erase/CPR cycle around each write is unaffected.
 """
 
 from __future__ import annotations
@@ -14,7 +18,7 @@ import shutil
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from typing import Any, TextIO
 
 from rich.console import Console
@@ -41,6 +45,7 @@ _RESET = "\x1b[0m"
 _BOLD = "\x1b[1m"
 _DIM = "\x1b[2m"
 _RED = "\x1b[31m"
+_GREEN = "\x1b[32m"
 _YELLOW = "\x1b[33m"
 _CYAN = "\x1b[36m"
 
@@ -97,6 +102,11 @@ def _cwidth(text: str) -> int:
     except ImportError:  # pragma: no cover - width falls back to character count
         return len(text)
     return max(0, wcswidth(text))
+
+
+def _terminal_size() -> tuple[int, int]:
+    s = shutil.get_terminal_size()
+    return s.columns, s.lines
 
 
 def _tail(text: str, width: int) -> str:
@@ -210,6 +220,17 @@ def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = inpu
 tty_ask = make_terminal_ask()
 
 
+@dataclass(slots=True)
+class _Bullet:
+    """A printed `● name preview` line that waits for its call's outcome. `row` counts terminal
+    rows since the Printer was created; `size` is the terminal size the line was laid out at."""
+
+    row: int
+    name: str
+    preview: str
+    size: tuple[int, int]
+
+
 class Printer:
     """Consumes UIEvents and prints them; permission asks go through `ask`.
 
@@ -253,16 +274,38 @@ class Printer:
         self._think: list[str] = []  # the current thinking block, never written mid-line
         self._think_done: list[str] = []  # finished blocks of this turn, kept for the pane
         self.render_markdown = True
+        # in-place recolour of a finished call's ● (`_recolor`): rows written so far, the ● line
+        # of each running call, and every write since the oldest of them (None unless colour is on)
+        self._rows = 0
+        self._bullets: dict[str, _Bullet] = {}
+        self._since: list[tuple[int, str]] = []  # (row where the write started, text)
 
     # -- helpers ---------------------------------------------------------------------
 
     def _write(self, text: str) -> None:
+        self._emit(text)
+        if self.color:
+            self._count(text)
+
+    def _emit(self, text: str) -> None:
         stream = self.out or sys.stdout
         if self.status is not None and self.status.enabled:
             self.status.print(text)
         else:
             stream.write(text)
         stream.flush()
+
+    def _count(self, text: str) -> None:
+        """Rows the write consumed: one per line, plus terminal wraps at the current width."""
+        cols = max(1, shutil.get_terminal_size().columns)
+        parts = text.split("\n")
+        if text.endswith("\n"):
+            parts.pop()
+        rows = sum(max(1, -(-_cwidth(_ANSI.sub("", p)) // cols)) for p in parts)
+        start = self._rows
+        self._rows = start + rows
+        if self._bullets:  # only what follows a pending ● may have to be reprinted
+            self._since.append((start, text))
 
     @property
     def buffered_chars(self) -> int:
@@ -368,6 +411,34 @@ class Printer:
         """Plain line outside any turn (slash-command output, banners)."""
         self._line(text)
 
+    # -- finished calls: the ● in place ------------------------------------------------
+
+    def _call_line(self, name: str, preview: str, bullet: str) -> str:
+        return f"{self._c(bullet, '●')} {self._c(_CYAN, name)}{self._c(_DIM, ' ' + preview)}"
+
+    def _recolor(self, call_id: str, is_error: bool) -> None:
+        """Turn a finished call's ● green (ok) or red (error) where it was printed.
+
+        The line sits `up` rows above the cursor (sibling calls of a parallel step may follow it);
+        everything from there down is erased (`ED 0`) and reprinted with the same rows in the same
+        write, so the cursor ends where a plain line write would leave it and the layout that
+        prompt_toolkit redraws below is untouched. Only when the row count is certain: same terminal
+        size as when the line was printed (a resize re-wraps it) and fewer rows above than the
+        screen has."""
+        b = self._bullets.pop(call_id, None)
+        if b is None:
+            return
+        size = shutil.get_terminal_size()
+        up = self._rows - b.row
+        if (size.columns, size.lines) == b.size and up < size.lines:
+            line = self._call_line(b.name, b.preview, _RED if is_error else _GREEN) + "\n"
+            rest = "".join(t for r, t in self._since if r > b.row)
+            self._emit(f"\x1b[{up}A\r\x1b[J" + line + rest)
+            # an earlier ● rewritten later reprints everything after it: keep the coloured text
+            self._since = [(r, line if r == b.row else t) for r, t in self._since]
+        if not self._bullets:
+            self._since.clear()
+
     # -- events ----------------------------------------------------------------------
 
     async def handle(self, ev: UIEvent) -> None:
@@ -394,12 +465,15 @@ class Printer:
         if isinstance(ev, TurnStarted):
             self._started = time.monotonic()
             self._think_done.clear()  # the pane shows this turn's thinking only
+            self._bullets.clear()  # a cancelled turn leaves ●s without an outcome
+            self._since.clear()
         elif isinstance(ev, TextDelta):
             self._buffer.append(ev.text)
         elif isinstance(ev, ToolCallStarted):
             self._flush_text()
-            preview = self._c(_DIM, " " + ev.preview)
-            self._line(f"{self._c(_BOLD, '●')} {self._c(_CYAN, ev.name)}{preview}")
+            if self.color:
+                self._bullets[ev.id] = _Bullet(self._rows, ev.name, ev.preview, _terminal_size())
+            self._line(self._call_line(ev.name, ev.preview, _BOLD))
         elif isinstance(ev, PermissionRequest):
             self._flush_text()
             name = safe_text(ev.call.name)  # the ToolCall is shared with the loop; never mutate it
@@ -416,6 +490,7 @@ class Printer:
             elif not ev.allowed:
                 self._line(self._c(_DIM, f"  [denied] {ev.reason}"))
         elif isinstance(ev, ToolCallFinished):
+            self._recolor(ev.id, ev.is_error)
             mark = self._c(_RED, "✗") if ev.is_error else self._c(_DIM, "⎿")
             more = self._c(_DIM, " · truncated" if ev.truncated else "")
             self._line(
@@ -441,6 +516,8 @@ class Printer:
             self._line(self._c(_RED, f"✗ {ev.message}"))
         elif isinstance(ev, TurnFinished):
             self._flush_text()
+            self._bullets.clear()
+            self._since.clear()
             u = ev.usage
             parts = [
                 f"in {human_tokens(u.total_input)}",

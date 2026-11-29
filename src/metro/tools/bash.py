@@ -143,7 +143,8 @@ class Bash:
             text += f"\n[exit {proc.returncode}]"
         text += f"\n[{elapsed:.1f}s]"
         content, truncated = truncate(text.rstrip("\n"), MAX_OUTPUT_CHARS)
-        return ToolOutput(content, truncated=truncated)
+        # a non-zero exit is a failed call: an error tool_result for the model, a red bullet
+        return ToolOutput(content, is_error=bool(timed_out or proc.returncode), truncated=truncated)
 
 
 def bash_tool() -> Bash:

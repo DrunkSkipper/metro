@@ -13,6 +13,7 @@ from metro.types import (
     TextDelta,
     ThinkingDelta,
     ToolCallFinished,
+    ToolCallStarted,
     TurnFinished,
     TurnStarted,
     Usage,
@@ -144,3 +145,59 @@ async def test_markdown_code_blocks_use_the_configured_theme(
     await p.handle(TextDelta("```python\nx = 1\n```\n"))
     await p.handle(END)
     assert seen == ["dracula"]
+
+
+# --- finished calls: the ● is recoloured where it was printed ------------------------------------
+
+WHITE_BULLET = "\x1b[1m●\x1b[0m \x1b[36mbash\x1b[0m\x1b[2m true\x1b[0m\n"
+GREEN_BULLET = "\x1b[32m●\x1b[0m \x1b[36mbash\x1b[0m\x1b[2m true\x1b[0m\n"
+
+
+async def test_finished_call_recolors_its_bullet_one_row_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "80")  # the row count is derived from the width
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    await p.handle(ToolCallStarted("1", "bash", {"command": "true"}, "true"))
+    await p.handle(ToolCallFinished("1", "bash", False, "ok", 1.0, False))
+    text = out.getvalue()
+    assert text.startswith(WHITE_BULLET)
+    # one row up, erase to the end of the screen, the same line in green, then the result line
+    assert text[len(WHITE_BULLET) :].startswith("\x1b[1A\r\x1b[J" + GREEN_BULLET)
+    assert "⎿" in text and "ok" in text and "\x1b[31m" not in text
+
+
+async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    await p.handle(ToolCallStarted("1", "bash", {}, "true"))
+    await p.handle(ToolCallStarted("2", "bash", {}, "false"))
+    await p.handle(ToolCallFinished("1", "bash", False, "", 1.0, False))
+    text = out.getvalue()
+    second = "\x1b[1m●\x1b[0m \x1b[36mbash\x1b[0m\x1b[2m false\x1b[0m\n"
+    # two rows up (the cursor sits below both ● lines), then the sibling reprinted as it was
+    assert text.count("\x1b[2A\r\x1b[J" + GREEN_BULLET + second) == 1
+    await p.handle(ToolCallFinished("2", "bash", True, "exit 1", 1.0, False))
+    text = out.getvalue()
+    # the second rewrite starts at its own row: the green ● above is neither erased nor reprinted
+    assert "\x1b[2A\r\x1b[J\x1b[31m●\x1b[0m " in text and text.count(GREEN_BULLET) == 1
+    assert "✗" in text and "exit 1" in text
+
+
+async def test_recolor_is_skipped_after_a_resize_or_for_an_unknown_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("COLUMNS", "80")
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    await p.handle(ToolCallStarted("1", "bash", {}, "true"))
+    await p.handle(ToolCallStarted("2", "bash", {}, "false"))
+    monkeypatch.setenv("COLUMNS", "100")  # the ● lines would wrap differently now
+    await p.handle(ToolCallFinished("1", "bash", False, "", 1.0, False))
+    await p.handle(ToolCallFinished("nope", "bash", True, "", 1.0, False))
+    text = out.getvalue()
+    assert "A\r\x1b[J" not in text and text.count("⎿") == 1  # only the result lines were printed
