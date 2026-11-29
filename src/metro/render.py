@@ -49,7 +49,15 @@ _GREEN = "\x1b[32m"
 _YELLOW = "\x1b[33m"
 _CYAN = "\x1b[36m"
 
-__all__ = ["Printer", "human_tokens", "make_terminal_ask", "safe_text", "tty_ask"]
+__all__ = [
+    "Printer",
+    "human_tokens",
+    "make_terminal_ask",
+    "plain_markdown",
+    "safe_text",
+    "thinking_lines",
+    "tty_ask",
+]
 
 # complete CSI / OSC sequences first (coloured tool output keeps its text, loses the colour),
 # then every remaining C0/C1 control character except newline and tab
@@ -162,15 +170,15 @@ _MD_CODE = re.compile(r"`([^`]*)`")
 _MD_EMPH = re.compile(r"(\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\1")
 
 
-def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
-    """The last `max_rows` lines of `text` as plain grey-on-black prose: markdown markers reduced
-    to structure (headings, bullets, code indented, `code` and *emphasis* unmarked), paragraphs
-    wrapped to `width`. This is what the thinking pane shows; the pane itself is the frontend's."""
-    if max_rows <= 0 or width <= 0 or not text.strip():
+def plain_markdown(text: str, width: int | None = None) -> list[str]:
+    """Markdown reduced to plain lines: headings unmarked, `-` bullets become `• `, `code` and
+    *emphasis* lose their markers, fenced code keeps its lines indented; paragraphs wrapped to
+    `width` display columns (None = no wrap) and separated by a blank line."""
+    if not text.strip():
         return []
     lines: list[str] = []
     fence = ""
-    for para in re.split(r"\n\s*\n", text[-max_rows * (width + 1) * 4 :]):
+    for para in re.split(r"\n\s*\n", text):
         out: list[str] = []
         for line in para.split("\n"):
             m = _FENCE.match(line)
@@ -183,12 +191,21 @@ def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
             line = _MD_CODE.sub(r"\1", _MD_BULLET.sub(r"\1• ", _MD_HEADING.sub("", line)))
             line = _MD_EMPH.sub(r"\2", line)
             if line.strip():
-                out.extend(_wrap(line, width))
+                out.extend(_wrap(line, width) if width else [line])
         if out:
             lines.extend(out)
             lines.append("")
     while lines and not lines[-1]:
         lines.pop()
+    return lines
+
+
+def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
+    """The last `max_rows` lines of `text` as plain prose (`plain_markdown`), at most `width`
+    columns; a line cut above is marked with a leading `…`. The pane is the frontend's."""
+    if max_rows <= 0 or width <= 0 or not text.strip():
+        return []
+    lines = plain_markdown(text[-max_rows * (width + 1) * 4 :], width)
     if len(lines) > max_rows:  # cut above: say so at the start of the first shown line
         lines = lines[-max_rows:]
         first = lines[0]
@@ -419,7 +436,7 @@ class Printer:
     # -- finished calls: the ● in place ------------------------------------------------
 
     def _call_line(self, name: str, preview: str, bullet: str) -> str:
-        return f"{self._c(bullet, '●')} {self._c(_CYAN, name)}{self._c(_DIM, ' ' + preview)}"
+        return f"{self._c(bullet, '●')} {self._c(_CYAN, name)} {' ' + preview}"  # not dim: a call
 
     def _recolor(self, call_id: str, is_error: bool) -> None:
         """Turn a finished call's ● green (ok) or red (error) where it was printed.
@@ -489,18 +506,16 @@ class Printer:
             if not ev.future.done():
                 ev.future.set_result(allowed)
         elif isinstance(ev, PermissionDecided):
-            if ev.source == "auto":
-                mark = "⚡ auto-allowed" if ev.allowed else "⚡ auto-denied"
-                self._line(self._c(_DIM if ev.allowed else _YELLOW, f"  {mark}: {ev.reason}"))
+            if ev.source == "auto" and not ev.allowed:  # an auto-allow is noise; a denial is news
+                self._line(self._c(_YELLOW, f"  ⚡ auto-denied: {ev.reason}"))
             elif not ev.allowed:
                 self._line(self._c(_DIM, f"  [denied] {ev.reason}"))
         elif isinstance(ev, ToolCallFinished):
             self._recolor(ev.id, ev.is_error)
-            mark = self._c(_RED, "✗") if ev.is_error else self._c(_DIM, "⎿")
-            more = self._c(_DIM, " · truncated" if ev.truncated else "")
-            self._line(
-                f"  {mark} {self._c(_DIM, ev.preview)}{more}"
-                f"{self._c(_DIM, f' · {ev.duration_ms / 1000:.1f}s')}"
+            mark = self._c(_RED, "✗") if ev.is_error else "⎿"
+            more = self._c(_DIM, " · truncated") if ev.truncated else ""
+            self._line(  # the result in the normal colour, like the call: only the notes are dim
+                f"  {mark} {ev.preview}{more}{self._c(_DIM, f' · {ev.duration_ms / 1000:.1f}s')}"
             )
         elif isinstance(ev, RetryScheduled):
             self._flush_text()

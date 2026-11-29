@@ -72,3 +72,21 @@ def test_marker_lexes_styles_by_marker_and_inherits_on_indented_lines() -> None:
         "class:transcript.result",
         "class:transcript.error",
     ]
+
+
+def test_thinking_and_text_are_rendered_not_raw_markdown() -> None:
+    """Grey, but rendered: backticks, headings, bullets and fences never reach the viewer."""
+    msgs = [
+        user_message("q"),
+        Message(
+            role=Role.ASSISTANT,
+            content=[
+                ThinkingBlock("### Plan\n\nRun `pytest` first.\n\n```python\nx = 1\n```\n- a\n- b"),
+                TextBlock("**Fixed** the `bug`.\n\n* one\n* two"),
+            ],
+        ),
+    ]
+    text = render_transcript(msgs)
+    assert "`" not in text and "**" not in text and "###" not in text and "```" not in text
+    assert "✻ Plan" in text and "Run pytest first." in text and "    x = 1" in text
+    assert "• a" in text and "• one" in text and "Fixed the bug." in text

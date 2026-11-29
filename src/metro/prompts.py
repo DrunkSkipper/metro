@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import datetime as dt
 import platform
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -103,6 +104,13 @@ def environment_block(
     ]
     if branch:
         lines.append(f"- Git branch: {branch}")
+    if shutil.which("rg"):
+        lines.append(
+            "- Search: ripgrep (`rg`) is installed — use `rg`, not `grep`, in shell commands; "
+            "the `grep` tool is rg-backed"
+        )
+    else:
+        lines.append("- Search: no ripgrep installed; the `grep` tool uses its Python fallback")
     return "\n".join(lines) + "\n"
 
 

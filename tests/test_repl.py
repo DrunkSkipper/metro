@@ -440,7 +440,7 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
     tmp_path: Path,
 ) -> None:
     """Filler rows on top; then rule / input / rule / toolbar — the prompt sits at the bottom."""
-    from prompt_toolkit.layout import ConditionalContainer, HSplit, Window
+    from prompt_toolkit.layout import ConditionalContainer, FloatContainer, HSplit, Window
 
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
@@ -449,8 +449,11 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         assert layout.current_window.dont_extend_height()  # the input takes only its own rows
         filler, block = layout.container.children
         assert isinstance(layout.container, HSplit)
-        assert isinstance(filler, Window) and isinstance(block, ConditionalContainer)
-        main, lower_rule, *toolbars = block.content.children
+        assert isinstance(filler, Window)  # the spare rows above the block
+        assert isinstance(block, FloatContainer) and len(block.floats) == 1  # the effort popup
+        inner = block.content
+        assert isinstance(inner, ConditionalContainer)  # hidden until the rows below are known
+        main, lower_rule, *toolbars = inner.content.children
         rows = main.alternative_content.content.children  # rows above the input, input, search
         assert isinstance(rows[1], Window) and rows[1].char == "─"  # hugs the input row
         assert isinstance(lower_rule, Window) and lower_rule.char == "─"
@@ -811,22 +814,100 @@ async def test_cancel_during_a_runtime_swap_still_completes_it(tmp_path: Path) -
     await repl.rt.aclose()
 
 
-async def test_ctrl_t_cycles_effort_and_effort_command_sets_it(tmp_path: Path) -> None:
+async def test_ctrl_t_opens_the_effort_slider_popup_enter_sets_esc_cancels(tmp_path: Path) -> None:
+    """The slider is a Float over the input block, never a prompt row; h / l move the pick,
+    Enter sets it, Esc / Ctrl-C close with the level untouched, and nothing is printed."""
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
         out = io.StringIO()
         rt.provider.effort = "high"  # the real provider starts with the config's level
         repl = Repl(Config(), tmp_path, runtime=rt, out=out, history=None)
-        assert repl.model.effort == "high"
-        seen = [repl.model.effort]
-        for _ in range(5):
-            repl._cycle_effort()
-            seen.append(repl.model.effort)
-        assert seen == ["high", "xhigh", "max", "low", "medium", "high"]
-        assert rt.provider.effort == "high"  # the provider is what the loop reads per request
+        assert repl.model.effort == "high" and repl.effort_pick is None
+        popup = repl.pt.app.layout.container.children[1].floats[0].content  # a ConditionalContainer
+        assert not popup.filter()
+        repl._toggle_effort_slider()
+        assert repl.effort_pick == 2  # EFFORT_LEVELS.index("high")
+        assert popup.filter() and repl._prompt_message() == "› "  # noqa: RUF001 — a float, not a row
+        assert not repl.pt.app.layout.current_control.show_cursor()  # hidden under the box
+        for _ in range(3):
+            repl._slide_effort(1)
+        assert repl.effort_pick == 4 and repl.model.effort == "high"  # clamped; nothing applied yet
+        repl._slide_effort(-1)
+        assert repl.effort_pick == 3 and repl.model.effort == "high"
+        repl._confirm_effort()  # Enter
+        assert repl.effort_pick is None and repl.model.effort == rt.provider.effort == "xhigh"
+        assert not popup.filter() and repl.pt.app.layout.current_control.show_cursor()
+        repl._toggle_effort_slider()
+        repl._slide_effort(-2)
+        assert repl.effort_pick == 1 and repl.model.effort == "xhigh"
+        repl._cancel_effort_slider()  # Esc
+        assert repl.effort_pick is None and repl.model.effort == rt.provider.effort == "xhigh"
+        repl._toggle_effort_slider()
+        repl._slide_effort(-2)
+        repl._toggle_effort_slider()  # closes without applying
+        assert repl.effort_pick is None and repl.model.effort == "xhigh"
+        assert out.getvalue() == ""  # the slider is layout: nothing is printed
         assert await repl._run_input("/effort medium", drain=False) is False
         assert repl.model.effort == "medium" and "effort: medium" in out.getvalue()
         await repl._run_input("/effort ultra", drain=False)
         assert repl.model.effort == "medium" and "effort must be one of" in out.getvalue()
+    finally:
+        await rt.aclose()
+
+
+async def test_vim_keys_by_default_j_k_walk_history_and_keys_command(tmp_path: Path) -> None:
+    from prompt_toolkit.application.current import set_app
+    from prompt_toolkit.enums import EditingMode
+    from prompt_toolkit.key_binding.vi_state import InputMode
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    try:
+        repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
+        app = repl.pt.app
+        assert app.editing_mode == EditingMode.VI
+        j = next(b for b in repl.pt.key_bindings._bindings if b.keys == ("j",))
+        k = next(b for b in repl.pt.key_bindings._bindings if b.keys == ("k",))
+        with set_app(app):  # filters read the current app
+            app.vi_state.input_mode = InputMode.NAVIGATION  # after Esc
+            assert j.filter() and k.filter()  # one-line prompt: j / k are history
+            app.current_buffer.insert_text("a\nb")
+            assert not j.filter()  # a multi-line buffer: j / k move between lines
+            app.editing_mode = EditingMode.EMACS
+            assert not j.filter()  # emacs: arrows / Ctrl-P / Ctrl-N, as before
+        await repl._run_input("/keys emacs", drain=False)
+        assert app.editing_mode == EditingMode.EMACS and repl.cfg.editing_mode == "emacs"
+        await repl._run_input("/keys vi", drain=False)
+        assert app.editing_mode == EditingMode.VI and repl.cfg.editing_mode == "vi"
+        await repl._run_input("/keys dumb", drain=False)
+        assert "keys: vi or emacs" in repl.out.getvalue() and app.editing_mode == EditingMode.VI
+    finally:
+        await rt.aclose()
+
+
+async def test_footer_shows_vim_normal_mode_or_the_permission_mode(tmp_path: Path) -> None:
+    from prompt_toolkit.enums import EditingMode
+    from prompt_toolkit.key_binding.vi_state import InputMode
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    try:
+        repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
+        app = repl.pt.app
+        app.editing_mode = EditingMode.VI
+        app.vi_state.input_mode = InputMode.INSERT
+        text = "".join(t for _, t in repl._footer())
+        assert "auto mode" in text and "Shift+Tab" in text
+        app.vi_state.input_mode = InputMode.NAVIGATION
+        footer = "".join(text for _, text in repl._footer())
+        assert "vim normal mode" in footer and "auto mode" in footer  # both, normal mode first
+        app.vi_state.input_mode = InputMode.INSERT
+        repl._cycle_permission_mode()  # Shift+Tab: auto → ask → yolo → auto
+        assert repl.model.mode == "ask" and repl.cfg.permission_mode == "ask"
+        assert rt.loop.permissions is not None and rt.loop.permissions.mode == "ask"
+        repl._cycle_permission_mode()
+        assert repl.model.mode == "yolo" and any(
+            style == "ansibrightred" for style, _ in repl._footer()
+        )
+        repl._cycle_permission_mode()
+        assert repl.model.mode == "auto"
     finally:
         await rt.aclose()

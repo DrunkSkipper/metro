@@ -20,6 +20,7 @@ from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.styles import Style
 
+from metro.render import plain_markdown
 from metro.types import (
     Message,
     Role,
@@ -36,9 +37,9 @@ USER, THINK, TOOL, RESULT, ERROR = "user", "thinking", "tool", "result", "error"
 _MARKERS = {"> ": USER, "✻ ": THINK, "● ": TOOL, "⎿ ": RESULT, "✗ ": ERROR}
 
 
-def _indented(text: str, first: str, rest: str) -> list[str]:
-    lines = text.strip("\n").split("\n")
-    return [first + lines[0], *(rest + line for line in lines[1:])]
+def _marked(lines: list[str], first: str, rest: str) -> list[str]:
+    """The first line gets the marker (`✻ `), the following ones are indented under it."""
+    return [first + lines[0], *(rest + line for line in lines[1:])] if lines else []
 
 
 def render_transcript(
@@ -50,26 +51,24 @@ def render_transcript(
         if m.role is Role.USER:
             for r in (b for b in m.content if isinstance(b, ToolResultBlock)):
                 lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]
-                out += _indented(
-                    "\n".join(lines[:MAX_RESULT_LINES]), "✗ " if r.is_error else "⎿ ", "  "
-                )
+                out += _marked(lines[:MAX_RESULT_LINES], "✗ " if r.is_error else "⎿ ", "  ")
                 if len(lines) > MAX_RESULT_LINES:
                     out.append(f"  … ({len(lines) - MAX_RESULT_LINES} more lines)")
             text = "\n".join(b.text for b in m.content if isinstance(b, TextBlock))
             if text.strip():
-                out += ["", *_indented(text, "> ", "  "), ""]
+                out += ["", *_marked(text.strip().split("\n"), "> ", "  "), ""]
             continue
         for b in m.content:
             if isinstance(b, ThinkingBlock) and b.thinking.strip():
-                out += _indented(b.thinking, "✻ ", "  ")
+                out += _marked(plain_markdown(b.thinking), "✻ ", "  ")  # grey, but rendered
             elif isinstance(b, TextBlock) and b.text.strip():
-                out += [*b.text.strip().split("\n"), ""]
+                out += plain_markdown(b.text)
             elif isinstance(b, ToolUseBlock):
                 out.append(f"● {b.name} {preview_of(b.name, b.input)}")
     if live_thinking.strip():
-        out += _indented(live_thinking, "✻ ", "  ")
+        out += _marked(plain_markdown(live_thinking), "✻ ", "  ")
     if live_text.strip():
-        out += live_text.strip().split("\n")
+        out += plain_markdown(live_text)
     return "\n".join(out)
 
 
@@ -172,7 +171,7 @@ async def show_transcript(text: str, *, title: str = "transcript") -> None:
                 f"transcript.{USER}": "bold",
                 f"transcript.{THINK}": "dim",
                 f"transcript.{TOOL}": "cyan",
-                f"transcript.{RESULT}": "dim",
+                f"transcript.{RESULT}": "",  # like the call line: not grey
                 f"transcript.{ERROR}": "red",
                 "transcript.help": "reverse",
             }

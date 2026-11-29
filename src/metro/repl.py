@@ -7,8 +7,9 @@ finished call's `●` row from the cursor and ends at the same position. Enter d
 the input (prompt or command, FIFO, `/queue` lists it); Ctrl-C cancels the running turn; permission
 asks are answered with y / n / a at the same prompt. Accepted prompts are echoed as bold `> `
 lines (prompt_toolkit erases the input block on accept); Ctrl-O opens the full transcript
-on the alternate screen (`transcript.py`). One
-`asyncio.run`.
+on the alternate screen (`transcript.py`); Ctrl-T floats the effort slider (`widgets.py`) over
+the input block — modal while open: h / l / arrows move, Enter sets, Esc cancels, every other
+key is swallowed. One `asyncio.run`.
 """
 
 from __future__ import annotations
@@ -17,16 +18,32 @@ import asyncio
 import shutil
 import sys
 from collections import deque
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TextIO
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
-from prompt_toolkit.filters import Condition, renderer_height_is_known, to_filter
+from prompt_toolkit.enums import EditingMode
+from prompt_toolkit.filters import (
+    Condition,
+    renderer_height_is_known,
+    to_filter,
+    vi_navigation_mode,
+)
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
-from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
+from prompt_toolkit.key_binding.vi_state import InputMode
+from prompt_toolkit.keys import Keys
+from prompt_toolkit.layout import (
+    ConditionalContainer,
+    Float,
+    FloatContainer,
+    HSplit,
+    Layout,
+    Window,
+)
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.renderer import CPR_Support
 
@@ -45,6 +62,7 @@ from metro.session import SessionError, find_session, format_usage, list_session
 from metro.status import StatusModel, render_toolbar
 from metro.transcript import render_transcript, show_transcript
 from metro.types import LoopError, PermissionRequest, TurnFinished, TurnStep
+from metro.widgets import effort_slider
 
 COMMANDS = (
     "help",
@@ -63,6 +81,7 @@ COMMANDS = (
     "compact",
     "queue",
     "effort",
+    "keys",
 )
 PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
@@ -73,6 +92,7 @@ _ARG_HINTS = {
     "resume": " [id]",
     "queue": " [clear]",
     "effort": " [level]",
+    "keys": " [vi|emacs]",
 }
 _GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
 _ASK_STYLE = "bold yellow"  # a prompt_toolkit style string: the question row is layout
@@ -85,7 +105,8 @@ def help_text() -> str:
         f"commands: {names}; /<skill-name> args loads a skill; Enter during a turn queues the "
         "input (prompt or command) behind it and /queue acts on it at once; Ctrl-C cancels the "
         "turn together with the queue (or exits on an empty prompt); Ctrl-O opens the full "
-        "transcript; Ctrl-T cycles the effort level; Ctrl-D exits"
+        "transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim keys by default (Esc "
+        "→ normal mode, j/k history; /keys emacs); Ctrl-D exits"
     )
 
 
@@ -133,8 +154,17 @@ class _BottomPromptSession[T](PromptSession[T]):
     upstream layout fails loudly here, at construction.
     """
 
-    def __init__(self, *args: Any, rule_style: str = "dim", **kwargs: Any) -> None:
+    def __init__(
+        self,
+        *args: Any,
+        rule_style: str = "dim",
+        footer: Any = None,
+        floats: list[Float] | None = None,
+        **kwargs: Any,
+    ) -> None:
         self.rule_style = rule_style  # read by _create_layout, which PromptSession.__init__ runs
+        self.footer = footer  # formatted-text callable: the hint row under the toolbar
+        self.floats = list(floats or [])  # drawn over the input block, from its bottom row up
         super().__init__(*args, **kwargs)
 
     def _rule(self) -> Window:
@@ -154,7 +184,16 @@ class _BottomPromptSession[T](PromptSession[T]):
         main.alternative_content.content = HSplit(
             [rows.children[0], self._rule(), *rows.children[1:]]
         )
-        block = ConditionalContainer(HSplit([main, self._rule(), *outer.children[1:]]), visible)
+        rows = [main, self._rule(), *outer.children[1:]]
+        if self.footer is not None:
+            rows.append(
+                Window(
+                    FormattedTextControl(self.footer, style="class:bottom-toolbar.text"),
+                    height=1,
+                    dont_extend_height=True,
+                )
+            )
+        block = ConditionalContainer(HSplit(rows), visible)
 
         def filler_rows() -> int:
             """The filler's *preferred* height: the rows above the block. Live renders extend the
@@ -170,6 +209,11 @@ class _BottomPromptSession[T](PromptSession[T]):
             inner = block.preferred_height(size.columns, size.rows).preferred
             return max(0, size.rows - above - inner)
 
+        # The floats live in the block's own FloatContainer, so `bottom=0` is "over the block's
+        # bottom rows" whatever its height. (Not the filler: a float cannot leave the layout
+        # region, and the filler is what is left of the screen once output has scrolled — often
+        # nothing. Over the block, nothing scrolls and no output is covered.)
+        block = FloatContainer(block, floats=self.floats)
         return Layout(HSplit([Window(height=filler_rows), block]), layout.current_window)
 
 
@@ -216,6 +260,7 @@ class Repl:
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
         self._tasks: set[asyncio.Task] = set()
         self._draft = ""  # typed text kept across the Ctrl-O detour
+        self.effort_pick: int | None = None  # index into EFFORT_LEVELS while the slider is open
         self.theme = cfg.status
         # The toolbar Window carries `class:bottom-toolbar` (prompt_toolkit default: `reverse`):
         # the theme's style drops reverse video and, when it has a bg, paints the whole row.
@@ -224,21 +269,30 @@ class Repl:
             multiline=True,
             history=history or file_history(str(metro_dir() / "history")),
             key_bindings=self._bindings(),
+            editing_mode=EditingMode.VI if cfg.editing_mode == "vi" else EditingMode.EMACS,
             bottom_toolbar=(
                 None if cfg.no_status else lambda: render_toolbar(self.model, theme=self.theme)
             ),
             style=self.theme.toolbar_style(),
             rule_style=self.theme.pt_style("dim"),
+            footer=self._footer,
+            floats=[self._effort_float()],
             enable_open_in_editor=False,
             erase_when_done=True,  # accepted prompts become `> ` lines; the block never lingers
         )
+        # the slider covers the input row: no cursor blinking beside the box while it is open
+        control = self.pt.app.layout.current_control
+        assert isinstance(control, BufferControl)
+        control.show_cursor = Condition(lambda: self.effort_pick is None)
 
     # -- bindings -----------------------------------------------------------------------
 
     def _bindings(self) -> KeyBindings:
         kb = KeyBindings()
+        slider = Condition(lambda: self.effort_pick is not None)  # the effort popup is open
+        plain = ~slider  # the bindings a modal popup must not let through
 
-        @kb.add("enter")
+        @kb.add("enter", filter=plain)
         def _enter(event: Any) -> None:
             buf = event.app.current_buffer
             if buf.text.rstrip().endswith("\\"):  # backslash continuation
@@ -247,12 +301,12 @@ class Repl:
             else:
                 buf.validate_and_handle()
 
-        @kb.add("escape", "enter")
-        @kb.add("c-j")
+        @kb.add("escape", "enter", filter=plain)
+        @kb.add("c-j", filter=plain)
         def _newline(event: Any) -> None:
             event.app.current_buffer.insert_text("\n")
 
-        @kb.add("c-d")
+        @kb.add("c-d", filter=plain)
         def _ctrl_d(event: Any) -> None:
             buf = event.app.current_buffer
             if buf.text.strip():
@@ -260,7 +314,7 @@ class Repl:
             else:
                 event.app.exit(result=_EXIT)
 
-        @kb.add("c-c")
+        @kb.add("c-c", filter=plain)
         def _ctrl_c(event: Any) -> None:
             if self._running():
                 self._cancel()
@@ -269,16 +323,66 @@ class Repl:
             else:
                 event.app.exit(result=_EXIT)
 
-        @kb.add("c-o")
+        @kb.add("c-o", filter=plain)
         def _ctrl_o(event: Any) -> None:
             event.app.exit(result=_TRANSCRIPT)  # the loop shows the transcript, then re-prompts
 
+        # the effort slider, a popup over the input: Ctrl-T opens it (again: closes, nothing
+        # applied); h / l / arrows move the pick, Enter sets it, Esc and Ctrl-C leave the level
+        # as it was. Everything else is swallowed below.
         @kb.add("c-t")
         def _ctrl_t(event: Any) -> None:
-            self._cycle_effort()
+            self._toggle_effort_slider()
 
-        pending = Condition(lambda: self.pending is not None)
-        for key, value in (("y", "allow"), ("n", "deny"), ("a", "always"), ("escape", "deny")):
+        @kb.add("h", filter=slider)
+        @kb.add("left", filter=slider)
+        def _left(event: Any) -> None:
+            self._slide_effort(-1)
+
+        @kb.add("l", filter=slider)
+        @kb.add("right", filter=slider)
+        def _right(event: Any) -> None:
+            self._slide_effort(1)
+
+        @kb.add("home", filter=slider)
+        def _first(event: Any) -> None:
+            self._slide_effort(-len(EFFORT_LEVELS))  # clamped to the first stop
+
+        @kb.add("end", filter=slider)
+        def _last(event: Any) -> None:
+            self._slide_effort(len(EFFORT_LEVELS))  # clamped to the last stop
+
+        @kb.add("enter", filter=slider)
+        def _set_slider(event: Any) -> None:
+            self._confirm_effort()
+
+        @kb.add("escape", filter=slider)
+        @kb.add("c-c", filter=slider)
+        def _cancel_slider(event: Any) -> None:
+            self._cancel_effort_slider()
+
+        @kb.add(Keys.Any, filter=slider)  # modal: nothing reaches the buffer behind the popup
+        def _swallow(event: Any) -> None:
+            pass
+
+        # vim keys: in normal mode (Esc) j / k walk the history of a one-line prompt, as in zsh
+        one_line = Condition(lambda: self.pt.app.current_buffer.document.line_count == 1) & plain
+
+        @kb.add("j", filter=vi_navigation_mode & one_line)
+        def _newer(event: Any) -> None:
+            event.app.current_buffer.history_forward()
+
+        @kb.add("k", filter=vi_navigation_mode & one_line)
+        def _older(event: Any) -> None:
+            event.app.current_buffer.history_backward()
+
+        @kb.add("s-tab", filter=plain)
+        def _shift_tab(event: Any) -> None:
+            self._cycle_permission_mode()
+
+        # Esc is vim's normal-mode key, so a permission ask is answered with y / n / a only
+        pending = Condition(lambda: self.pending is not None) & plain
+        for key, value in (("y", "allow"), ("n", "deny"), ("a", "always")):
 
             @kb.add(key, filter=pending)
             def _answer(event: Any, value: str = value) -> None:
@@ -302,10 +406,84 @@ class Repl:
             return _GLYPH
         return [*rows, ("", _GLYPH)]
 
-    def _cycle_effort(self) -> None:
-        """Ctrl-T: low → medium → high → xhigh → max → low; applies from the next request."""
-        i = EFFORT_LEVELS.index(self.model.effort) if self.model.effort in EFFORT_LEVELS else 0
-        self._set_effort(EFFORT_LEVELS[(i + 1) % len(EFFORT_LEVELS)])
+    def _footer(self) -> Any:
+        """The hint row under the toolbar, Claude Code style: `vim normal mode` first while vim's
+        normal mode is active, then the permission mode with the keys that change it."""
+        dim = self.theme.pt_style("dim")
+        app = self.pt.app
+        normal = (
+            app.editing_mode == EditingMode.VI and app.vi_state.input_mode is InputMode.NAVIGATION
+        )
+        mode = self.model.mode
+        text = {
+            "auto": "⏵ auto mode · safe calls pass, the rest ask (y/n/a)",
+            "ask": "⏵ ask mode · every risky call asks (y/n/a)",
+            "yolo": "⏵ yolo mode · nothing asks",
+        }.get(mode, f"⏵ {mode} mode")
+        return [
+            ("", "  "),
+            *([("bold", "vim normal mode"), (dim, " · ")] if normal else []),
+            ("ansibrightred" if mode == "yolo" else dim, text),
+            (dim, " · Shift+Tab cycles · Ctrl-O transcript · Ctrl-T effort · /help"),
+        ]
+
+    def _cycle_permission_mode(self) -> None:
+        """Shift+Tab: auto → ask → yolo → auto, for the rest of the session."""
+        modes = ("auto", "ask", "yolo")
+        mode = (
+            modes[(modes.index(self.model.mode) + 1) % len(modes)]
+            if self.model.mode in modes
+            else "auto"
+        )
+        self.cfg = replace(self.cfg, permission_mode=mode)
+        if self.rt.loop.permissions is not None:
+            self.rt.loop.permissions.mode = mode
+        self.model.mode = mode
+        self._invalidate()
+
+    def _effort_float(self) -> Float:
+        """The effort slider as a full-width Float over the input block's bottom rows (it covers
+        the input, the lower rule, the toolbar and the hint row; the upper rule and any thinking
+        or permission row above stay visible — a float cannot reach into the scrolled output).
+        A ConditionalContainer keeps it out of the layout while the slider is closed."""
+
+        def picked() -> str:
+            return EFFORT_LEVELS[self.effort_pick or 0]
+
+        popup = effort_slider(EFFORT_LEVELS, picked, self.theme)
+        open_ = Condition(lambda: self.effort_pick is not None)
+        return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
+
+    def _toggle_effort_slider(self) -> None:
+        """Ctrl-T: open the slider at the current level, or close it without applying."""
+        if self.effort_pick is not None:
+            self.effort_pick = None
+        else:
+            current = self.model.effort
+            self.effort_pick = EFFORT_LEVELS.index(current) if current in EFFORT_LEVELS else 0
+        self._invalidate()
+
+    def _slide_effort(self, delta: int) -> None:
+        """h / l / arrows: move the pick (clamped to the ends); nothing is applied until Enter."""
+        if self.effort_pick is not None:
+            self.effort_pick = max(0, min(len(EFFORT_LEVELS) - 1, self.effort_pick + delta))
+            self._invalidate()
+
+    def _confirm_effort(self) -> None:
+        """Enter: set the pick, close."""
+        if self.effort_pick is not None:
+            self._set_effort(EFFORT_LEVELS[self.effort_pick])
+            self.effort_pick = None
+        self._invalidate()
+
+    def _cancel_effort_slider(self) -> None:
+        """Esc / Ctrl-C: close; the level is whatever it was when the slider opened."""
+        self.effort_pick = None
+        self._invalidate()
+
+    def _set_keys(self, mode: str) -> None:
+        self.pt.app.editing_mode = EditingMode.VI if mode == "vi" else EditingMode.EMACS
+        self.cfg = replace(self.cfg, editing_mode=mode)
 
     def _set_effort(self, level: str) -> None:
         if level not in EFFORT_LEVELS:
@@ -416,6 +594,8 @@ class Repl:
         return self.exit_code
 
     async def _prompt(self) -> str:
+        if self.effort_pick is not None:
+            self._cancel_effort_slider()  # the prompt ended under an open slider (a queued /exit)
         try:
             # raw=True: the proxy's default goes through Vt100_Output.write, which replaces every
             # ESC with '?', so the Printer's own ANSI printed as `?[2m…?[0m` (untrusted text is
@@ -625,11 +805,21 @@ class Repl:
             if not cmd.args:
                 p.message(
                     f"effort: {self.model.effort} · {' / '.join(EFFORT_LEVELS)} "
-                    "(Ctrl-T cycles; applies from the next request)"
+                    "(Ctrl-T opens the slider; applies from the next request)"
                 )
             else:
                 self._set_effort(cmd.args.strip())
                 p.message(f"effort: {self.model.effort} (applies from the next request)")
+        elif cmd.name == "keys":
+            mode = cmd.args.strip() or self.cfg.editing_mode
+            if cmd.args.strip() and mode not in ("vi", "emacs"):
+                p.message("keys: vi or emacs")
+            else:
+                self._set_keys(mode)
+                p.message(
+                    f"keys: {mode}"
+                    + ("  (Esc → normal mode, j/k history, h/l…)" if mode == "vi" else "")
+                )
         elif cmd.name == "model":
             if not cmd.args:
                 p.message(f"model: {self.rt.loop.model} (fast: {self.rt.loop.fast_model})")

@@ -335,3 +335,56 @@ One entry per work session. Format:
   trap: the slice ran to the end of the file and silently dropped six tests (caught by diffing
   test names against HEAD). `prompt_async(default=…)` is the clean way to hand a draft back
 - next: user re-runs the REPL; maybe a `/transcript` command and search inside the viewer
+
+## 2026-11-29 — vim keys, effort slider, hint row, transcript renders markdown
+- did: `thinking_lines`'s reducer became `plain_markdown` and the transcript viewer renders
+  thinking and answers with it (no backticks/###/fences); vim editing by default, `j`/`k` history
+  in normal mode, Ctrl-T opens an effort slider row (h/l, Enter, Esc), Shift+Tab cycles the
+  permission mode, a hint row under the toolbar shows `vim normal mode` + the mode; 200 tests;
+  tmux captures for the footer, slider, Shift+Tab and k/j history
+- learned: prompt_toolkit filters take no argument — evaluate them inside `set_app(app)` in
+  tests; `vi_navigation_mode` is the filter name here (not `in_vi_navigation_mode`); a new layout
+  row shifts every row-index assertion in the pty test (and scrolls the first bullet off a 10-row
+  screen) — assert relative to the `›` row; writing files after a failing assert in the same
+  script silently skips the write — do the source edit and the test edit as separate scripts
+- next: user re-runs the REPL; maybe `h`/`l` horizontal scroll in the viewer
+
+## 2026-11-29 — the effort slider becomes a popup
+- did: Ctrl-T's slider moved from a prompt row to a modal `Float` (`widgets.py`: a 41x4 box —
+  labels over a track with the knob under the pick, the title in the top border, the key hint
+  in the bottom one — as a full-width Window with the box centred per render, floated with
+  `left=right=bottom=0` over the input block's own `FloatContainer`: it covers the input, the
+  lower rule, the toolbar and the hint row, blank flanks, nothing scrolls); h/l/arrows move the
+  pick, Enter sets, Esc/Ctrl-C cancel, `Keys.Any` swallows everything else, the other bindings
+  carry `~slider`, the input cursor is hidden while open; pty scenario `--slider` +
+  `tests/test_widgets.py`; 205 tests
+- learned: a `Float` cannot leave the layout region, and in a `patch_stdout` REPL that region
+  ends where the scrolled output begins (`rows_above_layout = rows - last_height`) — the
+  filler above the block is whatever is left of the screen, zero rows once output has filled
+  it. My first pty test passed only because it ran right after the short banner; a mid-turn
+  run showed the box clipped to its top border. The block is the one area that always exists,
+  so the popup covers it instead of floating above it (the first dump also showed the block's
+  own text beside a 41-cell float: a narrower float cannot blank its flanks — go full width
+  and centre inside). `KeyProcessor` calls `matches[-1]`: within one `KeyBindings` the later
+  registration wins and a specific key beats `Keys.Any` (verified: `['any', 'enter']` for
+  Enter) — the `~slider` guards are still explicit. A lone ESC is buffered by the vt100 parser
+  until the next byte or `flush_keys()`, so the pty harness waits with a settle time.
+  `ruff --fix --select RUF100` strips `noqa: RUF001` because the suppressed rule is not
+  selected — never narrow `--select` when fixing unused noqas. `PromptSession` has no
+  `default_buffer_control`; the control is `app.layout.current_control`
+- broke: a save from the concurrent vim-keys session dropped two of my import lines (its
+  editor buffer was older than the file) — re-added; its slider-row test and the filler
+  `isinstance(…, Window)` assertion were rewritten for the popup
+- next: the user looks at the box in a real terminal (ambiguous-width `●`/`━`); maybe the same
+  popup for the model picker (`/model`)
+
+## 2026-11-29 — tool lines un-greyed, auto-allows silent, ripgrep nudge
+- did: tool call and result lines in the normal colour (notes stay dim; the transcript viewer's
+  `⎿` rows too); `⚡ auto-allowed` is no longer printed (a denial still is); the environment
+  block and the bash/grep tool descriptions name `rg` when it is installed; metro's float
+  slider (`widgets.py`) kept from its own turn; 207 tests
+- learned: metro's own tests pinned the dim preview, which is what a pinned string is for — the
+  colour change was a two-line edit plus four expectation lines. Two agents on one file is still
+  a bad idea: the tree was broken at startup for a while during metro's turn, and only its
+  `turn_end` made it safe to continue
+- next: user re-runs the REPL

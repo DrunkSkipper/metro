@@ -113,6 +113,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `~/.metro/logs/mcp-<name>.log`. Server specs: metro's `[mcp.servers.*]` wins by name over
   Claude Code's `~/.claude.json` (user + `projects/<cwd>` local scope) and `<cwd>/.mcp.json`;
   stdio transport only.
+- **Prompts** (`prompts.py`): the environment block names ripgrep when `rg` is installed, and
+  the bash/grep tool descriptions point at `rg` / the `grep` tool instead of shell `grep` —
+  keep that nudge. Tools: bash and `rg` are subprocesses (own process group, cancellable);
+  file tools do their I/O through `asyncio.to_thread` so the status line never stalls.
 - **Config** (`config.py`): defaults → `~/.config/metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
@@ -149,7 +153,16 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: a filler
   `Window` above, the input capped at its own height, `─` rules around the input row; the block
   is gated on `renderer_height_is_known` so it does not jump a frame after CPR).
-  Ctrl-T cycles the effort level (`Repl._cycle_effort` → provider + toolbar); `/effort [level]` sets it.
+  Vim keys by default (`Config.editing_mode`, `[repl] editing_mode`, `/keys vi|emacs`): in
+  normal mode `j`/`k` walk history on a one-line buffer (`vi_navigation_mode & one_line`),
+  multi-line buffers keep prompt_toolkit's line moves. Ctrl-T opens the effort slider
+  (`Repl.effort_pick`; a modal full-width `Float` over the input block's bottom rows —
+  `widgets.effort_slider`: h/l/arrows move the pick, Enter sets, Esc cancels, `Keys.Any`
+  swallows every other key, the other bindings carry `~slider`, the input cursor is hidden
+  while open); `/effort [level]` sets directly. The footer row (`Repl._footer`,
+  under the toolbar) shows
+  `vim normal mode` + the permission mode; Shift+Tab cycles it. Esc never denies a permission
+  ask — it is vim's normal-mode key; y/n/a answer.
   Inputs typed during a turn go through `Repl.queue` and `_drain` (the turn task) in order:
   prompts, skills and slash commands alike — `_run_input(drain=…)` is the single dispatcher, so a
   command queued mid-turn is never sent to the model as text.

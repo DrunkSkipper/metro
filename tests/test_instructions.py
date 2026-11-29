@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 from metro.instructions import (
     expand_imports,
     load_instructions,
@@ -90,3 +92,19 @@ def test_empty_when_nothing_exists(tmp_path: Path) -> None:
     claude = tmp_path / "claude"
     claude.mkdir()
     assert load_instructions(tmp_path, claude) == []
+
+
+def test_environment_block_names_ripgrep_when_installed(monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import datetime
+
+    from metro.prompts import environment_block
+
+    monkeypatch.setattr(
+        "shutil.which", lambda name: "/opt/homebrew/bin/rg" if name == "rg" else None
+    )
+    block = environment_block(Path("/tmp/proj"), now=datetime(2026, 11, 29))
+    assert "ripgrep (`rg`) is installed" in block and "not `grep`" in block
+    monkeypatch.setattr("shutil.which", lambda name: None)
+    assert "no ripgrep installed" in environment_block(
+        Path("/tmp/proj"), now=datetime(2026, 11, 29)
+    )

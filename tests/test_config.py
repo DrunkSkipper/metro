@@ -167,3 +167,10 @@ def test_effort_per_provider_with_flag_override_and_validation() -> None:
         apply_toml(Config(), {"providers": {"zai": {"effort": "ultra"}}})
     with pytest.raises(ConfigError, match="effort must be one of"):
         apply_toml(Config(), {"effort": "ultra"})
+
+
+def test_editing_mode_is_vim_by_default_and_configurable() -> None:
+    assert Config().editing_mode == "vi"
+    assert apply_toml(Config(), {"repl": {"editing_mode": "emacs"}}).editing_mode == "emacs"
+    with pytest.raises(ConfigError, match="editing_mode must be vi or emacs"):
+        apply_toml(Config(), {"repl": {"editing_mode": "wordstar"}})

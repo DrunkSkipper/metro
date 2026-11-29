@@ -181,6 +181,7 @@ class Config:
     telegram: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_TELEGRAM))
     status: StatusTheme = field(default_factory=StatusTheme)  # REPL toolbar colours
     code_theme: str = "ansi_dark"  # markdown code blocks: the terminal's own palette
+    editing_mode: str = "vi"  # REPL keys: vi (Esc → normal mode, j/k history) or emacs
     config_paths: list[Path] = field(default_factory=list)
 
     def active_provider(self) -> ProviderConfig:
@@ -301,6 +302,11 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         except Exception as e:
             raise ConfigError(f"[markdown] code_theme {theme!r}: {e}") from e
         cfg = replace(cfg, code_theme=str(theme))
+    if "repl" in data:
+        mode = (data["repl"] or {}).get("editing_mode", cfg.editing_mode)
+        if mode not in ("vi", "emacs"):
+            raise ConfigError("[repl] editing_mode must be vi or emacs")
+        cfg = replace(cfg, editing_mode=str(mode))
     if "status" in data:
         section = data["status"] or {}
         if not isinstance(section, dict):

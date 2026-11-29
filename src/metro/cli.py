@@ -38,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "--effort",
         choices=EFFORT_LEVELS,
-        help="reasoning effort (output_config.effort; Ctrl-T cycles it in the REPL)",
+        help="reasoning effort (output_config.effort; Ctrl-T opens its slider in the REPL)",
     )
     p.add_argument(
         "--cwd", type=Path, default=Path.cwd(), help="working directory (default: current)"

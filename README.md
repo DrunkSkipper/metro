@@ -54,15 +54,21 @@ status line. Enter during a turn queues the input (prompt, skill or command) beh
 `/queue` lists what is waiting and `/queue clear` drops it — both act at once, even mid-turn — the
 toolbar shows `N queued`, and Ctrl-C cancels the turn together with the queue. `/help /exit /quit /clear /compact [focus] /usage
 /skills /permissions /model <id> /effort [level] /reload /retry /sessions /resume [id] /mcp
-/queue [clear]` and `/<skill-name> args` load a skill. Ctrl-T cycles the effort level; Ctrl-O
-opens the transcript. Enter submits (trailing `\` continues the line, Alt+Enter /
+/queue [clear]` and `/<skill-name> args` load a skill. Ctrl-T opens the effort slider
+popup over the prompt (`h`/`l`/arrows move, Enter sets, Esc cancels); Ctrl-O opens the transcript; Shift+Tab cycles auto → ask →
+yolo. Vim keys by default: Esc enters normal mode (`h j k l`, and `j` / `k` walk the prompt
+history on a one-line prompt, as in zsh) — `i` returns to typing; `[repl] editing_mode = "emacs"`
+or `/keys emacs` switches back. A hint row under the toolbar shows `vim normal mode` and the
+permission mode. Enter submits (trailing `\` continues the line, Alt+Enter /
 Ctrl-J insert a newline), Ctrl-D exits, Ctrl-C cancels the running turn (or exits on an empty
 prompt) and also clears a non-empty input line; permission asks are answered at the prompt with
-`y` / `n` / `a` (always, this session) or `Esc` (deny).
+`y` / `n` / `a` (always, this session).
 Replies render as markdown (code blocks in the terminal's own palette — `[markdown] code_theme`,
 default `ansi_dark`; `ansi_light` or any Pygments style name such as `monokai`). The model's
 thinking is a pane above the prompt, not output: one dim line with its latest text, which stays
-after the turn and is never printed. Accepted prompts become bold `> ` lines (the input block is
+after the turn and is never printed. Tool call lines and their results are printed in the normal
+colour (only notes like `⚡ auto-denied` or `· truncated` are dim; an auto-allowed call prints
+nothing). Accepted prompts become bold `> ` lines (the input block is
 erased on accept), so running and finished prompts stand out in the scrollback. Ctrl-O opens the
 full transcript on the alternate screen — every prompt, the complete thinking, each call with its
 result, the turn in progress — scrollable with ↑ ↓ PgUp PgDn Home End; `q` / Ctrl-O returns to
@@ -90,8 +96,9 @@ cyan = "#66d9ef bold"
 code_theme = "ansi_dark"   # or ansi_light, monokai, dracula, …
 ```
 
-Effort (`[providers.<name>] effort`, default `high`; `--effort`; Ctrl-T cycles it, `/effort [level]`
-sets it — both apply from the next request, the toolbar shows the level): sent as
+Effort (`[providers.<name>] effort`, default `high`; `--effort`; Ctrl-T opens a slider popup
+over the prompt — `h`/`l`/arrows move, Enter sets, Esc cancels — and `/effort [level]` sets it
+directly; the toolbar shows the level): sent as
 `output_config.effort` (`low` `medium` `high` `xhigh` `max`, the API's own set) alongside
 adaptive thinking, on Anthropic and on Z.ai's endpoint alike; the classifier and compaction
 summaries always run at `low`.
@@ -221,6 +228,8 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | Auto mode: a classifier model decides the "ask" bucket; model = `auto_mode_model` or the main model | static prefix rules cannot cover real commands (`git -C … log`), and a prompt for every one of them is unusable |
 | 2026-11-29 | REPL uses `patch_stdout(raw=True)`; `render.safe_text` strips control sequences from untrusted event text | the proxy's default goes through `Vt100_Output.write`, which replaces every ESC with `?` — the REPL printed its own ANSI as `?[2m…?[0m`; raw mode must not let tool output drive the terminal |
 | 2026-11-29 | The toolbar is coloured text on the terminal bg by default; a `[status]` theme (`StatusTheme`, optional `bg`, per-segment `styles`) is applied as a `Style` rule on `class:bottom-toolbar`, not baked into the text fragments | prompt_toolkit's default `bottom-toolbar` rule is `reverse` — a glaring light strip on a dark terminal; a user `Style` is merged *after* the defaults and later rules win per attribute, so `noreverse` must be explicit. The toolbar Window fills its whole row with the class style, so an optional bg spans the width without padding while the fragments only colour text |
+| 2026-11-29 | Tool calls and results in the normal colour, auto-allows silent, ripgrep preferred (environment block + tool descriptions name `rg` when installed) | grey tool lines read like thinking, and `⚡ auto-allowed: …` before every call was noise; the `grep` tool was already rg-backed, but the model used shell `grep` in bash because nothing told it `rg` exists |
+| 2026-11-29 | Vim keys by default (`[repl] editing_mode`, `/keys`): vi editing of the prompt, `j`/`k` walk history in normal mode on a one-line buffer; Ctrl-T opens an effort *slider* popup (a full-width `Float` over the input block's bottom rows: h/l/arrows move, Enter sets, Esc cancels; modal — `Keys.Any` swallows the rest); a hint row under the toolbar shows `vim normal mode` and the permission mode, Shift+Tab cycles auto → ask → yolo | one consistent modal vocabulary — history, effort and prompt all take vim keys; the slider shows all five levels at once instead of cycling blind; Esc is vim's normal-mode key, so it no longer denies a permission ask (y/n/a do); a float rather than another prompt row — the rows above the input are for thinking and permission asks, and a modal with `Keys.Any` cannot leak keystrokes into the buffer; over the block, not above it: a float cannot leave the layout region, which ends where the scrolled output begins, so the filler above the block is often zero rows |
 | 2026-11-29 | Accepted inputs are echoed as bold `> ` lines and the input block is erased on accept (`erase_when_done`); a pending permission question is a layout row above the input | prompts must stand out running and finished, like Claude Code's `>` lines — and a printed question is scrollback, so a layout change mid-turn skewed it; a layout row is always the row before the prompt |
 | 2026-11-29 | Ctrl-O opens the full transcript (`transcript.py`: alternate screen, read-only buffer, styles by line marker, prompts/thinking/calls/results/live turn) instead of a taller thinking pane | half a screen of tail is not "the full transcript"; the viewer renders `AgentLoop.messages` directly, so nothing new is stored, and the prompt app exits with a sentinel and re-prompts with the typed draft (`prompt_async(default=…)`) |
 | 2026-11-29 | No turn cap by default: a user turn runs until the model stops or Ctrl-C; `--max-turns` / `max_turns` opt into a cap | 50 API turns was too small for a one-call-per-turn model on a medium feature — two runs died mid-task, and the only way on was a new "continue" prompt |

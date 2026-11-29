@@ -1,6 +1,7 @@
 """Run the REPL in a pseudo-terminal against a scripted provider and dump the emulated screen.
 
     uv run python tests/fixtures/_pty.py [WIDTH HEIGHT]        # 80x10 by default
+    uv run python tests/fixtures/_pty.py --slider [WIDTH HEIGHT]  # the Ctrl-T effort popup (80x14)
 
 `tests/test_pty.py` imports `run_repl`. The child (`--child`) builds a real `Repl` around
 conftest's FakeProvider (yolo, no MCP, isolated METRO_DIR) so the prompt_toolkit + `patch_stdout`
@@ -137,6 +138,28 @@ class _Pty:
     def type(self, text: str) -> None:
         os.write(self.master, text.encode() + b"\r")
 
+    def key(self, raw: bytes) -> None:
+        """A control key or sequence, verbatim: b"\\x14" is Ctrl-T, b"\\x1b[C" the right arrow."""
+        os.write(self.master, raw)
+
+    def gone(self, label: str, shown: str, *, timeout: float, settle: float = 0.4) -> None:
+        """Like `wait`, but for `shown` disappearing from every row (a popup closing)."""
+        deadline = time.monotonic() + timeout
+        last = time.monotonic()
+        while True:
+            got = self._pump()
+            if got is None:
+                raise RuntimeError(f"the REPL exited before {label}:\n{dump(self.screen, label)}")
+            if got:
+                last = time.monotonic()
+            if shown not in "\n".join(self.screen.display) and time.monotonic() - last > settle:
+                self.shots[label] = copy.deepcopy(self.screen)
+                return
+            if time.monotonic() > deadline:
+                raise TimeoutError(
+                    f"{label}: {shown!r} never went away:\n{dump(self.screen, label)}"
+                )
+
     def close(self) -> int:
         try:
             return self.proc.wait(timeout=10)
@@ -169,9 +192,48 @@ def run_repl(
     return t.screen, t.shots
 
 
+def run_slider(
+    width: int = 80, height: int = 14, *, timeout: float = 60.0
+) -> dict[str, pyte.Screen]:
+    """Ctrl-T's effort popup, end to end: opened at `high`, one → moves the knob, Esc closes it
+    (the toolbar is still at high), Ctrl-T + ← + Enter sets `medium`, then /exit.
+    The popup covers the toolbar, so the waits follow the knob's cell (stop 27 is xhigh, 9 is
+    medium on the 37-cell track). Snapshots: `open`, `moved`, `reverted`, `picked`, `kept`."""
+    t = _Pty(width, height)
+    hint = "esc cancel"
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.key(b"\x14")  # Ctrl-T
+        t.wait("open", hint, timeout=timeout)
+        t.key(b"\x1b[C")  # →
+        t.wait("moved", "━" * 27 + "●", timeout=timeout)
+        t.key(b"\x1b")  # Esc: a lone escape is flushed by prompt_toolkit after a short delay
+        t.gone("reverted", hint, timeout=timeout)
+        t.key(b"\x14")
+        t.wait("picked-open", hint, timeout=timeout)
+        t.key(b"\x1b[D")  # ←
+        t.wait("picked", "━" * 9 + "●", timeout=timeout)
+        t.key(b"\r")  # Enter: keep
+        t.gone("kept", hint, timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--child"]:
         return child(*argv[1:4])
+    if argv[:1] == ["--slider"]:
+        width = int(argv[1]) if len(argv) > 1 else 80
+        height = int(argv[2]) if len(argv) > 2 else 14
+        for label, screen in run_slider(width, height).items():
+            print(dump(screen, label))
+        return 0
     width = int(argv[0]) if len(argv) > 0 else 80
     height = int(argv[1]) if len(argv) > 1 else 10
     _, shots = run_repl(width, height)

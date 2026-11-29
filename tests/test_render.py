@@ -149,8 +149,8 @@ async def test_markdown_code_blocks_use_the_configured_theme(
 
 # --- finished calls: the ● is recoloured where it was printed ------------------------------------
 
-WHITE_BULLET = "\x1b[1m●\x1b[0m \x1b[36mbash\x1b[0m\x1b[2m true\x1b[0m\n"
-GREEN_BULLET = "\x1b[32m●\x1b[0m \x1b[36mbash\x1b[0m\x1b[2m true\x1b[0m\n"
+WHITE_BULLET = "\x1b[1m●\x1b[0m \x1b[36mbash\x1b[0m  true\n"
+GREEN_BULLET = "\x1b[32m●\x1b[0m \x1b[36mbash\x1b[0m  true\n"
 
 
 async def test_finished_call_recolors_its_bullet_one_row_up(
@@ -178,7 +178,7 @@ async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
     await p.handle(ToolCallStarted("2", "bash", {}, "false"))
     await p.handle(ToolCallFinished("1", "bash", False, "", 1.0, False))
     text = out.getvalue()
-    second = "\x1b[1m●\x1b[0m \x1b[36mbash\x1b[0m\x1b[2m false\x1b[0m\n"
+    second = "\x1b[1m●\x1b[0m \x1b[36mbash\x1b[0m  false\n"
     # two rows up (the cursor sits below both ● lines), then the sibling reprinted as it was
     assert text.count("\x1b[2A\r\x1b[J" + GREEN_BULLET + second) == 1
     await p.handle(ToolCallFinished("2", "bash", True, "exit 1", 1.0, False))
@@ -201,3 +201,15 @@ async def test_recolor_is_skipped_after_a_resize_or_for_an_unknown_call(
     await p.handle(ToolCallFinished("nope", "bash", True, "", 1.0, False))
     text = out.getvalue()
     assert "A\r\x1b[J" not in text and text.count("⎿") == 1  # only the result lines were printed
+
+
+async def test_auto_allows_are_silent_and_auto_denials_show() -> None:
+    from metro.types import PermissionDecided
+
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    await p.handle(PermissionDecided("c1", True, "auto", "read-only git log"))
+    await p.handle(PermissionDecided("c2", False, "auto", "destructive"))
+    text = out.getvalue()
+    assert "auto-allowed" not in text  # noise: the call line follows anyway
+    assert "⚡ auto-denied: destructive" in text  # news

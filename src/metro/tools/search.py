@@ -78,7 +78,8 @@ class Grep:
     name = "grep"
     is_read_only = True
     description = (
-        "Search file contents with a regular expression (ripgrep syntax when rg is installed). "
+        "Search file contents with a regular expression — ripgrep syntax (rg is used when "
+        "installed, else a Python fallback). Prefer this over shell grep. "
         "Returns 'path:line:text' matches, or just the file list in files_with_matches mode."
     )
     input_schema = schema(
