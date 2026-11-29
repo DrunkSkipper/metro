@@ -117,6 +117,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the bash/grep tool descriptions point at `rg` / the `grep` tool instead of shell `grep` —
   keep that nudge. Tools: bash and `rg` are subprocesses (own process group, cancellable);
   file tools do their I/O through `asyncio.to_thread` so the status line never stalls.
+  `write_file`/`update_file` answer with a summary line (`Created …` / `Updated path (+N -M)`)
+  and then a unified diff (`_changed`, cut at `MAX_DIFF_LINES`); `_result_preview` keeps only
+  that line for them and `_result_diff` the hunks (`ToolCallFinished.diff`), which the REPL
+  prints under the line — `render.diff_rows`: numbered rows, `-` red, `+` green, context and the
+  hunk gap dim, Claude Code's layout — and the Ctrl-O viewer shows whole, styled by class.
 - **Config** (`config.py`): defaults → `~/.config/metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
@@ -144,12 +149,26 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   callable that prepends a dim tail line (`printer.thinking_lines`; the turn's text kept in
   `thinking_all` until the next `TurnStarted`) and, while `Repl.pending` is set, the bold-yellow
   permission question — layout rows, never printed, so they are always the rows before the glyph
-  (styles are prompt_toolkit strings there, not ANSI codes). Accepted inputs are echoed by
-  `Repl._echo` as bold `> ` lines; the prompt block is erased on accept (`erase_when_done`).
+  (styles are prompt_toolkit strings there, not ANSI codes). Dispatched inputs are echoed by
+  `Repl._echo` as bold `> ` lines — an idle one at once, a queued one when `_drain_rest` picks
+  it up, never at Enter (a prompt dropped with the queue was never in the transcript); the prompt
+  block is erased on accept (`erase_when_done`).
   Ctrl-O makes `prompt_async` return the `_TRANSCRIPT` sentinel; `run()` shows
-  `transcript.show_transcript(render_transcript(loop.messages, live…))` on the alternate screen
-  and re-prompts with the typed draft (`prompt_async(default=…)`). One-shot
-  (`thinking="expanded"`) prints grey markdown paragraphs instead.
+  `transcript.show_transcript(render_transcript_lines(loop.messages, live…))` on the alternate
+  screen and re-prompts with the typed draft (`prompt_async(default=…)`): the lines are
+  prompt_toolkit fragments — model text and thinking rendered by rich in colour (cached per
+  block, `color` = `rich_color_system()` from prompt_toolkit's colour depth), prompts, calls
+  and results plain with a marker class; the buffer holds their text and `_LineLexer` hands the
+  fragments back per line. The live thinking it adds is `Printer.uncommitted_thinking` (blocks
+  the loop has not appended yet — cleared on `TurnStep`), never `thinking_all`: the pane's copy
+  would show the last block twice. One-shot (`thinking="expanded"`) prints `✻ ` markdown
+  paragraphs instead, rendered like the answer. The viewer's keys are vim's normal mode
+  (`transcript._Pager`, counts through `event.arg`): `j k h l`, `gg`/`G`, `0 ^ $`, `w b e`,
+  `{ }` across the blank lines between blocks; the scrolling ones — `Ctrl-D/U/F/B`, `Ctrl-E/Y`,
+  `H M L`, `zt zz zb` — move the window and read the last render's `WindowRenderInfo` line
+  heights, so a wrapped line counts as its rows; the cursor keeps its line unless it would leave
+  the window, and is moved *before* the scroll offset is set — the next render clamps the offset
+  to what keeps the cursor's line whole and visible, which would otherwise undo the scroll.
   The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: a filler
   `Window` above, the input capped at its own height, `─` rules around the input row; the block
   is gated on `renderer_height_is_known` so it does not jump a frame after CPR).
@@ -165,8 +184,27 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   ask — it is vim's normal-mode key; y/n/a answer.
   Inputs typed during a turn go through `Repl.queue` and `_drain` (the turn task) in order:
   prompts, skills and slash commands alike — `_run_input(drain=…)` is the single dispatcher, so a
-  command queued mid-turn is never sent to the model as text.
-  `/help` is generated from the `COMMANDS` table in `repl.py` — add commands there, not in prose.
+  command queued mid-turn is never sent to the model as text. `_enqueue` is silent (the toolbar's
+  `N queued` is the only acknowledgement; no `(queued #N)` line).
+  `/btw <question>` is a side question outside the session (`AgentLoop.ask`: the session's prompt
+  plus `SIDE_QUESTION_PROMPT`, no tools, no transcript, nothing recorded; it runs like `/compact`
+  — a task from the idle prompt, inline from the drain — and renders and cancels like a turn).
+  `/help` is generated from the `COMMANDS` table in `repl.py` — add commands there, not in prose
+  (and in `COMMAND_HELP` next to it: a command without a description fails at startup).
+  Typing `/` completes (`completion.py`): `SlashCompleter` over the commands (alphabetically),
+  the skills and the values `/effort` `/keys` `/queue` `/resume` `/model` take; the list is a row
+  of the input block between the thinking row and the upper rule (`_BottomPromptSession(menu=…)`,
+  `COMPLETION_ROWS = 6`, a `ConditionalContainer` over a `dont_extend_height` Window), so the
+  block grows by its height: the scrolled output above moves up while the list is open and blank
+  rows stay there until the next output (the renderer never shrinks its region; a terminal cannot
+  unscroll). Not a `Float` over those rows: a float cannot leave the layout region, which ends
+  where the output begins. prompt_toolkit's own menu floats at the cursor inside the two-row
+  input container, so it is dropped in `_create_layout`, and `reserve_space_for_menu=0` (its
+  default would grow the input Window to 8 rows). Selection is prompt_toolkit's: Tab / arrows
+  *replace the word in the buffer*, so Enter runs the input; ↑ past the first item restores the
+  typed text, Backspace re-completes (ours), Esc cancels in emacs mode and in vim mode leaves
+  insert mode (cursor left), which closes the list too; in vim normal mode `j`/`k` move in the
+  list instead of the history.
   The one in-place rewrite of a printed row is `Printer._recolor` (finished call's `●` →
   green/red): one write from that row down, skipped after a resize. `tests/fixtures/_pty.py`
   + `test_pty.py` run the real prompt_toolkit path in a pty (pyte answers CPR) — use them for

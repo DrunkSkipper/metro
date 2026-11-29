@@ -2,8 +2,14 @@
 
     uv run python tests/fixtures/_pty.py [WIDTH HEIGHT]        # 80x10 by default
     uv run python tests/fixtures/_pty.py --slider [WIDTH HEIGHT]  # the Ctrl-T effort popup (80x14)
+    uv run python tests/fixtures/_pty.py --completion [WIDTH HEIGHT]  # the /command popup (80x10)
+    uv run python tests/fixtures/_pty.py --transcript [WIDTH HEIGHT]  # Ctrl-O viewer (80x18)
+    uv run python tests/fixtures/_pty.py --transcript-keys [WIDTH HEIGHT]  # its vim keys (80x12)
+    uv run python tests/fixtures/_pty.py --queued [WIDTH HEIGHT]  # Enter during a turn (80x14)
+    uv run python tests/fixtures/_pty.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
+    uv run python tests/fixtures/_pty.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
 
-`tests/test_pty.py` imports `run_repl`. The child (`--child`) builds a real `Repl` around
+`tests/test_pty.py` imports the `run_*` functions. The child (`--child`) builds a real `Repl` around
 conftest's FakeProvider (yolo, no MCP, isolated METRO_DIR) so the prompt_toolkit + `patch_stdout`
 path runs — `ScriptedRepl` writes to StringIO and overrides `_prompt`, so it never exercises it.
 The parent answers prompt_toolkit's cursor-position queries from the emulated screen, so the
@@ -47,8 +53,10 @@ def _conftest() -> Any:
     return mod
 
 
-def child(cwd: str, metro_dir: str, config_dir: str) -> int:
-    """The REPL process: one turn of two bash calls (ok, error) and a final message, then /exit."""
+def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
+    """The REPL process: one turn of two bash calls (ok, error) and a final message, then /exit —
+    or, with `mode=transcript`, a turn whose thinking and answer are markdown, for Ctrl-O; with
+    `mode=queued`, a `sleep 4` call first, so a second prompt can be queued behind it."""
     os.environ.update(METRO_DIR=metro_dir, CLAUDE_CONFIG_DIR=config_dir)
     for key in ("ZAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         os.environ.pop(key, None)
@@ -64,6 +72,26 @@ def child(cwd: str, metro_dir: str, config_dir: str) -> int:
         c.Calls(("bash", {"command": "echo ok"}), ("bash", {"command": "false"})),
         c.Say("done"),
     ]
+    if mode == "transcript":
+        script = [
+            c.Call(
+                "bash",
+                {"command": "echo ok"},
+                think="Plan first.\n\n- check `pytest`\n- **then** run",
+            ),
+            c.Say("All **good**.\n\n```python\nx = 1\n```"),
+        ]
+    if mode == "queued":
+        script = [c.Call("bash", {"command": "sleep 4"}), c.Say("first"), c.Say("the answer")]
+    if mode == "btw":
+        # requests in order: the turn's first call (slow), the side question sent beside it, the
+        # turn's second call, the turn's answer
+        script = [
+            c.Call("bash", {"command": "sleep 2"}),
+            c.Say("side answer"),
+            c.Call("bash", {"command": "echo second"}),
+            c.Say("turn done"),
+        ]
     cfg = Config(permission_mode="yolo", no_mcp=True)
     work = Path(cwd)
     rt = build_runtime(cfg, work, provider=c.FakeProvider(script))
@@ -77,13 +105,21 @@ def dump(screen: pyte.Screen, label: str) -> str:
 
 
 class _Pty:
-    def __init__(self, width: int, height: int) -> None:
+    def __init__(self, width: int, height: int, *, mode: str = "") -> None:
+        self.mode = mode
         self.tmp = Path(tempfile.mkdtemp(prefix="metro-pty-"))
         (self.tmp / "work").mkdir()
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         self.proc = subprocess.Popen(  # a session of its own: no controlling tty needed
-            [sys.executable, "-u", str(Path(__file__).resolve()), "--child", *map(str, self.args)],
+            [
+                sys.executable,
+                "-u",
+                str(Path(__file__).resolve()),
+                "--child",
+                *map(str, self.args),
+                *([self.mode] if self.mode else []),
+            ],
             stdin=slave,
             stdout=slave,
             stderr=slave,
@@ -137,6 +173,10 @@ class _Pty:
 
     def type(self, text: str) -> None:
         os.write(self.master, text.encode() + b"\r")
+
+    def raw(self, text: str) -> None:
+        """Type without Enter, as the terminal would send it."""
+        os.write(self.master, text.encode())
 
     def key(self, raw: bytes) -> None:
         """A control key or sequence, verbatim: b"\\x14" is Ctrl-T, b"\\x1b[C" the right arrow."""
@@ -225,9 +265,225 @@ def run_slider(
     return t.shots
 
 
+def run_completion(
+    width: int = 80, height: int = 10, *, timeout: float = 60.0
+) -> dict[str, pyte.Screen]:
+    """The slash-command popup over the real prompt, on a screen the scripted turn has filled:
+    `/` opens the list above the input's upper rule (six rows — alphabetical, btw, clear, compact
+    are the first — pushing the output above up, the block stays), `e` narrows it to two rows
+    right above the rule, Tab inserts the pick, ↑ goes back to the typed word, Backspace widens
+    the list, a word that completes to itself closes it, `/effort ` lists the five levels, Tab
+    picks one and Enter runs it. Snapshots: turn, open, narrowed, picked, restored, widened,
+    closed, values, value-picked, run."""
+    t = _Pty(width, height)
+    full_list = "summarise the transcript"  # /compact, third row of the whole list
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("turn", "api turn", timeout=timeout)
+        t.raw("/")
+        t.wait("open", full_list, timeout=timeout)
+        t.raw("e")
+        t.gone("narrowed", "start a new session", timeout=timeout)  # /clear is no longer listed
+        t.key(b"\t")  # Tab: the first match replaces the word in the buffer
+        t.wait("picked", "▸", timeout=timeout)
+        t.key(b"\x1b[A")  # ↑: back past the first item restores `/e`
+        t.gone("restored", "▸", timeout=timeout)
+        t.key(b"\x7f")  # Backspace: `/` again, the whole list
+        t.wait("widened", full_list, timeout=timeout)
+        t.raw("effort")  # the only match adds nothing: the popup closes by itself
+        t.gone("closed", "set the effort level", timeout=timeout)
+        t.raw(" ")  # second word: the levels
+        t.wait("values", "medium", timeout=timeout)
+        t.key(b"\t")
+        t.wait("value-picked", "▸", timeout=timeout)
+        t.key(b"\r")
+        t.wait("run", "effort: low", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def _open_viewer(t: _Pty, timeout: float) -> None:
+    """The scripted markdown turn, then Ctrl-O: the viewer opens at the end (snapshot `open`)."""
+    t.wait("startup", "/help", timeout=timeout)
+    t.type("run the command")
+    t.wait("turn", "api turn", timeout=timeout)
+    t.key(b"\x0f")  # Ctrl-O
+    t.wait("open", "closes", timeout=timeout)  # the viewer's footer
+
+
+def _leave_viewer(t: _Pty, timeout: float) -> dict[str, pyte.Screen]:
+    """q, then /exit; the prompt's hint row is back (`closed`)."""
+    t.key(b"q")
+    t.wait("closed", "Shift+Tab", timeout=timeout)
+    t.type("/exit")
+    code = t.close()
+    if code != 0:
+        raise RuntimeError(f"the REPL exited with {code}")
+    return t.shots
+
+
+def run_transcript(
+    width: int = 80, height: int = 18, *, timeout: float = 60.0
+) -> dict[str, pyte.Screen]:
+    """Ctrl-O over the real prompt, on a turn whose thinking and answer are markdown: the viewer
+    opens at the end (snapshot `open`), `gg` shows the top (`top`: the prompt, the `✻ ` thinking
+    block, the call, the answer), q returns to the prompt (`closed`). Eighteen rows fit the whole
+    transcript, so nothing scrolls here — `run_vim_keys` has the scrolling."""
+    t = _Pty(width, height, mode="transcript")
+    try:
+        _open_viewer(t, timeout)
+        t.raw("gg")
+        t.wait("top", "> run the command", timeout=timeout)
+        return _leave_viewer(t, timeout)
+    except BaseException:
+        t.close()
+        raise
+
+
+def run_vim_keys(
+    width: int = 80, height: int = 12, *, timeout: float = 60.0
+) -> dict[str, pyte.Screen]:
+    """The viewer's vim keys over the real prompt_toolkit path, sixteen lines in a ten-row window:
+    `gg` the top (`top`), Ctrl-D half a page with the cursor on the new top line (`half`), `2j`
+    two lines down (`count`), `zz` centring its line (`center`), `{` back to the blank line above
+    (`paragraph`), `G` the end (`end`), `10G` line ten by count (`goto`), q back to the prompt
+    (`closed`)."""
+    t = _Pty(width, height, mode="transcript")
+    try:
+        _open_viewer(t, timeout)
+        t.raw("gg")
+        t.wait("top", "> run the command", timeout=timeout)
+        t.key(b"\x04")  # Ctrl-D
+        t.gone("half", "> run the command", timeout=timeout)
+        t.raw("2j")
+        t.wait("count", "check pytest", timeout=timeout)  # only the cursor moves
+        t.raw("zz")
+        t.wait("center", "Plan first.", timeout=timeout)
+        t.key(b"{")
+        t.wait("paragraph", "Plan first.", timeout=timeout)  # the cursor again
+        t.key(b"G")
+        t.wait("end", "x = 1", timeout=timeout)
+        t.raw("10G")
+        t.wait("goto", "x = 1", timeout=timeout)  # the cursor again
+        return _leave_viewer(t, timeout)
+    except BaseException:
+        t.close()
+        raise
+
+
+def run_queued(
+    width: int = 80, height: int = 14, *, timeout: float = 60.0
+) -> dict[str, pyte.Screen]:
+    """Enter during a turn, over the real prompt: the second prompt prints nothing when it is
+    queued — the toolbar counts it (snapshot `queued`) — and its `> ` line appears only when the
+    drain dispatches it, after the first turn's summary, right before its answer (`done`)."""
+    t = _Pty(width, height, mode="queued")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait(
+            "slow", "sleep 4", timeout=timeout, settle=0.1
+        )  # the call line: the turn is under way
+        t.type("second prompt")
+        t.wait(
+            "queued", "1 queued", timeout=timeout, settle=0.1
+        )  # the turn ticker redraws every 0.25s
+        t.wait("done", "the answer", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_btw(width: int = 80, height: int = 26, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """/btw during a turn, over the real prompt (the turn: `sleep 2`, then `echo second`, then its
+    answer). The question is echoed at once, while the first call is still open (snapshot
+    `asked`: the ● without a result, the `> /btw` line under it) — sent beside the turn, not
+    queued. The answer prints as a block the moment no ● waits: `btw`, the answer, its usage line
+    under the same marker, all before the turn's answer (`done`)."""
+    t = _Pty(width, height, mode="btw")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait(
+            "slow", "sleep 2", timeout=timeout, settle=0.1
+        )  # the call line: the turn is under way
+        t.type("/btw quick one")
+        t.wait("asked", "quick one", timeout=timeout, settle=0.1)
+        t.wait("done", "turn done", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_ctrl_d(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, Any]:
+    """Ctrl-D on the empty prompt, over the real one: the first press prints the warning and the
+    prompt stays (snapshot `warned`); the second press within the window exits with 0."""
+    t = _Pty(width, height)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.key(b"\x04")
+        t.wait("warned", "press Ctrl-D again to quit", timeout=timeout)
+        t.key(b"\x04")
+        code = t.close()
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "code": code}
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--child"]:
-        return child(*argv[1:4])
+        return child(*argv[1:4], *(argv[4:5] or []))
+    if argv[:1] == ["--btw"]:
+        width = int(argv[1]) if len(argv) > 1 else 80
+        height = int(argv[2]) if len(argv) > 2 else 26
+        for label, screen in run_btw(width, height).items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] == ["--ctrl-d"]:
+        width = int(argv[1]) if len(argv) > 1 else 80
+        height = int(argv[2]) if len(argv) > 2 else 10
+        r = run_ctrl_d(width, height)
+        for label, screen in r["shots"].items():
+            print(dump(screen, label))
+        print(f"=== exit code {r['code']} ===")
+        return 0
+    if argv[:1] == ["--queued"]:
+        width = int(argv[1]) if len(argv) > 1 else 80
+        height = int(argv[2]) if len(argv) > 2 else 14
+        for label, screen in run_queued(width, height).items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] in (["--transcript"], ["--transcript-keys"]):
+        run = run_vim_keys if argv[0] == "--transcript-keys" else run_transcript
+        width = int(argv[1]) if len(argv) > 1 else 80
+        height = int(argv[2]) if len(argv) > 2 else (12 if run is run_vim_keys else 18)
+        for label, screen in run(width, height).items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] == ["--completion"]:
+        width = int(argv[1]) if len(argv) > 1 else 80
+        height = int(argv[2]) if len(argv) > 2 else 10
+        for label, screen in run_completion(width, height).items():
+            print(dump(screen, label))
+        return 0
     if argv[:1] == ["--slider"]:
         width = int(argv[1]) if len(argv) > 1 else 80
         height = int(argv[2]) if len(argv) > 2 else 14

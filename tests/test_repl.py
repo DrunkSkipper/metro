@@ -4,18 +4,33 @@ from __future__ import annotations
 
 import asyncio
 import io
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import AllowAll, Call, FakeProvider, FakeTool, Say
 from prompt_toolkit import PromptSession
+from prompt_toolkit.formatted_text import fragment_list_to_text
 
 from metro.app import build_runtime
 from metro.config import Config
 from metro.repl import Repl, parse_slash
+from metro.session import read_records
 from metro.status import StatusTheme
-from metro.types import Message, Role, TextBlock, ThinkingDelta, Usage, user_message
+from metro.types import (
+    Message,
+    MessageDone,
+    MessageStart,
+    ProviderEvent,
+    Role,
+    TextBlock,
+    TextDelta,
+    ThinkingDelta,
+    Usage,
+    user_message,
+)
 
 
 def test_parse_slash() -> None:
@@ -393,6 +408,32 @@ async def test_input_during_a_turn_is_queued(tmp_path: Path) -> None:
     assert "first" in out.getvalue() and "second" in out.getvalue() and rt.loop.turn == 2
 
 
+async def test_queued_inputs_are_echoed_only_when_dispatched(tmp_path: Path) -> None:
+    """Enter mid-turn prints nothing — no `> ` line, no `(queued #N)`: the toolbar counts it. The
+    drain echoes each item as it runs it, so the transcript shows a prompt only once it is on its
+    way to the model (or runs as a command), after the turn that was running."""
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("first"), Say("second"), Say("third")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    repl._enqueue("/usage")
+    repl._enqueue("two")
+    assert repl.model.queued == 2 and "> " not in out.getvalue()  # the call line, no echo yet
+    gate.set()
+    await repl._wait_idle()
+    text = out.getvalue()
+    order = [text.index(s) for s in ("first", "> /usage", "turns 1 · in", "> two", "second")]
+    assert order == sorted(order) and "(queued" not in text
+
+
 async def test_queued_command_runs_as_a_command_not_a_prompt(tmp_path: Path) -> None:
     """A slash command typed during a turn executes after it; the model never sees it as text."""
     gate = asyncio.Event()
@@ -450,15 +491,26 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         filler, block = layout.container.children
         assert isinstance(layout.container, HSplit)
         assert isinstance(filler, Window)  # the spare rows above the block
-        assert isinstance(block, FloatContainer) and len(block.floats) == 1  # the effort popup
+        # one popup floats over the block, anchored to its bottom rows: the effort slider (covers
+        # the input); the completion list is a row of the block above the input instead
+        assert isinstance(block, FloatContainer) and len(block.floats) == 1
+        assert all(f.bottom == 0 and f.left == 0 and f.right == 0 for f in block.floats)
         inner = block.content
         assert isinstance(inner, ConditionalContainer)  # hidden until the rows below are known
         main, lower_rule, *toolbars = inner.content.children
-        rows = main.alternative_content.content.children  # rows above the input, input, search
-        assert isinstance(rows[1], Window) and rows[1].char == "─"  # hugs the input row
+        rows = main.alternative_content.content.children  # prompt rows, popup, rule, input, search
+        assert isinstance(rows[1], ConditionalContainer) and rows[1] is repl.pt.menu
+        assert isinstance(rows[2], Window) and rows[2].char == "─"  # hugs the input row
         assert isinstance(lower_rule, Window) and lower_rule.char == "─"
         dim = repl.theme.pt_style("dim")
-        assert rows[1].style == lower_rule.style == dim and toolbars
+        assert rows[2].style == lower_rule.style == dim and toolbars
+        # prompt_toolkit's own completion menus (at the cursor, two rows of room here) are gone;
+        # only its right-prompt float, which nothing uses, is left in the input container
+        from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
+
+        menus = (CompletionsMenu, MultiColumnCompletionsMenu)
+        assert not any(isinstance(f.content, menus) for f in main.alternative_content.floats)
+        assert len(main.alternative_content.floats) == 1
     finally:
         await rt.aclose()
 
@@ -545,8 +597,8 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(
 
         shown: list[str] = []
 
-        async def fake_viewer(text: str, *, title: str = "") -> None:
-            shown.append(text)
+        async def fake_viewer(lines: object, *, title: str = "") -> None:
+            shown.append("\n".join(fragment_list_to_text(line) for line in lines))  # type: ignore[arg-type]
 
         monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
         await repl._show_transcript()
@@ -707,10 +759,42 @@ async def test_queue_commands_act_at_once_mid_turn(tmp_path: Path) -> None:
     await repl.run()  # the script runs out mid-turn: the turn is cancelled on exit
     text = out.getvalue()
     assert text.count("queue is empty") == 2  # before anything was queued, and after the clear
-    assert "(queued #1)" in text and "1. three" in text  # _enqueue, then /queue on the live queue
+    assert "1. three" in text  # /queue on the live queue
+    assert "(queued" not in text and "> three" not in text  # queued silently, dropped unechoed
     assert "queue cleared (1 dropped)" in text
     assert not repl.queue and repl.model.queued == 0
     assert len(fake.requests) == 1  # "three" never reached the model: it was dropped, not sent
+
+
+async def test_a_queued_enter_keeps_the_toolbar_activity(tmp_path: Path) -> None:
+    """The prompt loop clears the activity only at an idle prompt: Enter during a turn must not
+    blank the `⏵ tool …` indicator of the turn still running."""
+
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("done")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    seen: list[str | None] = []  # the activity at each prompt
+
+    class LiveRepl(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            if len(seen) == 1:  # the second prompt: wait until the slow tool is under way
+                async with asyncio.timeout(5):
+                    while rt.loop._active_tools == 0:  # noqa: ASYNC110
+                        await asyncio.sleep(0.01)
+            seen.append(self.model.activity)
+            return await super()._prompt()
+
+    repl = LiveRepl(
+        cfg, tmp_path, script=["one", "two"], runtime=rt, out=io.StringIO(), history=None
+    )
+    repl.serialize_prompts = False  # the real REPL keeps reading input while the turn runs
+    await repl.run()  # the script runs out right after "two" was queued: the turn is cancelled
+    assert seen[0] is None  # idle
+    assert seen[1] is not None and seen[1].startswith("⏵ slow")  # the tool is running
+    assert seen[2] == seen[1]  # and still is after Enter queued "two"
 
 
 async def test_ctrl_c_drops_the_queue_with_the_turn(tmp_path: Path) -> None:
@@ -733,6 +817,7 @@ async def test_ctrl_c_drops_the_queue_with_the_turn(tmp_path: Path) -> None:
     assert "cancelled (2 queued dropped)" in out.getvalue()
     assert not repl.queue and repl.model.queued == 0
     assert "turns 1 · in" not in out.getvalue()  # the queued /usage did not run
+    assert "> /usage" not in out.getvalue() and "> two" not in out.getvalue()  # nor was echoed
 
 
 async def test_queued_clear_usage_and_exit_run_from_the_drain(tmp_path: Path) -> None:
@@ -911,3 +996,139 @@ async def test_footer_shows_vim_normal_mode_or_the_permission_mode(tmp_path: Pat
         assert repl.model.mode == "auto"
     finally:
         await rt.aclose()
+
+
+async def test_btw_answers_outside_the_session(tmp_path: Path) -> None:
+    """/btw: the session's prompt and model, no tools, no transcript — nothing is recorded."""
+    fake = FakeProvider([Say("side answer", think="hm")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(
+        Config(),
+        tmp_path,
+        script=["/btw what is a monad", ""],
+        runtime=rt,
+        out=out,
+        history=None,
+    )
+    assert await repl.run() == 0
+    text = out.getvalue()
+    assert "side answer" in text and "1 api turn" in text  # rendered like a turn, with its line
+    (req,) = fake.requests
+    assert req["model"] == rt.loop.model and req["tools"] == []
+    assert [m.text for m in req["messages"]] == ["what is a monad"]
+    assert req["system"].startswith(rt.loop.system)  # …plus SIDE_QUESTION_PROMPT
+    assert "Side question" in req["system"][len(rt.loop.system) :]
+    assert rt.loop.messages == [] and rt.loop.turn == 0 and repl.model.turn == 0
+    kept = [r for r in read_records(rt.session.path) if r["type"] != "session_start"]
+    assert kept == []  # no turn_start / message / turn_end: the session file never grew
+
+
+async def test_btw_typed_during_a_turn_goes_out_beside_it(tmp_path: Path) -> None:
+    """/btw behind a running turn is sent at once — it shares nothing with the turn (no tools, no
+    transcript) — and printed as a block beside it: before the turn's own answer, under a `btw`
+    marker; nothing is kept, and the question never joins the transcript the next turn carries."""
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider(
+        [Call("slow", {"text": "x"}), Say("side answer"), Say("turn one done"), Say("turn two")]
+    )
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await repl._submit_during_turn("/btw quick one")  # Enter while the tool is blocked
+    async with asyncio.timeout(5):
+        while len(fake.requests) < 2:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)  # sent beside the turn, the gate still closed
+    assert not gate.is_set() and repl._running()
+    repl._enqueue("two")
+    gate.set()
+    await repl._wait_idle()
+    text = out.getvalue()
+    assert text.index("side answer") < text.index("turn one done") < text.index("turn two")
+    assert text.count("btw") >= 2  # the block's header and its usage line
+    side, last = fake.requests[1], fake.requests[3]
+    assert [m.text for m in side["messages"]] == ["quick one"] and side["tools"] == []
+    assert all("quick one" not in m.text for m in last["messages"])
+    assert rt.loop.turn == 2 and repl.model.turn == 2  # the side question is not a turn
+    assert not repl.btw_tasks and not repl._running()
+
+
+async def test_btw_typed_during_a_side_question_waits_for_it(tmp_path: Path) -> None:
+    """/btw while another side question streams is queued like any input (one live buffer) and runs
+    from the drain after it: the request order is the display order."""
+    fake = FakeProvider([Say("first answer"), Say("second answer")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    await repl._run_input("/btw one", drain=False)  # a task from the idle prompt
+    repl._enqueue("/btw two")  # Enter while it streams
+    await repl._wait_idle()
+    text = out.getvalue()
+    assert text.index("first answer") < text.index("second answer")
+    assert [m.text for r in fake.requests for m in r["messages"]] == ["one", "two"]
+
+
+async def test_ctrl_d_warns_first_and_quits_on_the_second_press(tmp_path: Path) -> None:
+    """Ctrl-D on an empty prompt prints "press Ctrl-D again to quit" and stays; the second press
+    within the window exits; a character in between disarms — the next press warns again."""
+    from types import SimpleNamespace
+
+    import metro.repl as repl_mod
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    exits: list[dict[str, Any]] = []
+    app = SimpleNamespace(exit=lambda **kw: exits.append(kw), invalidate=lambda: None)
+    empty = SimpleNamespace(text="", delete=lambda n: None)
+    repl._ctrl_d(empty, app)
+    assert not exits and "press Ctrl-D again to quit" in out.getvalue()
+    repl._ctrl_d(SimpleNamespace(text="x", delete=lambda n: None), app)  # typing disarms
+    repl._ctrl_d(empty, app)
+    assert not exits and out.getvalue().count("press Ctrl-D again") == 2  # a warning, not an exit
+    repl._ctrl_d(empty, app)
+    assert exits == [{"result": repl_mod._EXIT}]
+
+
+async def test_btw_without_a_question_prints_usage(tmp_path: Path) -> None:
+    fake = FakeProvider([])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=["/btw", ""], runtime=rt, out=out, history=None)
+    assert await repl.run() == 0
+    assert "usage: /btw <question>" in out.getvalue() and not fake.requests
+
+
+async def test_btw_is_cancel_safe(tmp_path: Path) -> None:
+    """Ctrl-C during a side question ends it like a turn: the partial answer is rendered, the
+    line is marked cancelled, and nothing is kept either way."""
+    gate = asyncio.Event()
+
+    class SlowSay(FakeProvider):
+        async def stream(self, **kw: Any) -> AsyncIterator[ProviderEvent]:
+            self.requests.append(kw)
+            yield MessageStart(Usage(input_tokens=10))
+            yield TextDelta("partial")
+            await gate.wait()
+            yield MessageDone(Message(role=Role.ASSISTANT, content=[TextBlock("partial never")]))
+
+    fake = SlowSay([])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    await repl._run_input("/btw slow one", drain=False)  # a task from the idle prompt
+    async with asyncio.timeout(5):
+        while repl.printer.buffered_chars == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    repl._cancel()  # what the c-c binding does
+    await repl._wait_idle()
+    text = out.getvalue()
+    assert "partial" in text and "never" not in text and "[cancelled]" in text
+    assert rt.loop.messages == [] and not repl._running()

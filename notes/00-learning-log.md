@@ -388,3 +388,250 @@ One entry per work session. Format:
   a bad idea: the tree was broken at startup for a while during metro's turn, and only its
   `turn_end` made it safe to continue
 - next: user re-runs the REPL
+
+## 2026-11-29 — `/` completion popup
+- did: `completion.py` — `SlashCompleter` (first word: the commands with `COMMAND_HELP` one-liners
+  and the arg hints as display, alphabetically, then the skills; second word: `/effort` `/keys`
+  `/queue` `/resume` `/model` values) and the popup: a `Float(bottom=0)` over the rows below the
+  input, a control that shows a `visible_window` slice with `▸` on the pick, bold cyan label,
+  dim descriptions, `↑`/`↓` when the list continues; `COMMAND_HELP` in `repl.py`; Backspace
+  re-completes, Esc cancels in emacs, `j`/`k` move in the list in vim normal mode; pty scenario
+  `--completion`; 218 tests. Then tool names in bold cyan — `_CYAN` is now `1;36` in
+  `render._call_line`, and the Ctrl-O lexer splits a `● ` line so only the name carries
+  `class:transcript.tool bold`; 219 tests. Then one-shot's expanded thinking: it rendered
+  rich Markdown with `color_system=None`, which drops *every* attribute — headings and
+  emphasis came out as plain text, i.e. "not rendered". `Console(no_color=True)` with a
+  colour system keeps bold/italic/underline and drops colours; resets inside the block are
+  rewritten to `0;2m` so the dim survives them; code-block padding is trimmed per line;
+  220 tests. Then colours for thinking (the grey went) and the Ctrl-O viewer rebuilt on
+  rich: `render_transcript_lines` returns fragment lines (markdown via `Console.print`
+  → `ANSI()` → `to_formatted_text` → `split_lines`, cached per block; `color` is rich's
+  name for `ColorDepth.default()`), the buffer holds their text and `_LineLexer` hands
+  them back; one-shot thinking prints `✻ ` + rich like the answer. The pty scenario showed
+  the finished thinking twice: `live_thinking=thinking_all` keeps the whole turn for the
+  pane while the message already holds the block → `Printer.uncommitted_thinking`
+  (blocks not yet appended, cleared on `TurnStep`, which the loop yields *before* each
+  response). `Style.from_dict`'s `cyan` is the colour name (`#00ffff`), `ansicyan` the
+  SGR 36 — pyte reports them differently; rich's `color_system="auto"` on a StringIO is
+  None (not a tty), so colour tests use a fake tty + TERM; 226 tests. A call's duration
+  moved from the tail of its result line (`⎿ ok ⏎ [0.0s] · 0.0s` — twice, since the bash
+  tool's `[N.Ns]` is in the output the model sees) to its own dim line; `_result_preview`
+  drops bash's trailing timing line for the display only; 229 tests. A blank line after each
+  execution (`_line("")` after the time, so `_recolor` reprints it like any row) and after
+  each `✻` thought entry, in the Printer and in the viewer's fragment lines — which made the
+  pty screens two rows taller and pushed the bullets/code block out of the fixed-height
+  snapshots; 229 tests
+- learned: prompt_toolkit's completion menu is a float at the cursor *inside the input
+  container* — in the bottom-pinned layout that container is the rule plus the input row, so the
+  menu collapses to one clipped row over the upper rule (`_draw_float` fits it "above the cursor"
+  when nothing fits below); `reserve_space_for_menu` (default 8) turns into `Dimension(min=8)`
+  on the input Window, which would push the output up for good; `get_word_before_cursor()`
+  treats `/` as a word boundary (`/e` → `e`; `WORD=True` gives the whole run); prompt_toolkit's
+  selection *rewrites the buffer* (`go_to_completion`), so Enter needs no binding and auto-select
+  would insert the first match while typing — the menu opens unselected, Tab/↓ picks
+- broke: the first pty run showed the menu for `/` and nothing for `/e` (the word-boundary bug
+  above, logged from a debug child); my `below` marker compared the row with the list's last row
+  instead of the window's, so `↓` never showed; `ruff --fix` removed the test's `SlashCompleter`
+  import while the helper still used `Sources.get_completions`
+- next: see it in a real terminal (3 visible rows is tight — a two-column layout if it reads
+  badly); `/model` picker popup was the slider's "next", the completer now covers the ids
+
+## 2026-11-29 — `/btw`: a side question outside the session (Claude Code's turn)
+- did: `AgentLoop.ask(text)` (`loop.py`) — a turn in shape only: `TurnStarted`, the provider
+  stream under the session's prompt plus `SIDE_QUESTION_PROMPT` (`prompts.py`) with `tools=[]`
+  and the question as the only message, `TurnFinished`; `_stream` grew `messages` / `tools` /
+  `system` overrides so the retry path is shared; nothing touches `messages`, `session`, `turn`
+  or the totals. REPL: `/btw <question>` in `COMMANDS` / `_ARG_HINTS` / `COMMAND_HELP`,
+  dispatched in `_run_input` like `/compact` (a task from the idle prompt via `_btw_then_drain`,
+  inline from the drain), rendered by `Repl._btw` through the same `Printer`. Four tests (the
+  contract, queued behind a turn, no question, Ctrl-C mid-answer) and the pty popup expectation
+  (`/btw` sorts first); 224 tests
+- learned: a live probe was the only way to check the real risk — the prompt says "use tools for
+  anything you cannot know", and GLM under it, offered no tools, answers from the CLAUDE.md in
+  the prompt and declines a repo-only question with "no tools are available" instead of promising
+  to look; ~10k input tokens per side question (the prompt), 300–400 out. Two agents on one tree
+  again: metro's completion-popup turn was mid-flight in the same files — a green baseline
+  before starting, targeted edits only, and re-reading right before each one kept both intact
+- broke: nothing; the first live-probe script still had a half-drafted line in it (syntax error,
+  no call made)
+- next: Telegram `/btw` is one drain-style call away now that `ask` is frontend-neutral; the
+  toolbar shows the last turn's `api N` while a side question streams
+
+## 2026-11-30 — `update_file` with a diff; `write_file` too (Claude Code's turn)
+- did: `edit_file` → `update_file` (same `old_string`/`new_string`/`replace_all`); both write
+  tools answer with a summary line and a unified diff of the change (`files._changed` / `_diff`:
+  hunks only, 3 context lines, cut at `MAX_DIFF_LINES` = 100 with the `+N -M` totals whole; a new
+  file is `Created p (N lines)`); the pre-checks live in `_writable` (`_Refused`);
+  `_result_preview` keeps only the summary for the two tools (metro's bash `[N.Ns]` rule is the
+  precedent), the diff is Ctrl-O's. Rename fallout: the `allow_paths` rule in `permissions.py`,
+  `DEFAULT_PERMISSIONS.ask_tools`, `MEMORY_CONTRACT`. Tests: the tool tests rewritten to the new
+  answers, a cut-diff test, preview assertions; 230 tests
+- learned: ruff's RUF001 wants ASCII `-` (the typographic `−` is "ambiguous"); `difflib` on 3.12
+  emits no `\ No newline at end of file` marker — a last line without a newline is just a
+  `-c`/`+c` pair; `tempfile.mkdtemp()` is `/var/…` while `resolve()` is `/private/var/…` on macOS,
+  so a root-relative display path must compare against `ctx.root.resolve()`
+- broke: nothing; the first count in the cut-diff test forgot the summary line (101 → 102)
+- next: colour `-`/`+` rows in the transcript viewer; an inline diff under the call line if the
+  one-line summary ever feels too terse; Telegram shows the same summary line
+
+## 2026-11-30 — the prompt names what the loop cannot enforce, and lets metro change itself (Claude Code's turn)
+- did: `BASE_SYSTEM_PROMPT` 190 → 410 words in three parts. `# Harness` (Claude Code's shape,
+  checked against metro): markdown in the terminal; permission modes with "a denied call was
+  declined — adjust, don't retry verbatim or route around it" (replaces the Working-rules
+  bullet); dedicated tools over shell and *independent calls in one response* — several
+  `tool_use` blocks, read-only concurrently, the rest in order; `file_path:line_number` refs;
+  `/reload` as the mid-session rule refresh. Then "write code that reads like the surrounding
+  code" on its own line, then `# Working rules` (the earlier five: stop when done, no unrequested
+  files, `update_file` vs `write_file`, secrets, CLAUDE.md precedence; memory named as the one
+  thing to do unasked). `# Changing metro itself` after the environment block
+  (`SELF_MODIFICATION` + `own_source_block()`: package dir and repo root from the running
+  `metro.__file__`, live on the next start, `make check` before done, only `permissions.py` and
+  the audit log behind the explicit ask — the prompt file is a self-change like any other, its
+  new wording quoted in the note (the user's "fix 1"; the first draft had it behind the ask);
+  no checkout → asks for the tree). On its own initiative metro makes only small
+  self-changes (a default, a one-line fix) and reports them; a larger one is proposed first and
+  made only on a yes (the user's "fix 2" — the first draft let any self-change through on
+  initiative); never silent either way: every change made ends with a note in the reply
+  summarising what changed and why, what it fixes, that the checks passed, that it is live on
+  the next start. `MEMORY_CONTRACT` gained the initiative: save what is worth keeping unasked,
+  and a lesson about how *metro* should work goes into its code, where it needs no recalling.
+  Tests for the block, its ordering, the no-silence and the propose-first rules; 233, `make
+  check` green
+- learned: metro has no hooks and no mid-conversation system turns, so that Claude Code bullet
+  would describe nothing — `/reload` is the real equivalent, and queued input runs as later turns
+  the model never sees injected; the renderer does nothing for `path:line` (the terminal's own
+  link detection does it); the prompt's "memory directory never triggers permission prompts" is
+  backed by the `allow_paths` default (`~/.claude/projects/*/memory/*`, `config.py`) — checked
+  before keeping the claim; the only test pinned to the prompt text is `startswith("You are
+  metro")` (`test_cli.py`), so prose can change freely; a metro already running keeps its frozen
+  prompt — the one on the tree needs a restart to see this. Metro was running on the tree the
+  whole time and appended its own README row between mine: re-read before every doc edit
+- broke: nothing; ruff wanted the isort order (`import metro` then `from metro.prompts …`, one
+  block) and the formatter split a chained comparison
+- next: a per-frontend hint in the environment block for Telegram (phone-sized answers); the
+  skills block could say "use one before improvising the procedure"; a live probe of the denial
+  rule (deny a write in the REPL, see whether the model asks instead of switching tools) and of
+  the memory initiative (does GLM save a stated preference unasked?); the quoted-wording rule
+  is the only check on a model editing its own prompt — watch it once metro has done that a few
+  times
+
+## 2026-11-30 — `/` completion list above the prompt, six rows
+- did: the popup moved from a `Float(bottom=0)` over the status rows (3 rows) to a row of the
+  input block between the thinking row and the upper rule (`_BottomPromptSession(menu=…)`,
+  `COMPLETION_ROWS = 6`, a `ConditionalContainer` over the `dont_extend_height` Window; hidden
+  while the effort slider is open): the output above scrolls up while the list is open, the
+  block never moves. The pty scenario runs a turn first so the screen is full (six command rows,
+  all five `/effort` levels); unit tests for the wiring and the layout tree; README decisions
+  row, CLAUDE.md paragraph
+- learned: the renderer's region only grows — `height = max(min_available, last_screen.height,
+  preferred)` and `rows_above_layout = rows - max(min_available, last_height)` — so rows added
+  to the block scroll the terminal (`move_cursor` uses `\r\n`, not CUD) and leave blank filler
+  rows when they go, until the next `run_in_terminal` reset. A Float anchored above the input is
+  clamped by `_draw_float` (`max(0, H - h - bottom)`) *onto* the input once the region is short:
+  it could never have covered the output. `Window(dont_extend_height=True)` reports
+  `Dimension(min=0, max=N)`, so the block's `HSplit` squeezes the list (5 rows on a 10-row
+  terminal, 3 on 8) and never the input. vim's Esc moves the cursor left
+  (`_back_to_navigation` → `_cursor_position_changed`), which cancels completion — `j`/`k` in
+  the list are for a list that opened in normal mode; Tab is the vim way to pick. zsh: a bare
+  `echo =====` fails (`=word` expansion)
+- broke: nothing; the ad-hoc full-screen probes tripped over the harness, not the popup (`/exit`
+  typed into a buffer still holding `/effort`; `e`/`i`/`f` typed as text in normal mode)
+- next: see the 6-row jump on a full screen in a real terminal; maybe a two-column layout for
+  commands if six rows still feel short
+
+## 2026-11-30 — queued inputs echo at dispatch; write tools show their diff
+- did: `_echo` moved from `run()` (every accepted input) to dispatch time — idle inputs at once,
+  queued ones in `_drain_rest` — and the `(queued #N)` line is gone (the toolbar's `N queued` is
+  the acknowledgement); `/queue` mid-turn still echoes (it acts at once). `ToolCallFinished.diff`
+  (`loop._result_diff`: the hunks under the summary) → `render.diff_rows` (numbered rows, `-`
+  red, `+` green, context and the hunk gap dim, Claude Code's layout) printed under the `⎿`
+  line by `Printer._diff_row`, and the Ctrl-O viewer's `_diff_block` (whole, not cut at 12
+  lines, `transcript.add` / `transcript.error` / `transcript.gap` classes). Tests: `diff_rows`,
+  the Printer rows, `_result_diff` + the event, the viewer block; pty scenario `--queued`
+  (`sleep 4` so a prompt can be queued behind it); README decisions rows, CLAUDE.md. Then the
+  toolbar's activity indicator stopped vanishing on a queued Enter: `run()` cleared it at the
+  top of every prompt iteration — now only when no turn is running; `Repl.__init__` wires
+  `loop._on_activity` for an injected runtime too, so tests and the pty child see the loop's
+  `⏵ tool …` instead of the Repl's own `streaming…` placeholder
+- learned: the pty harness's `wait` never settles mid-turn — the toolbar ticker redraws every
+  0.25 s and every render emits a CPR query, which resets the settle timer — so mid-turn waits
+  need `settle=0.1`; a `sleep 2` call was over before the first wait returned, and the "queued"
+  prompt ran as an ordinary idle one (the final screen looked identical either way: the echo
+  lands after the summary in both cases — only the timing log told them apart). With an
+  injected runtime the loop had no `on_activity`, so the toolbar showed the Repl's own
+  `streaming…` for the whole turn and never `⏵ tool …` — the real CLI wires it in
+  `build_runtime`, the tests and the pty child did not. `diff_rows` text is the diff line
+  minus its marker: a context line `" a"` yields `"a"`, not `" a"`
+- broke: nothing; my own test data had a leading space before the `… (N more lines)` marker and
+  a context row with its marker kept — both fixed in the expectations, not the code
+- next: see the diff under a real edit in a terminal (dim context vs plain); maybe collapse
+  diffs over ~40 rows behind a `… (N more lines · Ctrl-O)` marker
+
+## 2026-11-30 — `/btw` beside the turn, Ctrl-D warns, the diff is a box (Claude Code's turn)
+- did: `/btw` typed during a turn is sent at once (`_submit_during_turn` → `_start_btw` →
+  `_btw_beside`: its own task in `Repl.btw_tasks`, echoed at dispatch) and rendered apart —
+  buffered, printed by `Printer.side_answer` (dim `btw`, the answer as markdown, the usage line
+  under the marker, timed by the caller) once `Printer.when_quiet()` is set (an `asyncio.Event`
+  the ● bookkeeping keeps in step: cleared when a call opens, set when the last one closes);
+  `_running`/`_cancel`/`_wait_idle` include the side tasks, `_drain_rest` waits for them first.
+  Ctrl-D on an empty prompt warns once (`Repl._ctrl_d`, `_CTRL_D_AGAIN_S` = 3 s; a character
+  disarms). The write tools' diff is `render.diff_box` — a rounded frame, every row the terminal
+  width on its ground (`-` 52, `+` 22, context and `⋯` 235 = rich's code-block backdrop), markers
+  bold, nothing else dimmed, long rows cut — through `_line` in the REPL (counted) and by
+  `transcript.diff.*` classes in the viewer; `Printer.block` is the live buffer's render path
+  factored out for `side_answer`; `_usage_line` extracted from `handle`. Tests: the out-of-band
+  contract (the side request lands while the tool is still blocked, the answer before the turn's),
+  the queued-behind-a-side-question drain, Ctrl-D's three steps, `diff_box`'s cut, the box in the
+  REPL and the viewer, pty `--btw` and `--ctrl-d`; 257
+- learned: two streams through one `Printer.handle` cannot work — `TurnStarted` resets the pane,
+  `TurnFinished` flushes the live text — and `_render_markdown`'s rows are not counted for
+  `_recolor`, so a block printed while a ● is open would be erased by that ●'s recolour; the
+  quiet wait has to be event-driven, a poll misses the single network await a real provider leaves
+  between calls (with the fake provider there is none: the block lands after the turn's answer in
+  the pty scenario, and only the unit test pins the mid-turn order). `asyncio.Event.set()` wakes
+  waiters even if `clear()` ran before they got the loop — so recheck `calls_in_flight` after
+  `wait()`. A `"\x1b[2m"` typed with `]` instead of `"` broke the tree for a minute while metro
+  was running on it — `uv run python -c "import metro.repl"` before anything else next time.
+  `len()` on a row is not its width once `│` and `⋯` are in it — `_cwidth` for the padding, the
+  pty's rows for the proof. Metro kept editing `repl.py`, `transcript.py` and `test_transcript.py`
+  the whole time: every Edit preceded by a fresh Read, never a whole-file rewrite
+- broke: nothing of mine; the one red test at the end (`test_ctrl_o_viewer_renders_markdown_in_colour`,
+  the viewer's help row now `j k h l · …`) is metro's own in-progress viewer change
+- next: the btw block's thinking is not shown (a `btw ⋯ thinking` row if it ever matters); the
+  `/queue` listing could name the side questions in flight; Ctrl-C on an empty prompt still exits
+  outright — the same warn-first if the user wants it; `diff_box` could take the hunk count over
+  ~40 and collapse behind `… (N more lines · Ctrl-O)`
+
+## 2026-11-30 — the Ctrl-O viewer takes vim's keys (metro's turn)
+- did: `transcript._Pager` — the line motions on the buffer, the scrolling ones on the window
+  through a `_View` protocol (`rows`, `rows_of`, `first`, `scroll`) that `_WindowView` reads off
+  `Window.render_info` / `vertical_scroll`; the tests drive it with a fake view of explicit
+  heights. `show_transcript` rebuilt around it: digit bindings build `event.arg` (`0` is a count
+  only while one is under way, `has_arg`), `gg` replaces the lone `g`, `Home`/`End` are `^`/`$`
+  as in vim, the footer is two rows (`QUIT` after the title, then `KEYS`). Tests: eleven pager
+  tests; the pty `--transcript-keys` scenario (sixteen lines in a ten-row window: `gg`, Ctrl-D
+  with the cursor following to the new top line, `2j`, `zz`, `{`, `G`, `10G`); the colour test
+  stays at 18 rows, where the whole transcript fits and nothing scrolls. README usage +
+  decisions row, CLAUDE.md
+- learned: `Window.vertical_scroll` is the first *document* line shown; the arithmetic around it
+  is in screen rows (`WindowRenderInfo.get_height_for_line`, wrapped heights included), and
+  every render clamps it into `[min(topmost, get_min), get_max]` around the cursor — so a scroll
+  that would leave the cursor outside the new view must move the cursor first, or the render
+  undoes it (prompt_toolkit's own `scroll_one_line_*` does the same). `displayed_lines` holds the
+  lines that *start* in the window, so `last_visible_line()` may be cut: `L` and the cursor's
+  landing line use the last line that fits whole. A pty at 18 rows never scrolls — the whole
+  scripted transcript fits in 16 rows, so Ctrl-D did nothing and the first scenario "failed" on
+  a correct viewer; a scroll test needs a window smaller than the content. A probe with
+  `DummyOutput` + `create_app_session` + a faked `run_async` renders the real layout without a
+  terminal, but `has_arg` reads `get_app()` and without a real `run_async` the session's app is a
+  different default one — counts looked broken there while the pty showed them fine. prompt_toolkit's
+  `find_next_word_ending` lands one past the last character (emacs `M-f`), vim's `e` sits on it;
+  its `find_next_matching_line` goes as far as the last match when the count is not satisfied
+  where vim refuses the move — the viewer keeps the friendlier rule. `Buffer.cursor_down` parks
+  the cursor after a shorter line's last character, vim on it, so `j`/`k` are done by hand with
+  `preferred_column`
+- broke: nothing; one pty expectation was off by a row (`zz` on a line the view was already
+  centred on — no visible change, the wait timed out; the scenario now centres line 7 from a
+  view that starts at line 5)
+- next: `/` search in the viewer (`n`/`N`), maybe `f{char}`; `zt` on a line taller than the
+  window goes through prompt_toolkit's `vertical_scroll_2` path — untested in the pty

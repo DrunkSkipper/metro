@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from metro.tools import ToolContext
-from metro.tools.files import EditFile, ListDir, ReadFile, WriteFile
+from metro.tools.files import ListDir, ReadFile, UpdateFile, WriteFile
 
 
 @pytest.fixture
@@ -47,6 +47,7 @@ async def test_read_file_errors(ctx: ToolContext, tmp_path: Path) -> None:
 async def test_write_file_confined_to_roots(ctx: ToolContext, tmp_path: Path) -> None:
     out = await WriteFile().run({"path": "sub/new/c.txt", "content": "hi\n"}, ctx)
     assert not out.is_error and (tmp_path / "sub" / "new" / "c.txt").read_text() == "hi\n"
+    assert out.content == "Created sub/new/c.txt (1 line)"  # a new file: nothing to diff
     out = await WriteFile().run({"path": "../escape.txt", "content": "x"}, ctx)
     assert out.is_error and "escapes" in out.content
     out = await WriteFile().run({"path": str(tmp_path.parent / "abs.txt"), "content": "x"}, ctx)
@@ -60,43 +61,66 @@ async def test_write_file_requires_read_for_existing(ctx: ToolContext) -> None:
     assert out.is_error and "not been read" in out.content
     await ReadFile().run({"path": "a.txt"}, ctx)
     out = await WriteFile().run({"path": "a.txt", "content": "replaced\n"}, ctx)
-    assert not out.is_error and "1 lines" in out.content
+    # replacing a file answers with the summary line and the diff against what was there
+    assert not out.is_error and out.content.startswith("Updated a.txt (+1 -3)\n@@ -1,3 +1 @@\n")
+    assert "-two" in out.content and "+replaced" in out.content
 
 
-async def test_edit_file_semantics(ctx: ToolContext) -> None:
-    out = await EditFile().run({"path": "a.txt", "old_string": "two", "new_string": "2"}, ctx)
+async def test_update_file_semantics(ctx: ToolContext) -> None:
+    out = await UpdateFile().run({"path": "a.txt", "old_string": "two", "new_string": "2"}, ctx)
     assert out.is_error and "not been read" in out.content
     await ReadFile().run({"path": "a.txt"}, ctx)
-    out = await EditFile().run({"path": "a.txt", "old_string": "zzz", "new_string": "2"}, ctx)
+    out = await UpdateFile().run({"path": "a.txt", "old_string": "zzz", "new_string": "2"}, ctx)
     assert out.is_error and "not found" in out.content
-    out = await EditFile().run({"path": "a.txt", "old_string": "two", "new_string": "two"}, ctx)
+    out = await UpdateFile().run({"path": "a.txt", "old_string": "two", "new_string": "two"}, ctx)
     assert out.is_error and "identical" in out.content
-    out = await EditFile().run({"path": "a.txt", "old_string": "two", "new_string": "TWO"}, ctx)
-    assert (
-        not out.is_error and "replaced 1 occurrence" in out.content and "     2\tTWO" in out.content
+    out = await UpdateFile().run({"path": "a.txt", "old_string": "two", "new_string": "TWO"}, ctx)
+    # the summary, then the hunk with its context lines — what changed, not the new text
+    assert not out.is_error and out.content == (
+        "Updated a.txt (1 replacement, +1 -1)\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three"
     )
     assert (ctx.root / "a.txt").read_text() == "one\nTWO\nthree\n"
+    assert (
+        "does not exist"
+        in (
+            await UpdateFile().run({"path": "new.txt", "old_string": "a", "new_string": "b"}, ctx)
+        ).content
+    )
     # ambiguous match needs replace_all or more context
     (ctx.root / "c.txt").write_text("a\na\n")
     await ReadFile().run({"path": "c.txt"}, ctx)
-    out = await EditFile().run({"path": "c.txt", "old_string": "a", "new_string": "b"}, ctx)
+    out = await UpdateFile().run({"path": "c.txt", "old_string": "a", "new_string": "b"}, ctx)
     assert out.is_error and "found 2 matches" in out.content
-    out = await EditFile().run(
+    out = await UpdateFile().run(
         {"path": "c.txt", "old_string": "a", "new_string": "b", "replace_all": True}, ctx
     )
     assert not out.is_error and (ctx.root / "c.txt").read_text() == "b\nb\n"
+    assert out.content.startswith("Updated c.txt (2 replacements, +2 -2)\n")
 
 
-async def test_edit_file_detects_staleness(ctx: ToolContext) -> None:
+async def test_update_file_diff_is_cut_but_counts_everything(ctx: ToolContext) -> None:
+    (ctx.root / "big.txt").write_text("".join(f"l{i}\n" for i in range(400)))
+    await ReadFile().run({"path": "big.txt"}, ctx)
+    out = await UpdateFile().run({"path": "big.txt", "old_string": "l", "new_string": "L"}, ctx)
+    assert out.is_error  # 400 matches: replace_all is required, nothing was written
+    out = await UpdateFile().run(
+        {"path": "big.txt", "old_string": "l", "new_string": "L", "replace_all": True}, ctx
+    )
+    lines = out.content.splitlines()
+    assert lines[0] == "Updated big.txt (400 replacements, +400 -400)"  # the totals are whole
+    assert out.truncated and len(lines) == 102 and lines[-1].endswith("more lines)")
+
+
+async def test_update_file_detects_staleness(ctx: ToolContext) -> None:
     await ReadFile().run({"path": "a.txt"}, ctx)
     later = ctx.read_files[(ctx.root / "a.txt").resolve()] + 10
     os.utime(ctx.root / "a.txt", (later, later))
-    out = await EditFile().run({"path": "a.txt", "old_string": "one", "new_string": "1"}, ctx)
+    out = await UpdateFile().run({"path": "a.txt", "old_string": "one", "new_string": "1"}, ctx)
     assert out.is_error and "modified since" in out.content
     assert (
-        "Cannot edit"
+        "Cannot update"
         in (
-            await EditFile().run({"path": "../x", "old_string": "a", "new_string": "b"}, ctx)
+            await UpdateFile().run({"path": "../x", "old_string": "a", "new_string": "b"}, ctx)
         ).content
     )
 

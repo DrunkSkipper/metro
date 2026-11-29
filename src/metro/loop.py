@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
+from metro.prompts import SIDE_QUESTION_PROMPT
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
 from metro.session import SessionStore
 from metro.tools import Tool, ToolContext, ToolRegistry, validate_args
@@ -40,6 +42,7 @@ from metro.types import (
     ToolInputDelta,
     ToolOutput,
     ToolResultBlock,
+    ToolSpec,
     TurnFinished,
     TurnStarted,
     TurnStep,
@@ -93,10 +96,29 @@ class _TurnState:
     extra_cost: float = 0.0
 
 
-def _result_preview(content: str, width: int = 160) -> str:
+_BASH_TIME = re.compile(r"\[\d+(?:\.\d+)?s\]")
+
+
+def _result_preview(content: str, width: int = 160, *, name: str = "") -> str:
+    """One line of a tool's output for the REPL. The bash tool ends its output with `[N.Ns]` for
+    the model; the REPL prints the call's duration on its own line, so that one is left out. The
+    write tools follow their summary with a diff; only the summary is the line (the diff is in
+    the transcript, Ctrl-O)."""
     lines = [ln for ln in content.strip().splitlines() if ln.strip()]
+    if name == "bash" and lines and _BASH_TIME.fullmatch(lines[-1]):
+        lines.pop()
+    if name in ("write_file", "update_file"):
+        lines = lines[:1]
     s = " ⏎ ".join(lines[:2]) if lines else "(empty)"
     return s if len(s) <= width else s[: width - 1] + "…"
+
+
+def _result_diff(content: str, *, name: str) -> str:
+    """The write tools' diff: everything under the summary line, for the frontends to print
+    under the preview (`render.diff_rows` numbers and colours it). "" for the rest."""
+    if name not in ("write_file", "update_file"):
+        return ""
+    return content.partition("\n")[2]
 
 
 class AgentLoop:
@@ -202,6 +224,31 @@ class AgentLoop:
         )
         yield TurnFinished(st.stop, total, cost, st.api_turns, cancelled, self.context_used)
 
+    async def ask(self, text: str) -> AsyncIterator[UIEvent]:
+        """A side question (`/btw`): one streamed answer under this loop's system prompt and model,
+        no tools, no transcript — nothing is appended, counted or recorded. The events are a
+        turn's, so a frontend renders and cancels it like one; `self.turn` does not move."""
+        yield TurnStarted(self.turn)
+        st = _TurnState()
+        cancelled = False
+        try:
+            async for ev in self._stream(
+                st,
+                messages=[user_message(text)],
+                tools=[],
+                system=self.system + SIDE_QUESTION_PROMPT,
+            ):
+                yield ev
+        except asyncio.CancelledError:
+            cancelled = True
+        except ProviderError as e:
+            yield LoopError(str(e))
+        msg = st.final
+        usage = msg.usage if msg is not None and msg.usage is not None else Usage()
+        stop = (msg.stop_reason if msg is not None else None) or StopReason.UNKNOWN
+        cost = usage.cost_usd(self.prices_for(self.model))
+        yield TurnFinished(stop, usage, cost, 1, cancelled, usage.total_input + usage.output_tokens)
+
     async def _steps(self, st: _TurnState) -> AsyncIterator[UIEvent]:
         consecutive_bad = 0
         for api_turn in itertools.count(1):
@@ -270,7 +317,14 @@ class AgentLoop:
         model = getattr(self.compactor, "fast_model", None) or self.fast_model
         st.extra_cost += last.usage.cost_usd(self.prices_for(model))
 
-    async def _stream(self, st: _TurnState) -> AsyncIterator[UIEvent]:
+    async def _stream(
+        self,
+        st: _TurnState,
+        *,
+        messages: list[Message] | None = None,  # a turn: the transcript; ask(): the question
+        tools: Sequence[ToolSpec] | None = None,
+        system: str | None = None,
+    ) -> AsyncIterator[UIEvent]:
         attempt = 0
         while True:
             shown = False
@@ -278,9 +332,9 @@ class AgentLoop:
                 self._activity("streaming…")
                 async for ev in self.provider.stream(
                     model=self.model,
-                    system=self.system,
-                    messages=self.messages,
-                    tools=self.tools.specs(),
+                    system=self.system if system is None else system,
+                    messages=self.messages if messages is None else messages,
+                    tools=self.tools.specs() if tools is None else tools,
                     max_tokens=self.max_tokens,
                 ):
                     if isinstance(ev, (TextDelta, ThinkingDelta, ToolInputDelta)):
@@ -381,9 +435,10 @@ class AgentLoop:
                 calls[i].id,
                 calls[i].name,
                 out.is_error,
-                _result_preview(out.content),
+                _result_preview(out.content, name=calls[i].name),
                 ms,
                 out.truncated,
+                diff=_result_diff(out.content, name=calls[i].name),
             )
         self._append(user_message(blocks=[r for r in results if r is not None]))
 

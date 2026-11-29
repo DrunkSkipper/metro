@@ -219,7 +219,7 @@ class PermissionPolicy:
             return Deny("denied by rule (tool)")
         if name == "bash":
             return self._decide_bash(call)
-        if name in ("write_file", "edit_file") and self._path_allowed(call, ctx):
+        if name in ("write_file", "update_file") and self._path_allowed(call, ctx):
             return Allow("rule")
         if _name_match(name, self.allow_tools):
             return Allow("rule")

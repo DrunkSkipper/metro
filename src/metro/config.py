@@ -109,7 +109,7 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
 
 DEFAULT_PERMISSIONS: dict[str, list[str]] = {
     "allow_tools": ["read_file", "list_dir", "glob", "grep", "Skill"],
-    "ask_tools": ["write_file", "edit_file", "bash", "mcp__*"],
+    "ask_tools": ["write_file", "update_file", "bash", "mcp__*"],
     "deny_tools": [],
     "allow_paths": ["~/.claude/projects/*/memory/*"],
     "allow_bash": [

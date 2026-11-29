@@ -372,6 +372,7 @@ class ToolCallFinished:
     preview: str
     duration_ms: float
     truncated: bool
+    diff: str = ""  # the write tools' hunks under the preview; the frontends colour them
 
 
 @dataclass(slots=True)

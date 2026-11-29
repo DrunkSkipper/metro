@@ -95,7 +95,7 @@ async def run_oneshot(
     cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime | None = None
 ) -> int:
     rt = runtime or build_runtime(cfg, cwd)
-    printer = Printer(  # one-shot has no prompt line: thinking prints as dim markdown paragraphs
+    printer = Printer(  # one-shot has no prompt line: thinking prints as grey markdown paragraphs
         context_limit=rt.cfg.active_provider().context_limit,
         ask=make_terminal_ask(rt.loop.permissions),
         thinking="expanded",

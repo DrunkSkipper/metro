@@ -11,7 +11,6 @@ at the same cursor position, so prompt_toolkit's erase/CPR cycle around each wri
 from __future__ import annotations
 
 import asyncio
-import io
 import os
 import re
 import shutil
@@ -38,6 +37,7 @@ from metro.types import (
     ToolCallStarted,
     TurnFinished,
     TurnStarted,
+    TurnStep,
     UIEvent,
 )
 
@@ -47,10 +47,12 @@ _DIM = "\x1b[2m"
 _RED = "\x1b[31m"
 _GREEN = "\x1b[32m"
 _YELLOW = "\x1b[33m"
-_CYAN = "\x1b[36m"
+_CYAN = "\x1b[1;36m"  # bold cyan: tool names, the thinking marker
 
 __all__ = [
     "Printer",
+    "diff_box",
+    "diff_rows",
     "human_tokens",
     "make_terminal_ask",
     "plain_markdown",
@@ -72,6 +74,97 @@ def safe_text(text: str) -> str:
     by the terminal, not displayed.
     """
     return _CONTROL.sub("", _ANSI.sub("", text))
+
+
+_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
+
+DiffRow = tuple[str, str, str]  # (kind, line number, text): kind is " ", "+", "-", "@" or "…"
+
+
+def diff_rows(diff: str) -> list[DiffRow]:
+    """A unified diff of hunks (as the write tools return it) as rows for the REPL and the
+    transcript viewer: `-` and `+` lines with their file's line number, context with the new
+    file's, a `@` between hunks and `…` for the cut marker — Claude Code's layout, without the
+    `@@` headers. The number column is padded to the widest; the viewer styles by kind."""
+    rows: list[DiffRow] = []
+    old = new = 0
+    gap = False
+    for ln in diff.split("\n"):
+        m = _HUNK.match(ln)
+        if m:
+            old, new = int(m[1]), int(m[2])
+            gap = bool(rows)  # a row between hunks, never before the first
+            continue
+        if ln.startswith("…"):
+            rows.append(("…", "", ln))
+            continue
+        if not ln or ln[0] not in " +-":  # nothing else is a row (no `\ No newline` on 3.12)
+            continue
+        if gap:
+            rows.append(("@", "", ""))
+            gap = False
+        kind, text = ln[:1], ln[1:]
+        if kind == "-":
+            rows.append(("-", str(old), text))
+            old += 1
+        elif kind == "+":
+            rows.append(("+", str(new), text))
+            new += 1
+        else:
+            rows.append((" ", str(new), text))
+            old, new = old + 1, new + 1
+    width = max((len(n) for _, n, _ in rows if n), default=0)
+    return [(k, n.rjust(width) if n else "", t) for k, n, t in rows]
+
+
+# a row of `diff_box`: kind (diff_rows', or "border"), then the body in three parts so a caller
+# can paint the marker on its own — `before` is the number column, `after` the text; `pad` is the
+# blank cells to the box's inner edge
+DiffBoxRow = tuple[str, str, str, str, int]
+
+_DIFF_BG = "\x1b[48;5;235m"  # the code block's ground, rich's backdrop for ansi_dark
+_REMOVE_BG = "\x1b[48;5;52m"  # a `-` row: dark red
+_ADD_BG = "\x1b[48;5;22m"  # a `+` row: dark green
+_REMOVE_MARK = "\x1b[1;31;48;5;52m"
+_ADD_MARK = "\x1b[1;32;48;5;22m"
+
+
+def _cut(text: str, width: int) -> str:
+    """The first `width` display columns, `…` standing for what fell off; unchanged if it fits."""
+    if _cwidth(text) <= width:
+        return text
+    out = ""
+    for ch in text:
+        if _cwidth(out + ch) > width - 1:
+            break
+        out += ch
+    return out + "…"
+
+
+def diff_box(diff: str, width: int) -> list[DiffBoxRow]:
+    """A write tool's diff as a rounded box `width` columns wide — the REPL's and the viewer's
+    one layout, Claude Code's: every row painted to the full width on its ground, the text never
+    dimmed (the ground and the marker carry the colour). Rows never wrap: a long line is cut."""
+    rows = diff_rows(diff)
+    if not rows:
+        return []
+    width = max(width, 24)
+    inner = width - 4  # the frame, and a blank cell inside each side
+    top = "╭" + "─" * (width - 2) + "╮"
+    bottom = "╰" + "─" * (width - 2) + "╯"
+    out: list[DiffBoxRow] = [("border", top, "", "", 0)]
+    for kind, num, text in rows:
+        if kind in "@":
+            before, marker, after = "", "⋯", ""
+        elif kind == "…":
+            before, marker, after = "", "", text
+        else:
+            before, marker, after = num + " ", kind, " " + text
+        after = _cut(after, inner - _cwidth(before) - _cwidth(marker))
+        pad = inner - _cwidth(before) - _cwidth(marker) - _cwidth(after)
+        out.append((kind, before, marker, after, pad))
+    out.append(("border", bottom, "", "", 0))
+    return out
 
 
 def _paragraph_end(text: str) -> int:
@@ -257,9 +350,10 @@ class Printer:
     Thinking (`thinking="collapsed"`, the default) is buffered and never written: the frontend
     shows `thinking_lines()` in a pane of its own (one tail line, or more on Ctrl-O) and the
     turn's text stays available in `thinking_all` until the next turn — collapsing really
-    collapses because nothing was printed. `"expanded"` prints complete paragraphs as dim
-    markdown instead (one-shot has no pane). Either way every write ends in a newline — under
-    `patch_stdout` a partial line lands on the prompt's row and the next erase wipes that row.
+    collapses because nothing was printed. `"expanded"` prints complete paragraphs as markdown
+    instead, rendered like the answer and marked `✻ ` (one-shot has no pane). Either way every
+    write ends in a newline — under `patch_stdout` a partial line lands on the prompt's row and
+    the next erase wipes that row.
     """
 
     def __init__(
@@ -290,12 +384,14 @@ class Printer:
         ] = []  # the current assistant message, rendered as markdown at the end
         self._think: list[str] = []  # the current thinking block, never written mid-line
         self._think_done: list[str] = []  # finished blocks of this turn, kept for the pane
+        self._think_open: list[str] = []  # finished blocks the message list does not hold yet
         self.render_markdown = True
         # in-place recolour of a finished call's ● (`_recolor`): rows written so far, the ● line
         # of each running call, and every write since the oldest of them (None unless colour is on)
         self._rows = 0
         self._bullets: dict[str, _Bullet] = {}
         self._since: list[tuple[int, str]] = []  # (row where the write started, text)
+        self._quiet: asyncio.Event | None = None  # `when_quiet`: set while no ● waits
 
     # -- helpers ---------------------------------------------------------------------
 
@@ -337,31 +433,77 @@ class Printer:
         """Render the buffered assistant message as markdown (code blocks, lists, emphasis)."""
         text = "".join(self._buffer)
         self._buffer.clear()
+        self.block(text)
+
+    def block(self, text: str) -> None:
+        """A finished assistant message as markdown — the live buffer's path, for text that did
+        not stream through it (`side_answer`)."""
         if not text.strip():
             return
         self._newline()
         if self.render_markdown:
-            self._render_markdown(text.strip(), dim=False)
+            self._render_markdown(text.strip())
         else:
             self._write(text.rstrip("\n") + "\n")
         self._at_line_start = True
 
-    def _render_markdown(self, text: str, *, dim: bool) -> None:
+    def side_answer(
+        self, text: str, ev: TurnFinished, seconds: float, error: str | None = None
+    ) -> None:
+        """A side question answered beside a running turn: dim `btw` header, the answer as one
+        block (it was not streamed — the live buffer is the turn's), the usage line under the
+        same marker. The caller prints with no call in flight: `_render_markdown`'s rows are not
+        counted for `_recolor`, which would erase the block from a ● it recolours."""
+        self._line(self._c(_DIM, "  btw"))
+        if error is not None:
+            self._line(self._c(_RED, f"  ✗ {safe_text(error)}"))
+        else:
+            self.block(safe_text(text))
+        self._line(self._c(_DIM, f"  btw · {self._usage_line(ev, seconds)}"))
+
+    @property
+    def calls_in_flight(self) -> bool:
+        """A ● is waiting for its result: nothing uncounted may be written until it is closed."""
+        return bool(self._bullets)
+
+    def when_quiet(self) -> asyncio.Event:
+        """Set while no ● waits for its result. `side_answer`'s caller waits for it and rechecks
+        `calls_in_flight`: a ● may have opened again before the waiter ran."""
+        if self._quiet is None:
+            self._quiet = asyncio.Event()
+            if not self._bullets:
+                self._quiet.set()
+        return self._quiet
+
+    def _bullets_changed(self) -> None:
+        if self._quiet is not None:
+            if self._bullets:
+                self._quiet.clear()
+            else:
+                self._quiet.set()
+
+    def _usage_line(self, ev: TurnFinished, seconds: float | None = None) -> str:
+        """`seconds` is the turn's (`_started`) unless the caller times its own request."""
+        u = ev.usage
+        parts = [
+            f"in {human_tokens(u.total_input)}",
+            f"out {human_tokens(u.output_tokens)}",
+            f"ctx {human_tokens(ev.context_used)}/{human_tokens(self.context_limit)}",
+        ]
+        if u.cache_read_input_tokens:
+            parts.append(f"cache {human_tokens(u.cache_read_input_tokens)}")
+        parts.append(f"{ev.api_turns} api turn{'s' if ev.api_turns != 1 else ''}")
+        elapsed = time.monotonic() - self._started if seconds is None else seconds
+        parts.append(f"{elapsed:.1f}s")
+        if ev.cost_usd:
+            parts.append(f"${ev.cost_usd:.4f}")
+        return "  · ".join(parts) + ("  [cancelled]" if ev.cancelled else "")
+
+    def _render_markdown(self, text: str) -> None:
         stream = self.out or sys.stdout
-        if not dim:
-            console = Console(
-                file=stream, color_system="auto" if self.color else None, soft_wrap=True
-            )
-            console.print(Markdown(text, code_theme=self.code_theme), markup=False, highlight=False)
-            console.file.flush()
-            return
-        # plain (no colour system) and wrapped in one dim span: thinking stays grey, with
-        # structure; the reset goes before the final newline so the write still ends in a newline
-        buf = io.StringIO()
-        Console(
-            file=buf, width=shutil.get_terminal_size().columns, color_system=None, soft_wrap=True
-        ).print(Markdown(text), markup=False, highlight=False)
-        self._write(self._c(_DIM, buf.getvalue().rstrip("\n")) + "\n")
+        console = Console(file=stream, color_system="auto" if self.color else None, soft_wrap=True)
+        console.print(Markdown(text, code_theme=self.code_theme), markup=False, highlight=False)
+        console.file.flush()
 
     # -- thinking ----------------------------------------------------------------------
 
@@ -373,6 +515,12 @@ class Printer:
     def thinking_all(self) -> str:
         """Everything thought in this turn: finished blocks plus the one streaming."""
         return "".join(self._think_done) + self.thinking_text
+
+    @property
+    def uncommitted_thinking(self) -> str:
+        """What the transcript viewer adds live: finished blocks the loop has not appended as a
+        message yet (until the next `TurnStep`) plus the block streaming now."""
+        return "".join(self._think_open) + self.thinking_text
 
     def thinking_lines(self, width: int, max_rows: int) -> list[str]:
         """The pane's rows: the last `max_rows` lines of this turn's thinking, at most `width`
@@ -388,8 +536,9 @@ class Printer:
         self.thinking_expanded = expanded
 
     def _flush_thinking(self, *, final: bool = False) -> None:
-        """Expanded: complete paragraphs leave the buffer as dim markdown. Collapsed: a finished
-        block moves to `thinking_all` for the frontend's pane (nothing is ever written)."""
+        """Expanded: complete paragraphs leave the buffer as `✻ ` markdown (`_render_markdown`).
+        Collapsed: a finished block moves to `thinking_all` for the frontend's pane (nothing is
+        ever written)."""
         text = self.thinking_text
         if not final:
             cut = _paragraph_end(text)
@@ -403,10 +552,12 @@ class Printer:
             return
         if self.thinking_expanded:
             self._newline()
-            self._render_markdown(text.strip(), dim=True)
-            self._at_line_start = True
+            self._write(self._c(_CYAN, "✻ "))  # the thinking marker, as in the transcript viewer
+            self._render_markdown(text.strip())
+            self._line("")  # the thought entry stands alone too
         elif final:
             self._think_done.append(text)
+            self._think_open.append(text)
 
     def _c(self, code: str, text: str) -> str:
         return self.colorize(code, text)
@@ -438,6 +589,26 @@ class Printer:
     def _call_line(self, name: str, preview: str, bullet: str) -> str:
         return f"{self._c(bullet, '●')} {self._c(_CYAN, name)} {' ' + preview}"  # not dim: a call
 
+    def _diff_block(self, diff: str) -> None:
+        """A write tool's diff under the `⎿` line: the box of `diff_box`, two cells in. The frame
+        is dim; every other row is one counted line (`_recolor`) painted to the box's width on
+        its ground — `-` dark red, `+` dark green, context and the gap on the code block's — the
+        marker bold in its colour, the text itself never dimmed."""
+        box = diff_box(diff, _terminal_size()[0] - 2)
+        for kind, before, marker, after, pad in box:
+            if kind == "border":
+                self._line("  " + self._c(_DIM, before))
+                continue
+            bg = _REMOVE_BG if kind == "-" else _ADD_BG if kind == "+" else _DIFF_BG
+            mark = _REMOVE_MARK if kind == "-" else _ADD_MARK if kind == "+" else bg
+            tail = after + " " * pad
+            row = (
+                self._c(bg, "│ " + before) + self._c(mark, marker) + self._c(bg, tail + " │")
+                if self.color
+                else "│ " + before + marker + tail + " │"
+            )
+            self._line("  " + row)
+
     def _recolor(self, call_id: str, is_error: bool) -> None:
         """Turn a finished call's ● green (ok) or red (error) where it was printed.
 
@@ -460,6 +631,7 @@ class Printer:
             self._since = [(r, line if r == b.row else t) for r, t in self._since]
         if not self._bullets:
             self._since.clear()
+        self._bullets_changed()
 
     # -- events ----------------------------------------------------------------------
 
@@ -487,14 +659,19 @@ class Printer:
         if isinstance(ev, TurnStarted):
             self._started = time.monotonic()
             self._think_done.clear()  # the pane shows this turn's thinking only
+            self._think_open.clear()
             self._bullets.clear()  # a cancelled turn leaves ●s without an outcome
             self._since.clear()
+            self._bullets_changed()
+        elif isinstance(ev, TurnStep):
+            self._think_open.clear()  # the response before it is in the message list now
         elif isinstance(ev, TextDelta):
             self._buffer.append(ev.text)
         elif isinstance(ev, ToolCallStarted):
             self._flush_text()
             if self.color:
                 self._bullets[ev.id] = _Bullet(self._rows, ev.name, ev.preview, _terminal_size())
+                self._bullets_changed()
             self._line(self._call_line(ev.name, ev.preview, _BOLD))
         elif isinstance(ev, PermissionRequest):
             self._flush_text()
@@ -514,9 +691,10 @@ class Printer:
             self._recolor(ev.id, ev.is_error)
             mark = self._c(_RED, "✗") if ev.is_error else "⎿"
             more = self._c(_DIM, " · truncated") if ev.truncated else ""
-            self._line(  # the result in the normal colour, like the call: only the notes are dim
-                f"  {mark} {ev.preview}{more}{self._c(_DIM, f' · {ev.duration_ms / 1000:.1f}s')}"
-            )
+            self._line(f"  {mark} {ev.preview}{more}")  # like the call: only the notes are dim
+            self._diff_block(ev.diff)  # the write tools: the change itself, under its summary
+            self._line(self._c(_DIM, f"    {ev.duration_ms / 1000:.1f}s"))  # its own line, under
+            self._line("")  # the execution stands alone: the next call or the answer starts fresh
         elif isinstance(ev, RetryScheduled):
             self._flush_text()
             self._line(self._c(_YELLOW, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"))
@@ -538,21 +716,8 @@ class Printer:
             self._flush_text()
             self._bullets.clear()
             self._since.clear()
-            u = ev.usage
-            parts = [
-                f"in {human_tokens(u.total_input)}",
-                f"out {human_tokens(u.output_tokens)}",
-                f"ctx {human_tokens(ev.context_used)}/{human_tokens(self.context_limit)}",
-            ]
-            if u.cache_read_input_tokens:
-                parts.append(f"cache {human_tokens(u.cache_read_input_tokens)}")
-            parts.append(f"{ev.api_turns} api turn{'s' if ev.api_turns != 1 else ''}")
-            parts.append(f"{time.monotonic() - self._started:.1f}s")
-            if ev.cost_usd:
-                parts.append(f"${ev.cost_usd:.4f}")
-            self._line(
-                self._c(_DIM, "  · ".join(parts) + ("  [cancelled]" if ev.cancelled else ""))
-            )
+            self._bullets_changed()
+            self._line(self._c(_DIM, self._usage_line(ev)))
 
 
 def _no_color() -> bool:

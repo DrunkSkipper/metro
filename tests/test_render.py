@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import io
+import re
 
 import pytest
 
-from metro.render import Printer, safe_text, thinking_lines
+from metro.render import Printer, diff_box, diff_rows, safe_text, thinking_lines
 from metro.types import (
     LoopError,
     StopReason,
@@ -16,10 +17,17 @@ from metro.types import (
     ToolCallStarted,
     TurnFinished,
     TurnStarted,
+    TurnStep,
     Usage,
 )
 
 END = TurnFinished(StopReason.END_TURN, Usage(), 0.0, 1, False, 0)
+_ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _sgr_params(text: str) -> set[int]:
+    """SGR parameters used: 0 reset, 1 bold, 2 dim, 3 italic, 4 underline; 30+ are colours."""
+    return {int(p) for seq in re.findall(r"\x1b\[([0-9;]*)m", text) for p in seq.split(";") if p}
 
 
 def test_safe_text_strips_sequences_and_controls() -> None:
@@ -95,16 +103,59 @@ async def test_thinking_expanded_writes_whole_paragraphs_only() -> None:
     p = Printer(out=out, color=True, thinking="expanded")
     await p.handle(ThinkingDelta("Para one.\n\nPara two, part"))
     text = out.getvalue()
-    assert "Para one." in text and "Para two" not in text
-    assert text.startswith("\x1b[2m") and text.endswith("\x1b[0m\n")  # dim, one line
+    assert text == "\x1b[1;36m✻ \x1b[0mPara one.\n\n"  # the marker, rich, then a blank line
+    assert "Para two" not in text
     await p.handle(ThinkingDelta(" two.\n\n```python\nx = 1\n\nstill code\n```\n"))
     text = out.getvalue()
-    assert "Para two, part two." in text and "still code" in text  # the fence kept its blank line
-    assert "\x1b[31m" not in text and "\x1b[1m" not in text  # grey: structure without colour
+    assert (
+        "✻ \x1b[0mPara two, part two." in text and "still code" in text
+    )  # the fence kept its blank line
     await p.handle(TextDelta("answer"))
     assert "answer" not in out.getvalue()  # text is still buffered for the end of the message
     await p.handle(END)
     assert "answer" in out.getvalue()
+
+
+class _Tty(io.StringIO):
+    def isatty(self) -> bool:
+        return True
+
+
+async def test_thinking_expanded_renders_markdown_in_colour(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On a terminal the thinking paragraphs render like the answer — rich's own colours, bold
+    headings and emphasis, italic — after the `✻ ` marker; without colour the same text plain."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    out = _Tty()
+    p = Printer(out=out, color=True, thinking="expanded")
+    await p.handle(ThinkingDelta("## Plan\n\nRun **now**, *really*.\n\n- a\n\n> note\n\n"))
+    text = out.getvalue()
+    assert text.startswith("\x1b[1;36m✻ \x1b[0m")
+    assert "Plan\x1b[0m\n\nRun \x1b[1mnow\x1b[0m, \x1b[3mreally\x1b[0m." in text  # h2 underlined
+    assert "\x1b[1m • \x1b[0ma" in text and "▌ " in text and "note" in text
+    assert any(p >= 30 for p in _sgr_params(text))  # the heading's colour
+    plain = Printer(out=io.StringIO(), color=False, thinking="expanded")
+    await plain.handle(ThinkingDelta("## Plan\n\nRun **now**.\n\n"))
+    assert plain.out.getvalue() == "✻ Plan\n\nRun now.\n\n"  # a blank after the thought entry
+
+
+async def test_uncommitted_thinking_is_what_the_message_list_lacks() -> None:
+    """The viewer adds live thinking only until the loop appends the message (`TurnStep`): before
+    it, the finished blocks plus the streaming one; after it nothing — while the pane's
+    `thinking_all` keeps the whole turn."""
+    p = Printer(out=io.StringIO(), color=True)
+    await p.handle(TurnStarted(1))
+    await p.handle(ThinkingDelta("first\n\n"))
+    await p.handle(ToolCallFinished("1", "bash", False, "ok", 1.0, False))  # ends the block
+    await p.handle(ThinkingDelta("second"))
+    assert p.uncommitted_thinking == "first\n\nsecond" == p.thinking_all
+    await p.handle(TurnStep(2))  # the response before it is in the message list now
+    assert p.uncommitted_thinking == "" and p.thinking_all == "first\n\nsecond"
+    await p.handle(ThinkingDelta("third"))
+    assert p.uncommitted_thinking == "third"
 
 
 async def test_ctrl_o_toggle_prints_what_arrived_in_the_other_mode() -> None:
@@ -118,6 +169,36 @@ async def test_ctrl_o_toggle_prints_what_arrived_in_the_other_mode() -> None:
     final = out.getvalue()
     assert "and streamed" in final and not p.thinking_expanded
     assert p.thinking_lines(200, 5) == []  # printed, not carried into the pane
+
+
+async def test_side_answer_follows_the_calls_in_flight() -> None:
+    """A side question beside a turn: `calls_in_flight` is true from a ● to its result and
+    `when_quiet` follows it (set, cleared by the call, set by its finish). `side_answer` prints
+    header, the answer as markdown and a usage line under `btw`, timed by the caller, and touches
+    nothing of the turn's — its live buffer stays."""
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    quiet = p.when_quiet()
+    assert quiet.is_set() and not p.calls_in_flight
+    await p.handle(TurnStarted(1))
+    await p.handle(ToolCallStarted("1", "bash", {}, "sleep 2"))
+    await p.handle(TextDelta("live"))  # the turn's buffer, not the side answer's
+    assert p.calls_in_flight and not quiet.is_set()
+    await p.handle(ToolCallFinished("1", "bash", False, "", 2000.0, False))
+    assert not p.calls_in_flight and quiet.is_set()
+    done = TurnFinished(
+        StopReason.END_TURN, Usage(input_tokens=150, output_tokens=5), 0.0, 1, False, 155
+    )
+    p.side_answer("**side** answer", done, 1.8)
+    text = out.getvalue()
+    header, answer, usage = (
+        text.index("  btw"),
+        text.index("side answer"),
+        text.index("btw · in 150"),
+    )
+    assert header < answer < usage and "**" not in text  # markdown, under the marker
+    assert "out 5" in text and "1.8s" in text  # the caller's timing, not the turn's
+    assert p.live_text == "live"
 
 
 async def test_thinking_hidden_entirely_when_disabled() -> None:
@@ -149,8 +230,8 @@ async def test_markdown_code_blocks_use_the_configured_theme(
 
 # --- finished calls: the ● is recoloured where it was printed ------------------------------------
 
-WHITE_BULLET = "\x1b[1m●\x1b[0m \x1b[36mbash\x1b[0m  true\n"
-GREEN_BULLET = "\x1b[32m●\x1b[0m \x1b[36mbash\x1b[0m  true\n"
+WHITE_BULLET = "\x1b[1m●\x1b[0m \x1b[1;36mbash\x1b[0m  true\n"
+GREEN_BULLET = "\x1b[32m●\x1b[0m \x1b[1;36mbash\x1b[0m  true\n"
 
 
 async def test_finished_call_recolors_its_bullet_one_row_up(
@@ -178,14 +259,15 @@ async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
     await p.handle(ToolCallStarted("2", "bash", {}, "false"))
     await p.handle(ToolCallFinished("1", "bash", False, "", 1.0, False))
     text = out.getvalue()
-    second = "\x1b[1m●\x1b[0m \x1b[36mbash\x1b[0m  false\n"
+    second = "\x1b[1m●\x1b[0m \x1b[1;36mbash\x1b[0m  false\n"
     # two rows up (the cursor sits below both ● lines), then the sibling reprinted as it was
     assert text.count("\x1b[2A\r\x1b[J" + GREEN_BULLET + second) == 1
     await p.handle(ToolCallFinished("2", "bash", True, "exit 1", 1.0, False))
     text = out.getvalue()
-    # the second rewrite starts at its own row: the green ● above is neither erased nor reprinted
-    assert "\x1b[2A\r\x1b[J\x1b[31m●\x1b[0m " in text and text.count(GREEN_BULLET) == 1
-    assert "✗" in text and "exit 1" in text
+    # the second rewrite starts at its own row (four up: the sibling, the result, its time and
+    # the blank): the green ● above is neither erased nor reprinted
+    assert "\x1b[4A\r\x1b[J\x1b[31m●\x1b[0m " in text and text.count(GREEN_BULLET) == 1
+    assert "\x1b[31m✗\x1b[0m exit 1\n" in text and "\x1b[2m    0.0s\x1b[0m\n" in text  # own line
 
 
 async def test_recolor_is_skipped_after_a_resize_or_for_an_unknown_call(
@@ -213,3 +295,97 @@ async def test_auto_allows_are_silent_and_auto_denials_show() -> None:
     text = out.getvalue()
     assert "auto-allowed" not in text  # noise: the call line follows anyway
     assert "⚡ auto-denied: destructive" in text  # news
+
+
+async def test_finished_call_prints_its_duration_on_its_own_line() -> None:
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    await p.handle(ToolCallStarted("1", "bash", {}, "sleep 1"))
+    await p.handle(ToolCallFinished("1", "bash", False, "", 1234.0, True))
+    assert out.getvalue().endswith(
+        "  ⎿ \x1b[2m · truncated\x1b[0m\n\x1b[2m    1.2s\x1b[0m\n\n"  # result, time, blank
+    )
+
+
+def test_diff_rows_number_the_lines_and_separate_the_hunks() -> None:
+    diff = "@@ -1,3 +1,3 @@\n a\n-old\n+new\n@@ -9 +10,2 @@\n-x\n+y\n+z\n… (4 more lines)"
+    assert diff_rows(diff) == [
+        (" ", " 1", "a"),  # the text after the marker
+        ("-", " 2", "old"),
+        ("+", " 2", "new"),
+        ("@", "", ""),
+        ("-", " 9", "x"),
+        ("+", "10", "y"),
+        ("+", "11", "z"),
+        ("…", "", "… (4 more lines)"),
+    ]
+    assert diff_rows("") == []
+
+
+def test_diff_box_cuts_long_rows_to_the_width() -> None:
+    """A row longer than the box is cut with `…`, never wrapped: every row is exactly `width`
+    columns, so the REPL counts one terminal line per row."""
+    rows = diff_box("@@ -1 +1 @@\n-" + "x" * 80 + "\n+" + "y" * 80, 30)
+    assert rows[0][0] == rows[-1][0] == "border" and len(rows[0][1]) == len(rows[-1][1]) == 30
+    assert [len(b) + len(m) + len(a) + pad + 4 for _, b, m, a, pad in rows[1:-1]] == [30, 30]
+    assert rows[1] == ("-", "1 ", "-", " " + "x" * 21 + "…", 0)
+    assert diff_box("", 30) == []
+
+
+async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The write tools' result: the summary line, then the diff as a box (`diff_box`) — a dim
+    rounded frame, every row the full width on its ground: `-` dark red, `+` dark green, context
+    and the gap on the code block's, the markers bold in their colour, the text never dimmed —
+    then the duration as for any call. The diff is tool output: an injected escape sequence is
+    stripped like everywhere else."""
+    monkeypatch.setenv("COLUMNS", "60")  # the box is 58 wide, two cells in
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    diff = "@@ -3,2 +3,2 @@\n keep\n-\x1b[35mold\n+new\n@@ -20 +20 @@\n-a\n+b"
+    await p.handle(ToolCallStarted("1", "update_file", {}, "a.py"))
+    await p.handle(
+        ToolCallFinished(
+            "1", "update_file", False, "Updated a.py (2 replacements, +2 -2)", 5.0, False, diff=diff
+        )
+    )
+    text = out.getvalue()
+    rows = text[text.index("  ⎿") :].split("\n")
+    plain = [_ANSI.sub("", r) for r in rows]
+    assert plain[0] == "  ⎿ Updated a.py (2 replacements, +2 -2)"
+    box = plain[1:9]
+    assert box[0] == "  ╭" + "─" * 56 + "╮" and box[-1] == "  ╰" + "─" * 56 + "╯"
+    assert all(len(r) == 60 for r in box)  # every row is one counted terminal line
+    assert [r[4:-2].strip() for r in box[1:-1]] == [
+        "3   keep",
+        "4 - old",
+        "4 + new",
+        "⋯",
+        "20 - a",
+        "20 + b",
+    ]
+    assert "\x1b[48;5;235m" in rows[2] and "\x1b[48;5;52m" in rows[3] and "\x1b[48;5;22m" in rows[4]
+    assert "\x1b[1;31;48;5;52m-\x1b[0m" in rows[3] and "\x1b[1;32;48;5;22m+\x1b[0m" in rows[4]
+    assert sum(r.count("\x1b[2m") for r in rows[1:9]) == 2  # the frame only: no dimmed line
+    assert "\x1b[35m" not in text and "old" in text
+    assert rows[9] == "\x1b[2m    0.0s\x1b[0m" and rows[10] == ""
+    out = io.StringIO()
+    p = Printer(out=out, color=False)  # without colour the box is still the layout, in plain text
+    await p.handle(
+        ToolCallFinished("1", "update_file", False, "Created a.py (1 line)", 5.0, False, diff="")
+    )
+    assert out.getvalue() == "  ⎿ Created a.py (1 line)\n    0.0s\n\n"  # no hunks: no box
+    await p.handle(
+        ToolCallFinished(
+            "2",
+            "update_file",
+            False,
+            "Updated a.py (+1 -1)",
+            5.0,
+            False,
+            diff="@@ -1 +1 @@\n-a\n+b",
+        )
+    )
+    assert out.getvalue().endswith(
+        "  ⎿ Updated a.py (+1 -1)\n  ╭" + "─" * 56 + "╮\n  │ 1 - a" + " " * 49 + " │\n"
+        "  │ 1 + b" + " " * 49 + " │\n  ╰" + "─" * 56 + "╯\n    0.0s\n\n"
+    )

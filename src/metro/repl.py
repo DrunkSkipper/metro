@@ -4,12 +4,16 @@ The prompt stays up while a turn runs, at the bottom of the screen just above th
 output goes through `patch_stdout`, so text scrolls *above* the prompt and the toolbar is always
 the last line — no ANSI cursor tricks of our own, except `Printer._recolor`, which repaints a
 finished call's `●` row from the cursor and ends at the same position. Enter during a turn queues
-the input (prompt or command, FIFO, `/queue` lists it); Ctrl-C cancels the running turn; permission
+the input (prompt or command, FIFO, `/queue` lists it) silently — its bold `> ` line is printed
+when the drain dispatches it; Ctrl-C cancels the running turn; permission
 asks are answered with y / n / a at the same prompt. Accepted prompts are echoed as bold `> `
 lines (prompt_toolkit erases the input block on accept); Ctrl-O opens the full transcript
 on the alternate screen (`transcript.py`); Ctrl-T floats the effort slider (`widgets.py`) over
 the input block — modal while open: h / l / arrows move, Enter sets, Esc cancels, every other
-key is swallowed. One `asyncio.run`.
+key is swallowed. Typing `/` completes commands, skills and argument values: a list of up to
+`COMPLETION_ROWS` rows between the thinking row and the input's upper rule (`completion.py`),
+which pushes the scrolled output up while it is open; Tab / arrows pick, Enter runs what is in
+the input. One `asyncio.run`.
 """
 
 from __future__ import annotations
@@ -17,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import shutil
 import sys
+import time
 from collections import deque
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -27,6 +32,8 @@ from prompt_toolkit.application import get_app
 from prompt_toolkit.enums import EditingMode
 from prompt_toolkit.filters import (
     Condition,
+    has_completions,
+    is_done,
     renderer_height_is_known,
     to_filter,
     vi_navigation_mode,
@@ -43,7 +50,9 @@ from prompt_toolkit.layout import (
     Layout,
     Window,
 )
+from prompt_toolkit.layout.containers import AnyContainer
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
 from prompt_toolkit.patch_stdout import patch_stdout
 from prompt_toolkit.renderer import CPR_Support
 
@@ -56,12 +65,19 @@ from metro.app import (
     expand_slash_skill,
     resume_runtime,
 )
+from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, metro_dir
 from metro.render import Printer, safe_text
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, render_toolbar
-from metro.transcript import render_transcript, show_transcript
-from metro.types import LoopError, PermissionRequest, TurnFinished, TurnStep
+from metro.transcript import render_transcript_lines, rich_color_system, show_transcript
+from metro.types import (
+    LoopError,
+    PermissionRequest,
+    TextDelta,
+    TurnFinished,
+    TurnStep,
+)
 from metro.widgets import effort_slider
 
 COMMANDS = (
@@ -82,10 +98,12 @@ COMMANDS = (
     "queue",
     "effort",
     "keys",
+    "btw",
 )
 PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
 _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
+_CTRL_D_AGAIN_S = 3.0  # Ctrl-D on an empty prompt warns once; the second press within this quits
 _ARG_HINTS = {
     "compact": " [focus]",
     "model": " <id>",
@@ -93,6 +111,29 @@ _ARG_HINTS = {
     "queue": " [clear]",
     "effort": " [level]",
     "keys": " [vi|emacs]",
+    "btw": " <question>",
+}
+COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
+# one line per command for the completion popup; a command without one fails at startup
+COMMAND_HELP = {
+    "help": "list the commands and keys",
+    "mcp": "MCP server status",
+    "exit": "leave the REPL",
+    "quit": "leave the REPL",
+    "clear": "start a new session",
+    "usage": "tokens, cost and context so far",
+    "skills": "list the loaded skills",
+    "permissions": "the permission mode and the session grants",
+    "model": "show or set the model id",
+    "reload": "reload instructions, memory index and skills",
+    "retry": "run the last prompt again",
+    "sessions": "recent sessions for this directory",
+    "resume": "resume a session (the latest by default)",
+    "compact": "summarise the transcript, optionally focusing on a topic",
+    "queue": "list the inputs queued behind the running turn",
+    "effort": "show or set the effort level (Ctrl-T)",
+    "keys": "show or set vi / emacs keys",
+    "btw": "ask a side question outside the session, nothing kept",
 }
 _GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
 _ASK_STYLE = "bold yellow"  # a prompt_toolkit style string: the question row is layout
@@ -102,11 +143,13 @@ def help_text() -> str:
     """Built from COMMANDS so the help cannot drift from the dispatch again."""
     names = " ".join(f"/{c}{_ARG_HINTS.get(c, '')}" for c in COMMANDS)
     return (
-        f"commands: {names}; /<skill-name> args loads a skill; Enter during a turn queues the "
-        "input (prompt or command) behind it and /queue acts on it at once; Ctrl-C cancels the "
-        "turn together with the queue (or exits on an empty prompt); Ctrl-O opens the full "
-        "transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim keys by default (Esc "
-        "→ normal mode, j/k history; /keys emacs); Ctrl-D exits"
+        f"commands: {names}; /<skill-name> args loads a skill; Tab completes commands, skills and "
+        "argument values (↑/↓ or Tab cycle the popup, Enter runs what is in the input); Enter "
+        "during a turn queues the input (prompt or command) behind it — echoed when it is sent — "
+        "and /queue acts on it at once; Ctrl-C cancels the turn together with the queue (or exits "
+        "on an empty prompt); "
+        "Ctrl-O opens the full transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim "
+        "keys by default (Esc → normal mode, j/k history; /keys emacs); Ctrl-D exits"
     )
 
 
@@ -150,8 +193,10 @@ class _BottomPromptSession[T](PromptSession[T]):
     the filler was, and prompt + toolbar stay at the bottom. The rules are Windows filled with
     `─`: the upper one sits inside the main input container, right above the input row, so the
     thinking line above it stays outside the outline; the lower one separates input and toolbar.
-    The structure this relies on was verified against prompt_toolkit 3.0.53; a restructured
-    upstream layout fails loudly here, at construction.
+    The `/` popup (`menu`) is a row of that container between the thinking row and the upper
+    rule, so it grows with the block and the output above gives way. The structure this relies
+    on was verified against prompt_toolkit 3.0.53; a restructured upstream layout fails loudly
+    here, at construction.
     """
 
     def __init__(
@@ -160,11 +205,13 @@ class _BottomPromptSession[T](PromptSession[T]):
         rule_style: str = "dim",
         footer: Any = None,
         floats: list[Float] | None = None,
+        menu: AnyContainer | None = None,
         **kwargs: Any,
     ) -> None:
         self.rule_style = rule_style  # read by _create_layout, which PromptSession.__init__ runs
         self.footer = footer  # formatted-text callable: the hint row under the toolbar
         self.floats = list(floats or [])  # drawn over the input block, from its bottom row up
+        self.menu = menu  # the completion popup, a row of the block above the upper rule
         super().__init__(*args, **kwargs)
 
     def _rule(self) -> Window:
@@ -181,9 +228,18 @@ class _BottomPromptSession[T](PromptSession[T]):
         outer = layout.container  # HSplit: [main input, toolbars..., bottom toolbar]
         main = outer.children[0]  # ConditionalContainer: the frame, or (default) the main input
         rows = main.alternative_content.content  # HSplit: [rows above the input, input, search]
+        prompt_rows, *rest = rows.children
+        # the `/` popup, when there is one, is a row between the thinking row and the upper rule
         main.alternative_content.content = HSplit(
-            [rows.children[0], self._rule(), *rows.children[1:]]
+            [prompt_rows, *([self.menu] if self.menu is not None else []), self._rule(), *rest]
         )
+        # prompt_toolkit's completion menus float at the cursor *inside* this container — two
+        # rows tall here, so they would show one clipped row over the upper rule. The REPL draws
+        # its own as a row of the container instead (Repl._completion_menu).
+        menus = (CompletionsMenu, MultiColumnCompletionsMenu)
+        main.alternative_content.floats = [
+            f for f in main.alternative_content.floats if not isinstance(f.content, menus)
+        ]
         rows = [main, self._rule(), *outer.children[1:]]
         if self.footer is not None:
             rows.append(
@@ -231,6 +287,7 @@ class Repl:
         self.cwd = cwd
         self.out = out
         self.rt = runtime or build_runtime(cfg, cwd, on_activity=self._on_activity)
+        self.rt.loop._on_activity = self._on_activity  # an injected runtime (tests) reports too
         pc = cfg.active_provider()
         self.model = StatusModel(
             cwd=cwd,
@@ -253,7 +310,9 @@ class Repl:
         )
         self.pending: PermissionRequest | None = None
         self.turn_task: asyncio.Task | None = None
+        self.btw_tasks: set[asyncio.Task[None]] = set()  # side questions beside a turn
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
+        self._ctrl_d_at = 0.0  # the first Ctrl-D on an empty prompt: a warning, not an exit
         self.last_prompt: str | None = None
         self.exit_code = 0
         self.exiting = False
@@ -262,6 +321,19 @@ class Repl:
         self._draft = ""  # typed text kept across the Ctrl-O detour
         self.effort_pick: int | None = None  # index into EFFORT_LEVELS while the slider is open
         self.theme = cfg.status
+        self._input_control: BufferControl | None = None  # set once the prompt exists
+        self._sessions: list[tuple[str, str]] | None = None  # /resume choices, read once per prompt
+        self.completer = SlashCompleter(
+            Sources(
+                # alphabetical like the skills: /help's order is not one a user can guess
+                commands={c: COMMAND_HELP[c] for c in sorted(COMMANDS)},
+                arg_hints=_ARG_HINTS,
+                skills=lambda: [(s.qualified_name, s.description) for s in self.rt.skills.all()],
+                sessions=self._session_choices,
+                models=self._model_choices,
+                levels=EFFORT_LEVELS,
+            )
+        )
         # The toolbar Window carries `class:bottom-toolbar` (prompt_toolkit default: `reverse`):
         # the theme's style drops reverse video and, when it has a bg, paints the whole row.
         self.pt = _BottomPromptSession(
@@ -277,12 +349,18 @@ class Repl:
             rule_style=self.theme.pt_style("dim"),
             footer=self._footer,
             floats=[self._effort_float()],
+            menu=self._completion_menu(),
+            completer=self.completer,
+            # only `/` inputs complete: ordinary typing never spawns a completer task
+            complete_while_typing=self._slash_input(),
+            reserve_space_for_menu=0,  # prompt_toolkit's menu is dropped; the popup is a block row
             enable_open_in_editor=False,
             erase_when_done=True,  # accepted prompts become `> ` lines; the block never lingers
         )
         # the slider covers the input row: no cursor blinking beside the box while it is open
         control = self.pt.app.layout.current_control
         assert isinstance(control, BufferControl)
+        self._input_control = control
         control.show_cursor = Condition(lambda: self.effort_pick is None)
 
     # -- bindings -----------------------------------------------------------------------
@@ -308,11 +386,7 @@ class Repl:
 
         @kb.add("c-d", filter=plain)
         def _ctrl_d(event: Any) -> None:
-            buf = event.app.current_buffer
-            if buf.text.strip():
-                buf.delete(1)
-            else:
-                event.app.exit(result=_EXIT)
+            self._ctrl_d(event.app.current_buffer, event.app)
 
         @kb.add("c-c", filter=plain)
         def _ctrl_c(event: Any) -> None:
@@ -365,8 +439,14 @@ class Repl:
         def _swallow(event: Any) -> None:
             pass
 
-        # vim keys: in normal mode (Esc) j / k walk the history of a one-line prompt, as in zsh
-        one_line = Condition(lambda: self.pt.app.current_buffer.document.line_count == 1) & plain
+        # vim keys: in normal mode (Esc) j / k walk the history of a one-line prompt, as in zsh;
+        # with the completion popup open they move in the list instead (prompt_toolkit's own
+        # navigation-mode bindings, which the two below would otherwise shadow)
+        one_line = (
+            Condition(lambda: self.pt.app.current_buffer.document.line_count == 1)
+            & plain
+            & ~has_completions
+        )
 
         @kb.add("j", filter=vi_navigation_mode & one_line)
         def _newer(event: Any) -> None:
@@ -379,6 +459,23 @@ class Repl:
         @kb.add("s-tab", filter=plain)
         def _shift_tab(event: Any) -> None:
             self._cycle_permission_mode()
+
+        # completion popup: Esc closes it in emacs mode and restores the typed word (vim's Esc
+        # is normal mode, where j / k and the arrows move in the list); Backspace inside a `/`
+        # input re-completes the shorter word — prompt_toolkit itself just closes the list. Insert
+        # mode only: vim's normal mode keeps its own Backspace (cursor left)
+        emacs = Condition(lambda: self.pt.app.editing_mode == EditingMode.EMACS)
+
+        @kb.add("escape", filter=emacs & has_completions)
+        def _cancel_completion(event: Any) -> None:
+            event.app.current_buffer.cancel_completion()
+
+        @kb.add("backspace", filter=self._slash_input() & ~vi_navigation_mode & plain)
+        def _backspace(event: Any) -> None:
+            buf = event.app.current_buffer
+            buf.save_to_undo_stack()
+            buf.delete_before_cursor(event.arg)
+            buf.start_completion()
 
         # Esc is vim's normal-mode key, so a permission ask is answered with y / n / a only
         pending = Condition(lambda: self.pending is not None) & plain
@@ -454,6 +551,52 @@ class Repl:
         open_ = Condition(lambda: self.effort_pick is not None)
         return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
 
+    def _completion_menu(self) -> AnyContainer:
+        """The slash-command popup (`completion.py`) as a row of the input block between the
+        thinking row and the upper rule, up to `COMPLETION_ROWS` tall: the block grows by the
+        list's height, so the typed line, its cursor and the status rows stay put and the
+        scrolled output above moves up while the list is open — and, a terminal being unable to
+        unscroll, blank rows stay there after it closes, until the next output. Not a `Float`
+        over those rows: a float cannot leave the layout region, which ends where the output
+        begins. Shown only while the input has the focus, the list is open and no effort slider
+        covers the block; prompt_toolkit's own menu floats at the cursor inside the input
+        container and is dropped in `_create_layout`."""
+
+        def focused() -> bool:
+            control = self._input_control
+            return control is not None and get_app().layout.current_control is control
+
+        popup = completion_menu(self.theme, max_rows=COMPLETION_ROWS)
+        slider = Condition(lambda: self.effort_pick is None)
+        open_ = Condition(focused) & has_completions & ~is_done & slider
+        return ConditionalContainer(popup, filter=open_)
+
+    def _slash_input(self) -> Condition:
+        """A one-line `/` input: what completes while typing (ordinary typing never spawns a
+        completer task) and the only text Backspace re-completes."""
+
+        def check() -> bool:
+            text = self.pt.default_buffer.text
+            return text.startswith("/") and "\n" not in text
+
+        return Condition(check)
+
+    def _session_choices(self) -> list[tuple[str, str]]:
+        """`/resume` values: `latest` and the recent sessions of this directory, scanned once per
+        prompt (`scan_session` reads whole transcripts; too slow to repeat per keystroke)."""
+        if self._sessions is None:
+            self._sessions = [
+                (m.id, f"{m.turns} turns · {m.first_prompt[:40]}")
+                for m in list_sessions(cwd=self.cwd, limit=8)
+            ]
+        return self._sessions
+
+    def _model_choices(self) -> list[str]:
+        """`/model` values: the configured models of the active provider and the priced ones."""
+        pc = self.cfg.active_provider()
+        names = {pc.model, pc.fast_model, pc.auto_mode_model, *self.cfg.prices}
+        return sorted(n for n in names if n)
+
     def _toggle_effort_slider(self) -> None:
         """Ctrl-T: open the slider at the current level, or close it without applying."""
         if self.effort_pick is not None:
@@ -508,13 +651,30 @@ class Repl:
     def _color(self, text: str, code: str) -> str:
         return self.printer.colorize(code, text)
 
+    def _ctrl_d(self, buffer: Any, app: Any) -> None:
+        """EOF on the prompt: a character when there is text, otherwise a warning first — the
+        second press within `_CTRL_D_AGAIN_S` quits, anything typed disarms (an exit a slip of
+        the finger should not cost)."""
+        if buffer.text.strip():
+            self._ctrl_d_at = 0.0
+            buffer.delete(1)
+        elif time.monotonic() - self._ctrl_d_at < _CTRL_D_AGAIN_S:
+            app.exit(result=_EXIT)
+        else:
+            self._ctrl_d_at = time.monotonic()
+            self.printer.message(self._color("press Ctrl-D again to quit", "\x1b[2m"))
+            app.invalidate()
+
     def _running(self) -> bool:
-        return self.turn_task is not None and not self.turn_task.done()
+        turn = self.turn_task is not None and not self.turn_task.done()
+        return turn or bool(self.btw_tasks)
 
     def _cancel(self) -> None:
         if self._running():
-            assert self.turn_task is not None
-            self.turn_task.cancel()
+            for t in self.btw_tasks:  # a side question goes with the turn it was asked beside
+                t.cancel()
+            if self.turn_task is not None and not self.turn_task.done():
+                self.turn_task.cancel()
             dropped = len(self.queue)
             self.queue.clear()
             self.model.queued = 0
@@ -522,8 +682,9 @@ class Repl:
             self.printer.message(self._color(note, "\x1b[2m"))
 
     async def _wait_idle(self) -> None:
-        if self.turn_task is not None:
-            await asyncio.gather(self.turn_task, return_exceptions=True)
+        tasks = [t for t in (self.turn_task, *self.btw_tasks) if t is not None]
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
 
     def _answer(self, value: str) -> None:
         req = self.pending
@@ -563,7 +724,9 @@ class Repl:
                 if self.serialize_prompts:
                     await self._wait_idle()
                 self.model.refresh_git()
-                self.model.set_activity(None)
+                if not self._running():
+                    self.model.set_activity(None)  # a turn still running keeps its indicator
+                self._sessions = None  # /resume completes the sessions as they are now
                 self._invalidate()
                 try:
                     text = await self._prompt()
@@ -575,14 +738,10 @@ class Repl:
                 if not text or not text.strip():
                     continue
                 text = text.strip()
-                self._echo(text)
                 if self._running():
-                    cmd = parse_slash(text)
-                    if cmd is not None and cmd.name == "queue":
-                        await self._command(cmd)  # manages the queue itself: acts now, mid-turn
-                    else:
-                        self._enqueue(text)
+                    await self._submit_during_turn(text)
                     continue
+                self._echo(text)
                 if await self._run_input(text, drain=False):
                     break
         finally:
@@ -614,22 +773,25 @@ class Repl:
 
     async def _show_transcript(self) -> None:
         """Ctrl-O: everything so far — prompts, full thinking, calls with results, the live turn."""
-        text = render_transcript(
+        lines = render_transcript_lines(
             self.rt.loop.messages,
-            live_thinking=self.printer.thinking_all,
+            live_thinking=self.printer.uncommitted_thinking,
             live_text=self.printer.live_text,
+            color=rich_color_system(),
+            code_theme=self.cfg.code_theme,
         )
-        await show_transcript(text, title=f" transcript · session {self.rt.session.id[:8]} ")
+        await show_transcript(lines, title=f" transcript · session {self.rt.session.id[:8]} ")
 
     def _start_turn(self, text: str) -> None:
         self.turn_task = asyncio.create_task(self._drain(text))
 
     def _enqueue(self, text: str) -> None:
-        """Enter during a turn: the input waits behind it (prompt, skill or command alike)."""
+        """Enter during a turn: the input waits behind it (prompt, skill or command alike) —
+        silently. The toolbar counts it; its `> ` line is printed when the drain dispatches it,
+        so a prompt dropped with the queue never was in the transcript."""
         self.queue.append(text)
         self.model.queued = len(self.queue)
         self._invalidate()
-        self.printer.message(self._color(f"  (queued #{len(self.queue)})", "\x1b[2m"))
 
     async def _drain(self, text: str) -> None:
         """The first input, then everything queued meanwhile, in order. This task *is* the turn
@@ -646,16 +808,38 @@ class Repl:
             self._invalidate()
 
     async def _drain_rest(self) -> None:
-        """Run whatever was queued meanwhile; also what was typed during a compaction."""
+        """Run whatever was queued meanwhile; also what was typed during a compaction. Each item
+        is echoed as it is dispatched — never at Enter — so the transcript shows a prompt only
+        once it is on its way to the model (or running as a command)."""
+        if self.btw_tasks:  # the drain renders through `handle` — one live buffer — so a side
+            await asyncio.gather(*self.btw_tasks, return_exceptions=True)  # question goes first
         while self.queue and not self.exiting:
             item = self.queue.popleft()
             self.model.queued = len(self.queue)
             self._invalidate()
+            self._echo(item)
             if await self._run_input(item, drain=True):
                 self.exiting = True
         app = self.pt.app  # queued /exit: the main loop is waiting at the prompt
         if self.exiting and app.is_running and app.future is not None and not app.future.done():
             app.exit(result=_EXIT)
+
+    async def _submit_during_turn(self, text: str) -> None:
+        """Enter while something runs: `/queue` acts now, `/btw` goes out beside the turn — it
+        shares nothing with it (no tools, no transcript), so it has no reason to wait; the rest
+        waits in the queue, in order."""
+        cmd = parse_slash(text)
+        if cmd is not None and cmd.name == "queue":
+            self._echo(text)  # dispatched at once, like an idle input
+            await self._command(cmd)  # manages the queue itself: acts now, mid-turn
+        elif cmd is not None and cmd.name == "btw":
+            self._echo(text)
+            if cmd.args:
+                self._start_btw(cmd.args)
+            else:
+                self.printer.message("usage: /btw <question> — answered outside the session")
+        else:
+            self._enqueue(text)
 
     async def _run_input(self, text: str, *, drain: bool) -> bool:
         """One input: a slash command runs now, `/<skill> args` loads the skill, the rest is a
@@ -681,6 +865,14 @@ class Repl:
                     self.turn_task = asyncio.create_task(
                         self._compact_then_drain(compactor, cmd.args)
                     )
+                return False
+            elif cmd.name == "btw":
+                if not cmd.args:
+                    self.printer.message("usage: /btw <question> — answered outside the session")
+                elif drain:
+                    await self._btw(cmd.args)  # already inside the turn task
+                else:
+                    self.turn_task = asyncio.create_task(self._btw_then_drain(cmd.args))
                 return False
             else:
                 return await self._command(cmd)
@@ -758,7 +950,9 @@ class Repl:
             self.printer.message(self._color(f"{loaded} skill(s) loaded (/skills)", "\x1b[2m"))
 
     def _echo(self, text: str) -> None:
-        """An accepted input becomes a bold `> ` transcript line (queued and running alike)."""
+        """A dispatched input becomes a bold `> ` transcript line: an idle one at once, a queued
+        one when the drain picks it up — never while it merely waits, so a dropped prompt leaves
+        nothing behind."""
         first, *rest = text.split("\n")
         lines = [self._color(f"> {first}", "\x1b[1m")]
         lines += [self._color(f"  {line}", "\x1b[1m") for line in rest]
@@ -883,6 +1077,52 @@ class Repl:
         await self._compact(compactor, focus)
         await self._drain_rest()  # input typed during compaction waits behind it, in order
 
+    async def _btw_then_drain(self, question: str) -> None:
+        await self._btw(question)
+        await self._drain_rest()  # input typed during the side question waits behind it, in order
+
+    def _start_btw(self, question: str) -> None:
+        """A side question typed during a turn (`_submit_during_turn`): its own task, beside it."""
+        task = asyncio.create_task(self._btw_beside(question))
+        self.btw_tasks.add(task)
+        task.add_done_callback(self.btw_tasks.discard)
+
+    async def _btw_beside(self, question: str) -> None:
+        """The side question beside a turn: sent at once, rendered apart. Nothing of the turn's
+        is touched — the live buffer, the thinking pane, the activity, the in-place ● recolour —
+        so the answer is buffered and printed as one block (`Printer.side_answer`) when no call is
+        in flight; its thinking is not shown. Ctrl-C reaches it through `_cancel`."""
+        parts: list[str] = []
+        error: str | None = None
+        finished: TurnFinished | None = None
+        started = time.monotonic()
+        async for ev in self.rt.loop.ask(question):
+            if isinstance(ev, TextDelta):
+                parts.append(ev.text)
+            elif isinstance(ev, LoopError):
+                error = ev.message
+            elif isinstance(ev, TurnFinished):
+                finished = ev
+        while self.printer.calls_in_flight:  # the ● recolour owns the rows in between
+            await self.printer.when_quiet().wait()
+        if finished is not None:
+            self.printer.side_answer("".join(parts), finished, time.monotonic() - started, error)
+
+    async def _btw(self, question: str) -> None:
+        """A side question (`AgentLoop.ask`): rendered like a turn, but nothing is kept — the
+        transcript, the turn counter and the totals stand, and its usage shows once, in the line
+        that closes it. The prompt stays up; Ctrl-C cancels through the same task."""
+        ticker = asyncio.create_task(self._ticker())
+        try:
+            async for ev in self.rt.loop.ask(question):
+                await self.printer.handle(ev)
+                self._invalidate()
+        finally:
+            ticker.cancel()
+            self.model.stream_chars = 0
+            self.model.set_activity(None)
+            self._invalidate()
+
     async def _compact(self, compactor: Any, focus: str) -> None:
         """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task."""
         self.model.set_activity("compacting")
@@ -918,6 +1158,7 @@ class Repl:
         await self.rt.aclose()
         self.rt = runtime
         self.last_prompt = None
+        self._sessions = None  # a new or resumed session changes /resume's list
         self.model.session_id = self.rt.session.id
         self.model.tokens_in = self.model.tokens_out = self.model.cache_read = 0
         self.model.cost_usd = 0.0

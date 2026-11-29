@@ -29,7 +29,7 @@ def _fixture() -> ModuleType:
 
 @pytest.mark.slow
 def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() -> None:
-    screen, shots = _fixture().run_repl(80, 14)  # tall enough to keep both bullets on screen
+    screen, shots = _fixture().run_repl(80, 16)  # tall enough to keep both bullets on screen
     rows = screen.display
     # the block is the last five rows: rule / input / rule / toolbar / hint row; output above
     y = next(i for i, r in enumerate(rows) if r.startswith("›"))  # noqa: RUF001
@@ -85,3 +85,212 @@ def test_ctrl_t_effort_slider_is_a_popup_over_the_input_block() -> None:
     # nothing moved: the block is where it was, with the input back
     assert [input_row(shots[s]) for s in ("startup", "reverted", "kept")] == [y] * 3
     assert shots["kept"].display[y - 1].startswith("─")
+
+
+@pytest.mark.slow
+def test_slash_completion_popup_above_the_prompt_rule() -> None:
+    """The real key path, on a screen the turn has filled: `/` opens the list above the input's
+    upper rule — six rows, the output above gives way, the block stays — `e` narrows it to two
+    rows right above the rule, Tab puts the pick into the input and marks its row, ↑ goes back to
+    the typed word, Backspace widens the list, a word that completes to itself closes it and
+    leaves blank rows; the second word of `/effort` completes to all five levels, Tab picks one
+    and Enter runs it."""
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    def input_row(shot: Any) -> str:
+        return next(r for r in rows(shot) if r.startswith("›"))  # noqa: RUF001
+
+    def input_y(shot: Any) -> int:
+        return next(i for i, r in enumerate(rows(shot)) if r.startswith("›"))  # noqa: RUF001
+
+    def above_rule(shot: Any) -> list[str]:
+        """The six rows above the upper rule: the list's rows from the bottom up, blanks above."""
+        y = input_y(shot)
+        assert rows(shot)[y - 1].startswith("─")
+        return rows(shot)[y - 7 : y - 1]
+
+    def toolbar(shot: Any) -> str | None:
+        return next((r for r in rows(shot) if r.startswith("✻")), None)
+
+    shots: dict[str, Any] = _fixture().run_completion(80, 12)
+    y = input_y(shots["turn"])
+    assert y == len(rows(shots["turn"])) - 4  # rule / input / rule / toolbar / hint row
+    assert (
+        "done" in "\n".join(rows(shots["turn"])[: y - 1])
+        and "api turn" in rows(shots["turn"])[y - 2]
+    )  # the screen is full: the summary is the last output row
+    open_ = shots["open"]
+    assert input_y(open_) == y and input_row(open_) == "› /"  # noqa: RUF001 — the block stays
+    assert "effort high" in (toolbar(open_) or "")
+    full = [
+        "  /btw <question>   ask a side question outside the session, nothing kept",
+        "  /clear            start a new session",
+        "  /compact [focus]  summarise the transcript, optionally focusing on a topic",
+        "  /effort [level]   show or set the effort level (Ctrl-T)",
+        "  /exit             leave the REPL",
+        "  /help             list the commands and keys ↓",
+    ]  # alphabetical, six rows, ↓ = the list continues below
+    assert above_rule(open_) == full
+    # the output above gave way: only the turn's summary is left, right above the list
+    assert rows(open_)[0].startswith("in 300") and "done" not in "\n".join(rows(open_)[:y])
+    narrowed = shots["narrowed"]
+    assert input_row(narrowed) == "› /e"  # noqa: RUF001
+    assert above_rule(narrowed) == [
+        "",
+        "",
+        "",
+        "",
+        "  /effort [level]  show or set the effort level (Ctrl-T)",  # everything fits: no ↓
+        "  /exit            leave the REPL",
+    ]  # two rows hugging the rule, blank rows above: nothing scrolls back
+    assert input_y(narrowed) == y
+    picked = shots["picked"]
+    assert input_row(picked) == "› /effort"  # Tab put the first match into the buffer  # noqa: RUF001
+    marker = picked.buffer[y - 3][0]  # the selected row's marker cell (first of the two)
+    assert marker.data == "▸" and marker.fg == "cyan" and marker.bold
+    assert rows(picked)[y - 3].startswith("▸ /effort [level]")
+    assert input_row(shots["restored"]) == "› /e"  # ↑ past the first item: the typed word again  # noqa: RUF001
+    assert not any(r.startswith("▸") for r in rows(shots["restored"]))  # and no selection
+    assert above_rule(shots["widened"]) == full
+    closed = shots["closed"]
+    assert input_row(closed) == "› /effort" and above_rule(closed) == [""] * 6  # noqa: RUF001
+    assert toolbar(closed) is not None and "effort high" in toolbar(
+        closed
+    )  # the block is whole again
+    values = shots["values"]
+    assert input_row(values) == "› /effort"  # plus a trailing space the screen does not show  # noqa: RUF001
+    assert above_rule(values) == ["", "  low", "  medium", "  high", "  xhigh", "  max"]
+    assert input_row(shots["value-picked"]) == "› /effort low"  # noqa: RUF001
+    assert rows(shots["value-picked"])[y - 6].startswith("▸ low")
+    run = shots["run"]
+    assert "> /effort low" in rows(run) and "effort: low (applies from the next request)" in rows(
+        run
+    )
+    assert toolbar(run) is not None and "effort low" in toolbar(run)
+    assert not any(r.startswith(("▸", "  /")) for r in rows(run))  # accepted: the list is gone
+    assert input_y(run) == y
+
+
+@pytest.mark.slow
+def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
+    """The real key path: Ctrl-O opens the viewer on the turn just finished — the prompt bold,
+    the thinking block behind a cyan `✻` with rich's bullets (bold `then`), the call with a bold
+    cyan name, the answer with bold `good` and the code block — each once (the live copy goes
+    once the message is in the list); `gg` shows the top, q returns to the prompt. The footer is
+    two rows: the title with the quit hint, then the vim keys."""
+    shots: dict[str, Any] = _fixture().run_transcript(80, 18)  # the whole turn with its blank lines
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    def find(shot: Any, text: str) -> int:
+        return next(i for i, r in enumerate(rows(shot)) if text in r)
+
+    top = shots["top"]
+    assert rows(top)[0] == "" and rows(top)[1] == "> run the command"
+    assert top.buffer[1][0].bold  # the prompt block is bold
+    y = find(top, "✻ Plan first.")
+    assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == "cyan"
+    assert rows(top)[y + 2] == "   • check pytest" and rows(top)[y + 3] == "   • then run"
+    assert top.buffer[y + 3][5].bold  # **then**
+    call = find(top, "● bash echo ok")
+    name = top.buffer[call][2]
+    assert name.data == "b" and name.fg in ("cyan", "00ffff") and name.bold  # the printed look
+    assert top.buffer[find(top, "All good.")][4].bold  # **good**
+    assert "x = 1" in rows(top)[find(top, "x = 1")] and "⎿ ok" in rows(top)
+    assert sum("Plan first" in r for r in rows(top)) == 1  # no live copy next to the message's
+    assert "q / Ctrl-O closes" in rows(top)[-2] and rows(top)[-1].startswith(" j k h l · gg G")
+    opened = shots["open"]
+    assert "x = 1" in "\n".join(rows(opened)) and "closes" in rows(opened)[-2]  # opened at the end
+    closed = shots["closed"]
+    assert any(r.startswith("✻ work") for r in rows(closed))  # the toolbar is back
+    assert any(r.startswith("›") for r in rows(closed))  # noqa: RUF001 — and the input
+
+
+@pytest.mark.slow
+def test_transcript_viewer_moves_with_vim_keys() -> None:
+    """The real key path, sixteen lines in a ten-row window: `gg` the top with the cursor on line
+    0; Ctrl-D scrolls half a page — the view starts at line 5 and the cursor follows to the new
+    top line's first non-blank; `2j` two lines down (the view stays); `zz` centres the cursor's
+    line (the view from line 2, the cursor on row 5); `{` the blank line above (row 2); `G` the
+    end, at its first non-blank; `10G` line ten by count; q leaves."""
+    shots: dict[str, Any] = _fixture().run_vim_keys(80, 12)
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    def cursor(shot: Any) -> tuple[int, int]:
+        return shot.cursor.y, shot.cursor.x
+
+    opened = shots["open"]
+    assert rows(opened)[0] == "   • then run" and rows(opened)[9] == " x = 1"  # lines 6-15
+    assert cursor(opened) == (9, 6)  # the end of the text
+    top = shots["top"]
+    assert rows(top)[1] == "> run the command" and rows(top)[9] == "⎿ ok" and cursor(top) == (0, 0)
+    half = shots["half"]
+    assert rows(half)[0] == "   • check pytest" and rows(half)[7] == "All good."  # lines 5-14
+    assert cursor(half) == (0, 3)  # the cursor followed to the new top line
+    assert rows(shots["count"]) == rows(half) and cursor(shots["count"]) == (2, 0)  # cursor only
+    center = shots["center"]
+    assert rows(center)[1] == "✻ Plan first." and rows(center)[7] == "⎿ ok"  # lines 2-11
+    assert cursor(center) == (5, 0)  # line 7, centred
+    assert rows(shots["paragraph"]) == rows(center) and cursor(shots["paragraph"]) == (2, 0)
+    end = shots["end"]
+    assert rows(end)[9] == " x = 1" and cursor(end) == (9, 1)  # the first non-blank
+    assert rows(shots["goto"]) == rows(end) and cursor(shots["goto"]) == (3, 0)  # line 10: `⎿ ok`
+
+
+@pytest.mark.slow
+def test_queued_prompt_is_echoed_only_when_dispatched() -> None:
+    """The real key path: Enter during a turn prints nothing — no `> ` line, no `(queued #N)`;
+    the toolbar counts it. The drain echoes the prompt when it dispatches it: after the running
+    turn's summary, right before that turn's answer."""
+    shots: dict[str, Any] = _fixture().run_queued(80, 14)
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    queued = rows(shots["queued"])
+    assert not any(r.startswith("> second") for r in queued)  # nothing echoed while it waits
+    toolbar = next(r for r in queued if "1 queued" in r)  # the toolbar counts it
+    assert "⏵ bash" in toolbar and "turn 1" in toolbar  # and the running turn keeps its indicator
+    assert "sleep 4" in "\n".join(queued)  # behind the turn still running
+    done = rows(shots["done"])
+    echo = next(i for i, r in enumerate(done) if r.startswith("> second prompt"))
+    summary = next(i for i, r in enumerate(done) if "api turns" in r)  # the first turn's
+    assert summary < echo and done[echo + 1] == "the answer"  # dispatched: echo, then its answer
+    assert not any("queued" in r for r in done)  # the count went with it
+
+
+@pytest.mark.slow
+def test_btw_during_a_turn_goes_out_beside_it() -> None:
+    """The real key path: `/btw` typed while a call runs is echoed at once, under the open ●
+    (`asked`) — sent beside the turn, not queued — and its answer prints as a block under a `btw`
+    marker with its own usage line (`done`); the turn's calls and answer are intact around it, the
+    ● recolour having reprinted the echo row rather than wiped it."""
+    shots: dict[str, Any] = _fixture().run_btw(80, 26)
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    asked = rows(shots["asked"])
+    call = next(i for i, r in enumerate(asked) if r.startswith("● bash") and "sleep 2" in r)
+    echo = next(i for i, r in enumerate(asked) if r == "> /btw quick one")
+    assert call < echo and not any("⎿" in r for r in asked)  # the call is still open
+    done = rows(shots["done"])
+    header = next(i for i, r in enumerate(done) if r == "  btw")
+    assert done[header + 1] == "side answer" and done[header + 2].startswith("  btw · in ")
+    assert any("echo second" in r for r in done) and "turn done" in done
+    assert sum(1 for r in done if r.startswith("> /btw")) == 1  # echoed once, at dispatch
+
+
+@pytest.mark.slow
+def test_ctrl_d_warns_before_it_quits() -> None:
+    """The real key path: one Ctrl-D on the empty prompt prints the warning and the prompt stays;
+    the second press within the window exits with 0."""
+    r: dict[str, Any] = _fixture().run_ctrl_d(80, 10)
+    warned = [row.rstrip() for row in r["shots"]["warned"].display]
+    assert "press Ctrl-D again to quit" in warned and "›" in warned  # noqa: RUF001 — the prompt stays
+    assert r["code"] == 0

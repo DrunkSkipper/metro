@@ -1,8 +1,21 @@
-"""Ctrl-O transcript: render_transcript (markers per block) and the marker lexer."""
+"""Ctrl-O transcript: fragment lines per block (markdown by rich), their text and the lexer; the
+viewer's vim motions over a read-only buffer (`_Pager` with a fake view)."""
 
 from __future__ import annotations
 
-from metro.transcript import _MarkerLexer, render_transcript
+import pytest
+from prompt_toolkit.buffer import Buffer
+from prompt_toolkit.document import Document
+from prompt_toolkit.formatted_text import fragment_list_to_text
+
+from metro.transcript import (
+    KEYS,
+    QUIT,
+    _LineLexer,
+    _Pager,
+    render_transcript,
+    render_transcript_lines,
+)
 from metro.types import (
     Message,
     Role,
@@ -38,16 +51,25 @@ def _conversation() -> list[Message]:
     ]
 
 
+def _texts(lines: list) -> list[str]:
+    return [fragment_list_to_text(line) for line in lines]
+
+
+def _styles(line: list) -> set[str]:
+    return {style for style, _ in line}
+
+
 def test_render_marks_prompts_thinking_calls_and_results() -> None:
     text = render_transcript(_conversation(), live_thinking="checking", live_text="partial answer")
     lines = text.split("\n")
     assert "> fix the bug" in lines
-    assert "✻ look at the test first" in lines and "  then the source" in lines
+    # one paragraph, so markdown joins its two source lines; the block keeps its marker
+    assert "✻ look at the test first then the source" in lines
     assert "● bash pytest -q" in lines
     assert "⎿ 1 failed" in lines and "  traceback…" in lines
     assert "✗ boom" in lines
     assert lines[-2:] == ["✻ checking", "partial answer"]  # the live turn at the end
-    assert "Fixed." in lines and "Done." in lines
+    assert "Fixed." in lines and "" in lines and "Done." in lines  # paragraphs apart
 
 
 def test_long_results_are_cut() -> None:
@@ -57,25 +79,58 @@ def test_long_results_are_cut() -> None:
     assert "… (18 more lines)" in text
 
 
-def test_marker_lexes_styles_by_marker_and_inherits_on_indented_lines() -> None:
-    from prompt_toolkit.document import Document
-
-    lex = _MarkerLexer().lex_document(
-        Document("> prompt\n✻ think\n  more\nplain\n● bash x\n⎿ ok\n✗ bad")
-    )
-    assert [lex(i)[0][0] for i in range(7)] == [
-        "class:transcript.user",
-        "class:transcript.thinking",
-        "class:transcript.thinking",
-        "",
-        "class:transcript.tool",
-        "class:transcript.result",
-        "class:transcript.error",
+def test_lines_carry_markers_as_classes_and_the_rest_plain_without_colour() -> None:
+    lines = render_transcript_lines(_conversation())
+    by_text = {fragment_list_to_text(line): line for line in lines}
+    assert by_text["> fix the bug"] == [
+        ("class:transcript.user", "> "),
+        ("class:transcript.user", "fix the bug"),
     ]
+    assert by_text["● bash pytest -q"] == [
+        ("class:transcript.tool", "● "),
+        ("class:transcript.tool bold", "bash"),  # the name bold, like the printed call line
+        ("class:transcript.tool", " pytest -q"),
+    ]
+    assert by_text["✗ boom"] == [
+        ("class:transcript.error", "✗ "),
+        ("class:transcript.error", "boom"),
+    ]
+    assert by_text["  traceback…"][0] == ("class:transcript.result", "  ")  # indented, same class
+    think = by_text["✻ look at the test first then the source"]
+    assert think[0] == ("class:transcript.thinking", "✻ ") and _styles(think[1:]) == {""}
+    assert _styles(by_text["Fixed."]) == {""}  # colour=None: markdown structure, no attributes
+    assert _texts(lines) == render_transcript(_conversation()).split("\n")  # the text is the lines'
+
+
+def test_markdown_is_rendered_with_colours_when_asked() -> None:
+    """Headings, emphasis, inline code and code blocks come out styled by rich; the thinking
+    block keeps only its `✻ ` marker and indent in the thinking class, the text is in colour."""
+    msgs = [
+        user_message("q"),
+        Message(
+            role=Role.ASSISTANT,
+            content=[
+                ThinkingBlock("## Plan\n\nRun **now**, `x = 1`.\n\n```python\ny = 2\n```\n\n- a\n"),
+                TextBlock("*later*"),
+            ],
+        ),
+    ]
+    lines = render_transcript_lines(msgs, color="standard")
+    texts = _texts(lines)
+    assert texts[3:6] == ["✻ Plan", "", "  Run now, x = 1."]  # rich soft-wraps; the block indents
+    assert "   • a" in texts and "   y = 2" in texts  # rich's padding, the block's 2-space indent
+    assert all(not t.endswith(" ") for t in texts)  # no code-block padding to the width
+    plan, run = lines[3], lines[5]
+    assert plan[0] == ("class:transcript.thinking", "✻ ")
+    assert any("magenta" in s or "underline" in s for s in _styles(plan[1:]))  # rich's h2
+    assert "bold" in _styles(run) and any("ansicyan" in s for s in _styles(run))  # **now**, `x = 1`
+    assert "italic" in _styles(lines[-1])  # *later*
+    indented = next(line for line in lines if fragment_list_to_text(line).endswith("• a"))
+    assert indented[0] == ("class:transcript.thinking", "  ")  # still the thinking block
 
 
 def test_thinking_and_text_are_rendered_not_raw_markdown() -> None:
-    """Grey, but rendered: backticks, headings, bullets and fences never reach the viewer."""
+    """Rendered by rich: backticks, headings, bullets and fences never reach the viewer raw."""
     msgs = [
         user_message("q"),
         Message(
@@ -88,5 +143,257 @@ def test_thinking_and_text_are_rendered_not_raw_markdown() -> None:
     ]
     text = render_transcript(msgs)
     assert "`" not in text and "**" not in text and "###" not in text and "```" not in text
-    assert "✻ Plan" in text and "Run pytest first." in text and "    x = 1" in text
+    assert "✻ Plan" in text and "Run pytest first." in text and "x = 1" in text
     assert "• a" in text and "• one" in text and "Fixed the bug." in text
+
+
+def test_line_lexer_hands_back_the_lines_and_nothing_beyond() -> None:
+    lines = render_transcript_lines([user_message("hi")])
+    text = "\n".join(_texts(lines))
+    assert text == "\n> hi\n"  # a blank line around the prompt
+    lex = _LineLexer(lines).lex_document(Document(text))
+    assert lex(1) == [("class:transcript.user", "> "), ("class:transcript.user", "hi")]
+    assert lex(0) == [("", "")] and lex(2) == [("", "")] and lex(3) == []
+    assert _LineLexer(lines).get_tokens("x") == [("", "x")]
+
+
+def test_a_write_tools_diff_is_shown_whole_as_the_box(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The write tools' result is a summary line and hunks: the viewer keeps every row (not cut at
+    MAX_RESULT_LINES) and shows them as the REPL's box (`diff_box`) — a rounded frame, every row
+    the same width on its ground: `-` rows red, `+` rows green, context and the gap on the code
+    block's; the markers on the same ground, nothing dimmed but the frame."""
+    monkeypatch.setenv("COLUMNS", "40")  # the box is 38 wide, its inner 34
+    diff = "@@ -1,2 +1,2 @@\n keep\n-old\n+new\n@@ -40 +40 @@\n-a\n+b"
+    msgs = [user_message(blocks=[ToolResultBlock("t", f"Updated a.py (+2 -2)\n{diff}")])]
+    lines = render_transcript_lines(msgs)
+    text = [fragment_list_to_text(line) for line in lines]
+    assert text[0] == "⎿ Updated a.py (+2 -2)" and text[-1] == ""  # a blank line closes the block
+    assert text[1] == "  ╭" + "─" * 36 + "╮" and text[-2] == "  ╰" + "─" * 36 + "╯"
+    assert all(len(t) == 40 for t in text[1:-1])  # every row of the box is the full width
+    assert [t[4:-2].strip() for t in text[2:-2]] == [
+        "1   keep",
+        "2 - old",
+        "2 + new",
+        "⋯",
+        "40 - a",
+        "40 + b",
+    ]
+    result, frame = "class:transcript.result", "class:transcript.diff.frame"
+    ctx, remove, add = (
+        "class:transcript.diff.ctx",
+        "class:transcript.diff.remove",
+        "class:transcript.diff.add",
+    )
+    assert lines[1] == [(result, "  "), (frame, "╭" + "─" * 36 + "╮")]
+    assert lines[2] == [
+        (result, "  "),
+        (ctx, "│  1 "),
+        (ctx, " "),
+        (ctx, " keep" + " " * 25 + " │"),
+    ]
+    assert lines[3] == [
+        (result, "  "),
+        (remove, "│  2 "),
+        ("class:transcript.diff.remove-mark", "-"),
+        (remove, " old" + " " * 26 + " │"),
+    ]
+    assert lines[4][1][0] == add and lines[4][2] == ("class:transcript.diff.add-mark", "+")
+    assert lines[5] == [(result, "  "), (ctx, "│ "), (ctx, "⋯"), (ctx, " " * 33 + " │")]
+    assert lines[-2] == [(result, "  "), (frame, "╰" + "─" * 36 + "╯")]
+
+
+# -- the viewer's vim motions -------------------------------------------------------------------
+
+
+class _FakeView:
+    """The last render as the pager reads it: `rows` screen rows over lines of the given heights
+    (one each by default), showing from line `scroll`."""
+
+    def __init__(self, lines: int, rows: int, heights: list[int] | None = None) -> None:
+        self.rows = rows
+        self._heights = heights or [1] * lines
+        self.scroll = 0
+
+    def rows_of(self, lineno: int) -> int:
+        return self._heights[lineno]
+
+    @property
+    def first(self) -> int:
+        return self.scroll
+
+
+def _pager(
+    text: str, *, at: int = 0, rows: int = 10, heights: list[int] | None = None
+) -> tuple[_Pager, _FakeView]:
+    buffer = Buffer(document=Document(text, cursor_position=at), read_only=True)
+    view = _FakeView(text.count("\n") + 1, rows, heights)
+    return _Pager(buffer, view), view
+
+
+def _at(pager: _Pager) -> tuple[int, int]:
+    doc = pager.doc
+    return doc.cursor_position_row, doc.cursor_position_col
+
+
+def test_the_footer_lists_the_vim_keys_and_fits_eighty_columns() -> None:
+    assert len(KEYS) <= 80 and len(KEYS) + len(QUIT) > 80  # the keys need their own row
+    assert "q / Ctrl-O closes" in QUIT
+
+
+def test_line_motions_take_counts_and_keep_the_wanted_column() -> None:
+    pager, _ = _pager("one\n  two\nthree\nfour", at=14)  # the last `e` of `three`
+    assert _at(pager) == (2, 4)
+    pager.line(1, down=False)
+    assert _at(pager) == (1, 4)  # `  two`: the column exists
+    pager.line(1, down=False)
+    assert _at(pager) == (0, 2)  # `one`: its last character, the wanted column is still 4
+    pager.line(2, down=True)
+    assert _at(pager) == (2, 4)  # back where the column exists
+    pager.line(5, down=True)
+    assert _at(pager) == (3, 3)  # the last line
+    pager.line(9, down=False)
+    assert _at(pager) == (0, 2)  # the first line
+
+
+def test_column_motions_stay_on_the_line() -> None:
+    pager, _ = _pager("abc def\n  x")
+    pager.column(3, right=True)
+    assert _at(pager) == (0, 3)
+    pager.column(10, right=True)
+    assert _at(pager) == (0, 6)  # `l` stops on the last character, never past it
+    pager.column(10, right=False)
+    assert _at(pager) == (0, 0)  # `h` stops at column 0
+
+
+def test_line_edges_are_vims() -> None:
+    """`$` is the last character (an empty line: column 0), `count - 1` lines down; `^` the first
+    non-blank, `0` the column."""
+    pager, _ = _pager("abc\n  def\n\n  ghi")
+    pager.line_end(1)
+    assert _at(pager) == (0, 2)
+    pager.line_end(3)
+    assert _at(pager) == (2, 0)
+    pager.line(1, down=True)
+    pager.line_start(non_blank=True)
+    assert _at(pager) == (3, 2)  # `^`
+    pager.column(5, right=True)
+    pager.line_start(non_blank=False)
+    assert _at(pager) == (3, 0)  # `0`
+    pager.line(1, down=False)
+    pager.line_start(non_blank=True)
+    assert _at(pager) == (2, 0)  # `^` on a blank line
+
+
+def test_word_motions_cross_lines() -> None:
+    pager, _ = _pager("foo bar\n\n  baz-qux end")
+    pager.word(1, forward=True)
+    assert _at(pager) == (0, 4)  # `w`: bar
+    pager.word(1, forward=True)
+    assert _at(pager) == (2, 2)  # over the blank line: baz
+    pager.word(1, forward=False)
+    assert _at(pager) == (0, 4)  # `b`: back to bar
+    pager.word(2, forward=True, end=True)
+    assert _at(pager) == (2, 4)  # `2e`: the end of bar, then of baz
+    pager.word(1, forward=True)
+    assert _at(pager) == (2, 5)  # `-` is a word of its own to prompt_toolkit
+
+
+def test_paragraphs_hop_between_the_blank_lines() -> None:
+    text = "a\nb\n\nc\n\nd\ne"  # rows 2 and 4 are the blanks between the blocks
+    pager, _ = _pager(text)
+    pager.paragraph(1, forward=True)
+    assert _at(pager) == (2, 0)
+    pager.paragraph(3, forward=True)
+    assert _at(pager) == (4, 0)  # fewer blanks than the count: the last one there is
+    pager.paragraph(1, forward=True)
+    assert _at(pager) == (6, 0)  # none left: the last line
+    pager.paragraph(1, forward=False)
+    assert _at(pager) == (4, 0)
+    pager.paragraph(5, forward=False)
+    assert _at(pager) == (2, 0)  # the one blank there is
+    pager.paragraph(5, forward=False)
+    assert _at(pager) == (0, 0)  # nothing earlier: the first line
+
+
+def test_gg_and_G_take_a_line_number_or_the_ends() -> None:
+    pager, _ = _pager("a\n  b\nc", at=5)
+    pager.jump(None, first=True)
+    assert _at(pager) == (0, 0)
+    pager.jump(None, first=False)
+    assert _at(pager) == (2, 0)
+    pager.jump(2, first=True)
+    assert _at(pager) == (1, 2)  # line 2, its first non-blank
+    pager.jump(9, first=False)
+    assert _at(pager) == (2, 0)  # clamped
+
+
+def test_scrolling_moves_the_window_and_keeps_the_cursor_in_it() -> None:
+    """Twelve lines in a six-row window, lines 2 and 4 wrapped to two and three rows; the cursor
+    on line 3, the window from line 2. Ctrl-D (half the window, three rows): the window starts at
+    line 4 and the cursor, left above it, follows to the new top. Ctrl-U: back, the cursor keeps
+    line 4 — now the last line shown whole. Past either end: clamped; with nothing to scroll,
+    nothing moves."""
+    pager, view = _pager(
+        "\n".join(f"l{i}" for i in range(12)),
+        at=9,
+        rows=6,
+        heights=[1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1, 1],
+    )
+    view.scroll = 2
+    assert _at(pager) == (3, 0)
+    pager.scroll(3)
+    assert (view.scroll, _at(pager)) == (4, (4, 0))  # rows 2-3 went; the cursor follows down
+    pager.scroll(-3)
+    assert (view.scroll, _at(pager)) == (2, (4, 0))  # the cursor stays: line 4 is the last whole
+    pager.scroll(-10)
+    assert (view.scroll, _at(pager)) == (0, (3, 0))  # the top; the cursor to the last whole line
+    pager.scroll(-10)
+    assert (view.scroll, _at(pager)) == (0, (3, 0))  # nothing to scroll
+    pager.scroll(100)
+    assert (view.scroll, _at(pager)) == (6, (6, 0))  # the last first line is 6 (six rows of 1)
+    pager.scroll(3)
+    assert (view.scroll, _at(pager)) == (6, (6, 0))
+
+
+def test_h_m_l_are_the_windows_lines_counted_in_rows() -> None:
+    pager, view = _pager(
+        "\n".join(f"l{i}" for i in range(12)), rows=6, heights=[1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1, 1]
+    )
+    pager.window_line("top")
+    assert _at(pager) == (0, 0)
+    pager.window_line("top", 3)
+    assert _at(pager) == (2, 0)  # `3H`: two lines below the top
+    pager.window_line("middle")
+    assert _at(pager) == (2, 0)  # the middle row is line 2's second row
+    pager.window_line("bottom")
+    assert _at(pager) == (3, 0)  # line 4 takes three rows: it is cut, so 3 is the last whole
+    pager.window_line("bottom", 2)
+    assert _at(pager) == (2, 0)
+    view.scroll = 4
+    pager.window_line("bottom")
+    assert _at(pager) == (7, 0)  # lines 4-7: 3 + 1 + 1 + 1 rows
+
+
+def test_z_commands_put_the_cursor_line_top_middle_or_bottom() -> None:
+    pager, view = _pager(
+        "\n".join(f"l{i}" for i in range(12)), rows=6, heights=[1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1, 1]
+    )
+    pager.goto(5)
+    pager.scroll_cursor("top")
+    assert view.scroll == 5 and _at(pager) == (5, 0)  # the cursor does not move
+    pager.scroll_cursor("middle")
+    assert view.scroll == 4  # line 4 fills rows 0-2: line 5 starts at the middle row
+    pager.scroll_cursor("bottom")
+    assert view.scroll == 0  # the next render raises it until line 5 is whole at the bottom
+    pager.goto(1)
+    pager.scroll_cursor("middle")
+    assert view.scroll == 0  # near the top: as far as it goes
+
+
+def test_window_motions_do_nothing_before_a_render() -> None:
+    """`render_info` is None until the first draw; the motions that need it wait for it."""
+    pager, view = _pager("a\nb\nc", rows=0)
+    pager.scroll(3)
+    pager.window_line("top")
+    pager.scroll_cursor("bottom")
+    assert view.scroll == 0 and _at(pager) == (0, 0)

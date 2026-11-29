@@ -1,26 +1,50 @@
 """Ctrl-O: the full transcript of this session, scrollable, on the alternate screen.
 
 The REPL's scrollback shows answers and tool lines only — thinking is a one-line pane, results
-are previews. This view renders the live message list (`AgentLoop.messages`) as text: every
-prompt as a `>` line, the full thinking as `✻` lines, each call with its result, then the turn in
-progress. The text stays plain; styles come from the line markers (`_MarkerLexer`).
+are previews. This view renders the live message list (`AgentLoop.messages`): every prompt as a
+`>` line, the full thinking as a `✻` block, each call with its result, then the turn in
+progress. Model text and thinking are markdown, rendered by rich exactly as the REPL renders
+answers (colours and code theme included; thinking keeps its `✻` marker and an indent);
+prompts, calls and results are plain lines with a marker — a write tool's result is its diff,
+whole, numbered and coloured like the REPL's. Everything is built as prompt_toolkit
+fragment lines once: the viewer's buffer holds their text and its lexer hands the fragments back
+per line, so what is styled is exactly what is scrolled. `render_transcript` is their plain text.
+
+The keys are vim's normal mode (`_Pager`): `j k h l`, `gg` / `G`, `0 ^ $`, `w b e`, `{ }` across
+the blank lines between blocks, all with a count (`5j`); the scrolling ones — `Ctrl-D/U`,
+`Ctrl-F/B`, `Ctrl-E/Y`, `H M L`, `zt zz zb` — move the window and read the last render's line
+heights, so a wrapped line counts for what it takes on screen.
 """
 
 from __future__ import annotations
 
+import io
+import shutil
 from collections.abc import Sequence
-from typing import Any
+from functools import lru_cache
+from typing import Any, Protocol
 
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
+from prompt_toolkit.filters import has_arg
+from prompt_toolkit.formatted_text import (
+    ANSI,
+    StyleAndTextTuples,
+    fragment_list_to_text,
+    split_lines,
+    to_formatted_text,
+)
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.lexers import Lexer
+from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import Style
+from rich.console import Console
+from rich.markdown import Markdown
 
-from metro.render import plain_markdown
+from metro.render import diff_box
 from metro.types import (
     Message,
     Role,
@@ -32,84 +56,476 @@ from metro.types import (
 )
 
 MAX_RESULT_LINES = 12
-HELP = " ↑ ↓ PgUp PgDn Home End · q / Ctrl-O closes "
+QUIT = " q / Ctrl-O closes "  # the footer's first row, after the title
+KEYS = " j k h l · gg G · { } · 0 ^ $ · w b e · C-d/u C-f/b C-e/y · H M L · zt zz zb "
 USER, THINK, TOOL, RESULT, ERROR = "user", "thinking", "tool", "result", "error"
-_MARKERS = {"> ": USER, "✻ ": THINK, "● ": TOOL, "⎿ ": RESULT, "✗ ": ERROR}
+# a write tool's diff (`diff_box`): the frame, the code block's ground, a `-` and a `+` row, and
+# their markers on the same ground
+DIFF_FRAME, DIFF_CTX, DIFF_REMOVE, DIFF_ADD = "diff.frame", "diff.ctx", "diff.remove", "diff.add"
+DIFF_REMOVE_MARK, DIFF_ADD_MARK = "diff.remove-mark", "diff.add-mark"
+_RICH_COLORS = {
+    ColorDepth.DEPTH_24_BIT: "truecolor",
+    ColorDepth.DEPTH_8_BIT: "256",
+    ColorDepth.DEPTH_4_BIT: "standard",
+}
 
 
-def _marked(lines: list[str], first: str, rest: str) -> list[str]:
-    """The first line gets the marker (`✻ `), the following ones are indented under it."""
-    return [first + lines[0], *(rest + line for line in lines[1:])] if lines else []
+def rich_color_system() -> str | None:
+    """rich's name for the terminal's colour depth — the one the viewer's app renders with."""
+    return _RICH_COLORS.get(ColorDepth.default())
 
 
-def render_transcript(
-    messages: Sequence[Message], *, live_thinking: str = "", live_text: str = ""
-) -> str:
-    """Plain text with one marker per block; `live_*` is the turn in progress."""
-    out: list[str] = []
+def _class(cls: str) -> str:
+    return f"class:transcript.{cls}"
+
+
+def _rstrip_plain(line: StyleAndTextTuples) -> StyleAndTextTuples:
+    """Drop trailing plain spaces: rich pads code blocks to its width and the viewer wraps
+    itself; padding that carries a background (other code themes) stays."""
+    out = list(line)
+    while out and not out[-1][0] and not out[-1][1].strip():
+        out.pop()
+    if out and not out[-1][0]:
+        out[-1] = (out[-1][0], out[-1][1].rstrip())
+    return out or [("", "")]
+
+
+@lru_cache(maxsize=512)
+def _markdown_lines(
+    text: str, color: str | None, code_theme: str, width: int
+) -> tuple[StyleAndTextTuples, ...]:
+    """rich's rendering of `text` as fragment lines, cached per block: a long session reopens
+    its transcript instantly. No soft wrapping (the viewer wraps to its own width), no trailing
+    blank line (blocks are stacked directly)."""
+    buf = io.StringIO()
+    Console(file=buf, width=width, color_system=color, soft_wrap=True).print(
+        Markdown(text, code_theme=code_theme), markup=False, highlight=False
+    )
+    lines = [
+        _rstrip_plain(list(line)) for line in split_lines(to_formatted_text(ANSI(buf.getvalue())))
+    ]
+    while lines and not fragment_list_to_text(lines[-1]):
+        lines.pop()
+    return tuple(tuple(line) for line in lines)
+
+
+def markdown_lines(
+    text: str, *, color: str | None, code_theme: str = "ansi_dark", width: int | None = None
+) -> list[StyleAndTextTuples]:
+    """Markdown as fragment lines — headings, emphasis, code blocks and colours as rich renders
+    them; `color=None` is structure without colour."""
+    width = width or shutil.get_terminal_size().columns
+    return [list(line) for line in _markdown_lines(text, color, code_theme, width)]
+
+
+def _marked(lines: Sequence[StyleAndTextTuples], marker: str, cls: str) -> list[StyleAndTextTuples]:
+    """The first line gets the marker in its block's class; the others are indented under it
+    (blank ones stay empty: no trailing spaces)."""
+    if not lines:
+        return []
+    head = _class(cls)
+    rest = [[(head, "  "), *line] if fragment_list_to_text(line) else line for line in lines[1:]]
+    return [[(head, marker), *lines[0]], *rest]
+
+
+def _plain(lines: Sequence[str], cls: str) -> list[StyleAndTextTuples]:
+    return [[(_class(cls), line)] for line in lines]
+
+
+def _is_diff(lines: Sequence[str]) -> bool:
+    """A write tool's result: the summary line, then hunks (`files._changed`)."""
+    return len(lines) > 1 and lines[1].startswith("@@ ")
+
+
+def _diff_block(lines: Sequence[str], width: int | None = None) -> list[StyleAndTextTuples]:
+    """A write tool's result whole — never cut at MAX_RESULT_LINES, the change is the point: the
+    summary as the `⎿` line, then the box of `diff_box` like the REPL's, two cells in — every row
+    painted to the width on its ground (a class per kind), the frame muted, nothing else dimmed."""
+    head = _class(RESULT)
+    out: list[StyleAndTextTuples] = [[(head, "⎿ "), (head, lines[0])]]
+    box = diff_box("\n".join(lines[1:]), (width or shutil.get_terminal_size().columns) - 2)
+    for kind, before, marker, after, pad in box:
+        if kind == "border":
+            out.append([(head, "  "), (_class(DIFF_FRAME), before)])
+            continue
+        ground = DIFF_REMOVE if kind == "-" else DIFF_ADD if kind == "+" else DIFF_CTX
+        mark = DIFF_REMOVE_MARK if kind == "-" else DIFF_ADD_MARK if kind == "+" else ground
+        out.append(
+            [
+                (head, "  "),
+                (_class(ground), "│ " + before),
+                (_class(mark), marker),
+                (_class(ground), after + " " * pad + " │"),
+            ]
+        )
+    return out
+
+
+def render_transcript_lines(
+    messages: Sequence[Message],
+    *,
+    live_thinking: str = "",
+    live_text: str = "",
+    color: str | None = None,
+    code_theme: str = "ansi_dark",
+) -> list[StyleAndTextTuples]:
+    """The transcript as fragment lines; `live_*` is the turn in progress, `color` rich's colour
+    system for the markdown (None = structure without colour)."""
+    md = markdown_lines
+    out: list[StyleAndTextTuples] = []
     for m in messages:
         if m.role is Role.USER:
             for r in (b for b in m.content if isinstance(b, ToolResultBlock)):
                 lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]
-                out += _marked(lines[:MAX_RESULT_LINES], "✗ " if r.is_error else "⎿ ", "  ")
+                cls = ERROR if r.is_error else RESULT
+                if not r.is_error and _is_diff(lines):
+                    out += _diff_block(lines)
+                    continue
+                out += _marked(
+                    _plain(lines[:MAX_RESULT_LINES], cls), "✗ " if r.is_error else "⎿ ", cls
+                )
                 if len(lines) > MAX_RESULT_LINES:
-                    out.append(f"  … ({len(lines) - MAX_RESULT_LINES} more lines)")
+                    out.append([(_class(cls), f"  … ({len(lines) - MAX_RESULT_LINES} more lines)")])
+            if any(isinstance(b, ToolResultBlock) for b in m.content):
+                out.append([("", "")])  # the execution stands alone
             text = "\n".join(b.text for b in m.content if isinstance(b, TextBlock))
             if text.strip():
-                out += ["", *_marked(text.strip().split("\n"), "> ", "  "), ""]
+                out += [
+                    [("", "")],
+                    *_marked(_plain(text.strip().split("\n"), USER), "> ", USER),
+                    [("", "")],
+                ]
             continue
         for b in m.content:
             if isinstance(b, ThinkingBlock) and b.thinking.strip():
-                out += _marked(plain_markdown(b.thinking), "✻ ", "  ")  # grey, but rendered
+                out += _marked(md(b.thinking, color=color, code_theme=code_theme), "✻ ", THINK)
+                out.append([("", "")])  # the thought entry stands alone
             elif isinstance(b, TextBlock) and b.text.strip():
-                out += plain_markdown(b.text)
+                out += md(b.text, color=color, code_theme=code_theme)
             elif isinstance(b, ToolUseBlock):
-                out.append(f"● {b.name} {preview_of(b.name, b.input)}")
+                head = _class(TOOL)
+                out.append(
+                    [
+                        (head, "● "),
+                        (f"{head} bold", b.name),
+                        (head, " " + preview_of(b.name, b.input)),
+                    ]
+                )
     if live_thinking.strip():
-        out += _marked(plain_markdown(live_thinking), "✻ ", "  ")
+        out += _marked(md(live_thinking, color=color, code_theme=code_theme), "✻ ", THINK)
     if live_text.strip():
-        out += plain_markdown(live_text)
-    return "\n".join(out)
+        out += md(live_text, color=color, code_theme=code_theme)
+    return out
 
 
-class _MarkerLexer(Lexer):
-    """Styles by marker: a marker line sets the class, indented lines inherit it."""
+def render_transcript(
+    messages: Sequence[Message],
+    *,
+    live_thinking: str = "",
+    live_text: str = "",
+    color: str | None = None,
+    code_theme: str = "ansi_dark",
+) -> str:
+    """The transcript as plain text: what the fragment lines say, one line each."""
+    lines = render_transcript_lines(
+        messages,
+        live_thinking=live_thinking,
+        live_text=live_text,
+        color=color,
+        code_theme=code_theme,
+    )
+    return "\n".join(fragment_list_to_text(line) for line in lines)
+
+
+class _LineLexer(Lexer):
+    """Hands back fragment line `lineno`; the buffer holds the very same text."""
+
+    def __init__(self, lines: Sequence[StyleAndTextTuples]) -> None:
+        self.lines = lines
 
     def get_tokens(self, line: str) -> list[tuple[str, str]]:
-        cls = _MARKERS.get(line[:2], "")
-        return [(f"class:transcript.{cls}", line)] if cls else [("", line)]
+        return [("", line)]
 
     def lex_document(self, document: Document) -> Any:
-        lines = document.lines
-        styles: list[str] = []
-        state = ""
-        for line in lines:
-            cls = _MARKERS.get(line[:2])
-            if cls:
-                state = cls
-            elif not line.startswith("  "):
-                state = ""  # a blank or unmarked line ends the block
-            styles.append(state)
+        lines = self.lines
 
         def get(lineno: int) -> list[tuple[str, str]]:
-            if lineno >= len(lines):
-                return []
-            return (
-                [(f"class:transcript.{styles[lineno]}", lines[lineno])]
-                if styles[lineno]
-                else [("", lines[lineno])]
-            )
+            return list(lines[lineno]) if lineno < len(lines) else []
 
         return get
 
 
-async def show_transcript(text: str, *, title: str = "transcript") -> None:
-    """Full-screen, alternate buffer; closes on q / Esc / Ctrl-O / Ctrl-C. Opens at the end."""
+def _first_non_blank(line: str) -> int:
+    """Column of the first non-blank (0 on a blank line): vim's `^`, and where its `G`, `H`/`M`/`L`
+    and `{`/`}` put the cursor."""
+    indent = len(line) - len(line.lstrip())
+    return indent if indent < len(line) else 0
+
+
+def _blank(line: str) -> bool:
+    return not line.strip()
+
+
+class _View(Protocol):
+    """What the pager needs of the last render: the window's height in screen rows, the rows a
+    document line takes once wrapped, its first visible line and the scroll offset — the first
+    line to show, which the next render clamps so the cursor's line stays whole and visible
+    (prompt_toolkit never scrolls past the end either). `_WindowView` reads a `Window`; the tests
+    hand in a fake."""
+
+    @property
+    def rows(self) -> int: ...
+
+    def rows_of(self, lineno: int) -> int: ...
+
+    @property
+    def first(self) -> int: ...
+
+    @property
+    def scroll(self) -> int: ...
+
+    @scroll.setter
+    def scroll(self, lineno: int) -> None: ...
+
+
+class _WindowView:
+    def __init__(self, window: Window) -> None:
+        self.window = window
+
+    @property
+    def rows(self) -> int:
+        info = self.window.render_info
+        return info.window_height if info else 0
+
+    def rows_of(self, lineno: int) -> int:
+        info = self.window.render_info
+        return info.get_height_for_line(lineno) if info else 1
+
+    @property
+    def first(self) -> int:
+        info = self.window.render_info
+        return info.displayed_lines[0] if info and info.displayed_lines else 0
+
+    @property
+    def scroll(self) -> int:
+        return self.window.vertical_scroll
+
+    @scroll.setter
+    def scroll(self, lineno: int) -> None:
+        self.window.vertical_scroll = lineno
+
+
+class _Pager:
+    """Vim's normal-mode motions over the viewer's read-only buffer. Line motions are the
+    buffer's; the scrolling ones move the window instead and the cursor keeps its line unless it
+    would leave the window (vim's rule for Ctrl-D and friends), landing on the window's first or
+    last line at the first non-blank. Everything is counted in screen rows through the last
+    render's line heights, so a wrapped line is what it takes on screen. Every method takes the
+    count the keys feed it (`event.arg`, 1 when none was typed)."""
+
+    def __init__(self, buffer: Buffer, view: _View) -> None:
+        self.buffer = buffer
+        self.view = view
+
+    @property
+    def doc(self) -> Document:
+        return self.buffer.document
+
+    def goto(self, row: int) -> None:
+        """The cursor to the first non-blank of line `row`, clamped to the document."""
+        doc = self.doc
+        row = max(0, min(row, doc.line_count - 1))
+        self.buffer.cursor_position = doc.translate_row_col_to_index(
+            row, _first_non_blank(doc.lines[row])
+        )
+
+    def line(self, count: int, *, down: bool) -> None:
+        """`j` / `k`: `count` lines, the wanted column kept across shorter lines (on their last
+        character, where vim puts it) for the next `j` / `k`."""
+        doc = self.doc
+        column = self.buffer.preferred_column or doc.cursor_position_col
+        row = max(0, min(doc.cursor_position_row + (count if down else -count), doc.line_count - 1))
+        self.buffer.cursor_position = doc.translate_row_col_to_index(
+            row, min(column, max(0, len(doc.lines[row]) - 1))
+        )
+        self.buffer.preferred_column = column
+
+    def column(self, count: int, *, right: bool) -> None:
+        """`h` / `l`: `count` columns within the line — `h` stops at column 0, `l` on the last
+        character (`$` is what goes to the end)."""
+        doc = self.doc
+        col = doc.cursor_position_col
+        col = min(col + count, len(doc.current_line) - 1) if right else max(0, col - count)
+        self.buffer.cursor_position = doc.translate_row_col_to_index(doc.cursor_position_row, col)
+
+    def line_start(self, *, non_blank: bool) -> None:
+        """`0`, or `^` / Home: the first non-blank."""
+        doc = self.doc
+        col = _first_non_blank(doc.current_line) if non_blank else 0
+        self.buffer.cursor_position = doc.translate_row_col_to_index(doc.cursor_position_row, col)
+
+    def line_end(self, count: int) -> None:
+        """`$` / End: the last character, `count - 1` lines down."""
+        self.line(count - 1, down=True)
+        doc = self.doc
+        self.buffer.cursor_position = doc.translate_row_col_to_index(
+            doc.cursor_position_row, max(0, len(doc.current_line) - 1)
+        )
+
+    def word(self, count: int, *, forward: bool, end: bool = False) -> None:
+        """`w` / `b`, or `e`, by prompt_toolkit's word rules (a run of punctuation is a word too);
+        its word end is one past the last character, vim's `e` sits on it."""
+        doc = self.doc
+        if end:
+            pos = doc.find_next_word_ending(count=count)
+            pos = pos - 1 if pos is not None else None
+        elif forward:
+            pos = doc.find_next_word_beginning(count=count)
+        else:
+            pos = doc.find_previous_word_beginning(count=count)
+        if pos is not None:
+            self.buffer.cursor_position += pos
+
+    def paragraph(self, count: int, *, forward: bool) -> None:
+        """`{` / `}`: the next / previous blank line — the transcript's blocks stand between them
+        — the `count`-th, or the last one there is; the document's last / first line when there is
+        none at all."""
+        doc = self.doc
+        rel = (
+            doc.find_next_matching_line(_blank, count)
+            if forward
+            else doc.find_previous_matching_line(_blank, count)
+        )
+        if rel is None:
+            self.goto(doc.line_count - 1 if forward else 0)
+        else:
+            self.goto(doc.cursor_position_row + rel)
+
+    def jump(self, count: int | None, *, first: bool) -> None:
+        """`gg` / `G`: the first / last line; a count is the line number."""
+        if count is not None:
+            self.goto(count - 1)
+        else:
+            self.goto(0 if first else self.doc.line_count - 1)
+
+    def window_line(self, where: str, count: int = 1) -> None:
+        """`H` / `M` / `L`: the window's first line (`count` - 1 down), its middle, or its last
+        line shown whole (`count` - 1 up)."""
+        if not self.view.rows:
+            return
+        top = self.view.first
+        if where == "top":
+            row = top + count - 1
+        elif where == "bottom":
+            row = max(top, self._last_fitting(top) - count + 1)
+        else:
+            row = self._middle(top)
+        self.goto(row)
+
+    def scroll(self, rows: int) -> None:
+        """`Ctrl-D/U/F/B/E/Y`: the window moves `rows` screen rows, down when positive; nothing
+        moves when there is nothing to scroll (the document fits, or the end is reached). The
+        cursor is placed before the offset is set: the next render clamps the offset to what keeps
+        the cursor's line whole and visible, which would otherwise undo the scroll."""
+        if not self.view.rows:
+            return
+        top = self.view.first
+        new = min(self._skip(top, rows), self._topmost()) if rows > 0 else self._back(top, -rows)
+        if new == top:
+            return
+        row = self.doc.cursor_position_row
+        row = new if row < new else min(row, self._last_fitting(new))
+        self.goto(row)
+        self.view.scroll = new
+
+    def scroll_cursor(self, where: str) -> None:
+        """`zt` / `zz` / `zb`: the cursor line to the top, the middle or the bottom of the window;
+        the cursor itself does not move. Near the ends the render clamps the offset, as vim does."""
+        if not self.view.rows:
+            return
+        row = self.doc.cursor_position_row
+        if where == "top":
+            self.view.scroll = row
+        elif where == "bottom":
+            self.view.scroll = 0  # the render raises it until the line is whole and visible
+        else:
+            used, y = 0, row - 1
+            while y > 0 and used + self.view.rows_of(y) < self.view.rows // 2:
+                used += self.view.rows_of(y)
+                y -= 1
+            self.view.scroll = max(0, y)
+
+    # -- the window's arithmetic, in screen rows -------------------------------------------------
+
+    def _skip(self, start: int, rows: int) -> int:
+        """The first line after `start` once `rows` screen rows are covered."""
+        y, used = start, 0
+        while y < self.doc.line_count and used < rows:
+            used += self.view.rows_of(y)
+            y += 1
+        return y
+
+    def _back(self, start: int, rows: int) -> int:
+        """Like `_skip`, upwards: the line `rows` rows above `start`."""
+        y, used = start - 1, 0
+        while y >= 0 and used < rows:
+            used += self.view.rows_of(y)
+            y -= 1
+        return y + 1
+
+    def _topmost(self) -> int:
+        """The last possible first line: the one that still shows the document's end — the
+        offset prompt_toolkit clamps to (its `topmost_visible`)."""
+        y, used = self.doc.line_count - 1, 0
+        while y >= 0 and used < self.view.rows:
+            used += self.view.rows_of(y)
+            y -= 1
+        return y + 1
+
+    def _last_fitting(self, top: int) -> int:
+        """The last line shown whole when `top` is the first: the cursor may land there without
+        the render scrolling to make its line fit."""
+        y, used = top, 0
+        while y < self.doc.line_count and used + self.view.rows_of(y) <= self.view.rows:
+            used += self.view.rows_of(y)
+            y += 1
+        return max(top, y - 1)
+
+    def _middle(self, top: int) -> int:
+        """The line under the window's middle row."""
+        y, start = top, 0
+        half = self.view.rows // 2
+        while y < self.doc.line_count - 1 and start + self.view.rows_of(y) <= half:
+            start += self.view.rows_of(y)
+            y += 1
+        return y
+
+
+async def show_transcript(
+    lines: Sequence[StyleAndTextTuples], *, title: str = "transcript"
+) -> None:
+    """Full-screen, alternate buffer; closes on q / Esc / Ctrl-O / Ctrl-C. Opens at the end; the
+    keys are vim's normal mode (KEYS in the footer), counts included: the digits build `event.arg`,
+    and a `0` is the line start unless a count is under way."""
+    text = "\n".join(fragment_list_to_text(line) for line in lines)
     buffer = Buffer(document=Document(text, cursor_position=len(text)), read_only=True)
+    window = Window(
+        BufferControl(buffer=buffer, lexer=_LineLexer(lines), focusable=True), wrap_lines=True
+    )
+    pager = _Pager(buffer, _WindowView(window))
     kb = KeyBindings()
 
-    def page(app: object) -> int:
-        return max(1, app.output.get_size().rows - 3)  # type: ignore[attr-defined]
+    def typed(event: Any) -> int | None:
+        """The count that was typed, None when none — `gg` and `G` read the difference."""
+        return event.arg if event.arg_present else None
+
+    def half() -> int:
+        """Ctrl-D/U without a count: half the window, vim's default 'scroll'."""
+        return max(1, pager.view.rows // 2)
+
+    def page() -> int:
+        """Ctrl-F/B: a page with two rows of overlap, as vim scrolls."""
+        return max(1, pager.view.rows - 2)
 
     @kb.add("q")
     @kb.add("escape")
@@ -118,45 +534,145 @@ async def show_transcript(text: str, *, title: str = "transcript") -> None:
     def _exit(event: Any) -> None:
         event.app.exit()
 
-    @kb.add("up")
-    @kb.add("k")
-    def _up(event: Any) -> None:
-        event.app.current_buffer.cursor_up()
+    for digit in "123456789":
+
+        @kb.add(digit)
+        def _digit(event: Any, digit: str = digit) -> None:
+            event.append_to_arg_count(digit)
+
+    @kb.add("0", filter=has_arg)
+    def _zero(event: Any) -> None:
+        event.append_to_arg_count("0")
 
     @kb.add("down")
     @kb.add("j")
     def _down(event: Any) -> None:
-        event.app.current_buffer.cursor_down()
+        pager.line(event.arg, down=True)
 
-    @kb.add("pageup")
-    def _pageup(event: Any) -> None:
-        event.app.current_buffer.cursor_up(count=page(event.app))
+    @kb.add("up")
+    @kb.add("k")
+    def _up(event: Any) -> None:
+        pager.line(event.arg, down=False)
 
-    @kb.add("pagedown")
-    def _pagedown(event: Any) -> None:
-        event.app.current_buffer.cursor_down(count=page(event.app))
+    @kb.add("right")
+    @kb.add("l")
+    def _right(event: Any) -> None:
+        pager.column(event.arg, right=True)
+
+    @kb.add("left")
+    @kb.add("h")
+    def _left(event: Any) -> None:
+        pager.column(event.arg, right=False)
 
     @kb.add("home")
-    @kb.add("g")
-    def _home(event: Any) -> None:
-        event.app.current_buffer.cursor_position = 0
+    @kb.add("^")
+    def _caret(event: Any) -> None:
+        pager.line_start(non_blank=True)
+
+    @kb.add("0", filter=~has_arg)
+    def _line_start(event: Any) -> None:
+        pager.line_start(non_blank=False)
 
     @kb.add("end")
-    @kb.add("G")
-    def _end(event: Any) -> None:
-        buf = event.app.current_buffer
-        buf.cursor_position = len(buf.text)
+    @kb.add("$")
+    def _dollar(event: Any) -> None:
+        pager.line_end(event.arg)
 
-    control = BufferControl(buffer=buffer, lexer=_MarkerLexer(), focusable=True)
+    @kb.add("w")
+    def _w(event: Any) -> None:
+        pager.word(event.arg, forward=True)
+
+    @kb.add("b")
+    def _b(event: Any) -> None:
+        pager.word(event.arg, forward=False)
+
+    @kb.add("e")
+    def _e(event: Any) -> None:
+        pager.word(event.arg, forward=True, end=True)
+
+    @kb.add("}")
+    def _paragraph_down(event: Any) -> None:
+        pager.paragraph(event.arg, forward=True)
+
+    @kb.add("{")
+    def _paragraph_up(event: Any) -> None:
+        pager.paragraph(event.arg, forward=False)
+
+    @kb.add("g", "g")
+    def _gg(event: Any) -> None:
+        pager.jump(typed(event), first=True)
+
+    @kb.add("G")
+    def _G(event: Any) -> None:
+        pager.jump(typed(event), first=False)
+
+    @kb.add("H")
+    def _H(event: Any) -> None:
+        pager.window_line("top", event.arg)
+
+    @kb.add("M")
+    def _M(event: Any) -> None:
+        pager.window_line("middle")
+
+    @kb.add("L")
+    def _L(event: Any) -> None:
+        pager.window_line("bottom", event.arg)
+
+    @kb.add("c-d")
+    def _half_down(event: Any) -> None:
+        pager.scroll(event.arg if event.arg_present else half())
+
+    @kb.add("c-u")
+    def _half_up(event: Any) -> None:
+        pager.scroll(-(event.arg if event.arg_present else half()))
+
+    @kb.add("c-f")
+    @kb.add("pagedown")
+    def _page_down(event: Any) -> None:
+        pager.scroll(page() * event.arg)
+
+    @kb.add("c-b")
+    @kb.add("pageup")
+    def _page_up(event: Any) -> None:
+        pager.scroll(-page() * event.arg)
+
+    @kb.add("c-e")
+    def _line_down(event: Any) -> None:
+        pager.scroll(event.arg)
+
+    @kb.add("c-y")
+    def _line_up(event: Any) -> None:
+        pager.scroll(-event.arg)
+
+    @kb.add("z", "t")
+    @kb.add("z", "enter")
+    @kb.add("z", "+")
+    def _zt(event: Any) -> None:
+        pager.scroll_cursor("top")
+
+    @kb.add("z", "z")
+    @kb.add("z", ".")
+    def _zz(event: Any) -> None:
+        pager.scroll_cursor("middle")
+
+    @kb.add("z", "b")
+    @kb.add("z", "-")
+    def _zb(event: Any) -> None:
+        pager.scroll_cursor("bottom")
+
     layout = Layout(
         HSplit(
             [
-                Window(control, wrap_lines=True),
+                window,
                 Window(
                     FormattedTextControl(
-                        [(f"class:transcript.{USER}", title), ("class:transcript.help", HELP)]
+                        [
+                            (_class(USER), title),
+                            ("class:transcript.help", QUIT + "\n"),
+                            ("class:transcript.keys", KEYS),
+                        ]
                     ),
-                    height=1,
+                    height=2,
                 ),
             ]
         )
@@ -168,12 +684,21 @@ async def show_transcript(text: str, *, title: str = "transcript") -> None:
         mouse_support=True,
         style=Style.from_dict(
             {
+                # markers: the blocks' own text carries rich's styles (or is plain)
                 f"transcript.{USER}": "bold",
-                f"transcript.{THINK}": "dim",
+                f"transcript.{THINK}": "ansicyan",
                 f"transcript.{TOOL}": "cyan",
-                f"transcript.{RESULT}": "",  # like the call line: not grey
+                f"transcript.{RESULT}": "",
                 f"transcript.{ERROR}": "red",
+                # a write tool's diff: the ground carries the colour, the rows are never dimmed
+                f"transcript.{DIFF_FRAME}": "ansibrightblack",
+                f"transcript.{DIFF_CTX}": "bg:#262626",  # rich's ansi_dark code-block backdrop
+                f"transcript.{DIFF_REMOVE}": "bg:#5f0000",
+                f"transcript.{DIFF_ADD}": "bg:#005f00",
+                f"transcript.{DIFF_REMOVE_MARK}": "bold ansired bg:#5f0000",
+                f"transcript.{DIFF_ADD_MARK}": "bold ansigreen bg:#005f00",
                 "transcript.help": "reverse",
+                "transcript.keys": "ansibrightblack",
             }
         ),
     )

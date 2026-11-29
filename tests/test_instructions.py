@@ -108,3 +108,42 @@ def test_environment_block_names_ripgrep_when_installed(monkeypatch: pytest.Monk
     assert "no ripgrep installed" in environment_block(
         Path("/tmp/proj"), now=datetime(2026, 11, 29)
     )
+
+
+def test_own_source_block_names_the_running_checkout() -> None:
+    import metro
+    from metro.prompts import own_source_block
+
+    block = own_source_block()
+    running = Path(metro.__file__).resolve().parent
+    assert f"Package: `{running}`" in block  # the tree the process was started from
+    assert "make check" in block and "next `metro` start" in block
+    assert "Nothing is changed silently" in block  # every self-change is reported
+    assert "propose first" in block  # …and a large one is proposed, not done, unasked
+    assert "quote its new wording" in block  # the prompt is a self-change, but a quoted one
+
+
+def test_own_source_block_without_a_checkout_asks_for_the_tree() -> None:
+    from metro.prompts import own_source_block
+
+    plain = own_source_block(Path("/site-packages/metro/__init__.py"))
+    assert "make check" not in plain and "ask for it" in plain
+
+
+def test_composed_prompt_has_the_self_modification_section() -> None:
+    from metro.prompts import compose_system_prompt
+
+    prompt = compose_system_prompt(
+        cwd=Path("/tmp/proj"),
+        instructions="# Instructions from CLAUDE.md\n\nbe terse",
+        memory_dir=Path("/tmp/memory"),
+        memory_index=None,
+        skills=[],
+    )
+    assert "# Harness" in prompt and "# Changing metro itself" in prompt
+    # after the environment (the facts), before the user's instructions
+    assert (
+        prompt.index("# Environment")
+        < prompt.index("# Changing metro itself")
+        < prompt.index("# Instructions from")
+    )

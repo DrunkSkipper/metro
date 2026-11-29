@@ -1,20 +1,26 @@
-"""File tools: read_file, write_file, edit_file, list_dir.
+"""File tools: read_file, write_file, update_file, list_dir.
 
 Writes are confined to the write roots (cwd + the memory dir); reads are unrestricted.
+write_file and update_file answer with a one-line summary and a unified diff of the change: the
+model checks where its edit landed, the REPL shows the summary line, Ctrl-O the diff.
 """
 
 from __future__ import annotations
 
 import asyncio
+import difflib
 import os
+from pathlib import Path
 from typing import Any
 
-from metro.tools import ToolContext, ToolOutput, probe, schema, truncate
+from metro.tools import Probe, ToolContext, ToolOutput, probe, schema, truncate
 
 MAX_READ_CHARS = 50_000
 MAX_READ_LINES = 2000
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_DIR_ENTRIES = 2000
+MAX_DIFF_LINES = 100  # the diff sent back to the model; the summary line carries the totals
+DIFF_CONTEXT = 3
 
 _PATH = {
     "type": "string",
@@ -107,8 +113,9 @@ class WriteFile:
     name = "write_file"
     is_read_only = False
     description = (
-        "Write text to a file (creating parent directories as needed), overwriting existing "
-        "content. An existing file must have been read in this session first. Only paths inside "
+        "Write a whole file (creating parent directories as needed), replacing its content if it "
+        "exists. An existing file must have been read in this session first. The result is a "
+        "summary line and, when replacing a file, a unified diff of the change. Only paths inside "
         "the working directory (and the memory directory) can be written."
     )
     input_schema = schema(
@@ -117,33 +124,32 @@ class WriteFile:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
-        target, err = ctx.resolve_write(str(args["path"]))
-        if target is None:
-            return ToolOutput(f"Cannot write: {err}", True)
-        info = await probe(target)
-        if info.exists:
-            if info.is_dir:
-                return ToolOutput(f"{target} is a directory", True)
-            if target not in ctx.read_files:
-                return ToolOutput(
-                    f"{target} exists but has not been read in this session; read_file it first",
-                    True,
-                )
+        try:
+            target, info = await _writable(str(args["path"]), ctx, "write", must_exist=False)
+        except _Refused as e:
+            return ToolOutput(str(e), True)
         content = str(args["content"])
+        old = None
+        if info.exists:  # only for the diff: a binary file is still replaced, decoded loosely
+            old = (await asyncio.to_thread(target.read_bytes)).decode("utf-8", errors="replace")
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(target.write_text, content, encoding="utf-8")
         ctx.read_files[target] = (await probe(target)).mtime
-        lines = content.count("\n") + (0 if content.endswith("\n") or not content else 1)
-        return ToolOutput(f"Wrote {len(content)} chars ({lines} lines) to {target}")
+        if old is None:
+            return ToolOutput(
+                f"Created {_display(target, ctx)} ({_plural(_count_lines(content), 'line')})"
+            )
+        return _changed(target, ctx, old, content)
 
 
-class EditFile:
-    name = "edit_file"
+class UpdateFile:
+    name = "update_file"
     is_read_only = False
     description = (
-        "Exact string replacement in a file. old_string must match the file text exactly "
-        "(whitespace included) and be unique unless replace_all is true. The file must have been "
-        "read in this session and unchanged since."
+        "Exact string replacement in an existing file. old_string must match the file text "
+        "exactly (whitespace included) and be unique unless replace_all is true. The file must "
+        "have been read in this session and unchanged since. The result is a summary line and a "
+        "unified diff of the change."
     )
     input_schema = schema(
         {
@@ -159,20 +165,10 @@ class EditFile:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
-        target, err = ctx.resolve_write(str(args["path"]))
-        if target is None:
-            return ToolOutput(f"Cannot edit: {err}", True)
-        info = await probe(target)
-        if not info.exists:
-            return ToolOutput(f"File does not exist: {target}", True)
-        if not info.is_file:
-            return ToolOutput(f"{target} is not a regular file", True)
-        if target not in ctx.read_files:
-            return ToolOutput(
-                f"{target} has not been read in this session; read_file it first", True
-            )
-        if info.mtime != ctx.read_files[target]:
-            return ToolOutput(f"{target} was modified since it was read; read_file it again", True)
+        try:
+            target, _ = await _writable(str(args["path"]), ctx, "update", must_exist=True)
+        except _Refused as e:
+            return ToolOutput(str(e), True)
         old, new = str(args["old_string"]), str(args["new_string"])
         if old == new:
             return ToolOutput("old_string and new_string are identical", True)
@@ -192,20 +188,75 @@ class EditFile:
         updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
         await asyncio.to_thread(target.write_text, updated, encoding="utf-8")
         ctx.read_files[target] = (await probe(target)).mtime
-        replaced = count if replace_all else 1
-        snippet = _snippet(updated, new)
-        return ToolOutput(f"Edited {target}: replaced {replaced} occurrence(s)\n{snippet}")
+        n = _plural(count if replace_all else 1, "replacement")
+        return _changed(target, ctx, text, updated, f"{n}, ")
 
 
-def _snippet(text: str, needle: str, context: int = 1) -> str:
-    """cat -n style lines around the first occurrence of needle."""
-    pos = text.find(needle)
-    if pos < 0:
-        return ""
-    lines = text.split("\n")
-    line_no = text.count("\n", 0, pos)
-    start, end = max(0, line_no - context), min(len(lines), line_no + context + 1)
-    return "".join(f"{i + 1:>6}\t{lines[i]}\n" for i in range(start, end)).rstrip("\n")
+class _Refused(Exception):
+    """A write the context refuses; the message is the tool's error output."""
+
+
+async def _writable(
+    path_arg: str, ctx: ToolContext, verb: str, *, must_exist: bool
+) -> tuple[Path, Probe]:
+    """The checks every write shares: inside the write roots, not a directory, read first; an
+    update also needs an existing regular file that has not changed since it was read."""
+    target, err = ctx.resolve_write(path_arg)
+    if target is None:
+        raise _Refused(f"Cannot {verb}: {err}")
+    info = await probe(target)
+    if info.exists and info.is_dir:
+        raise _Refused(f"{target} is a directory")
+    if must_exist and not info.exists:
+        raise _Refused(f"File does not exist: {target} (write_file creates it)")
+    if must_exist and not info.is_file:
+        raise _Refused(f"{target} is not a regular file")
+    if info.exists and target not in ctx.read_files:
+        raise _Refused(f"{target} has not been read in this session; read_file it first")
+    if must_exist and info.mtime != ctx.read_files[target]:
+        raise _Refused(f"{target} was modified since it was read; read_file it again")
+    return target, info
+
+
+def _changed(target: Path, ctx: ToolContext, old: str, new: str, note: str = "") -> ToolOutput:
+    """The write tools' answer: a summary line, then the unified diff."""
+    diff, added, removed, cut = _diff(old, new)
+    name = _display(target, ctx)
+    if not (added or removed):
+        return ToolOutput(f"Updated {name} (no changes)")
+    return ToolOutput(f"Updated {name} ({note}+{added} -{removed})\n{diff}", truncated=cut)
+
+
+def _diff(old: str, new: str) -> tuple[str, int, int, bool]:
+    """Unified diff hunks of old → new, without the ---/+++ headers (the summary names the file):
+    the text, the added and removed line counts over the whole change, and whether the hunks were
+    cut at MAX_DIFF_LINES."""
+    hunks = difflib.unified_diff(
+        old.splitlines(keepends=True), new.splitlines(keepends=True), n=DIFF_CONTEXT, lineterm=""
+    )
+    lines = [ln for hunk in hunks for ln in hunk.split("\n") if ln][2:]
+    added = sum(1 for ln in lines if ln.startswith("+"))
+    removed = sum(1 for ln in lines if ln.startswith("-"))
+    cut = len(lines) > MAX_DIFF_LINES
+    if cut:
+        lines = [*lines[:MAX_DIFF_LINES], f"… ({len(lines) - MAX_DIFF_LINES} more lines)"]
+    return "\n".join(lines), added, removed, cut
+
+
+def _display(target: Path, ctx: ToolContext) -> str:
+    """The path relative to the working directory when inside it (the REPL line is short)."""
+    try:
+        return str(target.relative_to(ctx.root.resolve()))
+    except ValueError:
+        return str(target)
+
+
+def _count_lines(content: str) -> int:
+    return content.count("\n") + (0 if content.endswith("\n") or not content else 1)
+
+
+def _plural(n: int, word: str) -> str:
+    return f"{n} {word}{'' if n == 1 else 's'}"
 
 
 class ListDir:
@@ -241,4 +292,4 @@ class ListDir:
 
 
 def builtin_tools() -> list:
-    return [ReadFile(), WriteFile(), EditFile(), ListDir()]
+    return [ReadFile(), WriteFile(), UpdateFile(), ListDir()]

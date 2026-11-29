@@ -376,3 +376,43 @@ async def test_no_turn_cap_by_default(tmp_path: Path) -> None:
     events = await collect(loop, "go")
     assert not [e for e in events if type(e).__name__ == "LoopError"]
     assert events[-1].api_turns == 61  # 60 tool calls + the answer
+
+
+def test_result_preview_leaves_out_the_bash_tool_timing_line() -> None:
+    """The bash tool ends its output with `[N.Ns]` for the model; the REPL prints the call's
+    duration on its own line, so the one-line preview does not repeat it."""
+    from metro.loop import _result_preview
+
+    assert _result_preview("ok\n[0.3s]", name="bash") == "ok"
+    assert _result_preview("[2.0s]", name="bash") == "(empty)"  # a silent command
+    assert _result_preview("a\nb\n[2.0s]", name="bash") == "a ⏎ b"
+    assert _result_preview("[0.1s]\nok", name="bash") == "[0.1s] ⏎ ok"  # only the trailing one
+    assert _result_preview("x [0.1s]", name="read_file") == "x [0.1s]"  # another tool: verbatim
+    # the write tools follow their summary with a diff: the REPL line is the summary (the diff is
+    # the transcript's, Ctrl-O); for any other tool the hunk header would be its second line
+    diff = "Updated a.py (1 replacement, +1 -1)\n@@ -2 +2 @@\n-two\n+TWO"
+    assert _result_preview(diff, name="update_file") == "Updated a.py (1 replacement, +1 -1)"
+    assert _result_preview(diff, name="write_file") == "Updated a.py (1 replacement, +1 -1)"
+    assert (
+        _result_preview(diff, name="read_file")
+        == "Updated a.py (1 replacement, +1 -1) ⏎ @@ -2 +2 @@"
+    )
+
+
+async def test_write_tool_results_carry_their_diff_apart_from_the_preview(tmp_path: Path) -> None:
+    """`ToolCallFinished.diff` is what the frontends print under the preview: the hunks of a
+    write tool's result, "" for any other tool (a new file has no diff either)."""
+    from metro.loop import _result_diff
+
+    diff = "@@ -2 +2 @@\n-two\n+TWO"
+    assert _result_diff(f"Updated a.py (1 replacement, +1 -1)\n{diff}", name="update_file") == diff
+    assert _result_diff("Created a.py (3 lines)", name="write_file") == ""
+    assert _result_diff(f"x\n{diff}", name="read_file") == ""
+    tool = FakeTool("update_file", output=f"Updated a.py (1 replacement, +1 -1)\n{diff}")
+    loop = make_loop(
+        FakeProvider([Call("update_file", {"text": "x"}), Say("done")]), tmp_path, tools=[tool]
+    )
+    events = await collect(loop, "hi")
+    done = next(e for e in events if isinstance(e, ToolCallFinished))
+    assert done.preview == "Updated a.py (1 replacement, +1 -1)" and done.diff == diff
+    assert loop.messages[2].tool_results()[0].content.endswith(diff)  # the model's copy is whole
