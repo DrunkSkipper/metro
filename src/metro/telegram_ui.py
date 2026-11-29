@@ -266,6 +266,7 @@ class TelegramFrontend:
             state.runtime = self._factory(state.cwd, state.chat_id, state.session_id, state.mode)
             state.model.session_id = state.runtime.session.id
             state.model.model = state.runtime.loop.model
+            state.model.resume_from(state.runtime.loop)  # a resumed chat keeps its ctx %, totals
             state.runtime.loop.on_activity = state.model.set_activity
             for note in await state.runtime.connect_mcp():
                 await self.bus.send(f"metro: {note}")

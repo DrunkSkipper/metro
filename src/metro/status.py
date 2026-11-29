@@ -1,6 +1,8 @@
 """One StatusModel, three surfaces: the terminal bottom line (prompt toolbar + turn-time last
-line), the OSC terminal title, and the Telegram live status text. Robbyrussell-style, like the
-Claude Code bar.
+line), the OSC terminal title, and the Telegram live status text. The terminal line has the
+palette of Claude Code's status line (`~/.claude/statusline-command.sh`, a robbyrussell
+conversion): bold green `✻`, cyan cwd, bold blue `git:(`, red `)`, bold yellow `✗`, bold cyan
+model, bold magenta effort, bold yellow context percentage.
 
 `StatusTheme` colours the toolbar: by default just coloured text on the terminal's own background
 (prompt_toolkit's own default is `reverse`, which is a glaring light strip on a dark terminal);
@@ -21,13 +23,21 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from prompt_toolkit.styles import BaseStyle
 
-_GREEN = "\x1b[32m"
-_CYAN = "\x1b[36m"
-_BLUE = "\x1b[34m"
-_YELLOW = "\x1b[33m"
-_RED = "\x1b[31m"
-_DIM = "\x1b[2m"
-_BOLD = "\x1b[1m"
+    from metro.loop import AgentLoop
+
+# Style name → (SGR colour parameter, prompt_toolkit style). The PT names are the plain ANSI
+# palette, so both renderers emit the same codes (`ansigreen bold` → `\x1b[0;32;1m`).
+_STYLES: dict[str, tuple[int | None, str]] = {
+    "green": (32, "ansigreen"),
+    "cyan": (36, "ansicyan"),
+    "blue": (34, "ansiblue"),
+    "yellow": (33, "ansiyellow"),
+    "red": (31, "ansired"),
+    "magenta": (35, "ansimagenta"),
+    "dim": (2, "dim"),
+    "bold": (1, "bold"),
+    "plain": (None, ""),
+}
 _RESET = "\x1b[0m"
 
 
@@ -83,6 +93,17 @@ class StatusModel:
     def ctx_pct(self) -> float:
         return 100.0 * self.ctx_used / max(self.ctx_limit, 1)
 
+    def resume_from(self, loop: AgentLoop) -> None:
+        """Take over what a resumed transcript already carries — the context the next prompt
+        will carry, the session totals, the turn count — so the bar is complete before the
+        first turn ends. A fresh loop holds zeros: a no-op."""
+        self.ctx_used = loop.context_used
+        self.tokens_in = loop.usage.total_input
+        self.tokens_out = loop.usage.output_tokens
+        self.cache_read = loop.usage.cache_read_input_tokens
+        self.cost_usd = loop.cost_usd
+        self.turn = loop.turn
+
     def refresh_git(self) -> None:
         """Called once per prompt (two git calls), never on a tick."""
         self.git_branch, self.git_dirty = None, False
@@ -115,24 +136,34 @@ class StatusModel:
 @dataclass(slots=True)
 class Seg:
     text: str
-    style: str = "dim"  # green | cyan | blue | yellow | red | dim | bold
+    style: str = "dim"  # green | cyan | blue | yellow | red | magenta | dim | plain
+    bold: bool = False  # on top of the style's colour; a theme override's own bold/nobold wins
+
+
+def _ansi(s: Seg) -> str:
+    """The SGR prefix of a segment: `\x1b[1;36m` for bold cyan, `\x1b[2m` for dim, "" for plain."""
+    code = _STYLES[s.style][0]
+    parts = (["1"] if s.bold else []) + ([str(code)] if code else [])
+    return f"\x1b[{';'.join(parts)}m" if parts else ""
 
 
 def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
     now = now or time.monotonic()
     # ✻ rather than the robbyrussell ➜: the bar must never be mistaken for the zsh prompt
-    segs: list[Seg] = [Seg("✻ ", "green"), Seg(m.cwd.name, "cyan")]
+    segs: list[Seg] = [Seg("✻ ", "green", bold=True), Seg(m.cwd.name, "cyan")]
     if m.git_branch:
-        segs += [Seg(" ", "dim"), Seg("git:(", "blue"), Seg(m.git_branch, "blue"), Seg(")", "blue")]
-        if m.git_dirty:
-            segs.append(Seg("✗", "yellow"))
-    if m.model:
-        segs += [Seg(" ", "dim"), Seg(m.model, "cyan")]
-    if m.effort:
         segs += [
             Seg(" ", "dim"),
-            Seg(f"effort {m.effort}", "yellow" if m.effort == "max" else "dim"),
+            Seg("git:(", "blue", bold=True),
+            Seg(m.git_branch, "plain"),
+            Seg(")", "red"),
         ]
+        if m.git_dirty:
+            segs.append(Seg("✗", "yellow", bold=True))
+    if m.model:
+        segs += [Seg(" ", "dim"), Seg(m.model, "cyan", bold=True)]
+    if m.effort:
+        segs += [Seg(" ", "dim"), Seg(f"effort {m.effort}", "magenta", bold=True)]
     activity = m.activity_text(now)
     if activity:
         mark = "⏵" if activity.startswith("⏵") else "…"
@@ -144,7 +175,8 @@ def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
         segs += [Seg(" ", "dim"), Seg(f"{m.queued} queued", "yellow")]
     if m.ctx_used:
         pct = m.ctx_pct
-        segs += [Seg(" ", "dim"), Seg(f"ctx {pct:.0f}%", "yellow" if pct >= 80 else "dim")]
+        # a bare percentage like Claude Code's bar; the absolute numbers only once it matters
+        segs += [Seg(" ", "dim"), Seg(f"{pct:.0f}%", "yellow", bold=True)]
         if pct >= 80:
             segs.append(Seg(f" ({human_tokens(m.ctx_used)}/{human_tokens(m.ctx_limit)})", "dim"))
     if m.tokens_in or m.tokens_out:
@@ -179,46 +211,27 @@ def render_line(
     if not color:
         line = _plain(segs)
         return line if width is None or len(line) <= width else line[: width - 1] + "…"
-    codes = {
-        "green": _GREEN,
-        "cyan": _CYAN,
-        "blue": _BLUE,
-        "yellow": _YELLOW,
-        "red": _RED,
-        "dim": _DIM,
-        "bold": _BOLD,
-    }
     out: list[str] = []
     visible = 0
     for s in segs:
+        prefix = _ansi(s)
         remaining = width - 1 - visible if width is not None else None
         if remaining is not None and len(s.text) > remaining:
             if remaining > 0:
-                out.append(f"{codes[s.style]}{s.text[:remaining]}\x1b[0m")
+                out.append(f"{prefix}{s.text[:remaining]}{_RESET}")
             out.append("…")
             return "".join(out)
-        out.append(f"{codes[s.style]}{s.text}{_RESET}")
+        out.append(f"{prefix}{s.text}{_RESET}" if prefix else s.text)
         visible += len(s.text)
     return "".join(out)
-
-
-_PT_STYLES = {
-    "green": "ansibrightgreen",
-    "cyan": "ansicyan",
-    "blue": "ansiblue",
-    "yellow": "ansiyellow",
-    "red": "ansibrightred",
-    "dim": "dim",
-    "bold": "bold",
-}
 
 
 @dataclass
 class StatusTheme:
     """Toolbar colours: `bg` paints the whole row ("" = the terminal's own background, the
-    default), `styles` override segment styles by name. Values are prompt_toolkit style strings:
-    `#rgb`, `#rrggbb`, `ansi…` palette names, Pygments colour names, optionally with attributes
-    (`#0f0 bold`)."""
+    default), `styles` override segment colours by name (`_STYLES`). Values are prompt_toolkit
+    style strings: `#rgb`, `#rrggbb`, `ansi…` palette names, Pygments colour names, optionally
+    with attributes (`#0f0 bold`)."""
 
     bg: str = ""
     styles: dict[str, str] = field(default_factory=dict)
@@ -230,7 +243,7 @@ class StatusTheme:
         # lazy: config is imported by `metro --version`, which must not pay for prompt_toolkit
         from prompt_toolkit.styles import Style
 
-        unknown = set(data) - {"bg", *_PT_STYLES}
+        unknown = set(data) - {"bg", *_STYLES}
         if unknown:
             raise ValueError(f"unknown keys: {', '.join(sorted(unknown))}")
         theme = cls()
@@ -255,8 +268,13 @@ class StatusTheme:
         rule = f"bg:{self.bg} noreverse" if self.bg else "noreverse"
         return Style.from_dict({"bottom-toolbar": rule})
 
-    def pt_style(self, name: str) -> str:
-        return self.styles.get(name) or _PT_STYLES[name]
+    def pt_style(self, name: str, *, bold: bool = False) -> str:
+        """The override for `name` or its default; a segment's `bold` is added unless the override
+        already says `bold` / `nobold` itself."""
+        style = self.styles.get(name) or _STYLES[name][1]
+        if bold and not {"bold", "nobold"} & set(style.split()):
+            style = f"{style} bold" if style else "bold"
+        return style
 
 
 DEFAULT_THEME = StatusTheme()
@@ -268,7 +286,7 @@ def render_toolbar(
     """prompt_toolkit formatted text fragments for `bottom_toolbar`. The row background is not
     baked in here: `theme.toolbar_style()` paints the whole Window, fragments only colour text."""
     theme = theme or DEFAULT_THEME
-    return [(theme.pt_style(s.style), s.text) for s in segments(m, now)]
+    return [(theme.pt_style(s.style, bold=s.bold), s.text) for s in segments(m, now)]
 
 
 def render_title(m: StatusModel, now: float | None = None) -> str:

@@ -5,7 +5,10 @@ output goes through `patch_stdout`, so text scrolls *above* the prompt and the t
 the last line — no ANSI cursor tricks of our own, except `Printer._recolor`, which repaints a
 finished call's `●` row from the cursor and ends at the same position. Enter during a turn queues
 the input (prompt or command, FIFO, `/queue` lists it); Ctrl-C cancels the running turn; permission
-asks are answered with y / n / a at the same prompt. One `asyncio.run`.
+asks are answered with y / n / a at the same prompt. Accepted prompts are echoed as bold `> `
+lines (prompt_toolkit erases the input block on accept); Ctrl-O opens the full transcript
+on the alternate screen (`transcript.py`). One
+`asyncio.run`.
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from metro.config import EFFORT_LEVELS, Config, metro_dir
 from metro.render import Printer, safe_text
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, render_toolbar
+from metro.transcript import render_transcript, show_transcript
 from metro.types import LoopError, PermissionRequest, TurnFinished, TurnStep
 
 COMMANDS = (
@@ -62,6 +66,7 @@ COMMANDS = (
 )
 PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
+_TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
 _ARG_HINTS = {
     "compact": " [focus]",
     "model": " <id>",
@@ -70,7 +75,7 @@ _ARG_HINTS = {
     "effort": " [level]",
 }
 _GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
-_ASK_STYLE = "\x1b[1;33m"  # the permission question is an action item, not a dim note
+_ASK_STYLE = "bold yellow"  # a prompt_toolkit style string: the question row is layout
 
 
 def help_text() -> str:
@@ -79,8 +84,8 @@ def help_text() -> str:
     return (
         f"commands: {names}; /<skill-name> args loads a skill; Enter during a turn queues the "
         "input (prompt or command) behind it and /queue acts on it at once; Ctrl-C cancels the "
-        "turn together with the queue (or exits on an empty prompt); Ctrl-O expands the thinking "
-        "pane / collapses it; Ctrl-T cycles the effort level; Ctrl-D exits"
+        "turn together with the queue (or exits on an empty prompt); Ctrl-O opens the full "
+        "transcript; Ctrl-T cycles the effort level; Ctrl-D exits"
     )
 
 
@@ -107,6 +112,10 @@ def file_history(path: str) -> Any:
 
 
 class _ExitSignal(Exception):
+    pass
+
+
+class _TranscriptSignal(Exception):
     pass
 
 
@@ -188,6 +197,8 @@ class Repl:
             mode=cfg.permission_mode,
             ctx_limit=pc.context_limit,
         )
+        # a resumed transcript already carries context, totals and turns: show them from the start
+        self.model.resume_from(self.rt.loop)
         # The prompt's bottom toolbar is the status line; output must reach patch_stdout, so the
         # printer writes to whatever sys.stdout is at call time.
         self.printer = Printer(
@@ -203,8 +214,8 @@ class Repl:
         self.exit_code = 0
         self.exiting = False
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
-        self.thinking_expanded = False  # the pane: one tail line, or more (Ctrl-O)
         self._tasks: set[asyncio.Task] = set()
+        self._draft = ""  # typed text kept across the Ctrl-O detour
         self.theme = cfg.status
         # The toolbar Window carries `class:bottom-toolbar` (prompt_toolkit default: `reverse`):
         # the theme's style drops reverse video and, when it has a bg, paints the whole row.
@@ -219,6 +230,7 @@ class Repl:
             style=self.theme.toolbar_style(),
             rule_style=self.theme.pt_style("dim"),
             enable_open_in_editor=False,
+            erase_when_done=True,  # accepted prompts become `> ` lines; the block never lingers
         )
 
     # -- bindings -----------------------------------------------------------------------
@@ -259,7 +271,7 @@ class Repl:
 
         @kb.add("c-o")
         def _ctrl_o(event: Any) -> None:
-            self._toggle_thinking()
+            event.app.exit(result=_TRANSCRIPT)  # the loop shows the transcript, then re-prompts
 
         @kb.add("c-t")
         def _ctrl_t(event: Any) -> None:
@@ -277,29 +289,18 @@ class Repl:
     # -- plumbing -------------------------------------------------------------------------
 
     def _prompt_message(self) -> Any:
-        """The prompt glyph, preceded by the thinking pane while this turn has thinking: one dim
-        tail line, or up to half the spare rows after Ctrl-O.
-
-        prompt_toolkit splits a prompt at its last newline, so the pane is layout, not output:
-        Ctrl-O really collapses it and nothing is ever printed (one-shot prints instead).
-        """
-        columns, rows = shutil.get_terminal_size().columns, shutil.get_terminal_size().lines
-        spare = rows // 2
-        try:
-            spare = rows - self.pt.app.renderer.rows_above_layout - 4  # rule, input, rule, toolbar
-        except Exception:
-            pass  # height unknown before the first CPR answer (and no app in tests)
-        max_rows = 1 if not self.thinking_expanded else max(2, min(rows // 2, spare))
-        lines = self.printer.thinking_lines(columns - 2, max_rows)
-        if not lines:
+        """The prompt glyph, preceded by layout rows that must stay right above the input:
+        a dim tail line of this turn's thinking (the full text is Ctrl-O away) and, while a
+        permission ask is pending, the question itself — never a printed line, so it cannot
+        be pushed around by anything that scrolls."""
+        rows: list[tuple[str, str]] = []
+        if line := self.printer.thinking_lines(shutil.get_terminal_size().columns - 2, 1):
+            rows.append((self.theme.pt_style("dim"), f"✻ {line[0]}\n"))
+        if self.pending is not None:
+            rows.append((_ASK_STYLE, "  Allow? [y]es [n]o [a]lways (this session)\n"))
+        if not rows:
             return _GLYPH
-        if self.thinking_expanded:
-            lines = ["thinking (Ctrl-O to collapse)", *lines]
-        return [(self.theme.pt_style("dim"), "✻ " + "\n".join(lines) + "\n"), ("", _GLYPH)]
-
-    def _toggle_thinking(self) -> None:
-        self.thinking_expanded = not self.thinking_expanded  # one line ↔ up to half the screen
-        self._invalidate()
+        return [*rows, ("", _GLYPH)]
 
     def _cycle_effort(self) -> None:
         """Ctrl-T: low → medium → high → xhigh → max → low; applies from the next request."""
@@ -362,8 +363,9 @@ class Repl:
     async def _ask(self, req: PermissionRequest) -> bool:
         if not sys.stdin.isatty():
             return False  # the Printer has already explained; scripts never hang on a prompt
-        self.printer.message(self._color("  Allow? [y]es [n]o [a]lways (this session)", _ASK_STYLE))
-        self.pending = req
+        self.pending = (
+            req  # the question is a layout row right above the input (see _prompt_message)
+        )
         self._invalidate()
         try:
             return await req.future
@@ -389,9 +391,13 @@ class Repl:
                     text = await self._prompt()
                 except _ExitSignal:
                     break
+                except _TranscriptSignal:
+                    await self._show_transcript()
+                    continue
                 if not text or not text.strip():
                     continue
                 text = text.strip()
+                self._echo(text)
                 if self._running():
                     cmd = parse_slash(text)
                     if cmd is not None and cmd.name == "queue":
@@ -415,12 +421,25 @@ class Repl:
             # ESC with '?', so the Printer's own ANSI printed as `?[2m…?[0m` (untrusted text is
             # stripped in render.safe_text instead)
             with patch_stdout(raw=True):
-                result = await self.pt.prompt_async()
+                result = await self.pt.prompt_async(default=self._draft)
         except (EOFError, KeyboardInterrupt):
             raise _ExitSignal from None
+        self._draft = ""
         if result is _EXIT:
             raise _ExitSignal
+        if result is _TRANSCRIPT:
+            self._draft = self.pt.default_buffer.text  # what was typed survives the detour
+            raise _TranscriptSignal from None
         return str(result)
+
+    async def _show_transcript(self) -> None:
+        """Ctrl-O: everything so far — prompts, full thinking, calls with results, the live turn."""
+        text = render_transcript(
+            self.rt.loop.messages,
+            live_thinking=self.printer.thinking_all,
+            live_text=self.printer.live_text,
+        )
+        await show_transcript(text, title=f" transcript · session {self.rt.session.id[:8]} ")
 
     def _start_turn(self, text: str) -> None:
         self.turn_task = asyncio.create_task(self._drain(text))
@@ -557,6 +576,13 @@ class Repl:
         loaded = len(self.rt.skills)
         if loaded:
             self.printer.message(self._color(f"{loaded} skill(s) loaded (/skills)", "\x1b[2m"))
+
+    def _echo(self, text: str) -> None:
+        """An accepted input becomes a bold `> ` transcript line (queued and running alike)."""
+        first, *rest = text.split("\n")
+        lines = [self._color(f"> {first}", "\x1b[1m")]
+        lines += [self._color(f"  {line}", "\x1b[1m") for line in rest]
+        self.printer.message("\n".join(lines))
 
     # -- commands --------------------------------------------------------------------------
 

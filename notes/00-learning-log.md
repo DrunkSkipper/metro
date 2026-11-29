@@ -303,3 +303,35 @@ One entry per work session. Format:
   for a small task, not a safety net — Ctrl-C is the real brake
 - next: user re-runs the REPL; consider a "N api turns, Ctrl-T effort, Ctrl-O thinking" hint in
   the banner
+
+## 2026-11-29 — status bar in Claude Code's palette
+- did: the toolbar follows `~/.claude/statusline-command.sh`: bold green `✻`, plain cyan cwd,
+  bold blue `git:(` + uncoloured branch + red `)`, bold yellow `✗`, bold cyan model, bold magenta
+  `effort` (every level), context used as a bare bold yellow `NN%` (was a dim `ctx NN%`); one
+  `_STYLES` table (SGR code + prompt_toolkit name) replaces the per-renderer colour dicts and
+  `Seg.bold`; `StatusModel.resume_from(loop)` seeds the REPL and Telegram models so a resumed
+  session shows its ctx % and totals before the first turn ends
+- learned: prompt_toolkit emits `ansigreen bold` as `\x1b[0;32;1m` — colour first, bold after,
+  leading `0;` — so the plain `ansi*` names give the same codes as the shell script's `1;32`
+  (the old theme mixed `ansibrightgreen`/`ansibrightred` with plain cyan/yellow). A theme
+  override's own `bold`/`nobold` must win over the segment's flag, else `cyan = "#0ff nobold"`
+  became `nobold bold`. Another session was editing `repl.py`/`test_repl.py` in this tree while
+  I worked — anchored `edit_file` replacements, never whole-file writes
+- broke: nothing; one of their in-progress tests (`Allow?` layout row, transcript view) fails
+  independently of this change
+- next: the user looks at the bar in a real terminal (iTerm2 bright-bold setting); maybe a red
+  context % once compaction is near
+
+## 2026-11-29 — bold `> ` prompts, Ctrl-O transcript viewer, permission row in the layout
+- did: accepted inputs echoed as bold `> ` lines (`erase_when_done` wipes the input block);
+  Ctrl-O opens `transcript.py` — the whole session rendered from `loop.messages` (prompts, full
+  thinking, calls with results, the live turn) on the alternate screen, scrollable, q/Ctrl-O
+  closes, the typed draft survives via `prompt_async(default=…)`; the half-screen thinking pane
+  is gone (one tail line stays); the permission question is a bold-yellow layout row above the
+  input instead of a printed line; 196 tests; tmux captures for all three
+- learned: a layout fragment's style is a prompt_toolkit string — an ANSI code there crashes
+  the renderer ("Wrong color format"), and StringIO tests never render fragments, so only the
+  real pane showed it. Replacing a test by slicing a file from its name to the next test is a
+  trap: the slice ran to the end of the file and silently dropped six tests (caught by diffing
+  test names against HEAD). `prompt_async(default=…)` is the clean way to hand a draft back
+- next: user re-runs the REPL; maybe a `/transcript` command and search inside the viewer

@@ -113,7 +113,7 @@ async def test_repl_toolbar_follows_the_theme_and_no_status(tmp_path: Path) -> N
         out=io.StringIO(),
         history=None,
     )
-    assert repl.pt.bottom_toolbar()[0] == ("#0f0", "✻ ")
+    assert repl.pt.bottom_toolbar()[0] == ("#0f0 bold", "✻ ")  # the override keeps the arrow's bold
     attrs = repl.pt.app.style.get_attrs_for_style_str("class:bottom-toolbar")
     assert attrs.bgcolor == "123456" and attrs.reverse is False
     plain = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
@@ -334,6 +334,7 @@ async def test_permission_ask_is_answered_at_the_live_prompt(
             while repl.pending is None:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
         seen.append(repl.pending.call.name)
+        seen.append(str(repl._prompt_message()))  # the question is a layout row above the input
         repl._answer("y")
 
     async def run() -> int:
@@ -344,10 +345,12 @@ async def test_permission_ask_is_answered_at_the_live_prompt(
             task.cancel()
 
     assert await run() == 0
-    assert seen == ["write_file"] and tool.calls == [{"text": "x"}]
+    assert seen[0] == "write_file" and "Allow? [y]es [n]o [a]lways" in seen[1]  # type: ignore[operator]
+    tool_calls = tool.calls
+    assert tool_calls == [{"text": "x"}]
     text = out.getvalue()
-    assert "Allow? [y]es [n]o [a]lways" in text and "no terminal to ask" not in text
-    assert "done" in text
+    assert "Allow?" not in text  # never a printed line — it lives in the layout while pending
+    assert "no terminal to ask" not in text and "done" in text
 
 
 async def test_ctrl_c_binding_cancels_a_running_turn(tmp_path: Path) -> None:
@@ -463,7 +466,7 @@ async def test_closed_terminal_at_the_prompt_exits_cleanly(
     """EOF/Ctrl-D on the main prompt exits the REPL instead of a traceback."""
     from metro.repl import _ExitSignal
 
-    async def boom(self: object) -> str:
+    async def boom(self: object, **kw: object) -> str:
         raise EOFError
 
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
@@ -489,7 +492,7 @@ async def test_prompt_patches_stdout_raw(tmp_path: Path, monkeypatch: pytest.Mon
         seen.append(raw)
         return real(raw=raw)
 
-    async def boom(self: object) -> str:
+    async def boom(self: object, **kw: object) -> str:
         raise EOFError
 
     monkeypatch.setattr(repl_mod, "patch_stdout", spy)
@@ -510,9 +513,14 @@ async def test_prompt_patches_stdout_raw(tmp_path: Path, monkeypatch: pytest.Mon
 # --- thinking: a running line above the prompt; Ctrl-O expands it -------------------------------
 
 
-async def test_prompt_message_shows_the_thinking_pane_collapsed_or_expanded(tmp_path: Path) -> None:
-    """Thinking is layout, not output: one dim tail line, or more after Ctrl-O — and nothing is
-    ever printed, so collapsing really collapses."""
+async def test_ctrl_opens_the_transcript_and_keeps_the_draft(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Ctrl-O leaves the prompt with a sentinel; the loop shows the transcript and the typed
+    draft is restored for the next prompt. Thinking stays layout: one dim tail line."""
+    import metro.repl as repl_mod
+    from metro.repl import _TRANSCRIPT, _TranscriptSignal
+
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
         out = io.StringIO()
@@ -521,16 +529,66 @@ async def test_prompt_message_shows_the_thinking_pane_collapsed_or_expanded(tmp_
         assert repl._prompt_message() == "› "  # noqa: RUF001 — the prompt glyph
         await repl.printer.handle(ThinkingDelta("first part\n\nsecond part"))
         assert repl._prompt_message() == [(dim, "✻ …second part\n"), ("", "› ")]  # noqa: RUF001
-        repl._toggle_thinking()
-        assert repl.thinking_expanded
-        assert repl._prompt_message() == [
-            (dim, "✻ thinking (Ctrl-O to collapse)\nfirst part\n\nsecond part\n"),
-            ("", "› "),  # noqa: RUF001 — the prompt glyph
-        ]
-        repl._toggle_thinking()
-        assert not repl.thinking_expanded and out.getvalue() == ""  # nothing was printed, ever
+        assert out.getvalue() == ""  # never printed
+
+        async def transcript(self: object, **kw: object) -> object:
+            return _TRANSCRIPT  # what the c-o binding makes prompt_async return
+
+        monkeypatch.setattr(PromptSession, "prompt_async", transcript)
+        repl.pt.default_buffer.text = "typed before Ctrl-O"
+        with pytest.raises(_TranscriptSignal):
+            await repl._prompt()
+        assert repl._draft == "typed before Ctrl-O"
+
+        shown: list[str] = []
+
+        async def fake_viewer(text: str, *, title: str = "") -> None:
+            shown.append(text)
+
+        monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
+        await repl._show_transcript()
+        assert "✻ first part" in shown[0] and "second part" in shown[0]  # the live thinking
+
+        seen: dict[str, object] = {}
+
+        async def prompt(self: object, **kw: object) -> str:
+            seen.update(kw)
+            return "hello"
+
+        monkeypatch.setattr(PromptSession, "prompt_async", prompt)
+        assert await repl._prompt() == "hello" and seen["default"] == "typed before Ctrl-O"
+        assert repl._draft == ""  # consumed
     finally:
         await rt.aclose()
+
+
+async def test_run_loop_shows_the_transcript_then_reprompts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import metro.repl as repl_mod
+    from metro.repl import _TranscriptSignal
+
+    shown: list[str] = []
+
+    async def fake_viewer(text: str, *, title: str = "") -> None:
+        shown.append(text)
+
+    monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
+
+    class Once(ScriptedRepl):
+        raised = False
+
+        async def _prompt(self) -> str | None:
+            if not self.raised:
+                self.raised = True
+                raise _TranscriptSignal  # Ctrl-O on the first prompt
+            return await super()._prompt()
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = Once(Config(), tmp_path, script=["/help", ""], runtime=rt, out=out, history=None)
+    assert await repl.run() == 0
+    assert len(shown) == 1 and "commands:" in out.getvalue()  # the detour, then the prompt back
 
 
 async def test_repl_thinking_is_collapsed_by_default(tmp_path: Path) -> None:
@@ -558,28 +616,29 @@ async def test_pane_shows_the_last_turns_thinking_until_the_next_turn(tmp_path: 
     rt = build_runtime(Config(), tmp_path, provider=fake)
     out = io.StringIO()
     repl = ScriptedRepl(Config(), tmp_path, script=["go", "go"], runtime=rt, out=out, history=None)
-    repl.thinking_expanded = True
     assert await repl.run() == 0
     assert "first plan" not in out.getvalue() and "second plan" not in out.getvalue()
     pane = str(repl._prompt_message())
     assert "second plan" in pane and "first plan" not in pane  # turn 2 replaced turn 1
 
 
-async def test_allow_prompt_is_yellow_not_dim(
+async def test_allow_question_is_a_yellow_layout_row(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    fake = FakeProvider([Call("write_file", {"path": "x.txt", "content": "x"}), Say("done")])
+    fake = FakeProvider([Call("write_file", {"text": "x"}), Say("done")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
-    rt.loop.tools.add(FakeTool("write_file", output="Wrote x"))
+    rt.loop.tools.add(FakeTool("write_file", output="Wrote"))
     out = io.StringIO()
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     repl = ScriptedRepl(Config(), tmp_path, script=["go", ""], runtime=rt, out=out, history=None)
     repl.printer.color = True  # force ANSI on the StringIO
+    seen: list[object] = []
 
     async def denier() -> None:
         async with asyncio.timeout(5):
             while repl.pending is None:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
+        seen.append(repl._prompt_message())  # type: ignore[arg-type]
         repl._answer("n")
 
     async def run() -> int:
@@ -590,7 +649,29 @@ async def test_allow_prompt_is_yellow_not_dim(
             task.cancel()
 
     assert await run() == 0
-    assert "\x1b[1;33m  Allow? [y]es" in out.getvalue()
+    question = "  Allow? [y]es [n]o [a]lways (this session)\n"
+    assert seen and ("bold yellow", question) in seen[0]  # a layout row above the glyph
+    assert "Allow?" not in out.getvalue()  # the question is layout, not a printed line
+
+
+async def test_accepted_inputs_are_echoed_as_bold_transcript_lines(tmp_path: Path) -> None:
+    fake = FakeProvider([Say("done")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(
+        Config(),
+        tmp_path,
+        script=["go\nsecond line", "/usage", ""],
+        runtime=rt,
+        out=out,
+        history=None,
+    )
+    repl.printer.color = True
+    assert await repl.run() == 0
+    text = out.getvalue()
+    assert "\x1b[1m> go\x1b[0m\n\x1b[1m  second line\x1b[0m\n" in text  # the prompt, standing out
+    assert "\x1b[1m> /usage\x1b[0m\n" in text  # commands too
+    assert repl.pt.app.erase_when_done  # the input block is erased on accept; `> ` replaces it
 
 
 # --- the queue: /queue acts at once, Ctrl-C drops it, commands run from the drain ---------------

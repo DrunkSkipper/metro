@@ -311,6 +311,11 @@ class Printer:
     def buffered_chars(self) -> int:
         return sum(len(part) for part in self._buffer)
 
+    @property
+    def live_text(self) -> str:
+        """The answer streaming so far (rendered as markdown when the message completes)."""
+        return "".join(self._buffer)
+
     def _flush_text(self) -> None:
         """Render the buffered assistant message as markdown (code blocks, lists, emphasis)."""
         text = "".join(self._buffer)

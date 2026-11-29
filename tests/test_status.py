@@ -7,6 +7,7 @@ import io
 import re
 from pathlib import Path
 
+from conftest import FakeProvider, Say, collect, make_loop
 from prompt_toolkit.styles import default_ui_style, merge_styles
 
 from metro.status import (
@@ -59,7 +60,8 @@ def test_render_line_plain_has_every_segment(tmp_path: Path) -> None:
     m.set_activity("⏵ bash ls")
     line = strip(render_line(m, color=False))
     assert line.startswith("✻ harness git:(main)✗ glm-5.4 ⏵ bash ls")
-    assert "turn 3 · 2" in line and "ctx 12%" in line and "in 1.2k · out 567 · cache 9.9k" in line
+    assert "turn 3 · 2" in line and " 12% in 1.2k" in line
+    assert "out 567 · cache 9.9k" in line
     assert "$0.0123" in line and " ask " in line and "mcp 2/3" in line and "#20261129" in line
     assert "⏵ bash ls" in render_title(m) and "turn 3" in render_title(m)
     tg = render_telegram(m)
@@ -71,11 +73,44 @@ def test_render_line_truncates_and_colors(tmp_path: Path) -> None:
     short = strip(render_line(m, width=30, color=False))
     assert len(short) == 30 and short.endswith("…")
     colored = render_line(m, width=None, color=True)
-    assert "\x1b[32m" in colored and "\x1b[0m" in colored
+    assert "\x1b[1;32m" in colored and "\x1b[0m" in colored
     assert len(strip(colored)) == len(strip(render_line(m, color=False)))
     frags = render_toolbar(m)
     assert isinstance(frags, list) and all(isinstance(t, str) for _, t in frags)
     assert "".join(t for _, t in frags).startswith("✻ harness")
+
+
+def test_segments_follow_claude_code_palette(tmp_path: Path) -> None:
+    """The terminal line wears Claude Code's status line colours (`statusline-command.sh`): bold
+    green ✻, plain cyan cwd, bold blue `git:(` around an uncoloured branch and a red `)`, bold
+    yellow ✗, bold cyan model, bold magenta effort at every level, bold yellow context %.
+    Both renderers emit the same SGR codes; a theme override's own bold/nobold wins."""
+    m = sample(tmp_path)
+    m.effort = "high"
+    found = {(s.text, s.style, s.bold) for s in segments(m)}
+    assert {
+        ("✻ ", "green", True),
+        ("harness", "cyan", False),
+        ("git:(", "blue", True),
+        ("main", "plain", False),
+        (")", "red", False),
+        ("✗", "yellow", True),
+        ("glm-5.4", "cyan", True),
+        ("effort high", "magenta", True),
+        ("12%", "yellow", True),
+    } <= found
+    m.effort = "max"
+    assert ("effort max", "magenta", True) in {(s.text, s.style, s.bold) for s in segments(m)}
+    line = render_line(m)
+    assert "\x1b[1;32m✻ \x1b[0m" in line and "\x1b[1;36mglm-5.4\x1b[0m" in line
+    assert "\x1b[1;35meffort max\x1b[0m" in line and "\x1b[1;33m12%\x1b[0m" in line
+    assert "\x1b[1;34mgit:(\x1b[0mmain\x1b[31m)\x1b[0m\x1b[1;33m✗\x1b[0m" in line
+    frags = render_toolbar(m)
+    assert ("ansicyan bold", "glm-5.4") in frags and ("ansimagenta bold", "effort max") in frags
+    assert ("ansiyellow bold", "12%") in frags and ("", "main") in frags
+    themed = render_toolbar(m, theme=StatusTheme(styles={"cyan": "#0ff", "magenta": "#f0f nobold"}))
+    assert ("#0ff bold", "glm-5.4") in themed and ("#0ff", "harness") in themed
+    assert ("#f0f nobold", "effort max") in themed
 
 
 def test_toolbar_theme(tmp_path: Path) -> None:
@@ -99,7 +134,7 @@ def test_toolbar_theme(tmp_path: Path) -> None:
 def test_segments_hide_empty_parts(tmp_path: Path) -> None:
     m = StatusModel(cwd=tmp_path / "x")
     assert strip(render_line(m, color=False)).startswith("✻ x")
-    assert "ctx" not in strip(render_line(m, color=False)) and "in " not in strip(
+    assert "%" not in strip(render_line(m, color=False)) and "in " not in strip(
         render_line(m, color=False)
     )
     assert render_title(m) == "metro — x"
@@ -210,8 +245,16 @@ def test_segments_show_queued_inputs(tmp_path: Path) -> None:
     assert not any("queued" in s.text for s in segments(m))
 
 
-def test_segments_show_the_effort_level(tmp_path: Path) -> None:
-    m = StatusModel(cwd=tmp_path / "p", model="glm", effort="high")
-    assert any(s.text == "effort high" and s.style == "dim" for s in segments(m))
-    m.effort = "max"
-    assert any(s.text == "effort max" and s.style == "yellow" for s in segments(m))
+async def test_status_model_resumes_from_loop(tmp_path: Path) -> None:
+    """A resumed session's bar is complete before its first turn ends: the model takes over the
+    loop's context, totals and turn count (a fresh loop: all zeros)."""
+    loop = make_loop(FakeProvider([Say("hi")]), tmp_path)
+    m = StatusModel(cwd=tmp_path)
+    m.resume_from(loop)
+    assert (m.ctx_used, m.tokens_in, m.tokens_out, m.cache_read, m.turn) == (0, 0, 0, 0, 0)
+    assert m.cost_usd == 0.0
+    await collect(loop, "hello")
+    m.resume_from(loop)
+    assert m.ctx_used == 155 and m.turn == 1  # (100 + 50 cache) + 5 output, one user turn
+    assert (m.tokens_in, m.tokens_out, m.cache_read) == (150, 5, 50)
+    assert m.cost_usd == loop.cost_usd

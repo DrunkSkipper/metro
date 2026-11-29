@@ -137,10 +137,15 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   save/restore of our own (it corrupted terminals); Ctrl-C cancels a running turn, clears a
   non-empty buffer, or exits on an empty prompt.
   Thinking is buffered in `Printer` and never written in the REPL: the prompt `message` is a
-  callable that prepends a dim pane (`printer.thinking_lines` — the turn's text kept in
-  `thinking_all` until the next `TurnStarted`): one tail line, or up to half the spare rows
-  while `Repl.thinking_expanded` (Ctrl-O). Layout, not output — that is why Ctrl-O collapses.
-  One-shot (`thinking="expanded"`) prints grey markdown paragraphs instead.
+  callable that prepends a dim tail line (`printer.thinking_lines`; the turn's text kept in
+  `thinking_all` until the next `TurnStarted`) and, while `Repl.pending` is set, the bold-yellow
+  permission question — layout rows, never printed, so they are always the rows before the glyph
+  (styles are prompt_toolkit strings there, not ANSI codes). Accepted inputs are echoed by
+  `Repl._echo` as bold `> ` lines; the prompt block is erased on accept (`erase_when_done`).
+  Ctrl-O makes `prompt_async` return the `_TRANSCRIPT` sentinel; `run()` shows
+  `transcript.show_transcript(render_transcript(loop.messages, live…))` on the alternate screen
+  and re-prompts with the typed draft (`prompt_async(default=…)`). One-shot
+  (`thinking="expanded"`) prints grey markdown paragraphs instead.
   The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: a filler
   `Window` above, the input capped at its own height, `─` rules around the input row; the block
   is gated on `renderer_height_is_known` so it does not jump a frame after CPR).

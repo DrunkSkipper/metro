@@ -54,20 +54,30 @@ status line. Enter during a turn queues the input (prompt, skill or command) beh
 `/queue` lists what is waiting and `/queue clear` drops it — both act at once, even mid-turn — the
 toolbar shows `N queued`, and Ctrl-C cancels the turn together with the queue. `/help /exit /quit /clear /compact [focus] /usage
 /skills /permissions /model <id> /effort [level] /reload /retry /sessions /resume [id] /mcp
-/queue [clear]` and `/<skill-name> args` load a skill. Ctrl-T cycles the effort level. Enter submits (trailing `\` continues the line, Alt+Enter /
+/queue [clear]` and `/<skill-name> args` load a skill. Ctrl-T cycles the effort level; Ctrl-O
+opens the transcript. Enter submits (trailing `\` continues the line, Alt+Enter /
 Ctrl-J insert a newline), Ctrl-D exits, Ctrl-C cancels the running turn (or exits on an empty
 prompt) and also clears a non-empty input line; permission asks are answered at the prompt with
 `y` / `n` / `a` (always, this session) or `Esc` (deny).
 Replies render as markdown (code blocks in the terminal's own palette — `[markdown] code_theme`,
 default `ansi_dark`; `ansi_light` or any Pygments style name such as `monokai`). The model's
 thinking is a pane above the prompt, not output: one dim line with its latest text, which stays
-after the turn; Ctrl-O expands it to up to half the spare rows (headings, bullets and code kept
-as plain structure) and back — collapsing really collapses, and nothing is ever printed.
+after the turn and is never printed. Accepted prompts become bold `> ` lines (the input block is
+erased on accept), so running and finished prompts stand out in the scrollback. Ctrl-O opens the
+full transcript on the alternate screen — every prompt, the complete thinking, each call with its
+result, the turn in progress — scrollable with ↑ ↓ PgUp PgDn Home End; `q` / Ctrl-O returns to
+the prompt with whatever was typed intact. A permission question is a yellow row directly above
+the input, never a printed line, so it is always the last thing before the prompt.
 
 Status bar: the REPL toolbar is coloured text on the terminal's own background — no bar
 background, no reverse video (prompt_toolkit's default is `reverse`); `--no-status` hides it.
-`[status]` in config.toml customizes it: `green` `cyan` `blue` `yellow` `red` `dim` `bold`
-override the segment styles (full prompt_toolkit style strings), and `bg` opts into a bar
+It wears Claude Code's status line palette: bold green `✻`, cyan cwd, bold blue `git:(` around
+an uncoloured branch and a red `)`, bold yellow `✗`, bold cyan model, bold magenta `effort`, and
+the context used as a bare bold yellow `12%` (`used/limit` is added once it reaches 80 %); a
+resumed session shows its context % and totals from the first prompt.
+`[status]` in config.toml customizes it: `green` `cyan` `blue` `yellow` `red` `magenta` `dim`
+`plain` `bold` override the segment styles (full prompt_toolkit style strings; a segment's own
+bold is kept unless the override says `bold` / `nobold`), and `bg` opts into a bar
 background (`#rgb` / `#rrggbb`, `ansi…` palette names, Pygments colour names; `""` or
 `"default"` = none):
 
@@ -211,6 +221,8 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | Auto mode: a classifier model decides the "ask" bucket; model = `auto_mode_model` or the main model | static prefix rules cannot cover real commands (`git -C … log`), and a prompt for every one of them is unusable |
 | 2026-11-29 | REPL uses `patch_stdout(raw=True)`; `render.safe_text` strips control sequences from untrusted event text | the proxy's default goes through `Vt100_Output.write`, which replaces every ESC with `?` — the REPL printed its own ANSI as `?[2m…?[0m`; raw mode must not let tool output drive the terminal |
 | 2026-11-29 | The toolbar is coloured text on the terminal bg by default; a `[status]` theme (`StatusTheme`, optional `bg`, per-segment `styles`) is applied as a `Style` rule on `class:bottom-toolbar`, not baked into the text fragments | prompt_toolkit's default `bottom-toolbar` rule is `reverse` — a glaring light strip on a dark terminal; a user `Style` is merged *after* the defaults and later rules win per attribute, so `noreverse` must be explicit. The toolbar Window fills its whole row with the class style, so an optional bg spans the width without padding while the fragments only colour text |
+| 2026-11-29 | Accepted inputs are echoed as bold `> ` lines and the input block is erased on accept (`erase_when_done`); a pending permission question is a layout row above the input | prompts must stand out running and finished, like Claude Code's `>` lines — and a printed question is scrollback, so a layout change mid-turn skewed it; a layout row is always the row before the prompt |
+| 2026-11-29 | Ctrl-O opens the full transcript (`transcript.py`: alternate screen, read-only buffer, styles by line marker, prompts/thinking/calls/results/live turn) instead of a taller thinking pane | half a screen of tail is not "the full transcript"; the viewer renders `AgentLoop.messages` directly, so nothing new is stored, and the prompt app exits with a sentinel and re-prompts with the typed draft (`prompt_async(default=…)`) |
 | 2026-11-29 | No turn cap by default: a user turn runs until the model stops or Ctrl-C; `--max-turns` / `max_turns` opt into a cap | 50 API turns was too small for a one-call-per-turn model on a medium feature — two runs died mid-task, and the only way on was a new "continue" prompt |
 | 2026-11-29 | A finished tool call's `●` is repainted green (ok) or red (error) in place (`Printer._recolor`: one write from that row down, cursor back where it was, skipped after a resize); a non-zero bash exit is an error result | the transcript is the audit log, but the eye wants the outcome at the call — and `false` used to show a green bullet because `[exit 1]` was not `is_error`; the pty harness (`tests/fixtures/_pty.py`, `test_pty.py`) exercises the real prompt_toolkit path the StringIO tests never did |
 | 2026-11-29 | Effort is `output_config.effort` (`low`…`max`): per provider in config, `--effort`, Ctrl-T / `/effort` live; utility `complete()` calls fixed at `low` | one knob for both Anthropic and Z.ai's endpoint (probed 2026-11-29: accepted, and `max` visibly thinks where `low` does not); the classifier and summaries are short utility answers, deep reasoning there only costs time |
@@ -219,6 +231,7 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | MCP servers are owned by one task (`MCPManager._owned`); connect and close may be requested from any task | a queued `/clear` closes them from the drain task while the prompt task opened them — anyio forbids exiting a cancel scope from another task, which silently killed the live prompt and leaked the servers (supersedes "in the caller's task") |
 | 2026-11-29 | The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: an empty filler Window above, the input capped at its own height), outlined by `─` rules above and below the input row | prompt_toolkit's layout gives the input every spare row, so the prompt landed at the top with the toolbar far below; the rules hug the input row inside the main input container, so the thinking line above it stays outside the outline. The block is drawn only once the rows below the cursor are known (CPR), else it jumps a frame later; the filler's *preferred* height equals the spare rows so the done-state render on Enter keeps the block in place instead of redrawing it at the top |
 | 2026-11-29 | Enter during a turn queues any input — prompts, skills and slash commands alike — and `_drain` runs them in order after the turn; `/queue` lists, `/queue clear` drops, and both dispatch at once rather than being queued; a runtime swap (`/clear`, `/resume`) runs shielded so a Ctrl-C mid-swap waits for it | a slash command typed during a turn used to be queued as a *prompt* and sent to the model as text; the drain task is the turn task, so Ctrl-C cancels whatever runs there and `/retry`, `/compact`, `/clear` work from the queue too. Queue commands queued behind the turn could only ever act on what was queued *after* them |
+| 2026-11-29 | The toolbar wears Claude Code's status line palette (bold green `✻`, bold blue `git:(`, bold cyan model, bold magenta `effort` at every level, bold yellow context `NN%`); one `_STYLES` table (SGR code + prompt_toolkit name) drives both the one-shot ANSI line and the toolbar fragments; `StatusModel.resume_from` seeds a front-end's model from the loop | the reference bar is the user's `~/.claude/statusline-command.sh` (`1;32` `36` `1;34` `31` `1;33` `1;36` `1;35`); `ansigreen bold` emits `\x1b[0;32;1m`, the same SGR codes, so no second palette; a resumed session's bar used to show no context % and zero totals until its first turn ended |
 
 ## Secrets policy
 
