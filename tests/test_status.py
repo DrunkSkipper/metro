@@ -208,3 +208,10 @@ def test_segments_show_queued_inputs(tmp_path: Path) -> None:
     assert any(s.text == "2 queued" for s in segments(m))
     m.queued = 0
     assert not any("queued" in s.text for s in segments(m))
+
+
+def test_segments_show_the_effort_level(tmp_path: Path) -> None:
+    m = StatusModel(cwd=tmp_path / "p", model="glm", effort="high")
+    assert any(s.text == "effort high" and s.style == "dim" for s in segments(m))
+    m.effort = "max"
+    assert any(s.text == "effort max" and s.style == "yellow" for s in segments(m))

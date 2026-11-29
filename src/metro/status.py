@@ -45,6 +45,7 @@ class StatusModel:
     session_id: str = ""
     provider: str = ""
     model: str = ""
+    effort: str = ""
     mode: str = "ask"
     git_branch: str | None = None
     git_dirty: bool = False
@@ -127,6 +128,11 @@ def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
             segs.append(Seg("✗", "yellow"))
     if m.model:
         segs += [Seg(" ", "dim"), Seg(m.model, "cyan")]
+    if m.effort:
+        segs += [
+            Seg(" ", "dim"),
+            Seg(f"effort {m.effort}", "yellow" if m.effort == "max" else "dim"),
+        ]
     activity = m.activity_text(now)
     if activity:
         mark = "⏵" if activity.startswith("⏵") else "…"

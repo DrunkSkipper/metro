@@ -13,7 +13,7 @@ from pathlib import Path
 
 from metro import __version__
 from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
-from metro.config import Config, ConfigError, load_config
+from metro.config import EFFORT_LEVELS, Config, ConfigError, load_config
 from metro.render import Printer, make_terminal_ask
 from metro.session import SessionError, find_session
 from metro.types import LoopError, TurnFinished
@@ -36,10 +36,15 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--base-url", help="override the provider's base URL")
     p.add_argument("--max-tokens", type=int, help="max output tokens per response")
     p.add_argument(
+        "--effort",
+        choices=EFFORT_LEVELS,
+        help="reasoning effort (output_config.effort; Ctrl-T cycles it in the REPL)",
+    )
+    p.add_argument(
         "--cwd", type=Path, default=Path.cwd(), help="working directory (default: current)"
     )
     p.add_argument(
-        "--max-turns", type=int, help="stop after N API turns per user turn (default: 50)"
+        "--max-turns", type=int, help="stop after N API turns per user turn (default: no cap)"
     )
     p.add_argument(
         "-p",
@@ -73,6 +78,7 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         model=args.model or cfg.model,
         base_url=args.base_url or cfg.base_url,
         max_tokens=args.max_tokens or cfg.max_tokens,
+        effort=args.effort or cfg.effort,
         max_turns=args.max_turns or cfg.max_turns,
         permission_mode=args.permission_mode or cfg.permission_mode,
         no_mcp=cfg.no_mcp or args.no_mcp,

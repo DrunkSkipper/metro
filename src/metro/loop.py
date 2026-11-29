@@ -8,6 +8,7 @@ is asserted before every API call.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
@@ -110,7 +111,7 @@ class AgentLoop:
         permissions: Any = None,  # PermissionPolicy (phase 2)
         compactor: Compactor | None = None,
         context: ToolContext | None = None,
-        max_turns: int = 50,
+        max_turns: int | None = None,  # None = no cap (the default): Ctrl-C is the brake
         max_tokens: int = 64_000,
         prices: dict[str, Prices] | None = None,
         fast_model: str | None = None,
@@ -126,7 +127,7 @@ class AgentLoop:
         self.permissions = permissions
         self.compactor = compactor
         self.ctx = context or ToolContext(root=Path.cwd())
-        self.max_turns = max_turns
+        self.max_turns = max_turns or None
         self.max_tokens = max_tokens
         self.prices = prices or {}
         self.messages: list[Message] = list(messages or [])
@@ -170,7 +171,7 @@ class AgentLoop:
             cancelled = True
         except MaxTurnsReached:
             st.stop = StopReason.UNKNOWN
-            yield LoopError(f"max turns reached ({self.max_turns}); raise --max-turns to continue")
+            yield LoopError(f"max turns reached ({self.max_turns}); raise --max-turns")
         except ProviderError as e:
             st.stop = StopReason.UNKNOWN
             yield LoopError(str(e))
@@ -203,7 +204,9 @@ class AgentLoop:
 
     async def _steps(self, st: _TurnState) -> AsyncIterator[UIEvent]:
         consecutive_bad = 0
-        for api_turn in range(1, self.max_turns + 1):
+        for api_turn in itertools.count(1):
+            if self.max_turns is not None and api_turn > self.max_turns:
+                raise MaxTurnsReached
             assert_pairing(self.messages)
             st.api_turns = api_turn
             yield TurnStep(api_turn)
@@ -257,7 +260,6 @@ class AgentLoop:
                 async for ev in self.compactor.compact(self):
                     yield ev
                 self._account_compaction(st)
-        raise MaxTurnsReached
 
     def _account_compaction(self, st: _TurnState) -> None:
         """Summary requests are billed on the fast model; keep them in the turn's usage/cost."""

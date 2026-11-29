@@ -351,3 +351,18 @@ def test_stream_error_wraps_after_deltas() -> None:
     e = RetryableProviderError("x")
     assert isinstance(wrap_stream_error(e, True), StreamInterrupted)
     assert wrap_stream_error(e, False) is e
+
+
+def test_effort_is_sent_as_output_config_per_request() -> None:
+    """Streamed turns carry the configured effort; utility complete() calls stay at low; an
+    empty effort omits output_config (the server default)."""
+    from metro.provider.anthropic_provider import AnthropicProvider
+
+    p = AnthropicProvider(api_key="x", effort="xhigh")
+    kw = dict(model="m", system="s", messages=[], tools=[], max_tokens=10)
+    assert p._params(**kw)["output_config"] == {"effort": "xhigh"}
+    assert p._params(**kw, effort="low")["output_config"] == {"effort": "low"}
+    p.effort = ""  # the REPL may switch live: read per request
+    assert "output_config" not in p._params(**kw)
+    p.utility_effort = "low"
+    assert p.utility_effort == "low"

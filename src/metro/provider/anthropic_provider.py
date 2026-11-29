@@ -115,6 +115,7 @@ class AnthropicProvider:
         base_url: str | None = None,
         cache_control: bool = True,
         thinking: dict[str, Any] | None = None,
+        effort: str = "high",
         http_client: Any = None,
         timeout: Any = None,
     ) -> None:
@@ -128,6 +129,10 @@ class AnthropicProvider:
         )
         self.cache_control = cache_control
         self.thinking = thinking
+        self.effort = (
+            effort  # output_config.effort; read per request so the REPL can change it live
+        )
+        self.utility_effort = "low"  # complete(): the classifier and compaction summaries
 
     async def close(self) -> None:
         await self._client.close()
@@ -144,6 +149,7 @@ class AnthropicProvider:
         messages: Sequence[Message],
         tools: Sequence[ToolSpec],
         max_tokens: int,
+        effort: str | None = None,
     ) -> dict[str, Any]:
         system_block: dict[str, Any] = {"type": "text", "text": system}
         if self.cache_control:
@@ -159,6 +165,11 @@ class AnthropicProvider:
             params["tools"] = sdk_tools
         if self.thinking:
             params["thinking"] = self.thinking
+        # GA on the Messages API (Z.ai's endpoint takes it too, doctor 2026-11-29): the effort
+        # knob, with adaptive thinking deciding when to think. Omitted = the server's default.
+        level = self.effort if effort is None else effort
+        if level:
+            params["output_config"] = {"effort": level}
         return params
 
     async def stream(
@@ -214,7 +225,12 @@ class AnthropicProvider:
         tools: list[ToolSpec] | None = None,
     ) -> Message:
         params = self._params(
-            model=model, system=system, messages=messages, tools=tools or [], max_tokens=max_tokens
+            model=model,
+            system=system,
+            messages=messages,
+            tools=tools or [],
+            max_tokens=max_tokens,
+            effort=self.utility_effort,  # short utility answers: no deep reasoning
         )
         params.pop("stream", None)
         try:

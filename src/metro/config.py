@@ -54,6 +54,7 @@ class ProviderConfig:
     cache_control: bool = True
     thinking: dict[str, Any] | None = None
     auto_mode_model: str = ""  # classifier model for -p auto; empty = the main model
+    effort: str = "high"  # reasoning effort sent as output_config.effort (EFFORT_LEVELS)
 
     def resolve_key(self) -> str:
         if self.key_env and os.environ.get(self.key_env, "").strip():
@@ -75,6 +76,9 @@ class ProviderConfig:
             return token
         hint = f"set {self.key_env}" + (f" or create {self.key_file}" if self.key_file else "")
         raise ConfigError(f"no API key for provider '{self.name}': {hint}")
+
+
+EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")  # the API's own set
 
 
 DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
@@ -157,8 +161,9 @@ class Config:
     model: str | None = None  # overrides the provider's model
     base_url: str | None = None  # overrides the provider's base_url
     max_tokens: int | None = None
+    effort: str | None = None  # overrides the provider's effort
     permission_mode: str = "auto"  # auto | ask | yolo
-    max_turns: int = 50
+    max_turns: int | None = None  # None = no cap on API turns per user turn (Ctrl-C is the brake)
     no_mcp: bool = False
     no_status: bool = False
     prices: dict[str, Prices] = field(default_factory=dict)
@@ -189,6 +194,7 @@ class Config:
             model=self.model or pc.model,
             base_url=self.base_url or pc.base_url,
             max_tokens=self.max_tokens or pc.max_tokens,
+            effort=self.effort or pc.effort,
         )
 
     def prices_for(self, model: str) -> Prices:
@@ -217,6 +223,8 @@ def _merge_provider(pc: ProviderConfig, data: dict[str, Any]) -> ProviderConfig:
     unknown = set(kwargs) - allowed
     if unknown:
         raise ConfigError(f"[providers.{pc.name}] unknown keys: {', '.join(sorted(unknown))}")
+    if kwargs.get("effort") is not None and kwargs["effort"] not in EFFORT_LEVELS:
+        raise ConfigError(f"[providers.{pc.name}] effort must be one of {', '.join(EFFORT_LEVELS)}")
     return replace(pc, **kwargs)
 
 
@@ -228,6 +236,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "model",
         "base_url",
         "max_tokens",
+        "effort",
         "permission_mode",
         "max_turns",
         "no_mcp",
@@ -239,6 +248,8 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         if key in data:
             scalars[key] = data[key]
     if scalars:
+        if scalars.get("effort") is not None and scalars["effort"] not in EFFORT_LEVELS:
+            raise ConfigError(f"effort must be one of {', '.join(EFFORT_LEVELS)}")
         cfg = replace(cfg, **scalars)
     providers = dict(cfg.providers)
     for name, pdata in (data.get("providers") or {}).items():

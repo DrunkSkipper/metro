@@ -77,7 +77,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **The loop owns transcript validity.** `assert_pairing` runs before every API call; every
   `tool_use` gets exactly one `tool_result` in the immediately following user message — success,
   error, denial or Ctrl-C (`_close_open_tool_uses` in `finally`); a partial assistant message is
-  never appended; a `max_tokens` tool call is answered with errors and never executed. Tool step:
+  never appended; a `max_tokens` tool call is answered with errors and never executed. No turn
+  cap by default (`max_turns=None`; `--max-turns` opts in) — Ctrl-C is the brake. Tool step:
   permissions decided first in model order (so asks appear in order), then `is_read_only` tools
   run concurrently, everything else sequentially in model order.
 - **metro owns retries** (`max_retries=0` on the SDK client): `ProviderError.retryable` +
@@ -119,7 +120,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   endpoint (bearer auth, `thinking={"type": "adaptive", …}` — without it reasoning leaks into
   the text channel; `cache_control=False` — accepted but never reports cache reads). `[status]`
   is the toolbar `StatusTheme`; `[markdown] code_theme` (default `ansi_dark` = the terminal's own
-  palette) drives rich code blocks through `Printer(code_theme=…)`.
+  palette) drives rich code blocks through `Printer(code_theme=…)`; `[providers.<name>] effort`
+  (`EFFORT_LEVELS`, default `high`) is sent as `output_config.effort` per streamed request —
+  `AnthropicProvider.effort` is read at request time so the REPL can change it live (Ctrl-T),
+  while `complete()` (classifier, compaction summaries) is pinned to `utility_effort=low`.
 - **Telegram is MCP end to end.** `telegram_mcp.py` is the stdio MCP server (`send_telegram`
   keeps the schema of the older hand-rolled server so Claude Code keeps working; `--poll` adds
   the receive side and is for metro's own `METRO_BOT_TOKEN` only — one long-poller per token).
@@ -140,10 +144,15 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: a filler
   `Window` above, the input capped at its own height, `─` rules around the input row; the block
   is gated on `renderer_height_is_known` so it does not jump a frame after CPR).
+  Ctrl-T cycles the effort level (`Repl._cycle_effort` → provider + toolbar); `/effort [level]` sets it.
   Inputs typed during a turn go through `Repl.queue` and `_drain` (the turn task) in order:
   prompts, skills and slash commands alike — `_run_input(drain=…)` is the single dispatcher, so a
   command queued mid-turn is never sent to the model as text.
   `/help` is generated from the `COMMANDS` table in `repl.py` — add commands there, not in prose.
+  The one in-place rewrite of a printed row is `Printer._recolor` (finished call's `●` →
+  green/red): one write from that row down, skipped after a resize. `tests/fixtures/_pty.py`
+  + `test_pty.py` run the real prompt_toolkit path in a pty (pyte answers CPR) — use them for
+  anything `ScriptedRepl` cannot see.
 
 ## Things that have bitten
 

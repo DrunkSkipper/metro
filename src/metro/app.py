@@ -67,7 +67,11 @@ def build_provider(cfg: Config, pc: ProviderConfig | None = None) -> AnthropicPr
     key = pc.resolve_key()
     auth = {"auth_token": key} if pc.auth == "bearer" else {"api_key": key}
     return AnthropicProvider(
-        base_url=pc.base_url, cache_control=pc.cache_control, thinking=pc.thinking, **auth
+        base_url=pc.base_url,
+        cache_control=pc.cache_control,
+        thinking=pc.thinking,
+        effort=pc.effort,
+        **auth,
     )
 
 

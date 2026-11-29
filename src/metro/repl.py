@@ -2,9 +2,10 @@
 
 The prompt stays up while a turn runs, at the bottom of the screen just above the toolbar. Turn
 output goes through `patch_stdout`, so text scrolls *above* the prompt and the toolbar is always
-the last line — no ANSI cursor tricks of our own. Enter during a turn queues the input (prompt or
-command, FIFO, `/queue` lists it); Ctrl-C cancels the running turn; permission asks are answered
-with y / n / a at the same prompt. One `asyncio.run`.
+the last line — no ANSI cursor tricks of our own, except `Printer._recolor`, which repaints a
+finished call's `●` row from the cursor and ends at the same position. Enter during a turn queues
+the input (prompt or command, FIFO, `/queue` lists it); Ctrl-C cancels the running turn; permission
+asks are answered with y / n / a at the same prompt. One `asyncio.run`.
 """
 
 from __future__ import annotations
@@ -35,7 +36,7 @@ from metro.app import (
     expand_slash_skill,
     resume_runtime,
 )
-from metro.config import Config, metro_dir
+from metro.config import EFFORT_LEVELS, Config, metro_dir
 from metro.render import Printer, safe_text
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, render_toolbar
@@ -57,10 +58,17 @@ COMMANDS = (
     "resume",
     "compact",
     "queue",
+    "effort",
 )
 PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
-_ARG_HINTS = {"compact": " [focus]", "model": " <id>", "resume": " [id]", "queue": " [clear]"}
+_ARG_HINTS = {
+    "compact": " [focus]",
+    "model": " <id>",
+    "resume": " [id]",
+    "queue": " [clear]",
+    "effort": " [level]",
+}
 _GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
 _ASK_STYLE = "\x1b[1;33m"  # the permission question is an action item, not a dim note
 
@@ -72,7 +80,7 @@ def help_text() -> str:
         f"commands: {names}; /<skill-name> args loads a skill; Enter during a turn queues the "
         "input (prompt or command) behind it and /queue acts on it at once; Ctrl-C cancels the "
         "turn together with the queue (or exits on an empty prompt); Ctrl-O expands the thinking "
-        "line / collapses it; Ctrl-D exits"
+        "pane / collapses it; Ctrl-T cycles the effort level; Ctrl-D exits"
     )
 
 
@@ -176,6 +184,7 @@ class Repl:
             session_id=self.rt.session.id,
             provider=pc.name,
             model=pc.model,
+            effort=pc.effort,
             mode=cfg.permission_mode,
             ctx_limit=pc.context_limit,
         )
@@ -252,6 +261,10 @@ class Repl:
         def _ctrl_o(event: Any) -> None:
             self._toggle_thinking()
 
+        @kb.add("c-t")
+        def _ctrl_t(event: Any) -> None:
+            self._cycle_effort()
+
         pending = Condition(lambda: self.pending is not None)
         for key, value in (("y", "allow"), ("n", "deny"), ("a", "always"), ("escape", "deny")):
 
@@ -286,6 +299,19 @@ class Repl:
 
     def _toggle_thinking(self) -> None:
         self.thinking_expanded = not self.thinking_expanded  # one line ↔ up to half the screen
+        self._invalidate()
+
+    def _cycle_effort(self) -> None:
+        """Ctrl-T: low → medium → high → xhigh → max → low; applies from the next request."""
+        i = EFFORT_LEVELS.index(self.model.effort) if self.model.effort in EFFORT_LEVELS else 0
+        self._set_effort(EFFORT_LEVELS[(i + 1) % len(EFFORT_LEVELS)])
+
+    def _set_effort(self, level: str) -> None:
+        if level not in EFFORT_LEVELS:
+            self.printer.message(f"effort must be one of {', '.join(EFFORT_LEVELS)}")
+            return
+        self.rt.provider.effort = level  # read per request, so a running turn picks it up too
+        self.model.effort = level
         self._invalidate()
 
     def _invalidate(self) -> None:
@@ -569,6 +595,15 @@ class Repl:
                 f" · classifier {auto.model}" if auto is not None and info["mode"] == "auto" else ""
             )
             p.message(f"mode {info['mode']}{classifier} · session grants: {grants}")
+        elif cmd.name == "effort":
+            if not cmd.args:
+                p.message(
+                    f"effort: {self.model.effort} · {' / '.join(EFFORT_LEVELS)} "
+                    "(Ctrl-T cycles; applies from the next request)"
+                )
+            else:
+                self._set_effort(cmd.args.strip())
+                p.message(f"effort: {self.model.effort} (applies from the next request)")
         elif cmd.name == "model":
             if not cmd.args:
                 p.message(f"model: {self.rt.loop.model} (fast: {self.rt.loop.fast_model})")

@@ -43,7 +43,8 @@ metro mcp telegram [--poll]        the Telegram MCP server (register in Claude C
 metro telegram [--cwd DIR] [--allow CHAT_ID]…   headless, driven from Telegram
 ```
 
-Flags: `--provider` `--model` `--base-url` `--max-tokens` `--max-turns` `-p/--permission-mode auto|ask|yolo`
+Flags: `--provider` `--model` `--base-url` `--max-tokens` `--effort low|medium|high|xhigh|max`
+`--max-turns` `-p/--permission-mode auto|ask|yolo`
 `--no-mcp` `--no-status` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
 same parser (`--resume`/`--continue` and a prompt are ignored there).
 
@@ -52,8 +53,8 @@ outlined by a rule above and below the input row — text scrolls above it and t
 status line. Enter during a turn queues the input (prompt, skill or command) behind it, in order;
 `/queue` lists what is waiting and `/queue clear` drops it — both act at once, even mid-turn — the
 toolbar shows `N queued`, and Ctrl-C cancels the turn together with the queue. `/help /exit /quit /clear /compact [focus] /usage
-/skills /permissions /model <id> /reload /retry /sessions /resume [id] /mcp /queue [clear]` and
-`/<skill-name> args` load a skill. Enter submits (trailing `\` continues the line, Alt+Enter /
+/skills /permissions /model <id> /effort [level] /reload /retry /sessions /resume [id] /mcp
+/queue [clear]` and `/<skill-name> args` load a skill. Ctrl-T cycles the effort level. Enter submits (trailing `\` continues the line, Alt+Enter /
 Ctrl-J insert a newline), Ctrl-D exits, Ctrl-C cancels the running turn (or exits on an empty
 prompt) and also clears a non-empty input line; permission asks are answered at the prompt with
 `y` / `n` / `a` (always, this session) or `Esc` (deny).
@@ -78,6 +79,12 @@ cyan = "#66d9ef bold"
 [markdown]
 code_theme = "ansi_dark"   # or ansi_light, monokai, dracula, …
 ```
+
+Effort (`[providers.<name>] effort`, default `high`; `--effort`; Ctrl-T cycles it, `/effort [level]`
+sets it — both apply from the next request, the toolbar shows the level): sent as
+`output_config.effort` (`low` `medium` `high` `xhigh` `max`, the API's own set) alongside
+adaptive thinking, on Anthropic and on Z.ai's endpoint alike; the classifier and compaction
+summaries always run at `low`.
 
 Permission modes (`-p`, config `permission_mode`):
 - `auto` (default) — static rules first (deny > allow > session grants > class default); only the
@@ -204,6 +211,9 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | Auto mode: a classifier model decides the "ask" bucket; model = `auto_mode_model` or the main model | static prefix rules cannot cover real commands (`git -C … log`), and a prompt for every one of them is unusable |
 | 2026-11-29 | REPL uses `patch_stdout(raw=True)`; `render.safe_text` strips control sequences from untrusted event text | the proxy's default goes through `Vt100_Output.write`, which replaces every ESC with `?` — the REPL printed its own ANSI as `?[2m…?[0m`; raw mode must not let tool output drive the terminal |
 | 2026-11-29 | The toolbar is coloured text on the terminal bg by default; a `[status]` theme (`StatusTheme`, optional `bg`, per-segment `styles`) is applied as a `Style` rule on `class:bottom-toolbar`, not baked into the text fragments | prompt_toolkit's default `bottom-toolbar` rule is `reverse` — a glaring light strip on a dark terminal; a user `Style` is merged *after* the defaults and later rules win per attribute, so `noreverse` must be explicit. The toolbar Window fills its whole row with the class style, so an optional bg spans the width without padding while the fragments only colour text |
+| 2026-11-29 | No turn cap by default: a user turn runs until the model stops or Ctrl-C; `--max-turns` / `max_turns` opt into a cap | 50 API turns was too small for a one-call-per-turn model on a medium feature — two runs died mid-task, and the only way on was a new "continue" prompt |
+| 2026-11-29 | A finished tool call's `●` is repainted green (ok) or red (error) in place (`Printer._recolor`: one write from that row down, cursor back where it was, skipped after a resize); a non-zero bash exit is an error result | the transcript is the audit log, but the eye wants the outcome at the call — and `false` used to show a green bullet because `[exit 1]` was not `is_error`; the pty harness (`tests/fixtures/_pty.py`, `test_pty.py`) exercises the real prompt_toolkit path the StringIO tests never did |
+| 2026-11-29 | Effort is `output_config.effort` (`low`…`max`): per provider in config, `--effort`, Ctrl-T / `/effort` live; utility `complete()` calls fixed at `low` | one knob for both Anthropic and Z.ai's endpoint (probed 2026-11-29: accepted, and `max` visibly thinks where `low` does not); the classifier and summaries are short utility answers, deep reasoning there only costs time |
 | 2026-11-29 | Thinking is a pane in the prompt layout (`thinking_lines`: one tail line, Ctrl-O → up to half the spare rows), never printed in the REPL; the turn's text stays until the next turn | the printed "expanded" view could not be collapsed — scrollback is irreversible — and the collapsed line vanished when a block ended; layout is the only thing Ctrl-O can honestly toggle. One-shot has no pane and prints grey markdown |
 | 2026-11-29 | Thinking is buffered, never written token-by-token: a running line above the prompt (collapsed, default) or full grey markdown per complete paragraph (Ctrl-O) | under `patch_stdout` a partial line lands on the prompt's row and the next erase (`CR + erase-down` from the prompt's column) wipes that row — the dim stream erased itself, leaving only each paragraph's last flush; every write must end in a newline |
 | 2026-11-29 | MCP servers are owned by one task (`MCPManager._owned`); connect and close may be requested from any task | a queued `/clear` closes them from the drain task while the prompt task opened them — anyio forbids exiting a cancel scope from another task, which silently killed the live prompt and leaked the servers (supersedes "in the caller's task") |

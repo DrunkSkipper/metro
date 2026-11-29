@@ -276,3 +276,30 @@ One entry per work session. Format:
   rich's `Markdown(code_theme=…)` is all it takes to leave monokai
 - broke: nothing shipped
 - next: user re-runs the REPL; maybe a pane that is scrollable (PgUp/PgDn) when expanded
+
+## 2026-11-29 — effort level (Ctrl-T), and metro's second max-turns run
+- did: `effort` per provider (`[providers.<name>] effort`, `--effort`, default `high`) sent as
+  `output_config.effort` on every streamed request; Ctrl-T cycles low→medium→high→xhigh→max,
+  `/effort [level]` sets, the toolbar shows `effort <level>` (yellow at max); `complete()` (the
+  classifier, compaction summaries) pinned to low; 188 tests incl. metro's bullet-recolour tests
+- learned: Z.ai's Anthropic endpoint accepts `output_config.effort` and it matters — probed with a
+  tiny request: `max` produced 56 output tokens with real thinking, baseline and `low` 4 tokens.
+  metro's second max-turns run (prompt "what is in my status bar", then a bullet-recolour feature)
+  was not a loop: ~50 distinct single-call steps for a medium feature, 4 turns wasted on
+  `edit_file` without `path`, 2 on "modified since read" conflicts with my own concurrent edits.
+  The budget, not the logic, is the problem for a one-call-per-turn model on medium tasks
+- next: raise `max_turns` or make the limit a "continue?" ask; metro left `tests/fixtures/_pty.py`
+  (works) without the `tests/test_pty.py` its docstring promises
+
+## 2026-11-29 — no turn cap; metro's leftover finished
+- did: `max_turns` is optional and off by default (`--max-turns` opts in); metro's bullet-recolour
+  feature kept (one atomic in-place rewrite, size-guarded), its pty harness wired into the suite
+  as `tests/test_pty.py` (the real prompt_toolkit + patch_stdout path, CPR answered from the
+  emulated screen); bash non-zero exits are now `is_error` (the red bullet never fired for
+  `false` — metro's run ended while investigating exactly that); 190 tests
+- learned: the first pty test showed two green bullets — `[exit 1]` was text, not an error, and
+  the model was never told the call failed; an emulated terminal (pyte) records colours, so a
+  recolour is testable end-to-end. A cap of 50 turns on a one-call-per-turn model is a budget
+  for a small task, not a safety net — Ctrl-C is the real brake
+- next: user re-runs the REPL; consider a "N api turns, Ctrl-T effort, Ctrl-O thinking" hint in
+  the banner

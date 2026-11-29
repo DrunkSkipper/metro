@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -21,7 +22,7 @@ def test_defaults() -> None:
     assert (
         cfg.permissions["allow_tools"][0] == "read_file" and "sudo " in cfg.permissions["deny_bash"]
     )
-    assert cfg.permission_mode == "auto" and cfg.max_turns == 50
+    assert cfg.permission_mode == "auto" and cfg.max_turns is None  # no cap by default
     assert pc.auto_mode_model == ""  # empty = the main model classifies
 
 
@@ -152,3 +153,17 @@ def test_markdown_code_theme_is_validated() -> None:
     assert apply_toml(cfg, {"markdown": {"code_theme": "ansi_light"}}).code_theme == "ansi_light"
     with pytest.raises(ConfigError, match="code_theme 'no-such-theme'"):
         apply_toml(Config(), {"markdown": {"code_theme": "no-such-theme"}})
+
+
+def test_effort_per_provider_with_flag_override_and_validation() -> None:
+    from metro.config import EFFORT_LEVELS
+
+    assert Config().active_provider().effort == "high"  # the API's own default level
+    assert EFFORT_LEVELS == ("low", "medium", "high", "xhigh", "max")
+    cfg = apply_toml(Config(), {"providers": {"zai": {"effort": "xhigh"}}})
+    assert cfg.active_provider().effort == "xhigh"
+    assert replace(cfg, effort="low").active_provider().effort == "low"  # --effort
+    with pytest.raises(ConfigError, match="effort must be one of"):
+        apply_toml(Config(), {"providers": {"zai": {"effort": "ultra"}}})
+    with pytest.raises(ConfigError, match="effort must be one of"):
+        apply_toml(Config(), {"effort": "ultra"})

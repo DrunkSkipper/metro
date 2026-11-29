@@ -365,3 +365,14 @@ def test_validate_args_accepts_type_arrays_and_null() -> None:
     assert "must be one of" in (validate_args(tool, {"query": "x", "focus": "zz"}) or "")
     assert "must not be null" in (validate_args(tool, {"query": None}) or "")
     assert validate_args(tool, {"query": "x", "focus": None}) is None  # optional null = default
+
+
+async def test_no_turn_cap_by_default(tmp_path: Path) -> None:
+    """Ctrl-C is the brake: 60 single-call steps complete; --max-turns opts into a cap."""
+    from conftest import Call, FakeTool, Say, make_loop
+
+    steps: list = [Call("fake", {"text": "x"}) for _ in range(60)] + [Say("done")]
+    loop = make_loop(FakeProvider(steps), tmp_path, tools=[FakeTool("fake")], max_turns=None)
+    events = await collect(loop, "go")
+    assert not [e for e in events if type(e).__name__ == "LoopError"]
+    assert events[-1].api_turns == 61  # 60 tool calls + the answer

@@ -728,3 +728,24 @@ async def test_cancel_during_a_runtime_swap_still_completes_it(tmp_path: Path) -
     assert repl.rt is new and new.mcp.connected and old.closes == 1
     assert repl.model.session_id == new.session.id
     await repl.rt.aclose()
+
+
+async def test_ctrl_t_cycles_effort_and_effort_command_sets_it(tmp_path: Path) -> None:
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    try:
+        out = io.StringIO()
+        rt.provider.effort = "high"  # the real provider starts with the config's level
+        repl = Repl(Config(), tmp_path, runtime=rt, out=out, history=None)
+        assert repl.model.effort == "high"
+        seen = [repl.model.effort]
+        for _ in range(5):
+            repl._cycle_effort()
+            seen.append(repl.model.effort)
+        assert seen == ["high", "xhigh", "max", "low", "medium", "high"]
+        assert rt.provider.effort == "high"  # the provider is what the loop reads per request
+        assert await repl._run_input("/effort medium", drain=False) is False
+        assert repl.model.effort == "medium" and "effort: medium" in out.getvalue()
+        await repl._run_input("/effort ultra", drain=False)
+        assert repl.model.effort == "medium" and "effort must be one of" in out.getvalue()
+    finally:
+        await rt.aclose()
