@@ -66,6 +66,8 @@ class ToolResultBlock:
     tool_use_id: str
     content: str
     is_error: bool = False
+    summary: str = ""  # the tool's one line for the frontends ("" = the content's first lines)
+    diff: str = ""  # a write tool's hunks for display; the content carries them for the model
 
 
 @dataclass(slots=True)
@@ -79,7 +81,9 @@ class RawBlock:
 Block = TextBlock | ThinkingBlock | ToolUseBlock | ToolResultBlock | RawBlock
 
 
-def block_to_dict(b: Block) -> dict[str, Any]:
+def block_to_dict(b: Block, *, for_wire: bool = True) -> dict[str, Any]:
+    """A block as the API takes it; `for_wire=False` is the session record, which also keeps what
+    the frontends read back (a result's `summary` and `diff`) — the API never sees those."""
     if isinstance(b, RawBlock):
         return dict(b.data)
     match b:
@@ -89,11 +93,16 @@ def block_to_dict(b: Block) -> dict[str, Any]:
             return {"type": "thinking", "thinking": t, "signature": s}
         case ToolUseBlock(id=i, name=n, input=inp):
             return {"type": "tool_use", "id": i, "name": n, "input": inp}
-        case ToolResultBlock(tool_use_id=tid, content=c, is_error=err):
-            d: dict[str, Any] = {"type": "tool_result", "tool_use_id": tid, "content": c}
+        case ToolResultBlock(tool_use_id=tid, content=c, is_error=err, summary=s, diff=d):
+            out: dict[str, Any] = {"type": "tool_result", "tool_use_id": tid, "content": c}
             if err:
-                d["is_error"] = True
-            return d
+                out["is_error"] = True
+            if not for_wire:
+                if s:
+                    out["summary"] = s
+                if d:
+                    out["diff"] = d
+            return out
     return {"type": "text", "text": ""}
 
 
@@ -114,7 +123,11 @@ def block_from_dict(d: dict[str, Any]) -> Block:
             if not isinstance(content, str):
                 content = str(content)
             return ToolResultBlock(
-                d.get("tool_use_id", ""), content, bool(d.get("is_error", False))
+                d.get("tool_use_id", ""),
+                content,
+                bool(d.get("is_error", False)),
+                d.get("summary", ""),
+                d.get("diff", ""),
             )
         case other:
             return RawBlock(other or "unknown", dict(d))
@@ -205,7 +218,7 @@ class Message:
         d: dict[str, Any] = {
             "id": self.id,
             "role": self.role.value,
-            "content": [block_to_dict(b) for b in self.content],
+            "content": [block_to_dict(b, for_wire=False) for b in self.content],
             "ts": self.ts,
         }
         if self.stop_reason is not None:
@@ -259,6 +272,8 @@ class ToolOutput:
     content: str
     is_error: bool = False
     truncated: bool = False
+    summary: str = ""  # one line for the frontends; "" = the content's first lines
+    diff: str = ""  # a write tool's hunks for display; the content carries them for the model
 
 
 # --- permission decisions -------------------------------------------------------

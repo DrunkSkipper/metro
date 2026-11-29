@@ -13,7 +13,7 @@ import signal
 import time
 from typing import Any
 
-from metro.tools import ToolContext, ToolOutput, schema, truncate
+from metro.tools import ToolContext, ToolOutput, schema, summary_of, truncate
 
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
@@ -137,6 +137,7 @@ class Bash:
         if err.strip():
             text += ("\n" if text and not text.endswith("\n") else "") + "[stderr]\n" + err
         text = text.rstrip("\n")
+        summary = summary_of(text)  # the frontends' line, before the timing the model gets
         elapsed = time.monotonic() - start
         if timed_out:
             text += f"\n[timeout after {timeout}s — process group killed]"
@@ -145,7 +146,12 @@ class Bash:
         text += f"\n[{elapsed:.1f}s]"
         content, truncated = truncate(text.rstrip("\n"), MAX_OUTPUT_CHARS)
         # a non-zero exit is a failed call: an error tool_result for the model, a red bullet
-        return ToolOutput(content, is_error=bool(timed_out or proc.returncode), truncated=truncated)
+        return ToolOutput(
+            content,
+            is_error=bool(timed_out or proc.returncode),
+            truncated=truncated,
+            summary=summary,
+        )
 
 
 def bash_tool() -> Bash:

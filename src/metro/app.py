@@ -22,7 +22,7 @@ from metro.instructions import (
 from metro.loop import AgentLoop
 from metro.mcp_client import MCPManager, load_server_specs
 from metro.permissions import PermissionPolicy
-from metro.prompts import compose_system_prompt
+from metro.prompts import compose_system_prompt, own_checkout
 from metro.provider import AnthropicProvider
 from metro.session import SessionMeta, SessionStore, load_session
 from metro.skills import SkillRegistry
@@ -76,7 +76,14 @@ def build_provider(cfg: Config, pc: ProviderConfig | None = None) -> AnthropicPr
 
 
 def project_roots(cfg: Config, cwd: Path) -> list[Path]:
-    return [cwd.resolve(), memory_dir(cwd).resolve(), *[p.resolve() for p in cfg.write_roots]]
+    """Where the write tools may write: the working directory, the memory directory, the
+    configured roots — and metro's own checkout when it runs from one, so it can change itself
+    from any directory (the permission ask is unchanged)."""
+    roots = [cwd.resolve(), memory_dir(cwd).resolve(), *[p.resolve() for p in cfg.write_roots]]
+    own = own_checkout()
+    if own is not None and own not in roots:
+        roots.append(own)
+    return roots
 
 
 def build_context(cfg: Config, cwd: Path) -> ToolContext:

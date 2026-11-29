@@ -132,18 +132,15 @@ def _plain(lines: Sequence[str], cls: str) -> list[StyleAndTextTuples]:
     return [[(_class(cls), line)] for line in lines]
 
 
-def _is_diff(lines: Sequence[str]) -> bool:
-    """A write tool's result: the summary line, then hunks (`files._changed`)."""
-    return len(lines) > 1 and lines[1].startswith("@@ ")
-
-
-def _diff_block(lines: Sequence[str], width: int | None = None) -> list[StyleAndTextTuples]:
-    """A write tool's result whole — never cut at MAX_RESULT_LINES, the change is the point: the
-    summary as the `⎿` line, then the box of `diff_box` like the REPL's, two cells in — every row
-    painted to the width on its ground (a class per kind), the frame muted, nothing else dimmed."""
+def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTextTuples]:
+    """A write tool's result whole (`ToolResultBlock.diff` — never cut at MAX_RESULT_LINES, the
+    change is the point): the summary as the `⎿` line, then the box of `diff_box` like the
+    REPL's, two cells in — every row painted to the width on its ground (a class per kind), the
+    frame muted, nothing else dimmed."""
     head = _class(RESULT)
-    out: list[StyleAndTextTuples] = [[(head, "⎿ "), (head, lines[0])]]
-    box = diff_box("\n".join(lines[1:]), (width or shutil.get_terminal_size().columns) - 2)
+    summary = r.summary or r.content.split("\n", 1)[0]  # a record from before the field existed
+    out: list[StyleAndTextTuples] = [[(head, "⎿ "), (head, summary)]]
+    box = diff_box(r.diff, (width or shutil.get_terminal_size().columns) - 2)
     for kind, before, marker, after, pad in box:
         if kind == "border":
             out.append([(head, "  "), (_class(DIFF_FRAME), before)])
@@ -178,8 +175,8 @@ def render_transcript_lines(
             for r in (b for b in m.content if isinstance(b, ToolResultBlock)):
                 lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]
                 cls = ERROR if r.is_error else RESULT
-                if not r.is_error and _is_diff(lines):
-                    out += _diff_block(lines)
+                if not r.is_error and r.diff:  # the tool said so; no sniffing of its output
+                    out += _diff_block(r)
                     continue
                 out += _marked(
                     _plain(lines[:MAX_RESULT_LINES], cls), "✗ " if r.is_error else "⎿ ", cls

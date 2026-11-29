@@ -39,6 +39,7 @@ from metro.types import (
     ToolResultBlock,
     ToolUseBlock,
     TurnFinished,
+    block_to_dict,
     user_message,
 )
 
@@ -378,41 +379,46 @@ async def test_no_turn_cap_by_default(tmp_path: Path) -> None:
     assert events[-1].api_turns == 61  # 60 tool calls + the answer
 
 
-def test_result_preview_leaves_out_the_bash_tool_timing_line() -> None:
-    """The bash tool ends its output with `[N.Ns]` for the model; the REPL prints the call's
-    duration on its own line, so the one-line preview does not repeat it."""
+def test_result_preview_is_the_tools_summary_or_its_first_lines() -> None:
+    """The loop never parses a result by tool name: a tool declares its one line (`summary` — bash
+    without its timing line, the write tools' summary) and that is the preview; without one the
+    content's first two non-blank lines are (`tools.summary_of`)."""
     from metro.loop import _result_preview
+    from metro.tools import summary_of
 
-    assert _result_preview("ok\n[0.3s]", name="bash") == "ok"
-    assert _result_preview("[2.0s]", name="bash") == "(empty)"  # a silent command
-    assert _result_preview("a\nb\n[2.0s]", name="bash") == "a ⏎ b"
-    assert _result_preview("[0.1s]\nok", name="bash") == "[0.1s] ⏎ ok"  # only the trailing one
-    assert _result_preview("x [0.1s]", name="read_file") == "x [0.1s]"  # another tool: verbatim
-    # the write tools follow their summary with a diff: the REPL line is the summary (the diff is
-    # the transcript's, Ctrl-O); for any other tool the hunk header would be its second line
-    diff = "Updated a.py (1 replacement, +1 -1)\n@@ -2 +2 @@\n-two\n+TWO"
-    assert _result_preview(diff, name="update_file") == "Updated a.py (1 replacement, +1 -1)"
-    assert _result_preview(diff, name="write_file") == "Updated a.py (1 replacement, +1 -1)"
-    assert (
-        _result_preview(diff, name="read_file")
-        == "Updated a.py (1 replacement, +1 -1) ⏎ @@ -2 +2 @@"
-    )
+    assert summary_of("ok\n[0.3s]") == "ok ⏎ [0.3s]"  # nothing declared: the content as it is
+    assert summary_of("[2.0s]") == "[2.0s]"
+    assert summary_of("a\nb\nc") == "a ⏎ b" and summary_of("") == "(empty)"
+    assert summary_of("x" * 200) == "x" * 159 + "…"
+    assert _result_preview("ok\n[0.3s]", "ok") == "ok"  # declared
+    assert _result_preview("a\nb\n[2.0s]") == "a ⏎ b"  # not declared: the content's lines
 
 
-async def test_write_tool_results_carry_their_diff_apart_from_the_preview(tmp_path: Path) -> None:
-    """`ToolCallFinished.diff` is what the frontends print under the preview: the hunks of a
-    write tool's result, "" for any other tool (a new file has no diff either)."""
-    from metro.loop import _result_diff
-
+async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path) -> None:
+    """`ToolOutput.summary` is the REPL line and `ToolCallFinished.preview`; `diff` is
+    `ToolCallFinished.diff` and the result block's, kept in the session record (`for_wire=False`)
+    and never in the API's copy."""
     diff = "@@ -2 +2 @@\n-two\n+TWO"
-    assert _result_diff(f"Updated a.py (1 replacement, +1 -1)\n{diff}", name="update_file") == diff
-    assert _result_diff("Created a.py (3 lines)", name="write_file") == ""
-    assert _result_diff(f"x\n{diff}", name="read_file") == ""
-    tool = FakeTool("update_file", output=f"Updated a.py (1 replacement, +1 -1)\n{diff}")
+    summary = "Updated a.py (1 replacement, +1 -1)"
+    tool = FakeTool("update_file", output=f"{summary}\n{diff}", summary=summary, diff=diff)
     loop = make_loop(
         FakeProvider([Call("update_file", {"text": "x"}), Say("done")]), tmp_path, tools=[tool]
     )
     events = await collect(loop, "hi")
     done = next(e for e in events if isinstance(e, ToolCallFinished))
-    assert done.preview == "Updated a.py (1 replacement, +1 -1)" and done.diff == diff
-    assert loop.messages[2].tool_results()[0].content.endswith(diff)  # the model's copy is whole
+    assert done.preview == summary and done.diff == diff
+    block = loop.messages[2].tool_results()[0]
+    assert block.content.endswith(diff)  # the model's copy is whole…
+    assert block.summary == summary and block.diff == diff  # …and the frontends' is apart
+    wire = block_to_dict(block)
+    assert "summary" not in wire and "diff" not in wire  # the API never sees them
+    record = block_to_dict(block, for_wire=False)
+    assert record["summary"] == summary and record["diff"] == diff
+    assert Message.from_dict(loop.messages[2].to_dict()).tool_results()[0] == block  # replayed
+    plain = FakeTool("read_file", output="x\ny")
+    loop = make_loop(
+        FakeProvider([Call("read_file", {"text": "x"}), Say("done")]), tmp_path, tools=[plain]
+    )
+    events = await collect(loop, "hi")
+    done = next(e for e in events if isinstance(e, ToolCallFinished))
+    assert done.preview == "x ⏎ y" and done.diff == ""  # a tool that declares nothing

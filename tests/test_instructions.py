@@ -130,6 +130,22 @@ def test_own_source_block_without_a_checkout_asks_for_the_tree() -> None:
     assert "make check" not in plain and "ask for it" in plain
 
 
+def test_own_checkout_is_a_write_root() -> None:
+    """metro may change itself from any directory: the checkout it runs from is a write root
+    (`app.project_roots`), the permission ask unchanged; a plain install adds nothing."""
+    from metro.app import build_context
+    from metro.config import Config
+    from metro.prompts import own_checkout
+
+    root = own_checkout()
+    assert root is not None and (root / "pyproject.toml").is_file()  # the suite runs from one
+    ctx = build_context(Config(), Path("/tmp/elsewhere"))
+    target, err = ctx.resolve_write(str(root / "src" / "metro" / "x.py"))
+    assert target is not None and err is None
+    assert ctx.resolve_write("/etc/passwd")[0] is None  # everything else is still refused
+    assert own_checkout(Path("/site-packages/metro/__init__.py")) is None
+
+
 def test_composed_prompt_has_the_self_modification_section() -> None:
     from metro.prompts import compose_system_prompt
 

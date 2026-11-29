@@ -164,7 +164,9 @@ def test_a_write_tools_diff_is_shown_whole_as_the_box(monkeypatch: pytest.Monkey
     block's; the markers on the same ground, nothing dimmed but the frame."""
     monkeypatch.setenv("COLUMNS", "40")  # the box is 38 wide, its inner 34
     diff = "@@ -1,2 +1,2 @@\n keep\n-old\n+new\n@@ -40 +40 @@\n-a\n+b"
-    msgs = [user_message(blocks=[ToolResultBlock("t", f"Updated a.py (+2 -2)\n{diff}")])]
+    summary = "Updated a.py (+2 -2)"
+    result = ToolResultBlock("t", f"{summary}\n{diff}", summary=summary, diff=diff)
+    msgs = [user_message(blocks=[result])]
     lines = render_transcript_lines(msgs)
     text = [fragment_list_to_text(line) for line in lines]
     assert text[0] == "⎿ Updated a.py (+2 -2)" and text[-1] == ""  # a blank line closes the block
@@ -200,6 +202,9 @@ def test_a_write_tools_diff_is_shown_whole_as_the_box(monkeypatch: pytest.Monkey
     assert lines[4][1][0] == add and lines[4][2] == ("class:transcript.diff.add-mark", "+")
     assert lines[5] == [(result, "  "), (ctx, "│ "), (ctx, "⋯"), (ctx, " " * 33 + " │")]
     assert lines[-2] == [(result, "  "), (frame, "╰" + "─" * 36 + "╯")]
+    # the tool says what its result is: a result that merely looks like a diff is plain text
+    lookalike = [user_message(blocks=[ToolResultBlock("t", f"cat patch.diff\n{diff}")])]
+    assert "╭" not in render_transcript(lookalike) and "+new" in render_transcript(lookalike)
 
 
 # -- the viewer's vim motions -------------------------------------------------------------------

@@ -205,9 +205,12 @@ class FakeTool:
         delay: float = 0.0,
         block: asyncio.Event | None = None,
         on_run: Any = None,
+        summary: str = "",
+        diff: str = "",
     ) -> None:
         self.name = name
         self.block, self.on_run = block, on_run
+        self.summary, self.diff = summary, diff
         self.description = f"fake {name}"
         self.input_schema = {
             "type": "object",
@@ -229,7 +232,7 @@ class FakeTool:
             await self.block.wait()
         if self.error is not None:
             raise self.error
-        return ToolOutput(self.output)
+        return ToolOutput(self.output, summary=self.summary, diff=self.diff)
 
 
 class AllowAll:

@@ -14,6 +14,14 @@ from typing import Any, Protocol, runtime_checkable
 from metro.types import ToolOutput, ToolSpec
 
 
+def summary_of(content: str, width: int = 160) -> str:
+    """One line of a tool's output for the frontends: the first two non-blank lines joined with
+    `⏎`, cut to `width` — what a tool leaves to the loop when it declares no `summary`."""
+    lines = [ln for ln in content.strip().splitlines() if ln.strip()]
+    s = " ⏎ ".join(lines[:2]) if lines else "(empty)"
+    return s if len(s) <= width else s[: width - 1] + "…"
+
+
 def truncate(text: str, limit: int) -> tuple[str, bool]:
     """Head 80% + marker + tail 20%; returns (text, was_truncated)."""
     if len(text) <= limit:
@@ -111,7 +119,7 @@ class ToolContext:
         return p if p.is_absolute() else (self.root / p)
 
     def resolve_write(self, arg: str) -> tuple[Path | None, str | None]:
-        """Confine writes to the write roots (cwd + memory dir by default)."""
+        """Confine writes to the write roots (cwd, the memory dir and metro's own checkout)."""
         p = Path(arg).expanduser()
         if not p.is_absolute():
             p = self.root / p
@@ -172,6 +180,7 @@ __all__ = [
     "ToolSpec",
     "probe",
     "schema",
+    "summary_of",
     "truncate",
     "validate_args",
 ]

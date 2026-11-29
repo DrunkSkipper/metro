@@ -118,10 +118,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   keep that nudge. Tools: bash and `rg` are subprocesses (own process group, cancellable);
   file tools do their I/O through `asyncio.to_thread` so the status line never stalls.
   `write_file`/`update_file` answer with a summary line (`Created …` / `Updated path (+N -M)`)
-  and then a unified diff (`_changed`, cut at `MAX_DIFF_LINES`); `_result_preview` keeps only
-  that line for them and `_result_diff` the hunks (`ToolCallFinished.diff`), which the REPL
-  prints under the line — `render.diff_rows`: numbered rows, `-` red, `+` green, context and the
-  hunk gap dim, Claude Code's layout — and the Ctrl-O viewer shows whole, styled by class.
+  and then a unified diff (`_changed`, worked out in a thread, cut at `MAX_DIFF_LINES`); the
+  output carries both apart as well (`ToolOutput.summary`/`.diff`, kept on the result block and
+  in the session record, never on the wire): a tool declares its one line, the loop and the
+  frontends read it — no result is parsed by tool name. The REPL prints the summary and the
+  diff as a box (`render.diff_box`: a rounded frame, `-`/`+` rows on a red/green ground, nothing
+  dimmed but the frame; markdown goes through `_write` too, so `_rows` is exact) and the Ctrl-O
+  viewer the same rows by class.
 - **Config** (`config.py`): defaults → `~/.config/metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →

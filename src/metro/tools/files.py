@@ -1,8 +1,9 @@
 """File tools: read_file, write_file, update_file, list_dir.
 
-Writes are confined to the write roots (cwd + the memory dir); reads are unrestricted.
-write_file and update_file answer with a one-line summary and a unified diff of the change: the
-model checks where its edit landed, the REPL shows the summary line, Ctrl-O the diff.
+Writes are confined to the write roots (cwd + the memory dir + metro's own checkout); reads are
+unrestricted. write_file and update_file answer with a one-line summary and a unified diff of
+the change: the model checks where its edit landed, the REPL shows the summary line, Ctrl-O the
+diff — the output carries both apart (`summary`, `diff`) for the frontends.
 """
 
 from __future__ import annotations
@@ -116,7 +117,7 @@ class WriteFile:
         "Write a whole file (creating parent directories as needed), replacing its content if it "
         "exists. An existing file must have been read in this session first. The result is a "
         "summary line and, when replacing a file, a unified diff of the change. Only paths inside "
-        "the working directory (and the memory directory) can be written."
+        "the working directory, the memory directory and metro's own source can be written."
     )
     input_schema = schema(
         {"path": _PATH, "content": {"type": "string", "description": "full file content"}},
@@ -136,10 +137,9 @@ class WriteFile:
         await asyncio.to_thread(target.write_text, content, encoding="utf-8")
         ctx.read_files[target] = (await probe(target)).mtime
         if old is None:
-            return ToolOutput(
-                f"Created {_display(target, ctx)} ({_plural(_count_lines(content), 'line')})"
-            )
-        return _changed(target, ctx, old, content)
+            created = f"Created {_display(target, ctx)} ({_plural(_count_lines(content), 'line')})"
+            return ToolOutput(created, summary=created)
+        return await _changed(target, ctx, old, content)
 
 
 class UpdateFile:
@@ -189,7 +189,7 @@ class UpdateFile:
         await asyncio.to_thread(target.write_text, updated, encoding="utf-8")
         ctx.read_files[target] = (await probe(target)).mtime
         n = _plural(count if replace_all else 1, "replacement")
-        return _changed(target, ctx, text, updated, f"{n}, ")
+        return await _changed(target, ctx, text, updated, f"{n}, ")
 
 
 class _Refused(Exception):
@@ -218,13 +218,19 @@ async def _writable(
     return target, info
 
 
-def _changed(target: Path, ctx: ToolContext, old: str, new: str, note: str = "") -> ToolOutput:
-    """The write tools' answer: a summary line, then the unified diff."""
-    diff, added, removed, cut = _diff(old, new)
+async def _changed(
+    target: Path, ctx: ToolContext, old: str, new: str, note: str = ""
+) -> ToolOutput:
+    """The write tools' answer: a summary line, then the unified diff — together in the content
+    for the model, apart (`summary`, `diff`) for the frontends. The diff is worked out in a
+    thread: on a multi-megabyte file it is the one slow step, and the status line must not
+    stall on it."""
+    diff, added, removed, cut = await asyncio.to_thread(_diff, old, new)
     name = _display(target, ctx)
     if not (added or removed):
-        return ToolOutput(f"Updated {name} (no changes)")
-    return ToolOutput(f"Updated {name} ({note}+{added} -{removed})\n{diff}", truncated=cut)
+        return ToolOutput(f"Updated {name} (no changes)", summary=f"Updated {name} (no changes)")
+    summary = f"Updated {name} ({note}+{added} -{removed})"
+    return ToolOutput(f"{summary}\n{diff}", truncated=cut, summary=summary, diff=diff)
 
 
 def _diff(old: str, new: str) -> tuple[str, int, int, bool]:

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import itertools
-import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
@@ -19,7 +18,7 @@ from typing import Any, Protocol
 from metro.prompts import SIDE_QUESTION_PROMPT
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
 from metro.session import SessionStore
-from metro.tools import Tool, ToolContext, ToolRegistry, validate_args
+from metro.tools import Tool, ToolContext, ToolRegistry, summary_of, validate_args
 from metro.types import (
     Allow,
     Ask,
@@ -96,29 +95,12 @@ class _TurnState:
     extra_cost: float = 0.0
 
 
-_BASH_TIME = re.compile(r"\[\d+(?:\.\d+)?s\]")
-
-
-def _result_preview(content: str, width: int = 160, *, name: str = "") -> str:
-    """One line of a tool's output for the REPL. The bash tool ends its output with `[N.Ns]` for
-    the model; the REPL prints the call's duration on its own line, so that one is left out. The
-    write tools follow their summary with a diff; only the summary is the line (the diff is in
-    the transcript, Ctrl-O)."""
-    lines = [ln for ln in content.strip().splitlines() if ln.strip()]
-    if name == "bash" and lines and _BASH_TIME.fullmatch(lines[-1]):
-        lines.pop()
-    if name in ("write_file", "update_file"):
-        lines = lines[:1]
-    s = " ⏎ ".join(lines[:2]) if lines else "(empty)"
-    return s if len(s) <= width else s[: width - 1] + "…"
-
-
-def _result_diff(content: str, *, name: str) -> str:
-    """The write tools' diff: everything under the summary line, for the frontends to print
-    under the preview (`render.diff_rows` numbers and colours it). "" for the rest."""
-    if name not in ("write_file", "update_file"):
-        return ""
-    return content.partition("\n")[2]
+def _result_preview(content: str, summary: str = "", width: int = 160) -> str:
+    """One line of a tool's output for the REPL: the tool's own `summary` when it declared one
+    (the write tools' summary line, bash without its timing line), else the content's first
+    lines (`tools.summary_of`). The loop never parses a result by tool name — a tool says what
+    its result is (`summary`, `diff`), the frontends read it."""
+    return summary if summary else summary_of(content, width)
 
 
 class AgentLoop:
@@ -237,12 +219,17 @@ class AgentLoop:
                 messages=[user_message(text)],
                 tools=[],
                 system=self.system + SIDE_QUESTION_PROMPT,
+                activity=False,  # the turn's indicator is the truth while this runs beside it
             ):
                 yield ev
         except asyncio.CancelledError:
             cancelled = True
         except ProviderError as e:
             yield LoopError(str(e))
+        except (
+            Exception
+        ) as e:  # as run_turn: a fault becomes a line, never a task that dies silently
+            yield LoopError(f"{type(e).__name__}: {e}")
         msg = st.final
         usage = msg.usage if msg is not None and msg.usage is not None else Usage()
         stop = (msg.stop_reason if msg is not None else None) or StopReason.UNKNOWN
@@ -324,12 +311,14 @@ class AgentLoop:
         messages: list[Message] | None = None,  # a turn: the transcript; ask(): the question
         tools: Sequence[ToolSpec] | None = None,
         system: str | None = None,
+        activity: bool = True,  # ask() beside a turn: the toolbar stays the turn's
     ) -> AsyncIterator[UIEvent]:
         attempt = 0
         while True:
             shown = False
             try:
-                self._activity("streaming…")
+                if activity:
+                    self._activity("streaming…")
                 async for ev in self.provider.stream(
                     model=self.model,
                     system=self.system if system is None else system,
@@ -359,7 +348,8 @@ class AgentLoop:
                 yield RetryScheduled(attempt, round(wait, 1), str(err))
                 await asyncio.sleep(wait)
             finally:
-                self._activity(None)
+                if activity:
+                    self._activity(None)
 
     async def _run_tools(self, calls: list[ToolCall]) -> AsyncIterator[UIEvent]:
         tools = [self.tools.get(c.name) for c in calls]
@@ -420,7 +410,9 @@ class AgentLoop:
             await one(i)
         for i in run:
             out, ms = finished[i]
-            results[i] = ToolResultBlock(calls[i].id, out.content, out.is_error)
+            results[i] = ToolResultBlock(
+                calls[i].id, out.content, out.is_error, out.summary, out.diff
+            )
             d = decisions[i]
             self.session.append(
                 "tool_result",
@@ -435,10 +427,10 @@ class AgentLoop:
                 calls[i].id,
                 calls[i].name,
                 out.is_error,
-                _result_preview(out.content, name=calls[i].name),
+                _result_preview(out.content, out.summary),
                 ms,
                 out.truncated,
-                diff=_result_diff(out.content, name=calls[i].name),
+                diff=out.diff,
             )
         self._append(user_message(blocks=[r for r in results if r is not None]))
 

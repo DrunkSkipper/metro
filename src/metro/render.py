@@ -11,6 +11,7 @@ at the same cursor position, so prompt_toolkit's erase/CPR cycle around each wri
 from __future__ import annotations
 
 import asyncio
+import io
 import os
 import re
 import shutil
@@ -391,7 +392,6 @@ class Printer:
         self._rows = 0
         self._bullets: dict[str, _Bullet] = {}
         self._since: list[tuple[int, str]] = []  # (row where the write started, text)
-        self._quiet: asyncio.Event | None = None  # `when_quiet`: set while no ● waits
 
     # -- helpers ---------------------------------------------------------------------
 
@@ -452,8 +452,7 @@ class Printer:
     ) -> None:
         """A side question answered beside a running turn: dim `btw` header, the answer as one
         block (it was not streamed — the live buffer is the turn's), the usage line under the
-        same marker. The caller prints with no call in flight: `_render_markdown`'s rows are not
-        counted for `_recolor`, which would erase the block from a ● it recolours."""
+        same marker. Counted lines like any other: a ● recoloured later reprints the block."""
         self._line(self._c(_DIM, "  btw"))
         if error is not None:
             self._line(self._c(_RED, f"  ✗ {safe_text(error)}"))
@@ -463,24 +462,14 @@ class Printer:
 
     @property
     def calls_in_flight(self) -> bool:
-        """A ● is waiting for its result: nothing uncounted may be written until it is closed."""
+        """A ● is waiting for its result (a tool still running in the turn)."""
         return bool(self._bullets)
 
-    def when_quiet(self) -> asyncio.Event:
-        """Set while no ● waits for its result. `side_answer`'s caller waits for it and rechecks
-        `calls_in_flight`: a ● may have opened again before the waiter ran."""
-        if self._quiet is None:
-            self._quiet = asyncio.Event()
-            if not self._bullets:
-                self._quiet.set()
-        return self._quiet
-
-    def _bullets_changed(self) -> None:
-        if self._quiet is not None:
-            if self._bullets:
-                self._quiet.clear()
-            else:
-                self._quiet.set()
+    def close_calls(self) -> None:
+        """A turn that ended without its `TurnFinished` (a fault in the frontend, not in the
+        loop): no ● will be recoloured, so none stays open and `_since` stops growing."""
+        self._bullets.clear()
+        self._since.clear()
 
     def _usage_line(self, ev: TurnFinished, seconds: float | None = None) -> str:
         """`seconds` is the turn's (`_started`) unless the caller times its own request."""
@@ -500,10 +489,23 @@ class Printer:
         return "  · ".join(parts) + ("  [cancelled]" if ev.cancelled else "")
 
     def _render_markdown(self, text: str) -> None:
-        stream = self.out or sys.stdout
-        console = Console(file=stream, color_system="auto" if self.color else None, soft_wrap=True)
-        console.print(Markdown(text, code_theme=self.code_theme), markup=False, highlight=False)
-        console.file.flush()
+        """Markdown through rich, then out through `_write` as one counted write: `_rows` and
+        `_since` stay exact, so a ● recoloured later reprints a block that landed while it was
+        open instead of erasing it, and a side answer needs no quiet moment to print in. Rich
+        renders into a buffer with the terminal's own colour system and width — a probe Console
+        on the stream reads both (a buffer on its own would detect neither)."""
+        probe = Console(
+            file=self.out or sys.stdout, color_system="auto" if self.color else None, soft_wrap=True
+        )
+        buf = io.StringIO()
+        Console(
+            file=buf,
+            width=probe.width,
+            color_system=probe.color_system,
+            soft_wrap=True,
+            legacy_windows=False,
+        ).print(Markdown(text, code_theme=self.code_theme), markup=False, highlight=False)
+        self._write(buf.getvalue())
 
     # -- thinking ----------------------------------------------------------------------
 
@@ -631,7 +633,6 @@ class Printer:
             self._since = [(r, line if r == b.row else t) for r, t in self._since]
         if not self._bullets:
             self._since.clear()
-        self._bullets_changed()
 
     # -- events ----------------------------------------------------------------------
 
@@ -662,16 +663,17 @@ class Printer:
             self._think_open.clear()
             self._bullets.clear()  # a cancelled turn leaves ●s without an outcome
             self._since.clear()
-            self._bullets_changed()
         elif isinstance(ev, TurnStep):
             self._think_open.clear()  # the response before it is in the message list now
         elif isinstance(ev, TextDelta):
             self._buffer.append(ev.text)
         elif isinstance(ev, ToolCallStarted):
             self._flush_text()
+            # a call runs only after its message — thinking included — is in the list: until the
+            # next TurnStep the block would otherwise ride in `uncommitted_thinking` as well
+            self._think_open.clear()
             if self.color:
                 self._bullets[ev.id] = _Bullet(self._rows, ev.name, ev.preview, _terminal_size())
-                self._bullets_changed()
             self._line(self._call_line(ev.name, ev.preview, _BOLD))
         elif isinstance(ev, PermissionRequest):
             self._flush_text()
@@ -716,7 +718,6 @@ class Printer:
             self._flush_text()
             self._bullets.clear()
             self._since.clear()
-            self._bullets_changed()
             # the pane is the running turn's: a finished turn's last thought would otherwise sit
             # above the input as a `✻ …` row that reads like a new one — it is Ctrl-O's now
             self._think_done.clear()

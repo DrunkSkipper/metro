@@ -184,3 +184,18 @@ async def test_popup_rows_do_not_depend_on_the_status_line(tmp_path: Path) -> No
         assert repl.pt.menu.content.content.max_rows == COMPLETION_ROWS
     finally:
         await rt.aclose()
+
+
+def test_rows_are_measured_in_cells_not_characters() -> None:
+    """A wide label or description takes two cells a character: the label column and the cut
+    follow the display width, so a row never runs past the terminal's."""
+    from prompt_toolkit.utils import get_cwidth
+
+    from metro.completion import _fit
+
+    theme = StatusTheme()
+    items = [("/考", "x" * 50), ("/exit", "説明" * 30)]
+    rows = menu_rows(items, None, 20, theme)
+    assert [get_cwidth("".join(t for _, t in r)) for r in rows] == [20, 20]
+    assert _fit("考" * 10, 9) == "考" * 4 + "…"  # four wide characters and the ellipsis: nine cells
+    assert _fit("abc", 3) == "abc" and _fit("abc", 0) == ""

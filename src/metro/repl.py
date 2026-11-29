@@ -74,6 +74,7 @@ from metro.transcript import render_transcript_lines, rich_color_system, show_tr
 from metro.types import (
     LoopError,
     PermissionRequest,
+    RetryScheduled,
     TextDelta,
     TurnFinished,
     TurnStep,
@@ -362,6 +363,9 @@ class Repl:
         assert isinstance(control, BufferControl)
         self._input_control = control
         control.show_cursor = Condition(lambda: self.effort_pick is None)
+        # any edit disarms the Ctrl-D warning: the exit takes two presses with nothing typed
+        # between them, also when what was typed was deleted again
+        self.pt.default_buffer.on_text_changed += self._disarm_ctrl_d
 
     # -- bindings -----------------------------------------------------------------------
 
@@ -582,14 +586,38 @@ class Repl:
         return Condition(check)
 
     def _session_choices(self) -> list[tuple[str, str]]:
-        """`/resume` values: `latest` and the recent sessions of this directory, scanned once per
-        prompt (`scan_session` reads whole transcripts; too slow to repeat per keystroke)."""
+        """`/resume` values: `latest` and the recent sessions of this directory. The scan reads
+        whole transcripts, so it runs in a thread once per prompt (`_load_sessions`), never on
+        the keystroke: until it lands the list is empty (the hint still offers `latest`)."""
         if self._sessions is None:
-            self._sessions = [
+            self._sessions = []
+            self._load_sessions()
+        return self._sessions
+
+    def _load_sessions(self) -> None:
+        """Scan the sessions off the loop's thread; the result lands in `_sessions` for the next
+        keystroke — unless the prompt changed meanwhile (`_sessions` was reset), then it is
+        dropped and the next keystroke starts a fresh scan."""
+
+        def choices() -> list[tuple[str, str]]:
+            return [
                 (m.id, f"{m.turns} turns · {m.first_prompt[:40]}")
                 for m in list_sessions(cwd=self.cwd, limit=8)
             ]
-        return self._sessions
+
+        async def load() -> None:
+            found = await asyncio.to_thread(choices)
+            if self._sessions is not None:  # not reset while scanning
+                self._sessions = found
+                self._invalidate()
+
+        try:
+            task = asyncio.create_task(load())
+        except RuntimeError:  # no running loop (a sync caller): scan now, as before
+            self._sessions = choices()
+            return
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
 
     def _model_choices(self) -> list[str]:
         """`/model` values: the configured models of the active provider and the priced ones."""
@@ -651,10 +679,13 @@ class Repl:
     def _color(self, text: str, code: str) -> str:
         return self.printer.colorize(code, text)
 
+    def _disarm_ctrl_d(self, buffer: Any) -> None:
+        self._ctrl_d_at = 0.0
+
     def _ctrl_d(self, buffer: Any, app: Any) -> None:
         """EOF on the prompt: a character when there is text, otherwise a warning first — the
-        second press within `_CTRL_D_AGAIN_S` quits, anything typed disarms (an exit a slip of
-        the finger should not cost)."""
+        second press within `_CTRL_D_AGAIN_S` quits; any edit disarms (`_disarm_ctrl_d`), so an
+        exit a slip of the finger started does not happen."""
         if buffer.text.strip():
             self._ctrl_d_at = 0.0
             buffer.delete(1)
@@ -788,10 +819,13 @@ class Repl:
     def _enqueue(self, text: str) -> None:
         """Enter during a turn: the input waits behind it (prompt, skill or command alike) —
         silently. The toolbar counts it; its `> ` line is printed when the drain dispatches it,
-        so a prompt dropped with the queue never was in the transcript."""
+        so a prompt dropped with the queue never was in the transcript. Without a toolbar
+        (`--no-status`) the count is the one line printed, or Enter would give no sign at all."""
         self.queue.append(text)
         self.model.queued = len(self.queue)
         self._invalidate()
+        if self.cfg.no_status:
+            self.printer.message(self._color(f"  (queued #{len(self.queue)})", "\x1b[2m"))
 
     async def _drain(self, text: str) -> None:
         """The first input, then everything queued meanwhile, in order. This task *is* the turn
@@ -915,6 +949,7 @@ class Repl:
                 self._invalidate()
         finally:
             ticker.cancel()
+            self.printer.close_calls()  # a turn that died in the handler leaves its ●s to no one
             self.model.stream_chars = 0
             self.model.set_activity(None)
             self._invalidate()
@@ -1089,9 +1124,9 @@ class Repl:
 
     async def _btw_beside(self, question: str) -> None:
         """The side question beside a turn: sent at once, rendered apart. Nothing of the turn's
-        is touched — the live buffer, the thinking pane, the activity, the in-place ● recolour —
-        so the answer is buffered and printed as one block (`Printer.side_answer`) when no call is
-        in flight; its thinking is not shown. Ctrl-C reaches it through `_cancel`."""
+        is touched — the live buffer, the thinking pane, the activity — so the answer is buffered
+        and printed as one block (`Printer.side_answer`), counted like any line: a ● recoloured
+        after it reprints it. Its thinking is not shown; Ctrl-C reaches it through `_cancel`."""
         parts: list[str] = []
         error: str | None = None
         finished: TurnFinished | None = None
@@ -1103,8 +1138,12 @@ class Repl:
                 error = ev.message
             elif isinstance(ev, TurnFinished):
                 finished = ev
-        while self.printer.calls_in_flight:  # the ● recolour owns the rows in between
-            await self.printer.when_quiet().wait()
+            elif isinstance(ev, RetryScheduled):  # a plain line, counted: safe beside an open ●
+                self.printer.message(
+                    self._color(
+                        f"  btw: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}", "\x1b[2m"
+                    )
+                )
         if finished is not None:
             self.printer.side_answer("".join(parts), finished, time.monotonic() - started, error)
 

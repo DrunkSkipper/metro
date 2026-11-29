@@ -171,6 +171,21 @@ async def test_the_pane_is_the_running_turn_s() -> None:
     assert p.thinking_lines(80, 1) == [] and p.thinking_all == "" and p.uncommitted_thinking == ""
 
 
+async def test_uncommitted_thinking_ends_when_the_calls_start() -> None:
+    """The loop appends the message (thinking included) before it runs the call: from the first
+    `ToolCallStarted` the block is the message list's, not `uncommitted_thinking`'s — until the
+    next `TurnStep` Ctrl-O would otherwise show the last thought twice, for as long as the tool
+    runs."""
+    p = Printer(out=io.StringIO(), color=True)
+    await p.handle(TurnStarted(1))
+    await p.handle(TurnStep(1))
+    await p.handle(ThinkingDelta("I will run ls"))
+    await p.handle(TextDelta("Running it."))  # ends the thinking block
+    assert p.uncommitted_thinking == "I will run ls"  # not in the list yet
+    await p.handle(ToolCallStarted("1", "bash", {}, "ls"))
+    assert p.uncommitted_thinking == "" and p.thinking_all == "I will run ls"  # the pane keeps it
+
+
 async def test_ctrl_o_toggle_prints_what_arrived_in_the_other_mode() -> None:
     out = io.StringIO()
     p = Printer(out=out, color=True)
@@ -184,33 +199,30 @@ async def test_ctrl_o_toggle_prints_what_arrived_in_the_other_mode() -> None:
     assert p.thinking_lines(200, 5) == []  # printed, not carried into the pane
 
 
-async def test_side_answer_follows_the_calls_in_flight() -> None:
-    """A side question beside a turn: `calls_in_flight` is true from a ● to its result and
-    `when_quiet` follows it (set, cleared by the call, set by its finish). `side_answer` prints
-    header, the answer as markdown and a usage line under `btw`, timed by the caller, and touches
-    nothing of the turn's — its live buffer stays."""
+async def test_side_answer_is_counted_like_any_line() -> None:
+    """A side answer beside a turn prints even while a ● is open: its rows go through `_write`
+    (`_rows` exact, `_since` holds them), so the ●'s recolour reprints the block instead of
+    erasing it. Header, the answer as markdown and the usage line under `btw`, timed by the
+    caller; nothing of the turn's is touched — its live buffer stays."""
     out = io.StringIO()
     p = Printer(out=out, color=True)
-    quiet = p.when_quiet()
-    assert quiet.is_set() and not p.calls_in_flight
+    assert not p.calls_in_flight
     await p.handle(TurnStarted(1))
     await p.handle(ToolCallStarted("1", "bash", {}, "sleep 2"))
     await p.handle(TextDelta("live"))  # the turn's buffer, not the side answer's
-    assert p.calls_in_flight and not quiet.is_set()
-    await p.handle(ToolCallFinished("1", "bash", False, "", 2000.0, False))
-    assert not p.calls_in_flight and quiet.is_set()
+    assert p.calls_in_flight
     done = TurnFinished(
         StopReason.END_TURN, Usage(input_tokens=150, output_tokens=5), 0.0, 1, False, 155
     )
-    p.side_answer("**side** answer", done, 1.8)
+    rows = p._rows
+    p.side_answer("**side** answer", done, 1.8)  # printed under the open ●
+    assert p._rows - rows == 3  # header, one markdown row, the usage line — every one counted
     text = out.getvalue()
-    header, answer, usage = (
-        text.index("  btw"),
-        text.index("side answer"),
-        text.index("btw · in 150"),
-    )
-    assert header < answer < usage and "**" not in text  # markdown, under the marker
-    assert "out 5" in text and "1.8s" in text  # the caller's timing, not the turn's
+    assert text.count("  btw\x1b[0m\n") == 1 and p.calls_in_flight  # the header, once
+    await p.handle(ToolCallFinished("1", "bash", False, "", 2000.0, False))  # the ● is recoloured
+    after = out.getvalue()
+    assert after.count("  btw\x1b[0m\n") == 2 and after.count("side answer") == 2
+    assert "**" not in text and "1.8s" in text  # markdown; the caller's timing, not the turn's
     assert p.live_text == "live"
 
 

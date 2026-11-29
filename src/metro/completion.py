@@ -101,12 +101,18 @@ class SlashCompleter(Completer):
 
 
 def _fit(text: str, width: int) -> str:
-    """`text` cut to `width` cells with an ellipsis; "" when there is no room."""
+    """`text` cut to `width` cells with an ellipsis (wide characters count as two, so a cut
+    never leaves half of one); "" when there is no room."""
     if width <= 0:
         return ""
-    if len(text) <= width:
+    if get_cwidth(text) <= width:
         return text
-    return text[: width - 1] + "…"
+    out = ""
+    for ch in text:
+        if get_cwidth(out + ch) > width - 1:
+            break
+        out += ch
+    return out + "…"
 
 
 def visible_window(count: int, index: int | None, height: int, previous: int) -> int:
@@ -145,12 +151,12 @@ def menu_rows(
         above = pos == start and start > 0
         below = pos == start + len(items) - 1 and start + len(items) < total
         more = " ↕" if above and below else " ↑" if above else " ↓" if below else ""
-        room = width - 2 - label_w - 2 - len(more)
+        room = width - 2 - label_w - 2 - get_cwidth(more)
         style = hot if sel else ""
         rows.append(
             [
                 (hot if sel else dim, "▸ " if sel else "  "),
-                (style, label.ljust(label_w + 2)),
+                (style, label + " " * (label_w + 2 - get_cwidth(label))),  # a CJK label too
                 ("" if sel else dim, _fit(desc, room)),
                 (dim, more),
             ]

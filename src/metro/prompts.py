@@ -186,16 +186,26 @@ def skills_block(skills: list[tuple[str, str]]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def own_checkout(package_file: Path | None = None) -> Path | None:
+    """The repository the running metro was imported from, when its package sits in a checkout
+    (`pyproject.toml` two levels up: the editable install); None for a plain install. A write
+    root of its own (`app.project_roots`), so metro may change itself from any directory."""
+    source = (package_file or Path(__file__)).resolve().parent
+    root = source.parent.parent
+    return root if (root / "pyproject.toml").is_file() else None
+
+
 def own_source_block(package_file: Path | None = None) -> str:
     """`package_file` defaults to this module's: the package the running process was imported
     from. The repository root and `make check` appear only when it sits in a checkout."""
     source = (package_file or Path(__file__)).resolve().parent
-    root = source.parent.parent
-    if (root / "pyproject.toml").is_file():
+    root = own_checkout(package_file)
+    if root is not None:
         where = (
-            f"- Package: `{source}`; repository root: `{root}` — Makefile, `tests/`, a README "
-            "with a decisions log, and a CLAUDE.md to read first (the architecture and the "
-            "traps are in it).\n"
+            f"- Package: `{source}`; repository root: `{root}` — a write root of its own, so "
+            "you may edit it from any directory (the permission ask is the same as for any "
+            "write). Makefile, `tests/`, a README with a decisions log, and a CLAUDE.md to read "
+            "first (the architecture and the traps are in it).\n"
         )
         check = (
             "- Run `make check` in the repository (ruff + the test suite, no network, no keys) "

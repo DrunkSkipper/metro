@@ -17,7 +17,7 @@ from prompt_toolkit.formatted_text import fragment_list_to_text
 from metro.app import build_runtime
 from metro.config import Config
 from metro.repl import _GLYPH, Repl, parse_slash
-from metro.session import read_records
+from metro.session import list_sessions, read_records
 from metro.status import StatusTheme
 from metro.types import (
     Message,
@@ -1079,7 +1079,8 @@ async def test_btw_typed_during_a_side_question_waits_for_it(tmp_path: Path) -> 
 
 async def test_ctrl_d_warns_first_and_quits_on_the_second_press(tmp_path: Path) -> None:
     """Ctrl-D on an empty prompt prints "press Ctrl-D again to quit" and stays; the second press
-    within the window exits; a character in between disarms — the next press warns again."""
+    within the window exits; an edit in between — even one undone again — disarms
+    (`on_text_changed`), so the next press warns again."""
     from types import SimpleNamespace
 
     import metro.repl as repl_mod
@@ -1092,11 +1093,160 @@ async def test_ctrl_d_warns_first_and_quits_on_the_second_press(tmp_path: Path) 
     empty = SimpleNamespace(text="", delete=lambda n: None)
     repl._ctrl_d(empty, app)
     assert not exits and "press Ctrl-D again to quit" in out.getvalue()
-    repl._ctrl_d(SimpleNamespace(text="x", delete=lambda n: None), app)  # typing disarms
+    buf = repl.pt.default_buffer  # the real one: typing and deleting again is still an edit
+    buf.insert_text("x")
+    buf.delete_before_cursor(1)
+    assert buf.text == ""
     repl._ctrl_d(empty, app)
     assert not exits and out.getvalue().count("press Ctrl-D again") == 2  # a warning, not an exit
     repl._ctrl_d(empty, app)
     assert exits == [{"result": repl_mod._EXIT}]
+
+
+async def test_btw_beside_the_turn_leaves_the_toolbar_to_it(tmp_path: Path) -> None:
+    """A side question beside a turn reports no activity: the toolbar keeps the running tool's
+    `⏵ …` instead of flipping to `streaming…` for the side request and then to nothing."""
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("side answer"), Say("turn one done")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await repl._submit_during_turn("/btw quick one")
+    async with asyncio.timeout(5):
+        while repl.btw_tasks:  # noqa: ASYNC110 — until the side block is out
+            await asyncio.sleep(0.01)
+    assert not gate.is_set()  # the tool still runs…
+    assert (repl.model.activity or "").startswith("⏵ slow")  # …and the toolbar still says so
+    gate.set()
+    await repl._wait_idle()
+
+
+async def test_btw_reports_a_broken_stream_as_a_line(tmp_path: Path) -> None:
+    """A fault in the side request that is not a ProviderError becomes a `✗ …` line, as in a
+    turn (`run_turn`'s rule): the side-question task ends cleanly, never silently."""
+
+    class Boom(FakeProvider):
+        async def stream(self, **kw: Any) -> AsyncIterator[ProviderEvent]:
+            self.requests.append(kw)
+            raise RuntimeError("sdk exploded")
+            yield  # never reached: it makes this an async generator
+
+    rt = build_runtime(Config(), tmp_path, provider=Boom([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    await repl._run_input("/btw what", drain=False)  # a task from the idle prompt
+    await repl._wait_idle()
+    assert repl.turn_task is not None and repl.turn_task.exception() is None
+    assert "✗ RuntimeError: sdk exploded" in out.getvalue()
+
+
+async def test_btw_beside_the_turn_shows_a_retry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A retrying side request says so in a dim `btw: retry …` line (a turn's `⟳ retry`), then
+    answers. The backoff is patched to zero rather than `asyncio.sleep`: the REPL's ticker
+    sleeps too, and a stub that never suspends starves the loop."""
+    from conftest import Fail, retryable
+
+    monkeypatch.setattr("metro.loop.backoff_delay", lambda attempt: 0.0)
+
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider(
+        [Call("slow", {"text": "x"}), Fail(retryable("429")), Say("side answer"), Say("done")]
+    )
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await repl._submit_during_turn("/btw quick one")
+    async with asyncio.timeout(5):
+        while repl.btw_tasks:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    text = out.getvalue()
+    assert "btw: retry 1 in" in text and "429" in text and "side answer" in text
+    gate.set()
+    await repl._wait_idle()
+
+
+async def test_a_turn_dying_in_the_handler_releases_a_side_question(tmp_path: Path) -> None:
+    """A fault in the frontend's own handling kills the turn without its `TurnFinished`: the ●
+    it leaves is nobody's to recolour, so `_turn`'s finally closes it, and a side question
+    asked beside it still prints — the REPL is not left reading "running"."""
+    from metro.types import ToolCallStarted
+
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("side answer")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("slow"))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl.printer.color = True  # the ●s are only registered with colour on
+    orig = repl.printer.handle
+
+    async def handle(ev: Any) -> None:
+        await orig(ev)
+        if isinstance(ev, ToolCallStarted):  # the call line and its ● are out, the tool never runs
+            raise RuntimeError("render bug")
+
+    repl.printer.handle = handle  # type: ignore[method-assign]
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while not repl.turn_task.done():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    assert isinstance(repl.turn_task.exception(), RuntimeError)  # the turn died, as designed
+    assert repl.printer.calls_in_flight is False  # …and did not leave its ● open
+    await repl._submit_during_turn("/btw quick one")
+    async with asyncio.timeout(5):
+        while repl.btw_tasks:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    assert "side answer" in out.getvalue() and not repl._running()
+
+
+async def test_no_status_prints_the_queue_count(tmp_path: Path) -> None:
+    """Without a toolbar (`--no-status`) the queue count is a printed line: Enter during a turn
+    would otherwise give no sign that the input was taken."""
+    fake = FakeProvider([Say("done")])
+    cfg = replace(Config(), no_status=True)
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._enqueue("later")
+    assert "(queued #1)" in out.getvalue()
+
+
+async def test_resume_choices_are_scanned_off_the_keystroke(tmp_path: Path) -> None:
+    """`/resume` completion never scans transcripts on the keystroke: the first call returns at
+    once (empty), the scan runs in a thread and lands for the next keystroke; a prompt change
+    while it runs drops its result, and the next call scans again."""
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    assert repl._session_choices() == []  # nothing on the keystroke
+    await asyncio.gather(*repl._tasks)
+    choices = repl._session_choices()
+    assert [c[0] for c in choices] == [m.id for m in list_sessions(cwd=tmp_path, limit=8)]
+    assert choices  # the runtime's own session, at least
+    repl._sessions = None
+    repl._session_choices()  # a scan on its way…
+    repl._sessions = None  # …the prompt changed again before it landed
+    await asyncio.gather(*repl._tasks)
+    assert repl._sessions is None  # dropped, not landed into the newer prompt
+    assert repl._session_choices() == []  # a fresh scan
+    await asyncio.gather(*repl._tasks)
+    assert repl._sessions
 
 
 async def test_btw_without_a_question_prints_usage(tmp_path: Path) -> None:

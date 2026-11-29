@@ -647,3 +647,54 @@ One entry per work session. Format:
   what lists a contract's pins; the first full run after the edit was the one that found it
 - broke: nothing
 - next: commit (left uncommitted for the user's call)
+
+## 2026-11-30 — review of the day's two commits, then the fixes (Claude Code's turn)
+- did: `review-full` over `c3daf46..0babdec` (OCR delegate: 11 reviewable files, all reviewed;
+  the standard review in parallel), findings merged and verified by probe, then fixed: `ask()`
+  passes `activity=False` to `_stream` (the turn's toolbar indicator stays) and catches
+  `Exception → LoopError` as `run_turn` does; `_btw_beside` prints `btw: retry …`;
+  `Printer.close_calls` from `_turn`'s finally (a turn that died in the handler left a ● nobody
+  recolours — and a side question parked on it); `ToolCallStarted` clears `_think_open` (Ctrl-O
+  showed the last thought twice while a tool ran); `_disarm_ctrl_d` on `on_text_changed`;
+  `(queued #N)` printed under `--no-status`. Tests for each; 265
+- learned: `fast_sleep` in a Repl test starves the loop — the toolbar ticker's `sleep` never
+  suspends, so nothing else ever runs and even `asyncio.timeout` cannot fire (the run hung until
+  killed); patch `metro.loop.backoff_delay` to 0 instead, the real `sleep(0)` yields. A test for
+  a hang needs the hang reproduced first: the dying-turn test fails in 0.4 s without the fix
+  and passes with it — only that order proves it tests the fix. Two reviewers found the same
+  three defects (activity, the `ask` exception path, Ctrl-D) and different ones besides: the
+  standard review caught the parked side question and the doubled thought, the OCR pass the
+  retry line — neither list was complete alone
+- broke: nothing; the first version of the dying-turn test waited for a tool that, by design
+  of the fault, never started
+- next: the self-modification block promises edits metro's write roots refuse from another cwd
+  (add the checkout to `write_roots` when one is detected, or say so in the block); `ToolOutput`
+  could carry `summary`/`diff` so the loop and the viewer stop parsing results by tool name;
+  `_render_markdown` through `_write` would make `_rows` exact and `when_quiet` unnecessary
+
+## 2026-11-30 — the open review items: tools declare their results, markdown through `_write` (Claude Code's turn)
+- did: `ToolOutput.summary`/`.diff` and the same on `ToolResultBlock` — bash sets its line
+  without the timing, the write tools the summary and the hunks (`_changed` works the diff out
+  in `asyncio.to_thread`); the loop reads them (`_result_preview(content, summary)`,
+  `ToolCallFinished.diff = out.diff`), the viewer reads `r.diff` (`_is_diff` gone);
+  `block_to_dict(for_wire=False)` keeps them in the session record, the API copy never sees
+  them (`to_sdk_messages` unchanged). `_render_markdown` renders into a StringIO Console with
+  the stream's own colour system and width (a probe Console reads both — a buffer on its own
+  detects neither) and emits through `_write`; `when_quiet`/`_bullets_changed`/`_quiet` gone,
+  `calls_in_flight` stays as a query, `close_calls` as the tidy-up. `own_checkout()` in
+  `prompts.py`; `project_roots` adds it; the block says the checkout is writable from any
+  directory. `completion._fit`/`menu_rows` in cells; `_session_choices` scans in a thread
+  (`_load_sessions`, dropped if the prompt changed meanwhile). Tests for each; 268
+- learned: a refactor's test is the one that fails *without* it — the dying-turn test kept
+  passing after the gating went, which is right (the symptom it pinned can no longer happen)
+  but proves nothing about `close_calls`; the new render test proves the counting instead
+  (`_rows` moves by three, the recolour reprints the block). `s.index(end) < s.index(start)`
+  on a file silently duplicates a region — anchors need an order check. The viewer's
+  `render_transcript` text path and the REPL's event path read the same field now, so a
+  `ToolResultBlock` built by hand in a test needs `diff=` or there is no box — that is the
+  point (no sniffing), and the lookalike test pins it
+- broke: nothing at runtime; the first version of the loop test gave `Call("read_file", {})`
+  to a tool whose schema wants `text` — validation refused it, no `ToolCallFinished` came
+- next: `summary`/`diff` on the result block means the Telegram frontend could show the diff
+  box too; the one-shot printer writes markdown through `_write` now as well, which also
+  routes it through a status bar when one is attached — check one-shot's output once
