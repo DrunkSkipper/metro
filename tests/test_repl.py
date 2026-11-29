@@ -16,7 +16,7 @@ from prompt_toolkit.formatted_text import fragment_list_to_text
 
 from metro.app import build_runtime
 from metro.config import Config
-from metro.repl import Repl, parse_slash
+from metro.repl import _GLYPH, Repl, parse_slash
 from metro.session import read_records
 from metro.status import StatusTheme
 from metro.types import (
@@ -666,15 +666,17 @@ async def test_repl_thinking_is_collapsed_by_default(tmp_path: Path) -> None:
     assert "Wrote x" in text and "done" in text
 
 
-async def test_pane_shows_the_last_turns_thinking_until_the_next_turn(tmp_path: Path) -> None:
+async def test_pane_shows_the_running_turn_s_thinking_only(tmp_path: Path) -> None:
+    """The thinking pane is the running turn's: `TurnFinished` clears it, so nothing of a finished
+    turn sits above the idle prompt as a `✻ …` row (the thought is Ctrl-O's, in the message list)
+    — and nothing of either turn's thinking is ever printed."""
     fake = FakeProvider([Say("one", think="first plan"), Say("two", think="second plan")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
     out = io.StringIO()
     repl = ScriptedRepl(Config(), tmp_path, script=["go", "go"], runtime=rt, out=out, history=None)
     assert await repl.run() == 0
     assert "first plan" not in out.getvalue() and "second plan" not in out.getvalue()
-    pane = str(repl._prompt_message())
-    assert "second plan" in pane and "first plan" not in pane  # turn 2 replaced turn 1
+    assert repl._prompt_message() == _GLYPH and repl.printer.thinking_lines(80, 1) == []
 
 
 async def test_allow_question_is_a_yellow_layout_row(

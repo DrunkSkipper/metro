@@ -635,3 +635,15 @@ One entry per work session. Format:
   view that starts at line 5)
 - next: `/` search in the viewer (`n`/`N`), maybe `f{char}`; `zt` on a line taller than the
   window goes through prompt_toolkit's `vertical_scroll_2` path — untested in the pty
+
+## 2026-11-30 — the thinking pane is the running turn's (Claude Code's turn)
+- did: `TurnFinished` clears `_think_done`/`_think_open` in `Printer.handle`, so the idle prompt
+  has no `✻ …` row under the finished turn's usage line; the Printer docstring and CLAUDE.md's
+  REPL paragraph say "until the turn ends". The REPL test that pinned the old keep-until-next-
+  turn behaviour became `test_pane_shows_the_running_turn_s_thinking_only`, plus a Printer-level
+  test; 259
+- learned: a grep for `thinking_all|thinking_lines` over the tests missed the one test that
+  pinned the behaviour — it went through `_prompt_message()` — so the suite, not the grep, is
+  what lists a contract's pins; the first full run after the edit was the one that found it
+- broke: nothing
+- next: commit (left uncommitted for the user's call)

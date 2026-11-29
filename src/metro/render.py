@@ -349,7 +349,7 @@ class Printer:
 
     Thinking (`thinking="collapsed"`, the default) is buffered and never written: the frontend
     shows `thinking_lines()` in a pane of its own (one tail line, or more on Ctrl-O) and the
-    turn's text stays available in `thinking_all` until the next turn — collapsing really
+    turn's text stays available in `thinking_all` until the turn ends — collapsing really
     collapses because nothing was printed. `"expanded"` prints complete paragraphs as markdown
     instead, rendered like the answer and marked `✻ ` (one-shot has no pane). Either way every
     write ends in a newline — under `patch_stdout` a partial line lands on the prompt's row and
@@ -717,6 +717,10 @@ class Printer:
             self._bullets.clear()
             self._since.clear()
             self._bullets_changed()
+            # the pane is the running turn's: a finished turn's last thought would otherwise sit
+            # above the input as a `✻ …` row that reads like a new one — it is Ctrl-O's now
+            self._think_done.clear()
+            self._think_open.clear()
             self._line(self._c(_DIM, self._usage_line(ev)))
 
 

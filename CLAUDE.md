@@ -147,7 +147,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   non-empty buffer, or exits on an empty prompt.
   Thinking is buffered in `Printer` and never written in the REPL: the prompt `message` is a
   callable that prepends a dim tail line (`printer.thinking_lines`; the turn's text kept in
-  `thinking_all` until the next `TurnStarted`) and, while `Repl.pending` is set, the bold-yellow
+  `thinking_all` until `TurnFinished` clears it — the pane is the running turn's) and, while
+  `Repl.pending` is set, the bold-yellow
   permission question — layout rows, never printed, so they are always the rows before the glyph
   (styles are prompt_toolkit strings there, not ANSI codes). Dispatched inputs are echoed by
   `Repl._echo` as bold `> ` lines — an idle one at once, a queued one when `_drain_rest` picks

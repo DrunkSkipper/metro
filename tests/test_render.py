@@ -158,6 +158,19 @@ async def test_uncommitted_thinking_is_what_the_message_list_lacks() -> None:
     assert p.uncommitted_thinking == "third"
 
 
+async def test_the_pane_is_the_running_turn_s() -> None:
+    """While the turn runs the pane shows its last thought; `TurnFinished` clears it — the
+    thought is in the message list (Ctrl-O's), and a `✻ …` row left above the idle prompt reads
+    like a new thought starting."""
+    p = Printer(out=io.StringIO(), color=True)
+    await p.handle(TurnStarted(1))
+    await p.handle(ThinkingDelta("Let me run make check."))
+    await p.handle(TextDelta("Live on the next metro start."))
+    assert p.thinking_lines(80, 1) == ["Let me run make check."]  # the tail line while it runs
+    await p.handle(END)
+    assert p.thinking_lines(80, 1) == [] and p.thinking_all == "" and p.uncommitted_thinking == ""
+
+
 async def test_ctrl_o_toggle_prints_what_arrived_in_the_other_mode() -> None:
     out = io.StringIO()
     p = Printer(out=out, color=True)
