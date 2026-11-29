@@ -261,3 +261,18 @@ One entry per work session. Format:
 - broke: nothing shipped; two review rounds caught a deadlock and a cross-task cancel-scope bug
   of my own
 - next: user re-runs the REPL; consider a "continue?" ask at the max-turns limit
+
+## 2026-11-29 — thinking pane instead of printed thinking; ANSI code theme
+- did: the REPL no longer prints thinking at all — the prompt `message` shows a pane built from
+  `Printer.thinking_lines` (the turn's text kept in `thinking_all` until the next `TurnStarted`):
+  one dim tail line, Ctrl-O → up to half the spare rows with headings/bullets/code as plain
+  structure, column-aware wrapping (CJK counts twice); the toggle note is gone; markdown code
+  blocks use the terminal palette (`[markdown] code_theme`, default `ansi_dark`) instead of
+  monokai's fixed RGB; 181 tests; tmux: collapsed → expanded → collapsed → persists after the turn
+- learned: "expand/collapse" is only honest for layout — once text is in the scrollback it cannot
+  be taken back, so the first cut (printed paragraphs) could not satisfy "Ctrl-O collapses
+  previous thinking" and its note landed as a transcript line instead of the last row;
+  `textwrap` counts characters, not display columns, so wide text still wrapped the pane rows;
+  rich's `Markdown(code_theme=…)` is all it takes to leave monokai
+- broke: nothing shipped
+- next: user re-runs the REPL; maybe a pane that is scrollable (PgUp/PgDn) when expanded

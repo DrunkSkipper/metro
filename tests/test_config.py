@@ -143,3 +143,12 @@ def test_status_layers_merge_like_the_other_tables() -> None:
     cfg = apply_toml(cfg, {"status": {"dim": "ansibrightblack"}})
     assert cfg.status.bg == "#111111"
     assert cfg.status.styles == {"green": "ansigreen", "dim": "ansibrightblack"}
+
+
+def test_markdown_code_theme_is_validated() -> None:
+    assert Config().code_theme == "ansi_dark"  # the terminal's own palette, not monokai RGB
+    cfg = apply_toml(Config(), {"markdown": {"code_theme": "dracula"}})
+    assert cfg.code_theme == "dracula"
+    assert apply_toml(cfg, {"markdown": {"code_theme": "ansi_light"}}).code_theme == "ansi_light"
+    with pytest.raises(ConfigError, match="code_theme 'no-such-theme'"):
+        apply_toml(Config(), {"markdown": {"code_theme": "no-such-theme"}})

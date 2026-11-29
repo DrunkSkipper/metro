@@ -175,6 +175,7 @@ class Config:
     mcp_import_claude: bool = True
     telegram: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_TELEGRAM))
     status: StatusTheme = field(default_factory=StatusTheme)  # REPL toolbar colours
+    code_theme: str = "ansi_dark"  # markdown code blocks: the terminal's own palette
     config_paths: list[Path] = field(default_factory=list)
 
     def active_provider(self) -> ProviderConfig:
@@ -279,6 +280,16 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         )
     if "telegram" in data:
         cfg = replace(cfg, telegram={**cfg.telegram, **(data["telegram"] or {})})
+    if "markdown" in data:
+        theme = (data["markdown"] or {}).get("code_theme", cfg.code_theme)
+        try:
+            if theme not in ("ansi_dark", "ansi_light"):
+                from pygments.styles import get_style_by_name
+
+                get_style_by_name(str(theme))  # a Pygments style name (monokai, dracula, ...)
+        except Exception as e:
+            raise ConfigError(f"[markdown] code_theme {theme!r}: {e}") from e
+        cfg = replace(cfg, code_theme=str(theme))
     if "status" in data:
         section = data["status"] or {}
         if not isinstance(section, dict):

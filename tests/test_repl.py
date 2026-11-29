@@ -510,21 +510,25 @@ async def test_prompt_patches_stdout_raw(tmp_path: Path, monkeypatch: pytest.Mon
 # --- thinking: a running line above the prompt; Ctrl-O expands it -------------------------------
 
 
-async def test_prompt_message_carries_the_running_thinking_line(tmp_path: Path) -> None:
-    """Collapsed thinking is a dim row above the prompt glyph, only while text is buffered."""
+async def test_prompt_message_shows_the_thinking_pane_collapsed_or_expanded(tmp_path: Path) -> None:
+    """Thinking is layout, not output: one dim tail line, or more after Ctrl-O — and nothing is
+    ever printed, so collapsing really collapses."""
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
         out = io.StringIO()
         repl = Repl(Config(), tmp_path, runtime=rt, out=out, history=None)
+        dim = repl.theme.pt_style("dim")
         assert repl._prompt_message() == "› "  # noqa: RUF001 — the prompt glyph
-        await repl.printer.handle(ThinkingDelta("thinking about it"))
-        fragments = repl._prompt_message()
-        assert fragments[0] == (repl.theme.pt_style("dim"), "✻ thinking about it\n")
-        assert fragments[1][1] == "› "  # noqa: RUF001 — the prompt glyph
+        await repl.printer.handle(ThinkingDelta("first part\n\nsecond part"))
+        assert repl._prompt_message() == [(dim, "✻ …second part\n"), ("", "› ")]  # noqa: RUF001
         repl._toggle_thinking()
-        assert repl.printer.thinking_expanded and repl._prompt_message() == "› "  # noqa: RUF001
-        assert "thinking about it" in out.getvalue()
-        assert "thinking expanded (Ctrl-O to collapse)" in out.getvalue()
+        assert repl.thinking_expanded
+        assert repl._prompt_message() == [
+            (dim, "✻ thinking (Ctrl-O to collapse)\nfirst part\n\nsecond part\n"),
+            ("", "› "),  # noqa: RUF001 — the prompt glyph
+        ]
+        repl._toggle_thinking()
+        assert not repl.thinking_expanded and out.getvalue() == ""  # nothing was printed, ever
     finally:
         await rt.aclose()
 
@@ -549,24 +553,16 @@ async def test_repl_thinking_is_collapsed_by_default(tmp_path: Path) -> None:
     assert "Wrote x" in text and "done" in text
 
 
-async def test_ctrl_o_expands_thinking_for_the_next_turn(tmp_path: Path) -> None:
+async def test_pane_shows_the_last_turns_thinking_until_the_next_turn(tmp_path: Path) -> None:
     fake = FakeProvider([Say("one", think="first plan"), Say("two", think="second plan")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
     out = io.StringIO()
-
-    class ToggleAfterFirstTurn(ScriptedRepl):
-        async def _prompt(self) -> str | None:
-            if self.prompts == 1:
-                self._toggle_thinking()
-            return await super()._prompt()
-
-    repl = ToggleAfterFirstTurn(
-        Config(), tmp_path, script=["go", "go"], runtime=rt, out=out, history=None
-    )
+    repl = ScriptedRepl(Config(), tmp_path, script=["go", "go"], runtime=rt, out=out, history=None)
+    repl.thinking_expanded = True
     assert await repl.run() == 0
-    text = out.getvalue()
-    assert "first plan" not in text and "second plan" in text
-    assert "thinking expanded (Ctrl-O to collapse)" in text
+    assert "first plan" not in out.getvalue() and "second plan" not in out.getvalue()
+    pane = str(repl._prompt_message())
+    assert "second plan" in pane and "first plan" not in pane  # turn 2 replaced turn 1
 
 
 async def test_allow_prompt_is_yellow_not_dim(

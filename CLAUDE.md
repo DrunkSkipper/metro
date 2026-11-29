@@ -117,7 +117,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
   `~/.claude/settings.json`. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
   endpoint (bearer auth, `thinking={"type": "adaptive", …}` — without it reasoning leaks into
-  the text channel; `cache_control=False` — accepted but never reports cache reads).
+  the text channel; `cache_control=False` — accepted but never reports cache reads). `[status]`
+  is the toolbar `StatusTheme`; `[markdown] code_theme` (default `ansi_dark` = the terminal's own
+  palette) drives rich code blocks through `Printer(code_theme=…)`.
 - **Telegram is MCP end to end.** `telegram_mcp.py` is the stdio MCP server (`send_telegram`
   keeps the schema of the older hand-rolled server so Claude Code keeps working; `--poll` adds
   the receive side and is for metro's own `METRO_BOT_TOKEN` only — one long-poller per token).
@@ -130,9 +132,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   text, `bg` opts into a bar background; `--no-status` → `bottom_toolbar=None`. No ANSI cursor
   save/restore of our own (it corrupted terminals); Ctrl-C cancels a running turn, clears a
   non-empty buffer, or exits on an empty prompt.
-  Thinking is buffered in `Printer` and never written token-by-token: the prompt `message` is a
-  callable that prepends a dim running line (`printer.thinking_line`) while a block streams;
-  Ctrl-O toggles `thinking_expanded`, which prints complete paragraphs as grey markdown.
+  Thinking is buffered in `Printer` and never written in the REPL: the prompt `message` is a
+  callable that prepends a dim pane (`printer.thinking_lines` — the turn's text kept in
+  `thinking_all` until the next `TurnStarted`): one tail line, or up to half the spare rows
+  while `Repl.thinking_expanded` (Ctrl-O). Layout, not output — that is why Ctrl-O collapses.
+  One-shot (`thinking="expanded"`) prints grey markdown paragraphs instead.
   The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: a filler
   `Window` above, the input capped at its own height, `─` rules around the input row; the block
   is gated on `renderer_height_is_known` so it does not jump a frame after CPR).

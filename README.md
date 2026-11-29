@@ -57,9 +57,11 @@ toolbar shows `N queued`, and Ctrl-C cancels the turn together with the queue. `
 Ctrl-J insert a newline), Ctrl-D exits, Ctrl-C cancels the running turn (or exits on an empty
 prompt) and also clears a non-empty input line; permission asks are answered at the prompt with
 `y` / `n` / `a` (always, this session) or `Esc` (deny).
-Replies render as markdown; the model's thinking shows as a one-line running summary above the
-prompt (its latest text) — Ctrl-O expands it to the full text, grey markdown paragraph by
-paragraph, and back.
+Replies render as markdown (code blocks in the terminal's own palette — `[markdown] code_theme`,
+default `ansi_dark`; `ansi_light` or any Pygments style name such as `monokai`). The model's
+thinking is a pane above the prompt, not output: one dim line with its latest text, which stays
+after the turn; Ctrl-O expands it to up to half the spare rows (headings, bullets and code kept
+as plain structure) and back — collapsing really collapses, and nothing is ever printed.
 
 Status bar: the REPL toolbar is coloured text on the terminal's own background — no bar
 background, no reverse video (prompt_toolkit's default is `reverse`); `--no-status` hides it.
@@ -72,6 +74,9 @@ background (`#rgb` / `#rrggbb`, `ansi…` palette names, Pygments colour names; 
 [status]
 cyan = "#66d9ef bold"
 # bg = "#111111"
+
+[markdown]
+code_theme = "ansi_dark"   # or ansi_light, monokai, dracula, …
 ```
 
 Permission modes (`-p`, config `permission_mode`):
@@ -199,6 +204,7 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | Auto mode: a classifier model decides the "ask" bucket; model = `auto_mode_model` or the main model | static prefix rules cannot cover real commands (`git -C … log`), and a prompt for every one of them is unusable |
 | 2026-11-29 | REPL uses `patch_stdout(raw=True)`; `render.safe_text` strips control sequences from untrusted event text | the proxy's default goes through `Vt100_Output.write`, which replaces every ESC with `?` — the REPL printed its own ANSI as `?[2m…?[0m`; raw mode must not let tool output drive the terminal |
 | 2026-11-29 | The toolbar is coloured text on the terminal bg by default; a `[status]` theme (`StatusTheme`, optional `bg`, per-segment `styles`) is applied as a `Style` rule on `class:bottom-toolbar`, not baked into the text fragments | prompt_toolkit's default `bottom-toolbar` rule is `reverse` — a glaring light strip on a dark terminal; a user `Style` is merged *after* the defaults and later rules win per attribute, so `noreverse` must be explicit. The toolbar Window fills its whole row with the class style, so an optional bg spans the width without padding while the fragments only colour text |
+| 2026-11-29 | Thinking is a pane in the prompt layout (`thinking_lines`: one tail line, Ctrl-O → up to half the spare rows), never printed in the REPL; the turn's text stays until the next turn | the printed "expanded" view could not be collapsed — scrollback is irreversible — and the collapsed line vanished when a block ended; layout is the only thing Ctrl-O can honestly toggle. One-shot has no pane and prints grey markdown |
 | 2026-11-29 | Thinking is buffered, never written token-by-token: a running line above the prompt (collapsed, default) or full grey markdown per complete paragraph (Ctrl-O) | under `patch_stdout` a partial line lands on the prompt's row and the next erase (`CR + erase-down` from the prompt's column) wipes that row — the dim stream erased itself, leaving only each paragraph's last flush; every write must end in a newline |
 | 2026-11-29 | MCP servers are owned by one task (`MCPManager._owned`); connect and close may be requested from any task | a queued `/clear` closes them from the drain task while the prompt task opened them — anyio forbids exiting a cancel scope from another task, which silently killed the live prompt and leaked the servers (supersedes "in the caller's task") |
 | 2026-11-29 | The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: an empty filler Window above, the input capped at its own height), outlined by `─` rules above and below the input row | prompt_toolkit's layout gives the input every spare row, so the prompt landed at the top with the toolbar far below; the rules hug the input row inside the main input container, so the thinking line above it stays outside the outline. The block is drawn only once the rows below the cursor are known (CPR), else it jumps a frame later; the filler's *preferred* height equals the spare rows so the done-state render on Enter keeps the block in place instead of redrawing it at the top |

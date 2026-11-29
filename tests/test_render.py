@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 
-from metro.render import Printer, safe_text
+import pytest
+
+from metro.render import Printer, safe_text, thinking_lines
 from metro.types import (
     LoopError,
     StopReason,
@@ -12,6 +14,7 @@ from metro.types import (
     ThinkingDelta,
     ToolCallFinished,
     TurnFinished,
+    TurnStarted,
     Usage,
 )
 
@@ -44,18 +47,46 @@ async def test_printer_keeps_own_ansi_strips_injected() -> None:
 # --- thinking: never a partial line; collapsed = running line only -------------------------------
 
 
-async def test_thinking_collapsed_writes_nothing_but_keeps_a_tail() -> None:
+async def test_thinking_collapsed_writes_nothing_but_keeps_the_turn_for_the_pane() -> None:
     out = io.StringIO()
     p = Printer(out=out, color=True)
+    await p.handle(TurnStarted(1))
     await p.handle(ThinkingDelta("First thought, quite long\n\nsecond para"))
     assert out.getvalue() == ""  # nothing reaches the stream: patch_stdout erases partial lines
-    flat = "First thought, quite long second para"
-    assert p.thinking_line(200) == flat
-    assert p.thinking_line(20) == "…" + flat[-19:]
-    assert p.thinking_line(1) == "…"  # a 1-char width never returns the whole text
+    assert p.thinking_lines(200, 10) == ["First thought, quite long", "", "second para"]
     await p.handle(ToolCallFinished("1", "bash", False, "ok", 1.0, False))
-    assert p.thinking_line(200) == ""  # the block ended: the running line goes away
-    assert "First thought" not in out.getvalue()  # and collapsed thinking is never printed
+    assert p.thinking_all == "First thought, quite long\n\nsecond para"  # kept for the pane
+    assert "First thought" not in out.getvalue()  # and never printed
+    await p.handle(TurnStarted(2))
+    assert p.thinking_all == ""  # the pane shows this turn's thinking only
+
+
+def test_thinking_lines_render_markdown_markers_as_structure() -> None:
+    text = (
+        "### Heading\n\n- item one with `code` and *emphasis*\n- item two\n\n"
+        "```python\nx = 1\n```\n\ntail\n"
+    )
+    assert thinking_lines(text, 40, 10) == [
+        "Heading",
+        "",
+        "• item one with code and emphasis",
+        "• item two",
+        "",
+        "    x = 1",
+        "",
+        "tail",
+    ]
+    tail = thinking_lines(text, 40, 3)
+    assert tail[0].startswith("…") and tail[-1] == "tail"  # the last rows, marked as cut above
+    # 4 wide chars per 9-column row; 30 make 8 rows, the last 5 shown, the first marked as cut
+    assert thinking_lines("考" * 30, 9, 5) == [
+        "…考考考考",
+        "考考考考",
+        "考考考考",
+        "考考考考",
+        "考考",
+    ]
+    assert thinking_lines("", 40, 5) == [] and thinking_lines("x", 40, 0) == []
 
 
 async def test_thinking_expanded_writes_whole_paragraphs_only() -> None:
@@ -85,7 +116,7 @@ async def test_ctrl_o_toggle_prints_what_arrived_in_the_other_mode() -> None:
     p.set_thinking_expanded(False)
     final = out.getvalue()
     assert "and streamed" in final and not p.thinking_expanded
-    assert p.thinking_line(200) == ""  # flushed, not carried into the collapsed view
+    assert p.thinking_lines(200, 5) == []  # printed, not carried into the pane
 
 
 async def test_thinking_hidden_entirely_when_disabled() -> None:
@@ -93,4 +124,23 @@ async def test_thinking_hidden_entirely_when_disabled() -> None:
     p = Printer(out=out, color=True, show_thinking=False, thinking="expanded")
     await p.handle(ThinkingDelta("secret reasoning"))
     await p.handle(END)
-    assert "secret" not in out.getvalue() and p.thinking_line(200) == ""
+    assert "secret" not in out.getvalue() and p.thinking_lines(200, 5) == []
+
+
+async def test_markdown_code_blocks_use_the_configured_theme(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import metro.render as render_mod
+
+    seen: list[str] = []
+
+    class Recorder:
+        def __init__(self, text: str, *, code_theme: str) -> None:
+            seen.append(code_theme)
+
+    monkeypatch.setattr(render_mod, "Markdown", Recorder)
+    p = Printer(out=io.StringIO(), color=True)
+    p.code_theme = "dracula"
+    await p.handle(TextDelta("```python\nx = 1\n```\n"))
+    await p.handle(END)
+    assert seen == ["dracula"]

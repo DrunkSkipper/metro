@@ -181,7 +181,12 @@ class Repl:
         )
         # The prompt's bottom toolbar is the status line; output must reach patch_stdout, so the
         # printer writes to whatever sys.stdout is at call time.
-        self.printer = Printer(out, ask=self._ask, context_limit=pc.context_limit)
+        self.printer = Printer(
+            out,
+            ask=self._ask,
+            context_limit=pc.context_limit,
+            code_theme=cfg.code_theme,
+        )
         self.pending: PermissionRequest | None = None
         self.turn_task: asyncio.Task | None = None
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
@@ -189,6 +194,7 @@ class Repl:
         self.exit_code = 0
         self.exiting = False
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
+        self.thinking_expanded = False  # the pane: one tail line, or more (Ctrl-O)
         self._tasks: set[asyncio.Task] = set()
         self.theme = cfg.status
         # The toolbar Window carries `class:bottom-toolbar` (prompt_toolkit default: `reverse`):
@@ -258,21 +264,28 @@ class Repl:
     # -- plumbing -------------------------------------------------------------------------
 
     def _prompt_message(self) -> Any:
-        """The prompt glyph, preceded by the collapsed thinking line while a block is streaming.
+        """The prompt glyph, preceded by the thinking pane while this turn has thinking: one dim
+        tail line, or up to half the spare rows after Ctrl-O.
 
-        prompt_toolkit splits a prompt at its last newline; the row above the input exists only
-        while the thinking buffer is non-empty and collapsed, so nothing needs to be erased.
+        prompt_toolkit splits a prompt at its last newline, so the pane is layout, not output:
+        Ctrl-O really collapses it and nothing is ever printed (one-shot prints instead).
         """
-        line = self.printer.thinking_line(shutil.get_terminal_size().columns - 2)
-        if line and not self.printer.thinking_expanded:
-            return [(self.theme.pt_style("dim"), f"✻ {line}\n"), ("", _GLYPH)]
-        return _GLYPH
+        columns, rows = shutil.get_terminal_size().columns, shutil.get_terminal_size().lines
+        spare = rows // 2
+        try:
+            spare = rows - self.pt.app.renderer.rows_above_layout - 4  # rule, input, rule, toolbar
+        except Exception:
+            pass  # height unknown before the first CPR answer (and no app in tests)
+        max_rows = 1 if not self.thinking_expanded else max(2, min(rows // 2, spare))
+        lines = self.printer.thinking_lines(columns - 2, max_rows)
+        if not lines:
+            return _GLYPH
+        if self.thinking_expanded:
+            lines = ["thinking (Ctrl-O to collapse)", *lines]
+        return [(self.theme.pt_style("dim"), "✻ " + "\n".join(lines) + "\n"), ("", _GLYPH)]
 
     def _toggle_thinking(self) -> None:
-        expanded = not self.printer.thinking_expanded
-        self.printer.set_thinking_expanded(expanded)
-        note = "expanded (Ctrl-O to collapse)" if expanded else "collapsed (Ctrl-O to expand)"
-        self.printer.message(self._color(f"thinking {note}", "\x1b[2m"))
+        self.thinking_expanded = not self.thinking_expanded  # one line ↔ up to half the screen
         self._invalidate()
 
     def _invalidate(self) -> None:

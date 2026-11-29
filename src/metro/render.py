@@ -112,6 +112,80 @@ def _tail(text: str, width: int) -> str:
     return "".join(reversed(out))
 
 
+def _head(text: str, width: int) -> str:
+    """The first `width` display columns of `text`."""
+    out: list[str] = []
+    used = 0
+    for ch in text:
+        w = _cwidth(ch)
+        if used + w > width:
+            break
+        out.append(ch)
+        used += w
+    return "".join(out)
+
+
+def _wrap(line: str, width: int) -> list[str]:
+    """Word-wrap to `width` display columns; a word longer than a row is cut by columns."""
+    out: list[str] = []
+    cur = ""
+    for word in line.split(" "):
+        candidate = word if not cur else f"{cur} {word}"
+        if _cwidth(candidate) <= width:
+            cur = candidate
+            continue
+        if cur:
+            out.append(cur)
+        while _cwidth(word) > width:
+            head = _head(word, width)
+            out.append(head)
+            word = word[len(head) :].lstrip()
+        cur = word
+    if cur:
+        out.append(cur)
+    return out or [""]
+
+
+_MD_HEADING = re.compile(r"^ {0,3}#{1,6}\s+")
+_MD_BULLET = re.compile(r"^(\s*)[-*+]\s+")
+_MD_CODE = re.compile(r"`([^`]*)`")
+_MD_EMPH = re.compile(r"(\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\1")
+
+
+def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
+    """The last `max_rows` lines of `text` as plain grey-on-black prose: markdown markers reduced
+    to structure (headings, bullets, code indented, `code` and *emphasis* unmarked), paragraphs
+    wrapped to `width`. This is what the thinking pane shows; the pane itself is the frontend's."""
+    if max_rows <= 0 or width <= 0 or not text.strip():
+        return []
+    lines: list[str] = []
+    fence = ""
+    for para in re.split(r"\n\s*\n", text[-max_rows * (width + 1) * 4 :]):
+        out: list[str] = []
+        for line in para.split("\n"):
+            m = _FENCE.match(line)
+            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+                fence = "" if fence else m.group(1)
+                continue
+            if fence:
+                out.append("    " + line.rstrip())
+                continue
+            line = _MD_CODE.sub(r"\1", _MD_BULLET.sub(r"\1• ", _MD_HEADING.sub("", line)))
+            line = _MD_EMPH.sub(r"\2", line)
+            if line.strip():
+                out.extend(_wrap(line, width))
+        if out:
+            lines.extend(out)
+            lines.append("")
+    while lines and not lines[-1]:
+        lines.pop()
+    if len(lines) > max_rows:  # cut above: say so at the start of the first shown line
+        lines = lines[-max_rows:]
+        first = lines[0]
+        lines[0] = "…" + (first if _cwidth(first) + 1 <= width else _tail(first, width - 1))
+    return lines
+
+
 def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = input) -> Any:
     """y / n / a(always, this session) on a terminal; deny without one (scripts never hang)."""
 
@@ -143,10 +217,11 @@ class Printer:
     terminal's last line and output never interleaves with it.
 
     Thinking (`thinking="collapsed"`, the default) is buffered and never written: the frontend
-    shows `thinking_line()` as a running line, and Ctrl-O (`set_thinking_expanded`) switches to
-    `"expanded"`, where complete paragraphs are printed as dim markdown. Either way every write
-    ends in a newline — under `patch_stdout` a partial line lands on the prompt's row and the
-    next erase (`CR + erase-down`) wipes that row, so token-by-token thinking erased itself.
+    shows `thinking_lines()` in a pane of its own (one tail line, or more on Ctrl-O) and the
+    turn's text stays available in `thinking_all` until the next turn — collapsing really
+    collapses because nothing was printed. `"expanded"` prints complete paragraphs as dim
+    markdown instead (one-shot has no pane). Either way every write ends in a newline — under
+    `patch_stdout` a partial line lands on the prompt's row and the next erase wipes that row.
     """
 
     def __init__(
@@ -159,6 +234,7 @@ class Printer:
         show_thinking: bool = True,
         status: StatusBar | None = None,
         thinking: str = "collapsed",
+        code_theme: str = "ansi_dark",
     ) -> None:
         self.out = out  # None = whatever sys.stdout is at call time (patch_stdout in the REPL)
         stream = out or sys.stdout
@@ -168,12 +244,14 @@ class Printer:
         self.show_thinking = show_thinking
         self.status = status
         self.thinking_expanded = thinking == "expanded"
+        self.code_theme = code_theme  # code blocks follow the terminal palette, not monokai RGB
         self._started = 0.0
         self._at_line_start = True
         self._buffer: list[
             str
         ] = []  # the current assistant message, rendered as markdown at the end
         self._think: list[str] = []  # the current thinking block, never written mid-line
+        self._think_done: list[str] = []  # finished blocks of this turn, kept for the pane
         self.render_markdown = True
 
     # -- helpers ---------------------------------------------------------------------
@@ -209,7 +287,7 @@ class Printer:
             console = Console(
                 file=stream, color_system="auto" if self.color else None, soft_wrap=True
             )
-            console.print(Markdown(text), markup=False, highlight=False)
+            console.print(Markdown(text, code_theme=self.code_theme), markup=False, highlight=False)
             console.file.flush()
             return
         # plain (no colour system) and wrapped in one dim span: thinking stays grey, with
@@ -226,13 +304,15 @@ class Printer:
     def thinking_text(self) -> str:
         return "".join(self._think)
 
-    def thinking_line(self, width: int) -> str:
-        """The collapsed view: the latest thinking text on one line, at most `width` columns
-        (wide characters count twice, so the row never wraps)."""
-        text = " ".join(self.thinking_text.split())
-        if width <= 0 or not text:
-            return ""
-        return text if _cwidth(text) <= width else "…" + _tail(text, width - 1)
+    @property
+    def thinking_all(self) -> str:
+        """Everything thought in this turn: finished blocks plus the one streaming."""
+        return "".join(self._think_done) + self.thinking_text
+
+    def thinking_lines(self, width: int, max_rows: int) -> list[str]:
+        """The pane's rows: the last `max_rows` lines of this turn's thinking, at most `width`
+        columns (wide characters count twice, so no row ever wraps)."""
+        return thinking_lines(self.thinking_all, width, max_rows)
 
     def set_thinking_expanded(self, expanded: bool) -> None:
         """Ctrl-O: text that arrived in the other mode is printed — expanding shows everything so
@@ -243,8 +323,8 @@ class Printer:
         self.thinking_expanded = expanded
 
     def _flush_thinking(self, *, final: bool = False) -> None:
-        """Expanded: complete paragraphs leave the buffer as dim markdown. Collapsed: the block is
-        dropped at its end (the frontend showed the running line; the transcript keeps the text)."""
+        """Expanded: complete paragraphs leave the buffer as dim markdown. Collapsed: a finished
+        block moves to `thinking_all` for the frontend's pane (nothing is ever written)."""
         text = self.thinking_text
         if not final:
             cut = _paragraph_end(text)
@@ -254,10 +334,14 @@ class Printer:
             self._think = [rest]
         else:
             self._think = []
-        if self.thinking_expanded and text.strip():
+        if not text.strip():
+            return
+        if self.thinking_expanded:
             self._newline()
             self._render_markdown(text.strip(), dim=True)
             self._at_line_start = True
+        elif final:
+            self._think_done.append(text)
 
     def _c(self, code: str, text: str) -> str:
         return self.colorize(code, text)
@@ -309,6 +393,7 @@ class Printer:
                 self.status.end_text()
         if isinstance(ev, TurnStarted):
             self._started = time.monotonic()
+            self._think_done.clear()  # the pane shows this turn's thinking only
         elif isinstance(ev, TextDelta):
             self._buffer.append(ev.text)
         elif isinstance(ev, ToolCallStarted):
