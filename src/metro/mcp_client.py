@@ -2,7 +2,9 @@
 
 Uses the mcp 2.x `Client(...)` API. The `mcp` package is imported lazily (`--no-mcp` and `--version`
 stay fast). Server stderr goes to ~/.metro/logs/mcp-<name>.log, never the terminal. A server that
-fails to start is one warning line; the others are unaffected.
+fails to start is one warning line; the others are unaffected. The servers are owned by one task
+(`_owned`): an anyio cancel scope must be exited by the task that entered it, while connect and
+close may be requested from different tasks.
 """
 
 from __future__ import annotations
@@ -11,7 +13,7 @@ import asyncio
 import json
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -143,18 +145,53 @@ class MCPManager:
         self.status: dict[str, ServerStatus] = {s.name: ServerStatus(s.name) for s in specs}
         self._clients: dict[str, Any] = {}
         self._stack: AsyncExitStack | None = None
+        # the servers' anyio cancel scopes must be exited by the task that entered them, and the
+        # caller differs (the prompt task connects, a queued /clear closes): one task owns them all
+        self._owner: asyncio.Task[None] | None = None
+        self._calls: asyncio.Queue[
+            tuple[Callable[[], Awaitable[Any]] | None, asyncio.Future[Any] | None]
+        ] = asyncio.Queue()
 
     @property
     def connected(self) -> bool:
         return self._stack is not None
 
+    async def _owned(self, fn: Callable[[], Awaitable[Any]]) -> Any:
+        """Run `fn` in the owner task and return its result (its exception is re-raised here)."""
+        loop = asyncio.get_running_loop()
+        if self._owner is None:
+            self._owner = loop.create_task(self._owner_loop())
+        fut: asyncio.Future[Any] = loop.create_future()
+        self._calls.put_nowait((fn, fut))
+        return await fut
+
+    async def _owner_loop(self) -> None:
+        while True:
+            fn, fut = await self._calls.get()
+            if fn is None:
+                return
+            try:
+                result = await fn()
+            except asyncio.CancelledError:
+                if fut is not None and not fut.done():
+                    fut.cancel()
+                raise  # the loop itself is being torn down
+            except BaseException as e:
+                if fut is not None and not fut.done():
+                    fut.set_exception(e)
+            else:
+                if fut is not None and not fut.done():
+                    fut.set_result(result)
+
     async def connect_all(self) -> list[MCPTool]:
         """Start every server, hand-shake, list tools; returns the metro tool wrappers."""
+        return await self._owned(self._connect_all)
+
+    async def _connect_all(self) -> list[MCPTool]:
         self._stack = AsyncExitStack()
         await self._stack.__aenter__()
         try:
-            # sequential on purpose: a Client's anyio cancel scope must be exited by the task that
-            # entered it, so the handshakes (and later aclose) all happen in the caller's task
+            # sequential on purpose: one server's failure must not take the others down
             for spec in self.specs:
                 await self._connect(spec)
             tools: list[MCPTool] = []
@@ -171,7 +208,7 @@ class MCPManager:
                 tools.extend(MCPTool(self, spec.name, t) for t in listed)
             return tools
         except BaseException:
-            await self.aclose()
+            await self._aclose()
             raise
 
     async def _connect(self, spec: ServerSpec) -> None:
@@ -246,6 +283,16 @@ class MCPManager:
         return ToolOutput(content, bool(result.is_error), truncated)
 
     async def aclose(self) -> None:
+        if self._owner is None:
+            return
+        try:
+            await self._owned(self._aclose)
+        finally:
+            owner, self._owner = self._owner, None
+            self._calls.put_nowait((None, None))  # the owner exits after this
+            await owner
+
+    async def _aclose(self) -> None:
         if self._stack is not None:
             stack, self._stack = self._stack, None
             await stack.aclose()

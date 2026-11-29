@@ -15,6 +15,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from metro.status import StatusTheme
 from metro.types import Prices
 
 
@@ -173,6 +174,7 @@ class Config:
     mcp_disabled: list[str] = field(default_factory=list)
     mcp_import_claude: bool = True
     telegram: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_TELEGRAM))
+    status: StatusTheme = field(default_factory=StatusTheme)  # REPL toolbar colours
     config_paths: list[Path] = field(default_factory=list)
 
     def active_provider(self) -> ProviderConfig:
@@ -277,6 +279,23 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         )
     if "telegram" in data:
         cfg = replace(cfg, telegram={**cfg.telegram, **(data["telegram"] or {})})
+    if "status" in data:
+        section = data["status"] or {}
+        if not isinstance(section, dict):
+            raise ConfigError("[status] must be a table")
+        try:
+            theme = StatusTheme.from_toml(section)
+        except ValueError as e:
+            raise ConfigError(f"[status] {e}") from e
+        # merge like the other tables: a layer that sets only `green` keeps an earlier `bg`
+        cfg = replace(
+            cfg,
+            status=replace(
+                cfg.status,
+                bg=theme.bg if "bg" in section else cfg.status.bg,
+                styles={**cfg.status.styles, **theme.styles},
+            ),
+        )
     return cfg
 
 

@@ -1,0 +1,176 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+metro is a from-scratch LLM agent harness: a Claude-Code-style terminal coding agent (`metro`
+one-shot / REPL) that can also be driven headlessly from Telegram. It deliberately reuses Claude
+Code's own setup — the same CLAUDE.md hierarchy, memory dir, skills and MCP config — so **this
+file is loaded by metro itself** (`src/metro/instructions.py`; `@path` imports are inlined one
+level deep). Keep it useful for both tools.
+
+## Commands
+
+Python 3.12 + uv. The code uses PEP 695 generics (`def f[T]`), which macOS system `python3`
+(3.9) cannot parse — always go through `uv run` or `.venv/bin/python`.
+
+```
+make bootstrap                                  # uv sync
+make test                                       # uv run python -m pytest -q  (~7 s, no network)
+uv run pytest tests/test_loop.py -k pairing     # one file / one test by keyword
+uv run pytest -m "not slow"                     # skip tests that spawn real subprocesses/servers
+make lint                                       # ruff check + ruff format --check
+make format                                     # ruff format + ruff check --fix
+make check                                      # lint + test — run before committing
+make run P="prompt" | make repl | make doctor | make telegram
+```
+
+`metro doctor` is a live probe of the configured provider (SSE shapes, thinking, caching, limits,
+error shapes). Run it after any SDK or provider-endpoint change; its findings are what the
+`[providers.*]` flags in `config.py` are based on.
+
+Tests need no keys or network: `tests/conftest.py` (autouse) points `METRO_DIR` and
+`CLAUDE_CONFIG_DIR` at a tmp dir and strips the key env vars. Note `CLAUDE_CONFIG_DIR` isolates
+`~/.claude` but **not** `~/.claude.json` — `mcp_client.load_server_specs` checks the env var
+explicitly; without that the suite spawned the user's real MCP servers.
+
+## Test harness (`tests/conftest.py`)
+
+- `FakeProvider(script)` — scripted provider, each `stream()` call consumes one step:
+  `Say(text)`, `Call(name, input)`, `Calls(...)`, `Stop(reason, tool=…)`, `Fail(err)`,
+  `FailAfter(text, err)` (fails after visible deltas); `Say`/`Call`/`Calls` take `think="…"`
+  (streamed as `ThinkingDelta` before the text). Every request lands in `.requests`.
+- `make_loop(provider, tmp_path, tools=…, permissions=…)` builds a loop on a tmp session;
+  `collect(loop, prompt)` runs a turn and auto-answers permission asks (`answer=False` denies).
+- `build_runtime(Config(), tmp_path, provider=fake)` wires the *real* runtime around a fake
+  provider (used by the REPL tests via `ScriptedRepl`, which overrides `_prompt()` and writes
+  to `io.StringIO()`). `FakeTool` (`is_read_only`, `delay`, `block`, `error`), `AllowAll`,
+  `retryable()`.
+- `fast_sleep` fixture makes `asyncio.sleep` instant and records the requested delays —
+  `retry_call` resolves `sleep` per call for exactly this reason; never bind it as a default arg.
+- Provider wire tests replay recorded SSE through `httpx2.MockTransport`; MCP tests spawn
+  `tests/fixtures/echo_mcp_server.py`.
+- `asyncio_mode = auto`: async test functions need no marker.
+
+## Architecture
+
+```
+cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
+        ├─ Repl (repl.py + render.py + status.py)                 │  UIEvents
+        └─ verbs: doctor / sessions / mcp                         │
+                 │                                                │
+                 ▼                                                ▼
+        app.build_runtime() ──► AgentLoop.run_turn() ──► frontend renders / resolves asks
+```
+
+- **`types.py` is the only shared vocabulary.** Loop, session, compaction and UI never import
+  `anthropic`; the wire format lives in `provider/` alone (`block_to_dict` / `block_from_dict`,
+  `RawBlock` carries unknown blocks through untouched). A second adapter is planned — keep it
+  that way.
+- **`app.py` is the wiring** every frontend goes through: config → provider → skills →
+  instructions/memory → *frozen* system prompt → tools → `PermissionPolicy` (with
+  `AutoModeClassifier` attached as `.auto`) → `MCPManager` → `Compactor` → `AgentLoop` →
+  `Runtime`. `resume_runtime` reuses the session's frozen prompt and repairs the transcript tail.
+  Permission asks reach the frontend as `PermissionRequest.future`; each frontend resolves it
+  its own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a TTY).
+- **The loop owns transcript validity.** `assert_pairing` runs before every API call; every
+  `tool_use` gets exactly one `tool_result` in the immediately following user message — success,
+  error, denial or Ctrl-C (`_close_open_tool_uses` in `finally`); a partial assistant message is
+  never appended; a `max_tokens` tool call is answered with errors and never executed. Tool step:
+  permissions decided first in model order (so asks appear in order), then `is_read_only` tools
+  run concurrently, everything else sequentially in model order.
+- **metro owns retries** (`max_retries=0` on the SDK client): `ProviderError.retryable` +
+  `backoff_delay`, up to 6 attempts, `RetryScheduled` is a UI event. `wrap_stream_error` turns a
+  failure *after* visible deltas into non-retryable `StreamInterrupted` — text already on screen
+  is never duplicated.
+- **Permissions are pure rules** (`permissions.py`): deny rules > allow rules > session grants
+  > MCP trust > class default (`is_read_only` → allow, else ask). Bash: an allow-prefix must
+  cover *every* shell segment, a deny prefix any one (including inside `$(...)`/backticks), and
+  a command with substitution, backticks, redirection, a background job or a newline is never
+  auto-allowed by a prefix. Double quotes do not suppress `$(...)` — only single quotes do.
+  In `auto` mode only the "ask" bucket goes to the classifier model (`auto_mode.py`); static
+  rules always win.
+- **Cache-prefix stability is a design constraint.** The system prompt is composed once per
+  session (no timestamps) and tools are sorted by name everywhere (`ToolRegistry.specs`,
+  `to_sdk_tools`) because tools render before the system prompt. Don't introduce per-request
+  variation into anything that precedes the message list.
+- **Sessions** are append-only JSONL under `$METRO_DIR/sessions/` (default `~/.metro`): records
+  `session_start`, `turn_start`, `message`, `tool_result`, `turn_end`, `compaction`,
+  `session_resume`. `replay()` rebuilds the message list (applying compaction records); the
+  transcript is also the audit log (`metro sessions <id> --dump`).
+- **Compaction** (`compact.py`) is client-side: `loop.context_used` is the last response's
+  usage, trigger at `context_limit × compact_at`, split at the k-th-from-last *real* user turn
+  so a tool_use/tool_result pair is never cut; the fast model's `<summary>` becomes the first
+  user message and is billed on the fast model.
+- **MCP** (`mcp_client.py`): `mcp` is imported lazily (keeps `--no-mcp` / `--version` fast);
+  the servers are owned by **one task** (`MCPManager._owned`): an anyio cancel scope must be
+  exited by the task that entered it, while connect and close are requested from different tasks
+  (the prompt task connects, a queued `/clear` closes) — never `gather()` the handshakes or
+  close the exit stack from another task; tools become
+  `mcp__<server>__<tool>` with `$ref`-stripped schemas; server stderr →
+  `~/.metro/logs/mcp-<name>.log`. Server specs: metro's `[mcp.servers.*]` wins by name over
+  Claude Code's `~/.claude.json` (user + `projects/<cwd>` local scope) and `<cwd>/.mcp.json`;
+  stdio transport only.
+- **Config** (`config.py`): defaults → `~/.config/metro/config.toml` → `--config FILE` → CLI
+  flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
+  resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
+  `~/.claude/settings.json`. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
+  endpoint (bearer auth, `thinking={"type": "adaptive", …}` — without it reasoning leaks into
+  the text channel; `cache_control=False` — accepted but never reports cache reads).
+- **Telegram is MCP end to end.** `telegram_mcp.py` is the stdio MCP server (`send_telegram`
+  keeps the schema of the older hand-rolled server so Claude Code keeps working; `--poll` adds
+  the receive side and is for metro's own `METRO_BOT_TOKEN` only — one long-poller per token).
+  `telegram_ui.py` talks to Telegram *only* through that private server (`MCPBus`), one runtime
+  per chat.
+- **REPL**: one live prompt_toolkit prompt with `patch_stdout`; the bottom toolbar *is* the
+  status line (`StatusModel` → toolbar / OSC title / Telegram text). Colours come from the
+  `[status]` table (`StatusTheme`): a `Style` rule on `class:bottom-toolbar` passed to
+  `PromptSession(style=…)` drops prompt_toolkit's default `reverse` — default is plain coloured
+  text, `bg` opts into a bar background; `--no-status` → `bottom_toolbar=None`. No ANSI cursor
+  save/restore of our own (it corrupted terminals); Ctrl-C cancels a running turn, clears a
+  non-empty buffer, or exits on an empty prompt.
+  Thinking is buffered in `Printer` and never written token-by-token: the prompt `message` is a
+  callable that prepends a dim running line (`printer.thinking_line`) while a block streams;
+  Ctrl-O toggles `thinking_expanded`, which prints complete paragraphs as grey markdown.
+  The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: a filler
+  `Window` above, the input capped at its own height, `─` rules around the input row; the block
+  is gated on `renderer_height_is_known` so it does not jump a frame after CPR).
+  Inputs typed during a turn go through `Repl.queue` and `_drain` (the turn task) in order:
+  prompts, skills and slash commands alike — `_run_input(drain=…)` is the single dispatcher, so a
+  command queued mid-turn is never sent to the model as text.
+  `/help` is generated from the `COMMANDS` table in `repl.py` — add commands there, not in prose.
+
+## Things that have bitten
+
+Full list with dates in `notes/00-learning-log.md`; the ones most likely to recur:
+
+- JSON-Schema `"type"` may be a list (`["string", "null"]`) — never use it as a dict key.
+  `null` on an optional argument means "use the default", not an error.
+- Model ids carry no `[1m]` suffix — that is Claude Code's client-side alias; Z.ai rejects it.
+- SDK parsed stream events use the plain SSE names (`message_start`, `content_block_delta`);
+  the `raw_*` names are the wire union's discriminators.
+- ripgrep `-g` globs are last-match-wins: exclusion globs go *after* the include glob.
+- asyncio subprocess readers cap lines at 64 KiB unless `limit=` is raised.
+- Never `sys.stdin.read()` for piped input: `_piped_stdin` drains with `select` and a 200 ms
+  idle timeout because an idle open pipe blocks forever in background runs.
+- `Message.from_dict` must keep `stop_reason`/`usage` as `None` when absent, or a replayed
+  transcript is not equal to the live one.
+- `str.replace("", x)` inserts `x` between every character (a reversed slice is `""`).
+- `patch_stdout()` defaults to `raw=False`, whose `Vt100_Output.write` turns every ESC into `?`.
+  The REPL uses `raw=True` and strips control sequences from untrusted text in
+  `render.safe_text` — keep both halves. `Printer.message()` takes pre-styled text, so it is not
+  a sanitising sink.
+- Under `patch_stdout`, **never write a partial line**: the renderer redraws the prompt at the
+  cursor but moves rows with `\r\n` (absolute column 0), so the next erase wipes the row the
+  partial text landed on. Every `Printer` write ends in a newline; thinking is buffered.
+
+## Conventions
+
+- Ruff: line length 100, rules `E,F,I,B,UP,ASYNC,RUF`. Dataclasses (`slots=True` in
+  `types.py`). Every module opens with a docstring stating its contract; inline comments give
+  the *why* with its evidence ("doctor, 2026-11-29").
+- `notes/00-learning-log.md` gets one entry per work session (`did / learned / broke / next`);
+  design decisions go to the README's "Decisions log" table, progress to its "Phases" list.
+- Secrets policy: keys only via `${VAR}` / key files; `~/.config/metro/config.toml` is
+  user-local and never committed.

@@ -8,6 +8,7 @@ from pathlib import Path
 import pytest
 
 from metro.config import Config, ConfigError, apply_toml, load_config
+from metro.status import StatusTheme
 from metro.types import Prices
 
 
@@ -119,3 +120,26 @@ def test_base_url_empty_means_default(tmp_path: Path) -> None:
     cfg = apply_toml(cfg, {"base_url": "http://x", "max_tokens": 1000})
     pc = cfg.active_provider()
     assert pc.base_url == "http://x" and pc.max_tokens == 1000
+
+
+def test_status_theme(tmp_path: Path) -> None:
+    f = tmp_path / "c.toml"
+    f.write_text('[status]\nbg = "#111111"\ngreen = "#0f0 bold"\n')
+    cfg = load_config([f])
+    assert cfg.status.bg == "#111111" and cfg.status.styles == {"green": "#0f0 bold"}
+    assert Config().status == StatusTheme(bg="")  # plain coloured text: no bar bg, no reverse
+    assert apply_toml(Config(), {"status": {"bg": "default"}}).status.bg == ""
+    with pytest.raises(ConfigError, match=r"\[status\] unknown keys: bogus"):
+        apply_toml(Config(), {"status": {"bogus": "x"}})
+    with pytest.raises(ConfigError, match=r"\[status\] bg: Wrong color format"):
+        apply_toml(Config(), {"status": {"bg": "nope"}})
+    with pytest.raises(ConfigError, match=r"\[status\] must be a table"):
+        apply_toml(Config(), {"status": 5})
+
+
+def test_status_layers_merge_like_the_other_tables() -> None:
+    """A later config layer that sets one style keeps the earlier layer's bg and other styles."""
+    cfg = apply_toml(Config(), {"status": {"bg": "#111111", "green": "ansigreen"}})
+    cfg = apply_toml(cfg, {"status": {"dim": "ansibrightblack"}})
+    assert cfg.status.bg == "#111111"
+    assert cfg.status.styles == {"green": "ansigreen", "dim": "ansibrightblack"}

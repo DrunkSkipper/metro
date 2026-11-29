@@ -7,15 +7,19 @@ import io
 import re
 from pathlib import Path
 
+from prompt_toolkit.styles import default_ui_style, merge_styles
+
 from metro.status import (
     Seg,
     StatusBar,
     StatusModel,
+    StatusTheme,
     human_tokens,
     render_line,
     render_telegram,
     render_title,
     render_toolbar,
+    segments,
 )
 
 ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]|\x1b\][^\x07]*\x07")
@@ -72,6 +76,24 @@ def test_render_line_truncates_and_colors(tmp_path: Path) -> None:
     frags = render_toolbar(m)
     assert isinstance(frags, list) and all(isinstance(t, str) for _, t in frags)
     assert "".join(t for _, t in frags).startswith("✻ harness")
+
+
+def test_toolbar_theme(tmp_path: Path) -> None:
+    """prompt_toolkit's default bar is `reverse`; the theme replaces it: by default plain
+    coloured text (no bg, no reverse), an optional bg on the whole row, segment overrides on
+    top of that bg."""
+    m = sample(tmp_path)
+    frags = render_toolbar(m, theme=StatusTheme(bg="#111111", styles={"green": "#0f0 bold"}))
+    assert frags[0] == ("#0f0 bold", "✻ ") and frags[1] == ("ansicyan", "harness")
+    assert render_toolbar(m) == render_toolbar(m, theme=StatusTheme())  # the default theme
+    merged = merge_styles([default_ui_style(), StatusTheme(bg="#111111").toolbar_style()])
+    row = merged.get_attrs_for_style_str("class:bottom-toolbar")
+    assert row.bgcolor == "111111" and row.reverse is False
+    text = merged.get_attrs_for_style_str("class:bottom-toolbar class:bottom-toolbar.text ansicyan")
+    assert text.bgcolor == "111111" and text.color == "ansicyan"
+    default = merge_styles([default_ui_style(), StatusTheme().toolbar_style()])
+    attrs = default.get_attrs_for_style_str("class:bottom-toolbar")
+    assert attrs.bgcolor == "" and attrs.reverse is False  # the terminal's own background
 
 
 def test_segments_hide_empty_parts(tmp_path: Path) -> None:
@@ -179,3 +201,10 @@ def test_status_bar_hidden_while_text_streams(tmp_path: Path) -> None:
     bar.end_text()  # a tool call starts: the bar is allowed back
     bar.update(force=True)
     assert bar.active and body().endswith("line two\n" + line)
+
+
+def test_segments_show_queued_inputs(tmp_path: Path) -> None:
+    m = StatusModel(cwd=tmp_path / "p", queued=2)  # a cwd name without "queued" in it
+    assert any(s.text == "2 queued" for s in segments(m))
+    m.queued = 0
+    assert not any("queued" in s.text for s in segments(m))

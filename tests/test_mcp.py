@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import sys
 from pathlib import Path
@@ -133,3 +134,17 @@ async def test_real_stdio_server(tmp_path: Path) -> None:
     finally:
         await manager.aclose()
     assert manager._clients == {}
+
+
+@pytest.mark.slow
+async def test_close_from_another_task_than_connect(tmp_path: Path) -> None:
+    """A queued /clear closes the servers from the drain task, not the prompt task that opened
+    them: anyio forbids exiting a cancel scope from another task, so one task owns them."""
+    manager = MCPManager(
+        [ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs"
+    )
+    tools = await asyncio.create_task(manager.connect_all())
+    assert tools and manager.connected
+    await asyncio.create_task(manager.aclose())  # must not raise "cancel scope in a different task"
+    assert not manager.connected and manager._clients == {} and manager._owner is None
+    await manager.aclose()  # idempotent

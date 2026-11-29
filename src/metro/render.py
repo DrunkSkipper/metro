@@ -1,12 +1,20 @@
-"""Terminal rendering of UIEvents with plain ANSI, routed through the StatusBar during turns."""
+"""Terminal rendering of UIEvents with plain ANSI (optionally routed through a StatusBar).
+
+Untrusted event text (model output, tool results) is sanitised here (`safe_text`), and every
+write ends in a newline: under `patch_stdout` a partial line is erased by the next redraw.
+"""
 
 from __future__ import annotations
 
 import asyncio
+import io
 import os
+import re
+import shutil
 import sys
 import time
 from collections.abc import Callable
+from dataclasses import fields
 from typing import Any, TextIO
 
 from rich.console import Console
@@ -36,7 +44,72 @@ _RED = "\x1b[31m"
 _YELLOW = "\x1b[33m"
 _CYAN = "\x1b[36m"
 
-__all__ = ["Printer", "human_tokens", "make_terminal_ask", "tty_ask"]
+__all__ = ["Printer", "human_tokens", "make_terminal_ask", "safe_text", "tty_ask"]
+
+# complete CSI / OSC sequences first (coloured tool output keeps its text, loses the colour),
+# then every remaining C0/C1 control character except newline and tab
+_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def safe_text(text: str) -> str:
+    """Strip terminal control sequences from untrusted text (model output, tool results).
+
+    The REPL writes through `patch_stdout(raw=True)`: an ESC that reaches the stream is executed
+    by the terminal, not displayed.
+    """
+    return _CONTROL.sub("", _ANSI.sub("", text))
+
+
+def _paragraph_end(text: str) -> int:
+    """End of the last complete block — a blank line outside a code fence, or a fence that just
+    closed; -1 if none. Fences follow CommonMark: 3+ backticks or tildes indented at most three
+    spaces, closed by the same character and at least the same length. A single trailing newline
+    is a line break inside a paragraph, not a blank line."""
+    if not text:
+        return -1
+    cut, pos, fence = -1, 0, ""
+    lines = text.split("\n")
+    if text.endswith("\n"):
+        lines.pop()
+    for line in lines:
+        end = pos + len(line)
+        m = _FENCE.match(line)
+        info = m.group(2) if m else ""
+        if not fence:
+            if m and not (m.group(1)[0] == "`" and "`" in info):
+                fence = m.group(1)  # an info string with a backtick is inline code, not a fence
+            elif not line.strip():
+                cut = end + 1
+        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not info.strip():
+            fence = ""
+            cut = end + 1
+        pos = end + 1
+    return cut
+
+
+_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
+
+
+def _cwidth(text: str) -> int:
+    try:
+        from wcwidth import wcswidth  # a prompt_toolkit dependency
+    except ImportError:  # pragma: no cover - width falls back to character count
+        return len(text)
+    return max(0, wcswidth(text))
+
+
+def _tail(text: str, width: int) -> str:
+    """The last `width` display columns of `text` (CJK and emoji count as two)."""
+    out: list[str] = []
+    used = 0
+    for ch in reversed(text):
+        w = _cwidth(ch)
+        if used + w > width:
+            break
+        out.append(ch)
+        used += w
+    return "".join(reversed(out))
 
 
 def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = input) -> Any:
@@ -68,6 +141,12 @@ class Printer:
 
     When a `status` bar is attached, every write goes through it so the status line stays the
     terminal's last line and output never interleaves with it.
+
+    Thinking (`thinking="collapsed"`, the default) is buffered and never written: the frontend
+    shows `thinking_line()` as a running line, and Ctrl-O (`set_thinking_expanded`) switches to
+    `"expanded"`, where complete paragraphs are printed as dim markdown. Either way every write
+    ends in a newline — under `patch_stdout` a partial line lands on the prompt's row and the
+    next erase (`CR + erase-down`) wipes that row, so token-by-token thinking erased itself.
     """
 
     def __init__(
@@ -79,6 +158,7 @@ class Printer:
         context_limit: int = 1_000_000,
         show_thinking: bool = True,
         status: StatusBar | None = None,
+        thinking: str = "collapsed",
     ) -> None:
         self.out = out  # None = whatever sys.stdout is at call time (patch_stdout in the REPL)
         stream = out or sys.stdout
@@ -87,11 +167,13 @@ class Printer:
         self.context_limit = context_limit
         self.show_thinking = show_thinking
         self.status = status
+        self.thinking_expanded = thinking == "expanded"
         self._started = 0.0
         self._at_line_start = True
         self._buffer: list[
             str
         ] = []  # the current assistant message, rendered as markdown at the end
+        self._think: list[str] = []  # the current thinking block, never written mid-line
         self.render_markdown = True
 
     # -- helpers ---------------------------------------------------------------------
@@ -115,16 +197,67 @@ class Printer:
         if not text.strip():
             return
         self._newline()
-        stream = self.out or sys.stdout
         if self.render_markdown:
-            console = Console(
-                file=stream, color_system="auto" if self.color else None, soft_wrap=True
-            )
-            console.print(Markdown(text.strip()), markup=False, highlight=False)
-            console.file.flush()
+            self._render_markdown(text.strip(), dim=False)
         else:
             self._write(text.rstrip("\n") + "\n")
         self._at_line_start = True
+
+    def _render_markdown(self, text: str, *, dim: bool) -> None:
+        stream = self.out or sys.stdout
+        if not dim:
+            console = Console(
+                file=stream, color_system="auto" if self.color else None, soft_wrap=True
+            )
+            console.print(Markdown(text), markup=False, highlight=False)
+            console.file.flush()
+            return
+        # plain (no colour system) and wrapped in one dim span: thinking stays grey, with
+        # structure; the reset goes before the final newline so the write still ends in a newline
+        buf = io.StringIO()
+        Console(
+            file=buf, width=shutil.get_terminal_size().columns, color_system=None, soft_wrap=True
+        ).print(Markdown(text), markup=False, highlight=False)
+        self._write(self._c(_DIM, buf.getvalue().rstrip("\n")) + "\n")
+
+    # -- thinking ----------------------------------------------------------------------
+
+    @property
+    def thinking_text(self) -> str:
+        return "".join(self._think)
+
+    def thinking_line(self, width: int) -> str:
+        """The collapsed view: the latest thinking text on one line, at most `width` columns
+        (wide characters count twice, so the row never wraps)."""
+        text = " ".join(self.thinking_text.split())
+        if width <= 0 or not text:
+            return ""
+        return text if _cwidth(text) <= width else "…" + _tail(text, width - 1)
+
+    def set_thinking_expanded(self, expanded: bool) -> None:
+        """Ctrl-O: text that arrived in the other mode is printed — expanding shows everything so
+        far, collapsing finishes the paragraph being streamed."""
+        if expanded:
+            self.thinking_expanded = True
+        self._flush_thinking(final=True)
+        self.thinking_expanded = expanded
+
+    def _flush_thinking(self, *, final: bool = False) -> None:
+        """Expanded: complete paragraphs leave the buffer as dim markdown. Collapsed: the block is
+        dropped at its end (the frontend showed the running line; the transcript keeps the text)."""
+        text = self.thinking_text
+        if not final:
+            cut = _paragraph_end(text)
+            if cut < 0:
+                return
+            text, rest = text[:cut], text[cut:]
+            self._think = [rest]
+        else:
+            self._think = []
+        if self.thinking_expanded and text.strip():
+            self._newline()
+            self._render_markdown(text.strip(), dim=True)
+            self._at_line_start = True
 
     def _c(self, code: str, text: str) -> str:
         return self.colorize(code, text)
@@ -154,9 +287,21 @@ class Printer:
     # -- events ----------------------------------------------------------------------
 
     async def handle(self, ev: UIEvent) -> None:
-        is_text = isinstance(ev, TextDelta) or (
-            isinstance(ev, ThinkingDelta) and self.show_thinking
-        )
+        # model output and tool results are untrusted text: nothing in them may drive the terminal
+        for f in fields(ev):
+            v = getattr(ev, f.name)
+            if type(v) is str:  # not StopReason & co., which subclass str
+                setattr(ev, f.name, safe_text(v))
+        if isinstance(ev, ThinkingDelta):
+            if self.show_thinking:
+                self._think.append(ev.text)
+                if self.thinking_expanded:
+                    if self.status is not None and self.status.enabled:
+                        self.status.begin_text()
+                    self._flush_thinking()
+            return
+        self._flush_thinking(final=True)  # anything else ends the thinking block
+        is_text = isinstance(ev, TextDelta)
         if self.status is not None and self.status.enabled:
             if is_text:
                 self.status.begin_text()  # the bar never flashes between the model's lines
@@ -166,17 +311,14 @@ class Printer:
             self._started = time.monotonic()
         elif isinstance(ev, TextDelta):
             self._buffer.append(ev.text)
-        elif isinstance(ev, ThinkingDelta):
-            if self.show_thinking:
-                self._write(self._c(_DIM, ev.text))
-                self._at_line_start = ev.text.endswith("\n")
         elif isinstance(ev, ToolCallStarted):
             self._flush_text()
             preview = self._c(_DIM, " " + ev.preview)
             self._line(f"{self._c(_BOLD, '●')} {self._c(_CYAN, ev.name)}{preview}")
         elif isinstance(ev, PermissionRequest):
             self._flush_text()
-            self._line(f"  {self._c(_YELLOW, '⚠')} {self._c(_BOLD, ev.call.name)}: {ev.preview}")
+            name = safe_text(ev.call.name)  # the ToolCall is shared with the loop; never mutate it
+            self._line(f"  {self._c(_YELLOW, '⚠')} {self._c(_BOLD, name)}: {ev.preview}")
             if not sys.stdin.isatty():
                 self._line(self._c(_DIM, "  [no terminal to ask — denied]"))
             allowed = await self.ask(ev)

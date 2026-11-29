@@ -1,6 +1,10 @@
 """One StatusModel, three surfaces: the terminal bottom line (prompt toolbar + turn-time last
 line), the OSC terminal title, and the Telegram live status text. Robbyrussell-style, like the
 Claude Code bar.
+
+`StatusTheme` colours the toolbar: by default just coloured text on the terminal's own background
+(prompt_toolkit's own default is `reverse`, which is a glaring light strip on a dark terminal);
+`bg` opts into a bar background, `styles` override segment colours.
 """
 
 from __future__ import annotations
@@ -10,9 +14,12 @@ import shutil
 import subprocess
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from prompt_toolkit.styles import BaseStyle
 
 _GREEN = "\x1b[32m"
 _CYAN = "\x1b[36m"
@@ -52,6 +59,7 @@ class StatusModel:
     activity: str | None = None  # None = idle
     activity_started: float | None = None
     stream_chars: int = 0  # chars of the current message buffered so far (rendered at the end)
+    queued: int = 0  # inputs waiting behind the running turn
     mcp_ok: int = 0
     mcp_total: int = 0
 
@@ -126,6 +134,8 @@ def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
         segs += [Seg(" ", "dim"), Seg(f"{mark} {text}", "yellow")]
     if m.turn and activity:
         segs += [Seg(" ", "dim"), Seg(f"turn {m.turn}", "dim"), Seg(f" · {m.api_turn}", "dim")]
+    if m.queued:
+        segs += [Seg(" ", "dim"), Seg(f"{m.queued} queued", "yellow")]
     if m.ctx_used:
         pct = m.ctx_pct
         segs += [Seg(" ", "dim"), Seg(f"ctx {pct:.0f}%", "yellow" if pct >= 80 else "dim")]
@@ -197,9 +207,62 @@ _PT_STYLES = {
 }
 
 
-def render_toolbar(m: StatusModel, now: float | None = None) -> list[tuple[str, str]]:
-    """prompt_toolkit formatted text fragments for `bottom_toolbar`."""
-    return [(_PT_STYLES[s.style], s.text) for s in segments(m, now)]
+@dataclass
+class StatusTheme:
+    """Toolbar colours: `bg` paints the whole row ("" = the terminal's own background, the
+    default), `styles` override segment styles by name. Values are prompt_toolkit style strings:
+    `#rgb`, `#rrggbb`, `ansi…` palette names, Pygments colour names, optionally with attributes
+    (`#0f0 bold`)."""
+
+    bg: str = ""
+    styles: dict[str, str] = field(default_factory=dict)
+
+    @classmethod
+    def from_toml(cls, data: dict[str, Any]) -> StatusTheme:
+        """Parse the `[status]` table; ValueError on unknown keys or colours prompt_toolkit
+        rejects (surfaced as ConfigError by the loader, so a typo never reaches the REPL)."""
+        # lazy: config is imported by `metro --version`, which must not pay for prompt_toolkit
+        from prompt_toolkit.styles import Style
+
+        unknown = set(data) - {"bg", *_PT_STYLES}
+        if unknown:
+            raise ValueError(f"unknown keys: {', '.join(sorted(unknown))}")
+        theme = cls()
+        for key, value in data.items():
+            if not isinstance(value, str):
+                raise ValueError(f"{key} must be a string")
+            try:
+                Style.from_dict({"x": f"bg:{value}" if key == "bg" else value})
+            except ValueError as e:
+                raise ValueError(f"{key}: {e}") from e
+            if key == "bg":
+                theme.bg = "" if value in ("", "default") else value
+            else:
+                theme.styles[key] = value
+        return theme
+
+    def toolbar_style(self) -> BaseStyle:
+        """`class:bottom-toolbar` rule for `PromptSession(style=…)`: the theme's background on
+        the full-width toolbar row, or plain text (no `reverse`) when `bg` is empty."""
+        from prompt_toolkit.styles import Style
+
+        rule = f"bg:{self.bg} noreverse" if self.bg else "noreverse"
+        return Style.from_dict({"bottom-toolbar": rule})
+
+    def pt_style(self, name: str) -> str:
+        return self.styles.get(name) or _PT_STYLES[name]
+
+
+DEFAULT_THEME = StatusTheme()
+
+
+def render_toolbar(
+    m: StatusModel, now: float | None = None, *, theme: StatusTheme | None = None
+) -> list[tuple[str, str]]:
+    """prompt_toolkit formatted text fragments for `bottom_toolbar`. The row background is not
+    baked in here: `theme.toolbar_style()` paints the whole Window, fragments only colour text."""
+    theme = theme or DEFAULT_THEME
+    return [(theme.pt_style(s.style), s.text) for s in segments(m, now)]
 
 
 def render_title(m: StatusModel, now: float | None = None) -> str:

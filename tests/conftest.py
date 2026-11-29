@@ -23,6 +23,8 @@ from metro.types import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
+    ThinkingDelta,
     ToolInputDelta,
     ToolOutput,
     ToolSpec,
@@ -60,18 +62,22 @@ def fast_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
 
 class Say:
-    def __init__(self, text: str, *, stop: StopReason = StopReason.END_TURN) -> None:
-        self.text, self.stop = text, stop
+    def __init__(
+        self, text: str, *, stop: StopReason = StopReason.END_TURN, think: str = ""
+    ) -> None:
+        self.text, self.stop, self.think = text, stop, think
 
 
 class Call:
-    def __init__(self, name: str, input: dict[str, Any], *, text: str = "") -> None:
-        self.text, self.calls = text, [(name, input)]
+    def __init__(
+        self, name: str, input: dict[str, Any], *, text: str = "", think: str = ""
+    ) -> None:
+        self.text, self.think, self.calls = text, think, [(name, input)]
 
 
 class Calls:
-    def __init__(self, *calls: tuple[str, dict[str, Any]], text: str = "") -> None:
-        self.text, self.calls = text, list(calls)
+    def __init__(self, *calls: tuple[str, dict[str, Any]], text: str = "", think: str = "") -> None:
+        self.text, self.think, self.calls = text, think, list(calls)
 
 
 class Stop:
@@ -129,6 +135,7 @@ class FakeProvider:
             raise step.error
         yield MessageStart(Usage(input_tokens=10))
         text = getattr(step, "text", "")
+        think = getattr(step, "think", "")
         calls: list[tuple[str, dict[str, Any]]] = []
         if isinstance(step, Call):
             calls = step.calls
@@ -136,11 +143,17 @@ class FakeProvider:
             calls = step.calls
         elif isinstance(step, Stop):
             calls = [step.tool] if step.tool else []
+        for i in range(0, len(think), self.chunk):
+            yield ThinkingDelta(think[i : i + self.chunk])
         for i in range(0, len(text), self.chunk):
             yield TextDelta(text[i : i + self.chunk])
         if isinstance(step, FailAfter):
             raise step.error
-        blocks: list[Any] = [TextBlock(text)] if text else []
+        blocks: list[Any] = []
+        if think:
+            blocks.append(ThinkingBlock(think))
+        if text:
+            blocks.append(TextBlock(text))
         for name, inp in calls:
             self._n += 1
             tid = f"toolu_{self._n}"

@@ -8,13 +8,14 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import Call, FakeProvider, FakeTool, Say
+from conftest import AllowAll, Call, FakeProvider, FakeTool, Say
 from prompt_toolkit import PromptSession
 
 from metro.app import build_runtime
 from metro.config import Config
 from metro.repl import Repl, parse_slash
-from metro.types import Message, Role, TextBlock, Usage, user_message
+from metro.status import StatusTheme
+from metro.types import Message, Role, TextBlock, ThinkingDelta, Usage, user_message
 
 
 def test_parse_slash() -> None:
@@ -96,6 +97,37 @@ async def test_repl_slash_skill_expansion(tmp_path: Path) -> None:
     await repl.run()
     assert "skill ran" in out.getvalue()
     assert fake.requests[0]["messages"][0].text.startswith("SKILL BODY x 42")
+
+
+async def test_repl_toolbar_follows_the_theme_and_no_status(tmp_path: Path) -> None:
+    """The session's style replaces prompt_toolkit's default `reverse`: coloured text on the
+    terminal bg by default, an optional theme bg on the toolbar row, segment overrides in the
+    fragments; `--no-status` drops the bar."""
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    theme = StatusTheme(bg="#123456", styles={"green": "#0f0"})
+    repl = ScriptedRepl(
+        replace(Config(), status=theme),
+        tmp_path,
+        script=[],
+        runtime=rt,
+        out=io.StringIO(),
+        history=None,
+    )
+    assert repl.pt.bottom_toolbar()[0] == ("#0f0", "✻ ")
+    attrs = repl.pt.app.style.get_attrs_for_style_str("class:bottom-toolbar")
+    assert attrs.bgcolor == "123456" and attrs.reverse is False
+    plain = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    attrs = plain.pt.app.style.get_attrs_for_style_str("class:bottom-toolbar")
+    assert attrs.bgcolor == "" and attrs.reverse is False
+    hidden = ScriptedRepl(
+        replace(Config(), no_status=True),
+        tmp_path,
+        script=[],
+        runtime=rt,
+        out=io.StringIO(),
+        history=None,
+    )
+    assert hidden.pt.bottom_toolbar is None
 
 
 async def test_repl_yolo_banner_and_commands(tmp_path: Path) -> None:
@@ -352,10 +384,77 @@ async def test_input_during_a_turn_is_queued(tmp_path: Path) -> None:
     async with asyncio.timeout(5):
         while rt.loop._active_tools == 0:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-    repl.queue.put_nowait("two")  # Enter while the turn runs
+    repl.queue.append("two")  # Enter while the turn runs
     gate.set()
     await repl._wait_idle()
     assert "first" in out.getvalue() and "second" in out.getvalue() and rt.loop.turn == 2
+
+
+async def test_queued_command_runs_as_a_command_not_a_prompt(tmp_path: Path) -> None:
+    """A slash command typed during a turn executes after it; the model never sees it as text."""
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("first"), Say("second")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    repl.queue.extend(["/usage", "two"])  # Enter twice while the turn runs
+    gate.set()
+    await repl._wait_idle()
+    text = out.getvalue()
+    assert "turns 1 · in" in text  # /usage ran between the two turns, as a command
+    assert "first" in text and "second" in text and rt.loop.turn == 2
+    assert len(fake.requests) == 3 and not repl.queue and repl.model.queued == 0  # 2 + 1
+
+
+async def test_queue_command_lists_and_clears(tmp_path: Path) -> None:
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(
+        Config(),
+        tmp_path,
+        script=["/queue", "/queue clear", "/queue"],
+        runtime=rt,
+        out=out,
+        history=None,
+    )
+    repl.queue.extend(["first prompt", "/usage"])
+    repl.model.queued = 2
+    assert await repl.run() == 0
+    text = out.getvalue()
+    assert "1. first prompt" in text and "2. /usage" in text
+    assert "queue cleared (2 dropped)" in text and "queue is empty" in text
+    assert not repl.queue and repl.model.queued == 0
+
+
+async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
+    tmp_path: Path,
+) -> None:
+    """Filler rows on top; then rule / input / rule / toolbar — the prompt sits at the bottom."""
+    from prompt_toolkit.layout import ConditionalContainer, HSplit, Window
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    try:
+        repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
+        layout = repl.pt.app.layout
+        assert layout.current_window.dont_extend_height()  # the input takes only its own rows
+        filler, block = layout.container.children
+        assert isinstance(layout.container, HSplit)
+        assert isinstance(filler, Window) and isinstance(block, ConditionalContainer)
+        main, lower_rule, *toolbars = block.content.children
+        rows = main.alternative_content.content.children  # rows above the input, input, search
+        assert isinstance(rows[1], Window) and rows[1].char == "─"  # hugs the input row
+        assert isinstance(lower_rule, Window) and lower_rule.char == "─"
+        dim = repl.theme.pt_style("dim")
+        assert rows[1].style == lower_rule.style == dim and toolbars
+    finally:
+        await rt.aclose()
 
 
 async def test_closed_terminal_at_the_prompt_exits_cleanly(
@@ -375,3 +474,261 @@ async def test_closed_terminal_at_the_prompt_exits_cleanly(
     )
     with pytest.raises(_ExitSignal):
         await Repl._prompt(repl)  # the scripted subclass overrides _prompt
+
+
+async def test_prompt_patches_stdout_raw(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression: patch_stdout() defaults to raw=False, whose Vt100_Output.write replaces every
+    ESC with '?', so the REPL printed its own ANSI as `?[2m…?[0m`."""
+    import metro.repl as repl_mod
+    from metro.repl import _ExitSignal
+
+    seen: list[bool] = []
+    real = repl_mod.patch_stdout
+
+    def spy(*, raw: bool = False):
+        seen.append(raw)
+        return real(raw=raw)
+
+    async def boom(self: object) -> str:
+        raise EOFError
+
+    monkeypatch.setattr(repl_mod, "patch_stdout", spy)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr(PromptSession, "prompt_async", boom)
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("x")]))
+    try:
+        repl = ScriptedRepl(
+            Config(), tmp_path, script=["unused"], runtime=rt, out=io.StringIO(), history=None
+        )
+        with pytest.raises(_ExitSignal):
+            await Repl._prompt(repl)
+    finally:
+        await rt.aclose()
+    assert seen == [True]
+
+
+# --- thinking: a running line above the prompt; Ctrl-O expands it -------------------------------
+
+
+async def test_prompt_message_carries_the_running_thinking_line(tmp_path: Path) -> None:
+    """Collapsed thinking is a dim row above the prompt glyph, only while text is buffered."""
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    try:
+        out = io.StringIO()
+        repl = Repl(Config(), tmp_path, runtime=rt, out=out, history=None)
+        assert repl._prompt_message() == "› "  # noqa: RUF001 — the prompt glyph
+        await repl.printer.handle(ThinkingDelta("thinking about it"))
+        fragments = repl._prompt_message()
+        assert fragments[0] == (repl.theme.pt_style("dim"), "✻ thinking about it\n")
+        assert fragments[1][1] == "› "  # noqa: RUF001 — the prompt glyph
+        repl._toggle_thinking()
+        assert repl.printer.thinking_expanded and repl._prompt_message() == "› "  # noqa: RUF001
+        assert "thinking about it" in out.getvalue()
+        assert "thinking expanded (Ctrl-O to collapse)" in out.getvalue()
+    finally:
+        await rt.aclose()
+
+
+async def test_repl_thinking_is_collapsed_by_default(tmp_path: Path) -> None:
+    fake = FakeProvider(
+        [
+            Call("write_file", {"text": "x"}, think="planning the change"),  # FakeTool wants `text`
+            Say("done", think="wrapping up"),
+        ]
+    )
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    rt.loop.permissions = AllowAll()
+    rt.loop.tools.add(FakeTool("write_file", output="Wrote x"))
+    out = io.StringIO()
+    repl = ScriptedRepl(
+        Config(), tmp_path, script=["go", "/nope"], runtime=rt, out=out, history=None
+    )
+    assert await repl.run() == 0
+    text = out.getvalue()
+    assert "planning the change" not in text and "wrapping up" not in text
+    assert "Wrote x" in text and "done" in text
+
+
+async def test_ctrl_o_expands_thinking_for_the_next_turn(tmp_path: Path) -> None:
+    fake = FakeProvider([Say("one", think="first plan"), Say("two", think="second plan")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+
+    class ToggleAfterFirstTurn(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            if self.prompts == 1:
+                self._toggle_thinking()
+            return await super()._prompt()
+
+    repl = ToggleAfterFirstTurn(
+        Config(), tmp_path, script=["go", "go"], runtime=rt, out=out, history=None
+    )
+    assert await repl.run() == 0
+    text = out.getvalue()
+    assert "first plan" not in text and "second plan" in text
+    assert "thinking expanded (Ctrl-O to collapse)" in text
+
+
+async def test_allow_prompt_is_yellow_not_dim(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fake = FakeProvider([Call("write_file", {"path": "x.txt", "content": "x"}), Say("done")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("write_file", output="Wrote x"))
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    repl = ScriptedRepl(Config(), tmp_path, script=["go", ""], runtime=rt, out=out, history=None)
+    repl.printer.color = True  # force ANSI on the StringIO
+
+    async def denier() -> None:
+        async with asyncio.timeout(5):
+            while repl.pending is None:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        repl._answer("n")
+
+    async def run() -> int:
+        task = asyncio.create_task(denier())
+        try:
+            return await repl.run()
+        finally:
+            task.cancel()
+
+    assert await run() == 0
+    assert "\x1b[1;33m  Allow? [y]es" in out.getvalue()
+
+
+# --- the queue: /queue acts at once, Ctrl-C drops it, commands run from the drain ---------------
+
+
+async def test_queue_commands_act_at_once_mid_turn(tmp_path: Path) -> None:
+    """/queue and /queue clear are never queued behind the turn: they act on it immediately."""
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("never")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    out = io.StringIO()
+
+    class LiveRepl(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            await asyncio.sleep(0.01)  # real input yields, so the turn task gets to start
+            return await super()._prompt()
+
+    repl = LiveRepl(
+        cfg,
+        tmp_path,
+        script=["one", "/queue", "three", "/queue", "/queue clear", "/queue"],
+        runtime=rt,
+        out=out,
+        history=None,
+    )
+    repl.serialize_prompts = False  # the real REPL keeps reading input while the turn runs
+    await repl.run()  # the script runs out mid-turn: the turn is cancelled on exit
+    text = out.getvalue()
+    assert text.count("queue is empty") == 2  # before anything was queued, and after the clear
+    assert "(queued #1)" in text and "1. three" in text  # _enqueue, then /queue on the live queue
+    assert "queue cleared (1 dropped)" in text
+    assert not repl.queue and repl.model.queued == 0
+    assert len(fake.requests) == 1  # "three" never reached the model: it was dropped, not sent
+
+
+async def test_ctrl_c_drops_the_queue_with_the_turn(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("never")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    repl.queue.extend(["/usage", "two"])
+    repl.model.queued = 2
+    repl._cancel()
+    await repl._wait_idle()
+    assert "cancelled (2 queued dropped)" in out.getvalue()
+    assert not repl.queue and repl.model.queued == 0
+    assert "turns 1 · in" not in out.getvalue()  # the queued /usage did not run
+
+
+async def test_queued_clear_usage_and_exit_run_from_the_drain(tmp_path: Path) -> None:
+    """/clear rebuilds the runtime from inside the drain task (it must not await itself)."""
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("done")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    repl.queue.extend(["/clear", "/usage", "/exit"])
+    gate.set()
+    await repl._wait_idle()
+    text = out.getvalue()
+    assert "started a new session" in text and "turns 0 · in 0" in text
+    assert repl.exiting and repl.rt is not rt
+    await repl.rt.aclose()
+
+
+async def test_input_typed_during_compaction_runs_after_it(tmp_path: Path) -> None:
+    """/compact from the idle prompt is a task like a turn: input typed meanwhile waits."""
+    gate = asyncio.Event()
+
+    class SlowComplete(FakeProvider):
+        async def complete(self, **kw: object) -> Message:
+            await gate.wait()
+            return await super().complete(**kw)  # type: ignore[arg-type]
+
+    fake = SlowComplete([Say("second answer")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    for i in range(3):
+        rt.loop.messages.append(user_message(f"q{i}"))
+        rt.loop.messages.append(
+            Message(
+                role=Role.ASSISTANT,
+                content=[TextBlock(f"a{i}")],
+                usage=Usage(input_tokens=500, output_tokens=10),
+            )
+        )
+    await repl._run_input("/compact", drain=False)
+    repl._enqueue("next")  # Enter while the compaction runs
+    gate.set()
+    await repl._wait_idle()
+    assert "compacted" in out.getvalue() and "second answer" in out.getvalue()
+    assert rt.loop.turn == 1 and not repl.queue and repl.model.queued == 0
+
+
+async def test_cancel_during_a_runtime_swap_still_completes_it(tmp_path: Path) -> None:
+    """Ctrl-C while a queued /clear reconnects: the swap finishes, then the cancel takes effect."""
+    gate = asyncio.Event()
+
+    class SlowMCP(FakeMCP):
+        async def connect_all(self):
+            await gate.wait()
+            return await super().connect_all()
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("x")]))
+    old = FakeMCP()
+    rt.mcp = old
+    new = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("y")]))
+    new.mcp = SlowMCP()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    task = asyncio.create_task(repl._rebuild(new))
+    await asyncio.sleep(0.01)  # the swap is inside connect_mcp, waiting on the gate
+    task.cancel()
+    gate.set()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert repl.rt is new and new.mcp.connected and old.closes == 1
+    assert repl.model.session_id == new.session.id
+    await repl.rt.aclose()

@@ -1,24 +1,30 @@
 """The REPL: one live prompt_toolkit prompt whose bottom toolbar is the status line.
 
-The prompt stays up while a turn runs. Turn output goes through `patch_stdout`, so text scrolls
-*above* the prompt and the toolbar is always the last line — no ANSI cursor tricks of our own.
-Enter during a turn queues the next prompt (FIFO); Ctrl-C cancels the running turn; permission
-asks are answered with y / n / a at the same prompt. One `asyncio.run`.
+The prompt stays up while a turn runs, at the bottom of the screen just above the toolbar. Turn
+output goes through `patch_stdout`, so text scrolls *above* the prompt and the toolbar is always
+the last line — no ANSI cursor tricks of our own. Enter during a turn queues the input (prompt or
+command, FIFO, `/queue` lists it); Ctrl-C cancels the running turn; permission asks are answered
+with y / n / a at the same prompt. One `asyncio.run`.
 """
 
 from __future__ import annotations
 
 import asyncio
+import shutil
 import sys
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, TextIO
 
 from prompt_toolkit import PromptSession
-from prompt_toolkit.filters import Condition
+from prompt_toolkit.application import get_app
+from prompt_toolkit.filters import Condition, renderer_height_is_known, to_filter
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
 from prompt_toolkit.patch_stdout import patch_stdout
+from prompt_toolkit.renderer import CPR_Support
 
 from metro import __version__
 from metro.app import (
@@ -30,7 +36,7 @@ from metro.app import (
     resume_runtime,
 )
 from metro.config import Config, metro_dir
-from metro.render import Printer
+from metro.render import Printer, safe_text
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, render_toolbar
 from metro.types import LoopError, PermissionRequest, TurnFinished, TurnStep
@@ -50,10 +56,13 @@ COMMANDS = (
     "sessions",
     "resume",
     "compact",
+    "queue",
 )
 PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
-_ARG_HINTS = {"compact": " [focus]", "model": " <id>", "resume": " [id]"}
+_ARG_HINTS = {"compact": " [focus]", "model": " <id>", "resume": " [id]", "queue": " [clear]"}
+_GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
+_ASK_STYLE = "\x1b[1;33m"  # the permission question is an action item, not a dim note
 
 
 def help_text() -> str:
@@ -61,7 +70,9 @@ def help_text() -> str:
     names = " ".join(f"/{c}{_ARG_HINTS.get(c, '')}" for c in COMMANDS)
     return (
         f"commands: {names}; /<skill-name> args loads a skill; Enter during a turn queues the "
-        "next prompt; Ctrl-C cancels the turn (or exits on an empty prompt); Ctrl-D exits"
+        "input (prompt or command) behind it and /queue acts on it at once; Ctrl-C cancels the "
+        "turn together with the queue (or exits on an empty prompt); Ctrl-O expands the thinking "
+        "line / collapses it; Ctrl-D exits"
     )
 
 
@@ -89,6 +100,60 @@ def file_history(path: str) -> Any:
 
 class _ExitSignal(Exception):
     pass
+
+
+class _BottomPromptSession[T](PromptSession[T]):
+    """A prompt whose line sits just above the toolbar, at the bottom of the screen.
+
+    prompt_toolkit's layout gives the input Window every spare row, so the prompt lands at the top
+    of the layout with the toolbar far below. Here the input is capped at its own text height and
+    an empty filler Window above it takes the spare rows: output written through `patch_stdout`
+    (the renderer erases the layout from its top row and redraws it below the text) lands where
+    the filler was, and prompt + toolbar stay at the bottom. The rules are Windows filled with
+    `─`: the upper one sits inside the main input container, right above the input row, so the
+    thinking line above it stays outside the outline; the lower one separates input and toolbar.
+    The structure this relies on was verified against prompt_toolkit 3.0.53; a restructured
+    upstream layout fails loudly here, at construction.
+    """
+
+    def __init__(self, *args: Any, rule_style: str = "dim", **kwargs: Any) -> None:
+        self.rule_style = rule_style  # read by _create_layout, which PromptSession.__init__ runs
+        super().__init__(*args, **kwargs)
+
+    def _rule(self) -> Window:
+        return Window(char="─", style=self.rule_style, height=1, dont_extend_height=True)
+
+    def _create_layout(self) -> Layout:
+        layout = super()._create_layout()
+        layout.current_window.dont_extend_height = to_filter(True)
+        # Drawn only once the rows below the cursor are known: the CPR answer arrives one redraw
+        # late, and a prompt drawn at the cursor first would jump a frame later. A terminal that
+        # never answers is declared after CPR_TIMEOUT, and only then is the gate skipped.
+        cpr_dead = Condition(lambda: get_app().renderer.cpr_support == CPR_Support.NOT_SUPPORTED)
+        visible = renderer_height_is_known | cpr_dead
+        outer = layout.container  # HSplit: [main input, toolbars..., bottom toolbar]
+        main = outer.children[0]  # ConditionalContainer: the frame, or (default) the main input
+        rows = main.alternative_content.content  # HSplit: [rows above the input, input, search]
+        main.alternative_content.content = HSplit(
+            [rows.children[0], self._rule(), *rows.children[1:]]
+        )
+        block = ConditionalContainer(HSplit([main, self._rule(), *outer.children[1:]]), visible)
+
+        def filler_rows() -> int:
+            """The filler's *preferred* height: the rows above the block. Live renders extend the
+            filler anyway, but the done-state render on Enter uses preferred heights — with a
+            preferred-0 filler it would redraw the block at the layout's top row, teleporting the
+            accepted line upwards and erasing the free space."""
+            app = get_app()
+            try:
+                above = app.renderer.rows_above_layout
+            except Exception:
+                return 0  # height unknown until the first CPR answer
+            size = app.output.get_size()
+            inner = block.preferred_height(size.columns, size.rows).preferred
+            return max(0, size.rows - above - inner)
+
+        return Layout(HSplit([Window(height=filler_rows), block]), layout.current_window)
 
 
 class Repl:
@@ -119,18 +184,25 @@ class Repl:
         self.printer = Printer(out, ask=self._ask, context_limit=pc.context_limit)
         self.pending: PermissionRequest | None = None
         self.turn_task: asyncio.Task | None = None
-        self.queue: asyncio.Queue[str] = asyncio.Queue()
+        self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
         self.last_prompt: str | None = None
         self.exit_code = 0
         self.exiting = False
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
         self._tasks: set[asyncio.Task] = set()
-        self.pt = PromptSession(
-            "› ",  # noqa: RUF001 — the prompt glyph is intentional
+        self.theme = cfg.status
+        # The toolbar Window carries `class:bottom-toolbar` (prompt_toolkit default: `reverse`):
+        # the theme's style drops reverse video and, when it has a bg, paints the whole row.
+        self.pt = _BottomPromptSession(
+            self._prompt_message,  # callable: re-rendered on invalidate (the thinking line)
             multiline=True,
             history=history or file_history(str(metro_dir() / "history")),
             key_bindings=self._bindings(),
-            bottom_toolbar=lambda: render_toolbar(self.model),
+            bottom_toolbar=(
+                None if cfg.no_status else lambda: render_toolbar(self.model, theme=self.theme)
+            ),
+            style=self.theme.toolbar_style(),
+            rule_style=self.theme.pt_style("dim"),
             enable_open_in_editor=False,
         )
 
@@ -170,6 +242,10 @@ class Repl:
             else:
                 event.app.exit(result=_EXIT)
 
+        @kb.add("c-o")
+        def _ctrl_o(event: Any) -> None:
+            self._toggle_thinking()
+
         pending = Condition(lambda: self.pending is not None)
         for key, value in (("y", "allow"), ("n", "deny"), ("a", "always"), ("escape", "deny")):
 
@@ -180,6 +256,24 @@ class Repl:
         return kb
 
     # -- plumbing -------------------------------------------------------------------------
+
+    def _prompt_message(self) -> Any:
+        """The prompt glyph, preceded by the collapsed thinking line while a block is streaming.
+
+        prompt_toolkit splits a prompt at its last newline; the row above the input exists only
+        while the thinking buffer is non-empty and collapsed, so nothing needs to be erased.
+        """
+        line = self.printer.thinking_line(shutil.get_terminal_size().columns - 2)
+        if line and not self.printer.thinking_expanded:
+            return [(self.theme.pt_style("dim"), f"✻ {line}\n"), ("", _GLYPH)]
+        return _GLYPH
+
+    def _toggle_thinking(self) -> None:
+        expanded = not self.printer.thinking_expanded
+        self.printer.set_thinking_expanded(expanded)
+        note = "expanded (Ctrl-O to collapse)" if expanded else "collapsed (Ctrl-O to expand)"
+        self.printer.message(self._color(f"thinking {note}", "\x1b[2m"))
+        self._invalidate()
 
     def _invalidate(self) -> None:
         app = getattr(self.pt, "app", None)
@@ -203,9 +297,11 @@ class Repl:
         if self._running():
             assert self.turn_task is not None
             self.turn_task.cancel()
-            while not self.queue.empty():
-                self.queue.get_nowait()
-            self.printer.message(self._color("cancelled", "\x1b[2m"))
+            dropped = len(self.queue)
+            self.queue.clear()
+            self.model.queued = 0
+            note = f"cancelled ({dropped} queued dropped)" if dropped else "cancelled"
+            self.printer.message(self._color(note, "\x1b[2m"))
 
     async def _wait_idle(self) -> None:
         if self.turn_task is not None:
@@ -227,7 +323,7 @@ class Repl:
     async def _ask(self, req: PermissionRequest) -> bool:
         if not sys.stdin.isatty():
             return False  # the Printer has already explained; scripts never hang on a prompt
-        self.printer.message(self._color("  Allow? [y]es [n]o [a]lways (this session)", "\x1b[2m"))
+        self.printer.message(self._color("  Allow? [y]es [n]o [a]lways (this session)", _ASK_STYLE))
         self.pending = req
         self._invalidate()
         try:
@@ -258,21 +354,14 @@ class Repl:
                     continue
                 text = text.strip()
                 if self._running():
-                    self.queue.put_nowait(text)
-                    self.printer.message(self._color("  (queued)", "\x1b[2m"))
+                    cmd = parse_slash(text)
+                    if cmd is not None and cmd.name == "queue":
+                        await self._command(cmd)  # manages the queue itself: acts now, mid-turn
+                    else:
+                        self._enqueue(text)
                     continue
-                cmd = parse_slash(text)
-                if cmd is not None:
-                    if await self._command(cmd):
-                        break
-                    continue
-                if text.startswith("/"):
-                    loaded = expand_slash_skill(self.rt, text)
-                    if loaded == text:
-                        self.printer.message(f"unknown command or skill: {text.split()[0]} — /help")
-                        continue
-                    text = loaded
-                self._start_turn(text)
+                if await self._run_input(text, drain=False):
+                    break
         finally:
             self.exiting = True
             if self._running():
@@ -283,7 +372,10 @@ class Repl:
 
     async def _prompt(self) -> str:
         try:
-            with patch_stdout():
+            # raw=True: the proxy's default goes through Vt100_Output.write, which replaces every
+            # ESC with '?', so the Printer's own ANSI printed as `?[2m…?[0m` (untrusted text is
+            # stripped in render.safe_text instead)
+            with patch_stdout(raw=True):
                 result = await self.pt.prompt_async()
         except (EOFError, KeyboardInterrupt):
             raise _ExitSignal from None
@@ -292,12 +384,79 @@ class Repl:
         return str(result)
 
     def _start_turn(self, text: str) -> None:
-        self.turn_task = asyncio.create_task(self._turn_queue(text))
+        self.turn_task = asyncio.create_task(self._drain(text))
 
-    async def _turn_queue(self, text: str) -> None:
-        await self._turn(text)
-        while not self.queue.empty():
-            await self._turn(self.queue.get_nowait())
+    def _enqueue(self, text: str) -> None:
+        """Enter during a turn: the input waits behind it (prompt, skill or command alike)."""
+        self.queue.append(text)
+        self.model.queued = len(self.queue)
+        self._invalidate()
+        self.printer.message(self._color(f"  (queued #{len(self.queue)})", "\x1b[2m"))
+
+    async def _drain(self, text: str) -> None:
+        """The first input, then everything queued meanwhile, in order. This task *is* the turn
+        task, so Ctrl-C cancels whatever runs here and the queue is dropped with it."""
+        try:
+            if await self._run_input(text, drain=True):
+                self.exiting = True
+            await self._drain_rest()
+        finally:
+            # even when an input raised: a stale queue would run on the next Enter, and the
+            # toolbar would keep showing "N queued" at an idle prompt
+            self.queue.clear()
+            self.model.queued = 0
+            self._invalidate()
+
+    async def _drain_rest(self) -> None:
+        """Run whatever was queued meanwhile; also what was typed during a compaction."""
+        while self.queue and not self.exiting:
+            item = self.queue.popleft()
+            self.model.queued = len(self.queue)
+            self._invalidate()
+            if await self._run_input(item, drain=True):
+                self.exiting = True
+        app = self.pt.app  # queued /exit: the main loop is waiting at the prompt
+        if self.exiting and app.is_running and app.future is not None and not app.future.done():
+            app.exit(result=_EXIT)
+
+    async def _run_input(self, text: str, *, drain: bool) -> bool:
+        """One input: a slash command runs now, `/<skill> args` loads the skill, the rest is a
+        turn — as a task from the prompt loop (the prompt stays live), inline from the drain.
+        Returns True when the REPL should exit."""
+        cmd = parse_slash(text)
+        if cmd is not None:
+            if cmd.name == "retry":
+                if not self.last_prompt:
+                    self.printer.message("nothing to retry")
+                    return False
+                self.printer.message("retrying the last prompt")
+                text = self.last_prompt
+            elif cmd.name == "compact":
+                compactor = self.rt.loop.compactor
+                if compactor is None:
+                    self.printer.message("compaction is disabled (context limit 0)")
+                elif compactor.split_index(self.rt.loop.messages) is None:
+                    self.printer.message("nothing to compact yet")
+                elif drain:
+                    await self._compact(compactor, cmd.args)  # already inside the turn task
+                else:
+                    self.turn_task = asyncio.create_task(
+                        self._compact_then_drain(compactor, cmd.args)
+                    )
+                return False
+            else:
+                return await self._command(cmd)
+        elif text.startswith("/"):
+            loaded = expand_slash_skill(self.rt, text)
+            if loaded == text:
+                self.printer.message(f"unknown command or skill: {text.split()[0]} — /help")
+                return False
+            text = loaded
+        if drain:
+            await self._turn(text)
+        else:
+            self._start_turn(text)
+        return False
 
     async def _turn(self, text: str) -> None:
         self.last_prompt = text
@@ -412,20 +571,17 @@ class Repl:
             self.rt.skills = skills
             self.rt.loop.system = compose_prompt(self.cfg, self.cwd, skills=skills)
             p.message("reloaded instructions, memory index and skills (the prompt cache resets)")
-        elif cmd.name == "retry":
-            if self.last_prompt:
-                p.message("retrying the last prompt")
-                self._start_turn(self.last_prompt)
+        elif cmd.name == "queue":
+            if cmd.args.strip() == "clear":
+                dropped = len(self.queue)
+                self.queue.clear()
+                self.model.queued = 0
+                p.message(self._color(f"queue cleared ({dropped} dropped)", "\x1b[2m"))
+            elif self.queue:
+                for i, item in enumerate(self.queue, 1):
+                    p.message(f"{i}. {item}")
             else:
-                p.message("nothing to retry")
-        elif cmd.name == "compact":
-            compactor = self.rt.loop.compactor
-            if compactor is None:
-                p.message("compaction is disabled (context limit 0)")
-            elif compactor.split_index(self.rt.loop.messages) is None:
-                p.message("nothing to compact yet")
-            else:
-                self.turn_task = asyncio.create_task(self._compact(compactor, cmd.args))
+                p.message("queue is empty")
         elif cmd.name == "mcp":
             mcp = self.rt.mcp
             if mcp is None:
@@ -434,7 +590,7 @@ class Repl:
                 p.message("MCP servers are not connected")
             else:
                 for line in mcp.summary():
-                    p.message(line)
+                    p.message(safe_text(line))  # server names and exception text are external
         elif cmd.name == "sessions":
             metas = list_sessions(cwd=self.cwd, limit=10)
             if not metas:
@@ -459,6 +615,10 @@ class Repl:
             p.message(f"/{cmd.name} arrives in phase {PHASE_NOTE[cmd.name]}")
         return False
 
+    async def _compact_then_drain(self, compactor: Any, focus: str) -> None:
+        await self._compact(compactor, focus)
+        await self._drain_rest()  # input typed during compaction waits behind it, in order
+
     async def _compact(self, compactor: Any, focus: str) -> None:
         """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task."""
         self.model.set_activity("compacting")
@@ -476,8 +636,21 @@ class Repl:
             self._invalidate()
 
     async def _rebuild(self, runtime: Runtime) -> None:
-        """Swap in a fresh runtime: close the old one (MCP servers included), reconnect, rebind."""
-        await self._wait_idle()
+        """Swap in a fresh runtime: close the old one (MCP servers included), reconnect, rebind.
+
+        A Ctrl-C landing mid-swap (a queued /clear reconnecting MCP servers) waits for the swap
+        and then takes effect: a half-swapped runtime is worse than a late cancel."""
+        inside_drain = self.turn_task is asyncio.current_task()  # a queued /clear runs there
+        task = asyncio.ensure_future(self._swap(runtime, wait_idle=not inside_drain))
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            await task
+            raise
+
+    async def _swap(self, runtime: Runtime, *, wait_idle: bool) -> None:
+        if wait_idle:  # from the prompt loop: let a running drain finish first
+            await self._wait_idle()
         await self.rt.aclose()
         self.rt = runtime
         self.last_prompt = None

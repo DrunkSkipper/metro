@@ -47,13 +47,32 @@ Flags: `--provider` `--model` `--base-url` `--max-tokens` `--max-turns` `-p/--pe
 `--no-mcp` `--no-status` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
 same parser (`--resume`/`--continue` and a prompt are ignored there).
 
-REPL: the prompt stays live during turns — text scrolls above it and the toolbar is the status
-line; Enter during a turn queues the next prompt. `/help /exit /quit /clear /compact [focus] /usage
-/skills /permissions /model <id> /reload /retry /sessions /resume [id] /mcp` and `/<skill-name> args`
-load a skill. Enter submits (trailing `\` continues the line, Alt+Enter / Ctrl-J insert a newline),
-Ctrl-D exits, Ctrl-C cancels the running turn (or exits on an empty prompt); permission asks are
-answered at the prompt with `y` / `n` / `a` (always, this session). Replies render as markdown;
-the model's thinking streams dim above them.
+REPL: the prompt stays live during turns, at the bottom of the screen just above the toolbar and
+outlined by a rule above and below the input row — text scrolls above it and the toolbar is the
+status line. Enter during a turn queues the input (prompt, skill or command) behind it, in order;
+`/queue` lists what is waiting and `/queue clear` drops it — both act at once, even mid-turn — the
+toolbar shows `N queued`, and Ctrl-C cancels the turn together with the queue. `/help /exit /quit /clear /compact [focus] /usage
+/skills /permissions /model <id> /reload /retry /sessions /resume [id] /mcp /queue [clear]` and
+`/<skill-name> args` load a skill. Enter submits (trailing `\` continues the line, Alt+Enter /
+Ctrl-J insert a newline), Ctrl-D exits, Ctrl-C cancels the running turn (or exits on an empty
+prompt) and also clears a non-empty input line; permission asks are answered at the prompt with
+`y` / `n` / `a` (always, this session) or `Esc` (deny).
+Replies render as markdown; the model's thinking shows as a one-line running summary above the
+prompt (its latest text) — Ctrl-O expands it to the full text, grey markdown paragraph by
+paragraph, and back.
+
+Status bar: the REPL toolbar is coloured text on the terminal's own background — no bar
+background, no reverse video (prompt_toolkit's default is `reverse`); `--no-status` hides it.
+`[status]` in config.toml customizes it: `green` `cyan` `blue` `yellow` `red` `dim` `bold`
+override the segment styles (full prompt_toolkit style strings), and `bg` opts into a bar
+background (`#rgb` / `#rrggbb`, `ansi…` palette names, Pygments colour names; `""` or
+`"default"` = none):
+
+```toml
+[status]
+cyan = "#66d9ef bold"
+# bg = "#111111"
+```
 
 Permission modes (`-p`, config `permission_mode`):
 - `auto` (default) — static rules first (deny > allow > session grants > class default); only the
@@ -90,11 +109,13 @@ long-poller per token, so the old bridge and `metro telegram` cannot share a bot
 
 ### Phase 3 — REPL + status line ✅
 - [x] `repl.py`/`render.py` — prompt_toolkit + ANSI rendering, slash commands (`/help /exit /clear
-      /usage /skills /permissions /model /reload /retry` + `/skill args`), SIGINT cancels the turn
-      (second Ctrl-C skips the bash grace wait), `patch_stdout` keeps prompt and output apart
-- [x] `status.py` — one `StatusModel`, three renderers: bottom toolbar while prompting, a
-      scratch-row bar during turns (no cursor motion; hidden while text streams), OSC title,
-      Telegram text; cost segment
+      /usage /skills /permissions /model /reload /retry` + `/skill args`), Ctrl-C cancels the turn
+      (a `c-c` binding; second Ctrl-C skips the bash grace wait), `patch_stdout` keeps prompt and
+      output apart
+- [x] `status.py` — one `StatusModel`, three renderers: bottom toolbar while prompting (colours
+      from `[status]` / `StatusTheme`; the toolbar *is* the status line — the scratch-row
+      `StatusBar` from this phase is kept but no frontend attaches it), OSC title, Telegram text;
+      cost segment
 
 ### Phase 4 — sessions + cost ✅
 - [x] resume/repair (`--resume <id>|latest`, `--continue`, REPL `/resume`, `/sessions`), orphaned
@@ -176,6 +197,12 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-29 | The REPL keeps the prompt live during turns (`patch_stdout`); the toolbar is the status line | a bar that must stay the last line while text scrolls needs an owner of the screen bottom — prompt_toolkit already is one; our own ANSI (cursor save/restore, scratch row) corrupted terminals or flashed like a zsh prompt |
 | 2026-11-29 | Assistant text is buffered and rendered as markdown when the message completes | rich `Markdown` cannot stream token-by-token under a live prompt; the toolbar shows streaming size instead |
 | 2026-11-29 | Auto mode: a classifier model decides the "ask" bucket; model = `auto_mode_model` or the main model | static prefix rules cannot cover real commands (`git -C … log`), and a prompt for every one of them is unusable |
+| 2026-11-29 | REPL uses `patch_stdout(raw=True)`; `render.safe_text` strips control sequences from untrusted event text | the proxy's default goes through `Vt100_Output.write`, which replaces every ESC with `?` — the REPL printed its own ANSI as `?[2m…?[0m`; raw mode must not let tool output drive the terminal |
+| 2026-11-29 | The toolbar is coloured text on the terminal bg by default; a `[status]` theme (`StatusTheme`, optional `bg`, per-segment `styles`) is applied as a `Style` rule on `class:bottom-toolbar`, not baked into the text fragments | prompt_toolkit's default `bottom-toolbar` rule is `reverse` — a glaring light strip on a dark terminal; a user `Style` is merged *after* the defaults and later rules win per attribute, so `noreverse` must be explicit. The toolbar Window fills its whole row with the class style, so an optional bg spans the width without padding while the fragments only colour text |
+| 2026-11-29 | Thinking is buffered, never written token-by-token: a running line above the prompt (collapsed, default) or full grey markdown per complete paragraph (Ctrl-O) | under `patch_stdout` a partial line lands on the prompt's row and the next erase (`CR + erase-down` from the prompt's column) wipes that row — the dim stream erased itself, leaving only each paragraph's last flush; every write must end in a newline |
+| 2026-11-29 | MCP servers are owned by one task (`MCPManager._owned`); connect and close may be requested from any task | a queued `/clear` closes them from the drain task while the prompt task opened them — anyio forbids exiting a cancel scope from another task, which silently killed the live prompt and leaked the servers (supersedes "in the caller's task") |
+| 2026-11-29 | The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: an empty filler Window above, the input capped at its own height), outlined by `─` rules above and below the input row | prompt_toolkit's layout gives the input every spare row, so the prompt landed at the top with the toolbar far below; the rules hug the input row inside the main input container, so the thinking line above it stays outside the outline. The block is drawn only once the rows below the cursor are known (CPR), else it jumps a frame later; the filler's *preferred* height equals the spare rows so the done-state render on Enter keeps the block in place instead of redrawing it at the top |
+| 2026-11-29 | Enter during a turn queues any input — prompts, skills and slash commands alike — and `_drain` runs them in order after the turn; `/queue` lists, `/queue clear` drops, and both dispatch at once rather than being queued; a runtime swap (`/clear`, `/resume`) runs shielded so a Ctrl-C mid-swap waits for it | a slash command typed during a turn used to be queued as a *prompt* and sent to the model as text; the drain task is the turn task, so Ctrl-C cancels whatever runs there and `/retry`, `/compact`, `/clear` work from the queue too. Queue commands queued behind the turn could only ever act on what was queued *after* them |
 
 ## Secrets policy
 

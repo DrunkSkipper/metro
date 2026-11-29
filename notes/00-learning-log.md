@@ -170,3 +170,94 @@ One entry per work session. Format:
   the classifier prompt must say "outside the working directory" explicitly or it asks
 - broke: the type-array validator rejected `"timeout": null` on the first live auto-mode call
 - next: user re-runs; tune the classifier prompt on real verdicts; bg colour for the toolbar
+
+## 2026-11-29 — ESC printed as `?` in the REPL
+- did: `patch_stdout(raw=True)` + `render.safe_text` (CSI/OSC sequences and C0/C1 controls stripped
+  from every event string and the `/mcp` summary); a regression test pins `raw=True`, a pty smoke
+  test shows `hello \x1b[1mworld\x1b[0m` landing as real ESC; 156 tests
+- learned: `patch_stdout()` defaults to `raw=False`, whose path is `Vt100_Output.write` =
+  `data.replace("\x1b", "?")` — the proxy is for plain text; a program printing its own ANSI must
+  opt into raw, and then owes the terminal its own sanitising (coloured tool output would otherwise
+  be executed). `Printer.message()` is fed pre-styled text by the REPL, so it cannot be the sink —
+  the event path is
+- broke: the user's first real REPL run (every style printed as `?[2m…?[0m`); the suite never
+  noticed because `ScriptedRepl` overrides `_prompt`, so `patch_stdout` itself was never exercised
+- next: user re-runs the REPL; the status-bar bg colour task is still open (metro's own attempt
+  was cancelled)
+
+## 2026-11-29 — status bar theme (dogfood task: "change statusbar bg to dark, make it customizable")
+- did: `[status]` config table (`bg` + per-segment style overrides) → `StatusTheme`; the REPL
+  hands `Style({"bottom-toolbar": "bg:… noreverse"})` to `PromptSession(style=…)`; first cut
+  defaulted to a dark `#262626` bg, the user then asked for *no* separate bg at all — default is
+  now plain coloured text (`noreverse` only), `bg` stays an opt-in; `render_toolbar(theme=)`;
+  `--no-status` now actually hides the REPL toolbar (the flag was lost in the toolbar rewrite);
+  159 tests; verified in a real pty (bg path: every toolbar cell carries the bg and the row is
+  padded to full width; default: no bg codes, no reverse video)
+- learned: prompt_toolkit's default UI style paints `bottom-toolbar` with `reverse` — on a dark
+  terminal that is a bright strip, the "bg" the user saw; a user `Style` is merged *after* the
+  defaults and later rules win per attribute, so an unmentioned attribute stays inherited —
+  `noreverse` must be explicit; `Window._apply_style` fills the window's whole area with its
+  class style before the body is drawn, so a row-wide bg needs no padding in the fragments;
+  "dark bg" was my reading of a complaint about the reverse strip — the actual wish was "just
+  coloured text"; ask before inventing a default look;
+  macOS `script` reads the controlling tty, not stdin — a pty harness needs `pty.openpty()`
+  and must answer `\x1b[6n` (CPR) or `renderer_height_is_known` stays False and the toolbar
+  is hidden
+- broke: nothing in the product; two harness attempts (a `tuple` where prompt_toolkit wants
+  `Size(rows, columns)`, an unanswered CPR)
+- next: user re-runs the REPL; a `/status` command for live theme switching if editing the toml
+  + restart turns out to be too slow
+
+## 2026-11-29 — thinking erased itself; running line + Ctrl-O
+- did: thinking is buffered in `Printer` and never written token-by-token; collapsed (default)
+  shows a dim running line above the prompt via a callable `message` (`_split_multiline_prompt`
+  gives the row above the input for free), Ctrl-O expands to grey markdown per complete paragraph
+  (blank line outside a fence, or a closing fence); the Allow question is bold yellow; 167 tests;
+  tmux capture: no thinking in the scrollback when collapsed, full text when expanded
+- learned: under `patch_stdout` a write without a trailing newline lands on the prompt's row, the
+  renderer redraws the prompt at the cursor but moves rows with `\r\n` (absolute column 0), so
+  the next erase (`CR + erase-down` from the prompt's column) wipes that row — consecutive
+  thinking batches overwrote each other and only the last flush of each paragraph survived
+  (tmux `pipe-pane` showed the exact sequence). pyte alone never reproduces it: it needs CPR
+  answers fed back and the real prompt redraw cycle. Also: `patch_stdout()` defaults to
+  `raw=False`, whose `Vt100_Output.write` is `data.replace("\x1b", "?")` (the earlier `?[2m` bug)
+- broke: the thinking stream erased itself on the user's run; the suite never noticed because
+  `ScriptedRepl` overrides `_prompt`, so `patch_stdout` itself was never exercised
+- next: user re-runs the REPL; the status-bar bg colour task is in flight in another session
+
+## 2026-11-29 — bottom prompt + rules + command queue (finishing metro's run)
+- did: metro's in-flight `_BottomPromptSession` (prompt at the screen bottom, filler Window above,
+  CPR-gated) reviewed and finished: `─` rules above and below the input row (the upper one inside
+  the main input container, so the thinking line stays outside), a layout regression test, README
+  rows; Enter during a turn now queues prompts, skills *and* slash commands — `_drain` (the turn
+  task) runs them in order through one dispatcher `_run_input`; `/queue` lists, `/queue clear`
+  drops, the toolbar shows `N queued`; 171 tests; tmux: idle and mid-turn frames captured
+- learned: metro burned its whole 50-turn budget (110k output tokens) trying to verify the layout
+  through a pyte+CPR harness that never showed the real effect — six edit → harness → re-edit
+  cycles; the same layout renders correctly in a real tmux pane first time. A layout/visual change
+  is verified by capturing a real pane (`tmux capture-pane`), not by a pure-python emulator.
+  Also: `HSplit` keeps its rows in `.children` (a list), not `.content`; `Application.exit()`
+  raises when the app is not running; pytest's tmp dir name leaks into the toolbar's cwd segment
+- broke: nothing in the product; two harness attempts (Ctrl-D during a turn exits the REPL, a pane
+  that closes with its child loses the scrollback)
+- next: user re-runs the REPL; the max-turns dead end could become a "continue?" ask at the prompt
+
+## 2026-11-29 — review pass on the whole diff (standard + OCR)
+- did: five reviewers over `git diff HEAD` plus the OCR delegate rules; every finding fixed with a
+  test: `[status]` now merges across config layers, the grey markdown write ends in a newline,
+  `thinking_line` is display-width aware and handles width 1, `_paragraph_end` follows CommonMark
+  fence rules (~~~ , info strings, indented fences), the CPR gate is closed on the first prompt
+  (`NOT_SUPPORTED` instead of `!= SUPPORTED`), `/queue` dispatches at once mid-turn, input typed
+  during `/compact` drains after it, a Ctrl-C mid-swap waits for the swap, the filler's preferred
+  height keeps the done-state render in place on Enter; 178 tests
+- learned: a queued `/clear` closed MCP servers from the drain task while the prompt task had
+  opened them — anyio's "exit cancel scope in a different task" silently killed the live prompt
+  and leaked the servers (the fixture has zero servers, so the suite never saw it); `MCPManager`
+  now owns the servers in one task (`_owned`). Shielding `_rebuild` moved the `current_task()`
+  check into the inner task, where it is no longer the drain — `_wait_idle` then gathered the
+  drain that was waiting on it: a hang, found by the faulthandler timeout, not by an assertion.
+  The done-state render uses *preferred* heights, so a preferred-0 filler teleports the accepted
+  line to the layout's top row
+- broke: nothing shipped; two review rounds caught a deadlock and a cross-task cancel-scope bug
+  of my own
+- next: user re-runs the REPL; consider a "continue?" ask at the max-turns limit
