@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -13,7 +14,7 @@ from conftest import Call, FakeProvider, FakeTool, Say
 
 from metro.app import Runtime, build_runtime
 from metro.config import Config
-from metro.telegram_ui import Bus, TelegramFrontend, unwrap_quote
+from metro.telegram_ui import Bus, MCPBus, TelegramFrontend, unwrap_quote
 
 CHAT = "4242"
 
@@ -281,6 +282,28 @@ async def test_queued_messages_run_in_order(tmp_path: Path) -> None:
         and h.runtimes[0].loop.turn == 2
     )
     await h.stop()
+
+
+def test_mcp_bus_poller_command_normal_and_frozen(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The private poller is `python -m metro.telegram_mcp --poll` from an install; a frozen build
+    (PyInstaller) is its own interpreter and has no `-m`, so it is `metro mcp telegram --poll`."""
+    normal = MCPBus("t").manager.specs[0]
+    assert normal.command == sys.executable
+    assert normal.args[:3] == ["-m", "metro.telegram_mcp", "--poll"]
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    bus = MCPBus("t", chat_id_file=Path("ids"), allowed_chats=["1"], learn_first_chat=True)
+    spec = bus.manager.specs[0]
+    assert spec.command == sys.executable
+    assert spec.args == [
+        "mcp",
+        "telegram",
+        "--poll",
+        "--chat-id-file",
+        "ids",
+        "--allow",
+        "1",
+        "--learn",
+    ]
 
 
 def test_unwrap_quote() -> None:

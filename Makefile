@@ -1,6 +1,7 @@
 PY := uv run python
+PREFIX ?= $(HOME)/.local
 
-.PHONY: bootstrap run repl telegram doctor test lint format check clean
+.PHONY: bootstrap run repl telegram doctor test lint format check clean build install
 
 bootstrap:
 	uv sync
@@ -29,5 +30,14 @@ format:
 
 check: lint test
 
+# one file with the interpreter bundled, per OS/arch → dist/metro (metro.spec); pyinstaller comes
+# from an ephemeral layer, so pyproject.toml and uv.lock stay free of a build-only dependency
+build:
+	uv run --with pyinstaller pyinstaller --noconfirm metro.spec
+
+# onto the PATH: ~/.local/bin by default; sudo make install PREFIX=/usr/local for system-wide
+install: build
+	install -d $(PREFIX)/bin && install -m755 dist/metro $(PREFIX)/bin/metro
+
 clean:
-	rm -rf .pytest_cache .ruff_cache dist
+	rm -rf .pytest_cache .ruff_cache build dist

@@ -84,7 +84,10 @@ class MCPBus(Bus):
         log_dir: Path | None = None,
         learn_first_chat: bool = False,
     ) -> None:
-        args = ["-m", "metro.telegram_mcp", "--poll"]
+        # A frozen build (PyInstaller) is its own interpreter and has no `-m`: go through the verb.
+        frozen = getattr(sys, "frozen", False)
+        head = ["mcp", "telegram"] if frozen else ["-m", "metro.telegram_mcp"]
+        args = [*head, "--poll"]
         if chat_id_file is not None:
             args += ["--chat-id-file", str(chat_id_file)]
         for chat in allowed_chats:

@@ -6,5 +6,7 @@
 __pycache__/
 *.pyc
 dist/
+# pyinstaller's work dir (metro.spec)
+build/
 .pytest_cache/
 .ruff_cache/
