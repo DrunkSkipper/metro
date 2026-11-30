@@ -1,0 +1,2 @@
+# formatting-only commits: git config blame.ignoreRevsFile .git-blame-ignore-revs
+49d9a6e Format: line length 140
