@@ -65,7 +65,7 @@ turn ends first it runs as the next turn; a command queues behind the turn, in o
 the toolbar shows `N queued`, the bold `> ` line comes when the drain dispatches it, so a command
 dropped with the queue never was in the transcript;
 `/queue` lists both kinds and `/queue clear` drops them — both act at once, even mid-turn — and Ctrl-C cancels the turn together with the queue and the pending prompts. `/help /exit /quit /clear /compact [focus] /usage
-/skills /permissions /model <id> /effort [level] /theme [name] /reload /retry /sessions /resume [id] /mcp
+/skills /permissions /model <id> /effort [level] /theme [name] /agents /reload /retry /sessions /resume [id] /mcp
 /queue [clear] /btw <question>` and `/<skill-name> args` load a skill. `/btw <question>` asks a
 side question outside the session — the same instructions and model, no tools, no transcript: the
 answer prints like a turn's and nothing is kept (its one usage line is the only record). Typing `/`
@@ -74,7 +74,12 @@ descriptions, skills, and the values `/effort` `/keys` `/queue` `/resume` `/mode
 above gives way while it is open — that narrows as you type: Tab / ↑ / ↓ put a pick into the
 input, Enter runs it, Backspace widens the list. Ctrl-T opens the effort slider
 popup over the prompt (`h`/`l`/arrows move, Enter sets, Esc cancels); Ctrl-O opens the transcript; Shift+Tab cycles auto → ask →
-yolo. Vim keys by default: Esc enters normal mode (`h j k l`, and `j` / `k` walk the prompt
+yolo. While sub-agents are in flight a row under the hint row lists them (state glyph, number,
+description, steps, age); Ctrl-A or `/agents` opens their menu over the prompt: `j`/`k` select,
+Enter shows that sub-agent's transcript in the viewer, `p` pauses it (no step starts until `p`
+again resumes it; the parent's turn waits on its call like on any tool) and `x` cancels it (its
+call answers `[sub-agent cancelled by the user]`, the parent goes on — Ctrl-C would cancel both),
+Esc closes. Vim keys by default: Esc enters normal mode (`h j k l`, and `j` / `k` walk the prompt
 history on a one-line prompt, as in zsh) — `i` returns to typing; `[repl] editing_mode = "emacs"`
 or `/keys emacs` switches back. A hint row under the toolbar shows `vim normal mode` and the
 permission mode. Enter submits (trailing `\` continues the line, Alt+Enter /
@@ -87,7 +92,8 @@ style name); a line of the answer ending in `?` — the question to you — is b
 to rich's parsed markdown, so no `**` in the text clashes; Telegram gets one `<b>`). The model's
 thinking is a pane above the prompt, not output: one dim line with its latest text, which stays
 after the turn and is never printed. Tool call lines and their results are printed in the normal
-colour, the call's name in bold cyan (`● bash …`, in the Ctrl-O transcript too), its duration
+colour, the call as `● name(args)` — Claude Code's shape, the name in the accent colour, in the
+Ctrl-O transcript too — its duration
 on its own dim line under the result and a blank line after the execution (after each `✻` thought
 entry too, in one-shot and the transcript); only notes like `⚡ auto-denied` or `· truncated`
 are dim; an auto-allowed call prints nothing. Accepted prompts become bold `> ` lines on the theme's prompt ground — a bar across the width,
@@ -96,8 +102,8 @@ scrollback. Ctrl-O opens the
 full transcript on the alternate screen — every prompt, the complete thinking behind a cyan `✻`,
 each call with its result, the turn in progress; model text and thinking are rendered as markdown
 in colour, like the answers — moved with vim's normal-mode keys: `j k h l`, `gg` / `G`, `{ }`
-between the blocks, `Ctrl-D/U`, `Ctrl-F/B`, `H M L`, `zt zz zb`, counts (`5j`), the list in its
-footer; `q` / Ctrl-O returns to the prompt with whatever was typed intact. A permission question
+between the blocks, `Ctrl-D/U`, `Ctrl-F/B`, `H M L`, `zt zz zb`, counts (`5j`) — the footer is the
+title and the quit hint, no key list; `q` / Ctrl-O returns to the prompt with whatever was typed intact. A permission question
 is a yellow row directly above the input, never a printed line, so it is always the last thing
 before the prompt.
 
@@ -106,7 +112,9 @@ background, no reverse video (prompt_toolkit's default is `reverse`); `--no-stat
 It wears Claude Code's status line palette: bold green `✻`, cyan cwd, bold blue `git:(` around
 an uncoloured branch and a red `)`, bold yellow `✗`, bold cyan model, bold magenta `effort`, and
 the context used as a bare bold yellow `12%` (`used/limit` is added once it reaches 80 %); a
-resumed session shows its context % and totals from the first prompt.
+resumed session shows its context % and totals from the first prompt. A running call shows as
+`⏵ executing <tool>` — the bar names the tool, the call line has the arguments; tokens are `↓ in
+· ↑ out` with `cache` after them.
 `[status]` in config.toml customizes it: `green` `cyan` `blue` `yellow` `red` `magenta` `dim`
 `plain` `bold` override the segment styles (full prompt_toolkit style strings; a segment's own
 bold is kept unless the override says `bold` / `nobold`), and `bg` opts into a bar
@@ -290,6 +298,9 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-30 | Colour themes (`theme.py`): hex colours by role + the Pygments style, `monokai` the default and `terminal` the basic-ANSI look; `[ui] theme`, `[themes.<name>]` with `extends`, `/theme` for the session; the `Printer` takes SGR codes (each hex the nearest xterm-256 entry), the viewer prompt_toolkit rules (`viewer_style`), the diff box its grounds and markers | colours lived as module constants in `render.py`, one literal `\x1b[2m` at a time in `repl.py`, and a `Style.from_dict` in the viewer — three places to change for one look, no way to switch; the toolbar keeps its own `[status]` table |
 | 2026-11-30 | A dispatched prompt is printed on the theme's prompt ground (`Printer.prompt`, every row padded to the terminal width); a line of model text ending in `?` is bold (`model_markdown`: strong tokens around the parsed inline tokens), thinking is not | the running prompt is the line to find in a scrollback; a question is the one line of an answer that waits for the user — adding tokens after parsing means no `**` in the text can clash and an already bold one is not doubled; Telegram's converter flattens inner `<b>` instead (nested `<b>` is rejected) |
 | 2026-11-30 | `uv tool install` for the PATH, PyInstaller (`metro.spec`, `make build` → one `dist/metro` per OS/arch, `make install`) for a standalone binary; `MCPBus` launches `metro mcp telegram --poll` when `sys.frozen` | the frozen binary is its own interpreter, so `sys.executable -m` cannot start the poller; `collect_all` for `anthropic` and `mcp` (submodules resolved by name; `mcp.cli` left out — it exits at import without `typer`) and pygments' lexers/styles; verified with `metro doctor` on a dummy key: real 401s over TLS (httpx2 uses the OS trust store, no certifi) |
+| 2026-11-30 | Sub-agent control: the Agent tool registers every sub-agent in flight in `AgentRegistry` (`Runtime.agents`: waiting / running / paused / cancelled / done, its loop, its task); the sub-loop runs in a task of its own with a `resume_gate` awaited before each step; the REPL shows a bar under the hint row only while sub-agents run and a menu over the prompt (Ctrl-A / `/agents`: j/k select, Enter the transcript in the viewer, p pause/resume, x cancel) | sub-agents could only be watched; a pause between steps needs no streaming interrupt (the step under way finishes, the parent waits on the call like on any tool); a cancel must reach that sub-agent's task alone — the call's task is the parent's gather child, so cancelling it would cancel the turn, hence the inner task and the `[sub-agent cancelled by the user]` error result; the viewer reuses the Ctrl-O detour (`_AGENT_HISTORY`) so the draft survives like Ctrl-O's |
+| 2026-11-30 | Tool calls print as `● name(args)` (Printer and viewer); the status bar's activity is `⏵ executing <tool>` and its tokens `↓ in · ↑ out`; the diff box paints only its inside (the side `│` are the frame's) and, in the viewer, is one column short of the width; the viewer's footer is one row (title and quit hint, no key list) | Claude Code's call shape; the bar is a glance — the arguments are on the call line; the ground on the side cells made the outline look broken against the plain top and bottom; a row that reaches the viewer window's edge wraps into a blank row under every line; the keys are in the README, a vim user does not read them off a footer |
+| 2026-11-30 | Ruff line length 140 (was 100); the working rules forbid editing through shell scripts (`sed -i`, `python - <<EOF` + `write_text`) — the file tools only; a project-level `code-review` skill (`.claude/skills/code-review`) for the standard pass of `review-full` | 100 wrapped the dataclass and f-string lines the theme and menu code is made of; the user: "this won't fly on built binary" — a frozen build has no source tree, and the file tools' read-before-write check and diff are the audit trail; the user-level skill dir is agent configuration the agent may not write |
 
 ## Secrets policy
 

@@ -81,7 +81,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `max_turns` 25); the tool itself is `is_read_only`, so it runs beside its siblings, capped by
   `Config.max_agents` (4) through a semaphore; a sub-agent cannot ask (an `Ask` is answered
   `False`); its usage rides `ToolOutput.usage` into `st.extra_usage` — those requests never pass
-  through the parent's `_stream`. `app.attach_agent` binds tool and loop after both exist.
+  through the parent's `_stream`. `app.attach_agent` binds tool and loop after both exist. Every
+  sub-agent in flight is a `SubAgent` in `AgentRegistry` (`Runtime.agents`, `on_change` → the
+  frontend redraws): the sub-loop runs in a task of its *own* inside the call (the call's task is
+  the parent's gather child — cancelling it would cancel the turn) with a `resume_gate`
+  (`AgentLoop(resume_gate=…)`, awaited before each step): `pause` shuts the gate, `resume` opens
+  it, `cancel` cancels that task and the call answers `[sub-agent cancelled by the user]` as an
+  error result — unlike Ctrl-C, which the tool re-raises. `rec.loop.messages` is its history.
 - **The loop owns transcript validity.** `assert_pairing` runs before every API call; every
   `tool_use` gets exactly one `tool_result` in the immediately following user message — success,
   error, denial or Ctrl-C (`_close_open_tool_uses` in `finally`); a partial assistant message is
@@ -129,10 +135,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   and then a unified diff (`_changed`, worked out in a thread, cut at `MAX_DIFF_LINES`); the
   output carries both apart as well (`ToolOutput.summary`/`.diff`, kept on the result block and
   in the session record, never on the wire): a tool declares its one line, the loop and the
-  frontends read it — no result is parsed by tool name. The REPL prints the summary and the
-  diff as a box (`render.diff_box`: a rounded frame, `-`/`+` rows on the theme's red/green
-  grounds, nothing dimmed but the frame; markdown goes through `_write` too, so `_rows` is
-  exact) and the Ctrl-O viewer the same rows by class. A line of an answer ending in `?` is
+  frontends read it — no result is parsed by tool name. The call line is `● name(args)` in both
+  (`Printer._call_line`, the viewer's tool row). The REPL prints the summary and the
+  diff as a box (`render.diff_box`: a rounded frame — top, bottom and the side `│` cells are the
+  frame's, dim; the ground paints only the inside — `-`/`+` rows on the theme's red/green grounds;
+  markdown goes through `_write` too, so `_rows` is exact) and the Ctrl-O viewer the same rows by
+  class, its box one column short of the width (its window wraps a row that reaches the edge —
+  a blank row under every line). A line of an answer ending in `?` is
   bold (`render.model_markdown`: strong tokens added around rich's parsed inline tokens, so no
   `**` in the text clashes; thinking is rendered with `questions=False`; Telegram's
   `markdown_to_html` flattens inner `<b>` into one span).
@@ -166,7 +175,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `metro mcp telegram --poll` when `sys.frozen` (a PyInstaller build, `metro.spec`, is its own
   interpreter and has no `-m`).
 - **REPL**: one live prompt_toolkit prompt with `patch_stdout`; the bottom toolbar *is* the
-  status line (`StatusModel` → toolbar / OSC title / Telegram text). Colours come from the
+  status line (`StatusModel` → toolbar / OSC title / Telegram text; a running call is
+  `⏵ executing <tool>` — `loop._run_tool` sets it, the arguments stay on the call line — and
+  the totals read `↓ in · ↑ out`). Colours come from the
   `[status]` table (`StatusTheme`): a `Style` rule on `class:bottom-toolbar` passed to
   `PromptSession(style=…)` drops prompt_toolkit's default `reverse` — default is plain coloured
   text, `bg` opts into a bar background; `--no-status` → `bottom_toolbar=None`. No ANSI cursor
@@ -194,7 +205,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the loop has not appended yet — cleared on `TurnStep`), never `thinking_all`: the pane's copy
   would show the last block twice. One-shot (`thinking="expanded"`) prints `✻ ` markdown
   paragraphs instead, rendered like the answer. The viewer's keys are vim's normal mode
-  (`transcript._Pager`, counts through `event.arg`): `j k h l`, `gg`/`G`, `0 ^ $`, `w b e`,
+  (`transcript._Pager`, counts through `event.arg`; the footer is one row, the title and the quit
+  hint — no key list on screen): `j k h l`, `gg`/`G`, `0 ^ $`, `w b e`,
   `{ }` across the blank lines between blocks; the scrolling ones — `Ctrl-D/U/F/B`, `Ctrl-E/Y`,
   `H M L`, `zt zz zb` — move the window and read the last render's `WindowRenderInfo` line
   heights, so a wrapped line counts as its rows; the cursor keeps its line unless it would leave
@@ -212,7 +224,16 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   while open); `/effort [level]` sets directly. The footer row (`Repl._footer`,
   under the toolbar) shows
   `vim normal mode` + the permission mode; Shift+Tab cycles it. Esc never denies a permission
-  ask — it is vim's normal-mode key; y/n/a answer.
+  ask — it is vim's normal-mode key; y/n/a answer. Sub-agents in flight get a row *under* the
+  footer (`_BottomPromptSession(agents_bar=…)`, a `ConditionalContainer` on
+  `rt.agents.active` — out of the layout otherwise; `Repl._agents_bar`: glyph, number,
+  description, state, steps, age, `Ctrl-A manage`) and a menu over the input block like the
+  slider (`_agents_float`, `widgets.agents_menu`/`menu_box`; Ctrl-A — it shadows emacs'
+  beginning-of-line — or `/agents`): `j`/`k` move `agents_pick`, `p` pause/resume, `x` cancel,
+  Enter hands `rec.loop.messages` to `show_transcript` on the Ctrl-O detour's path
+  (`_AGENT_HISTORY` → `_AgentHistorySignal` → `_show_agent_history`; the draft survives), Esc
+  closes; `rt.agents.on_change` is `Repl._agents_changed`, which closes the menu with the last
+  record. The registry's `active` is a property (`registry.active`, like `SubAgent.active`).
   Inputs typed during a turn (`Repl._submit_during_turn`): a prompt or skill *joins* the turn
   (`_inject` → `AgentLoop.inject`; `_run_tools` appends it to the results message after the
   `tool_result` blocks, `UserInjected` tells the frontend; still pending when the turn ends →
@@ -270,7 +291,7 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
 
 ## Conventions
 
-- Ruff: line length 100, rules `E,F,I,B,UP,ASYNC,RUF`. Dataclasses (`slots=True` in
+- Ruff: line length 140, rules `E,F,I,B,UP,ASYNC,RUF`. Dataclasses (`slots=True` in
   `types.py`). Every module opens with a docstring stating its contract; inline comments give
   the *why* with its evidence ("doctor, 2026-11-29").
 - `notes/00-learning-log.md` gets one entry per work session (`did / learned / broke / next`);

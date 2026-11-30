@@ -814,3 +814,30 @@ One entry per work session. Format:
 - next: the toolbar could take theme defaults too (it keeps `[status]`); the running prompt's bar
   could revert when the turn ends (a `_recolor`-style rewrite — only while the row is on screen);
   a Linux build of the binary on sbx
+
+## 2026-11-30 — review cycle, the sub-agent menu, the small UI asks (metro's turn)
+- did: the themes/frozen work reviewed (a fresh-context sub-agent for the standard pass — no
+  `code-review` skill existed — plus `ocr delegate` over the two commits; four findings fixed
+  before the push: last-line-only bolding, themes across config layers, a built-in override kept
+  for `/theme`, `/theme` leaving an explicit code style alone, `Printer.prompt` sanitising tabs),
+  `make check`, two commits, pushed. Then `AgentRegistry`/`SubAgent` (`tools/agent.py`): the
+  sub-loop in a task of its own with `resume_gate` awaited before each step; pause/resume/cancel
+  from the REPL — a bar under the hint row only while sub-agents run, a menu over the input
+  (Ctrl-A / `/agents`: j/k, Enter history via the Ctrl-O detour, p, x). UI asks: tool calls
+  `● name(args)`, the bar `⏵ executing <tool>` and `↓ in · ↑ out`, the diff box's side `│` back
+  in the frame style and one column short in the viewer (it wrapped a full-width row into a
+  blank one under every line), the viewer's footer one row, ruff line length 140, the working
+  rule against editing through shell scripts, a project-level `code-review` skill. Tests: 311
+- learned: a sub-agent's call runs in the parent's gather child — `task.cancel()` on it would
+  cancel the turn, so the sub-loop needs a task of its own and a user-cancel must come back as an
+  error result (Ctrl-C stays a re-raise); a cancel can land between the registry's state change
+  and the task's creation — cancel the task once it exists; `registry.active` is a property —
+  `active()` on the returned list was a TypeError the tests caught; prompt_toolkit's viewer window
+  wraps a row that reaches its own edge — the diff box had the same disease as the code blocks;
+  the user stopped my `python - <<EOF` rewrites of files ("this won't fly on built binary") — the
+  file tools are the audit trail; `~/.claude/skills` is agent configuration the guard will not
+  let me write — the project's `.claude/skills` is the legitimate home here
+- broke: the pty completion and vim-keys tests (one more command, one row less footer); the diff
+  test's dim count (the side cells) and width
+- next: hooks (Claude Code's lifecycle shell hooks) — the next ask; the toolbar under the
+  colour theme; the running prompt's bar reverting

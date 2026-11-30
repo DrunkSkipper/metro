@@ -39,7 +39,9 @@ Write code that reads like the surrounding code: match its comment density, nami
 - Use tools for anything you cannot know from the conversation (file contents, command output,
   current state). Never invent file contents or command results.
 - Change existing files with `update_file`; `write_file` replaces the whole file and is for new
-  ones.
+  ones. Never edit through a shell script instead (`sed -i`, `python - <<EOF` with `write_text`):
+  the file tools' read-before-write check and diff are the audit trail, and a frozen build has no
+  source tree to run such a script against.
 - Do not create files the task does not need — no README, summary or other documentation files
   unless asked.
 - Do not commit, push, publish, send messages or change anything outside the working directory
