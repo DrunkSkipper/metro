@@ -56,8 +56,7 @@ from metro.types import (
 )
 
 MAX_RESULT_LINES = 12
-QUIT = " q / Ctrl-O closes "  # the footer's first row, after the title
-KEYS = " j k h l · gg G · { } · 0 ^ $ · w b e · C-d/u C-f/b C-e/y · H M L · zt zz zb "
+QUIT = " q / Ctrl-O closes "  # the footer's one row: the title, then this; the keys are not listed
 USER, THINK, TOOL, RESULT, ERROR = "user", "thinking", "tool", "result", "error"
 # a write tool's diff (`diff_box`): the frame, the code block's ground, a `-` and a `+` row, and
 # their markers on the same ground
@@ -95,7 +94,6 @@ def viewer_style(theme: Theme) -> dict[str, str]:
         f"transcript.{DIFF_REMOVE_MARK}": f"bold {theme.diff_remove} bg:{theme.diff_remove_bg}",
         f"transcript.{DIFF_ADD_MARK}": f"bold {theme.diff_add} bg:{theme.diff_add_bg}",
         "transcript.help": "reverse",
-        "transcript.keys": theme.diff_frame,
     }
 
 
@@ -167,19 +165,24 @@ def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTe
     head = _class(RESULT)
     summary = r.summary or r.content.split("\n", 1)[0]  # a record from before the field existed
     out: list[StyleAndTextTuples] = [[(head, "⎿ "), (head, summary)]]
-    box = diff_box(r.diff, (width or shutil.get_terminal_size().columns) - 2)
+    # one column short of the width with its two-cell indent: the viewer's window wraps a row
+    # that reaches its own edge, which put a blank row under every line of the box
+    box = diff_box(r.diff, (width or shutil.get_terminal_size().columns) - 3)
     for kind, before, marker, after, pad in box:
         if kind == "border":
             out.append([(head, "  "), (_class(DIFF_FRAME), before)])
             continue
         ground = DIFF_REMOVE if kind == "-" else DIFF_ADD if kind == "+" else DIFF_CTX
         mark = DIFF_REMOVE_MARK if kind == "-" else DIFF_ADD_MARK if kind == "+" else ground
+        frame = _class(DIFF_FRAME)  # the side cells are the outline too: the ground stays inside
         out.append(
             [
                 (head, "  "),
-                (_class(ground), "│ " + before),
+                (frame, "│"),
+                (_class(ground), " " + before),
                 (_class(mark), marker),
-                (_class(ground), after + " " * pad + " │"),
+                (_class(ground), after + " " * pad + " "),
+                (frame, "│"),
             ]
         )
     return out
@@ -230,7 +233,7 @@ def render_transcript_lines(
                     [
                         (head, "● "),
                         (f"{head} bold", b.name),
-                        (head, " " + preview_of(b.name, b.input)),
+                        (head, "(" + preview_of(b.name, b.input) + ")"),  # as the printed call line
                     ]
                 )
     if live_thinking.strip():
@@ -515,7 +518,8 @@ class _Pager:
 
 async def show_transcript(lines: Sequence[StyleAndTextTuples], *, title: str = "transcript", theme: Theme | None = None) -> None:
     """Full-screen, alternate buffer; closes on q / Esc / Ctrl-O / Ctrl-C. Opens at the end; the
-    keys are vim's normal mode (KEYS in the footer), counts included: the digits build `event.arg`,
+    keys are vim's normal mode (no help row — the footer is the title and the quit hint), counts
+    included: the digits build `event.arg`,
     and a `0` is the line start unless a count is under way. The markers and the diff rows take
     the theme's colours (`viewer_style`). Opens with the cursor after the last text, not after a
     code block's background padding."""
@@ -676,14 +680,8 @@ async def show_transcript(lines: Sequence[StyleAndTextTuples], *, title: str = "
             [
                 window,
                 Window(
-                    FormattedTextControl(
-                        [
-                            (_class(USER), title),
-                            ("class:transcript.help", QUIT + "\n"),
-                            ("class:transcript.keys", KEYS),
-                        ]
-                    ),
-                    height=2,
+                    FormattedTextControl([(_class(USER), title), ("class:transcript.help", QUIT)]),
+                    height=1,
                 ),
             ]
         )

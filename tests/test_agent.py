@@ -296,9 +296,9 @@ async def test_an_agent_call_renders_like_any_call(tmp_path: Path) -> None:
     async for ev in rt.loop.run_turn(OUTER):
         await printer.handle(ev)
     text = out.getvalue()
-    assert text.splitlines()[0] == "● Agent  find the tests"  # by its description, not the prompt
+    assert text.splitlines()[0] == "● Agent(find the tests)"  # by its description, not the prompt
     assert "⎿ tests/test_agent.py:1" in text
-    assert "⏵ Agent find the tests" in activities
+    assert "⏵ executing Agent" in activities  # the bar names the tool, not the call
 
 
 # -- review fixes ----------------------------------------------------------------------------

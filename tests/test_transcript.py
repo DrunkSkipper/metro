@@ -10,7 +10,6 @@ from prompt_toolkit.formatted_text import fragment_list_to_text
 
 from metro.theme import MONOKAI
 from metro.transcript import (
-    KEYS,
     QUIT,
     _LineLexer,
     _Pager,
@@ -67,7 +66,7 @@ def test_render_marks_prompts_thinking_calls_and_results() -> None:
     assert "> fix the bug" in lines
     # one paragraph, so markdown joins its two source lines; the block keeps its marker
     assert "✻ look at the test first then the source" in lines
-    assert "● bash pytest -q" in lines
+    assert "● bash(pytest -q)" in lines
     assert "⎿ 1 failed" in lines and "  traceback…" in lines
     assert "✗ boom" in lines
     assert lines[-2:] == ["✻ checking", "partial answer"]  # the live turn at the end
@@ -88,10 +87,10 @@ def test_lines_carry_markers_as_classes_and_the_rest_plain_without_colour() -> N
         ("class:transcript.user", "> "),
         ("class:transcript.user", "fix the bug"),
     ]
-    assert by_text["● bash pytest -q"] == [
+    assert by_text["● bash(pytest -q)"] == [
         ("class:transcript.tool", "● "),
         ("class:transcript.tool bold", "bash"),  # the name bold, like the printed call line
-        ("class:transcript.tool", " pytest -q"),
+        ("class:transcript.tool", "(pytest -q)"),  # the call in parentheses, as printed
     ]
     assert by_text["✗ boom"] == [
         ("class:transcript.error", "✗ "),
@@ -181,7 +180,7 @@ def test_a_write_tools_diff_is_shown_whole_as_the_box(monkeypatch: pytest.Monkey
     MAX_RESULT_LINES) and shows them as the REPL's box (`diff_box`) — a rounded frame, every row
     the same width on its ground: `-` rows red, `+` rows green, context and the gap on the code
     block's; the markers on the same ground, nothing dimmed but the frame."""
-    monkeypatch.setenv("COLUMNS", "40")  # the box is 38 wide, its inner 34
+    monkeypatch.setenv("COLUMNS", "40")  # the box is 37 wide: one short of the width with its indent
     diff = "@@ -1,2 +1,2 @@\n keep\n-old\n+new\n@@ -40 +40 @@\n-a\n+b"
     summary = "Updated a.py (+2 -2)"
     result = ToolResultBlock("t", f"{summary}\n{diff}", summary=summary, diff=diff)
@@ -189,8 +188,8 @@ def test_a_write_tools_diff_is_shown_whole_as_the_box(monkeypatch: pytest.Monkey
     lines = render_transcript_lines(msgs)
     text = [fragment_list_to_text(line) for line in lines]
     assert text[0] == "⎿ Updated a.py (+2 -2)" and text[-1] == ""  # a blank line closes the block
-    assert text[1] == "  ╭" + "─" * 36 + "╮" and text[-2] == "  ╰" + "─" * 36 + "╯"
-    assert all(len(t) == 40 for t in text[1:-1])  # every row of the box is the full width
+    assert text[1] == "  ╭" + "─" * 35 + "╮" and text[-2] == "  ╰" + "─" * 35 + "╯"
+    assert all(len(t) == 39 for t in text[1:-1])  # every row the same, one short of the width
     assert [t[4:-2].strip() for t in text[2:-2]] == [
         "1   keep",
         "2 - old",
@@ -205,22 +204,28 @@ def test_a_write_tools_diff_is_shown_whole_as_the_box(monkeypatch: pytest.Monkey
         "class:transcript.diff.remove",
         "class:transcript.diff.add",
     )
-    assert lines[1] == [(result, "  "), (frame, "╭" + "─" * 36 + "╮")]
+    assert lines[1] == [(result, "  "), (frame, "╭" + "─" * 35 + "╮")]
+    # the outline is the frame's on the sides too: the ground paints only the inside
     assert lines[2] == [
         (result, "  "),
-        (ctx, "│  1 "),
+        (frame, "│"),
+        (ctx, "  1 "),
         (ctx, " "),
-        (ctx, " keep" + " " * 25 + " │"),
+        (ctx, " keep" + " " * 25),
+        (frame, "│"),
     ]
     assert lines[3] == [
         (result, "  "),
-        (remove, "│  2 "),
+        (frame, "│"),
+        (remove, "  2 "),
         ("class:transcript.diff.remove-mark", "-"),
-        (remove, " old" + " " * 26 + " │"),
+        (remove, " old" + " " * 26),
+        (frame, "│"),
     ]
-    assert lines[4][1][0] == add and lines[4][2] == ("class:transcript.diff.add-mark", "+")
-    assert lines[5] == [(result, "  "), (ctx, "│ "), (ctx, "⋯"), (ctx, " " * 33 + " │")]
-    assert lines[-2] == [(result, "  "), (frame, "╰" + "─" * 36 + "╯")]
+    assert lines[4][:3] == [(result, "  "), (frame, "│"), (add, "  2 ")]
+    assert lines[4][3] == ("class:transcript.diff.add-mark", "+") and lines[4][-1] == (frame, "│")
+    assert lines[5] == [(result, "  "), (frame, "│"), (ctx, " "), (ctx, "⋯"), (ctx, " " * 33), (frame, "│")]
+    assert lines[-2] == [(result, "  "), (frame, "╰" + "─" * 35 + "╯")]
     # the tool says what its result is: a result that merely looks like a diff is plain text
     lookalike = [user_message(blocks=[ToolResultBlock("t", f"cat patch.diff\n{diff}")])]
     assert "╭" not in render_transcript(lookalike) and "+new" in render_transcript(lookalike)
@@ -257,9 +262,9 @@ def _at(pager: _Pager) -> tuple[int, int]:
     return doc.cursor_position_row, doc.cursor_position_col
 
 
-def test_the_footer_lists_the_vim_keys_and_fits_eighty_columns() -> None:
-    assert len(KEYS) <= 80 and len(KEYS) + len(QUIT) > 80  # the keys need their own row
-    assert "q / Ctrl-O closes" in QUIT
+def test_the_footer_is_one_row_without_a_keys_list() -> None:
+    """The footer is the title and the quit hint; the vim keys are not spelled out on screen."""
+    assert "q / Ctrl-O closes" in QUIT and len(QUIT) < 40
 
 
 def test_line_motions_take_counts_and_keep_the_wanted_column() -> None:

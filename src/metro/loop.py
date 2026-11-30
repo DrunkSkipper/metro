@@ -501,7 +501,7 @@ class AgentLoop:
     async def _run_tool(self, tool: Tool, call: ToolCall) -> tuple[ToolOutput, float]:
         start = time.monotonic()
         self._active_tools += 1
-        self._activity(f"⏵ {tool.name} {preview_of(tool.name, call.input)[:60]}")
+        self._activity(f"⏵ executing {tool.name}")  # the bar names the tool; the call line has the rest
         try:
             out = await tool.run(call.input, self.ctx)
         except asyncio.CancelledError:

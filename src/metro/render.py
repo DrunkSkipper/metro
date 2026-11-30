@@ -628,7 +628,7 @@ class Printer:
 
     def _call_line(self, name: str, preview: str, bullet: str) -> str:
         accent = self.theme.accent_code  # not dim: a call
-        return f"{self._c(bullet, '●')} {self._c(accent, name)} {' ' + preview}"
+        return f"{self._c(bullet, '●')} {self._c(accent, name)}({preview})"  # Claude Code's shape
 
     def _diff_block(self, diff: str) -> None:
         """A write tool's diff under the `⎿` line: the box of `diff_box`, two cells in. The frame
@@ -649,8 +649,9 @@ class Printer:
             )
             mark = self.theme.diff_remove_mark_code if kind == "-" else self.theme.diff_add_mark_code if kind == "+" else bg
             tail = after + " " * pad
+            frame = self.theme.dim_code  # the side cells are the outline too: the ground stays inside
             row = (
-                self._c(bg, "│ " + before) + self._c(mark, marker) + self._c(bg, tail + " │")
+                self._c(frame, "│") + self._c(bg, " " + before) + self._c(mark, marker) + self._c(bg, tail + " ") + self._c(frame, "│")
                 if self.color
                 else "│ " + before + marker + tail + " │"
             )

@@ -60,8 +60,8 @@ def test_render_line_plain_has_every_segment(tmp_path: Path) -> None:
     m.set_activity("⏵ bash ls")
     line = strip(render_line(m, color=False))
     assert line.startswith("✻ harness git:(main)✗ glm-5.4 ⏵ bash ls")
-    assert "turn 3 · 2" in line and " 12% in 1.2k" in line
-    assert "out 567 · cache 9.9k" in line
+    assert "turn 3 · 2" in line and " 12% ↓ 1.2k" in line
+    assert "↑ 567 · cache 9.9k" in line
     assert "$0.0123" in line and " ask " in line and "mcp 2/3" in line and "#20261129" in line
     assert "⏵ bash ls" in render_title(m) and "turn 3" in render_title(m)
     tg = render_telegram(m)

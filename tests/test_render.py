@@ -309,8 +309,8 @@ def test_prompt_bar_pads_to_the_width_only_with_colour(monkeypatch: pytest.Monke
 
 # --- finished calls: the ● is recoloured where it was printed ------------------------------------
 
-WHITE_BULLET = f"\x1b[1m●\x1b[0m {ACCENT}bash\x1b[0m  true\n"
-GREEN_BULLET = f"{OK}●\x1b[0m {ACCENT}bash\x1b[0m  true\n"
+WHITE_BULLET = f"\x1b[1m●\x1b[0m {ACCENT}bash\x1b[0m(true)\n"
+GREEN_BULLET = f"{OK}●\x1b[0m {ACCENT}bash\x1b[0m(true)\n"
 
 
 async def test_finished_call_recolors_its_bullet_one_row_up(
@@ -338,7 +338,7 @@ async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
     await p.handle(ToolCallStarted("2", "bash", {}, "false"))
     await p.handle(ToolCallFinished("1", "bash", False, "", 1.0, False))
     text = out.getvalue()
-    second = f"\x1b[1m●\x1b[0m {ACCENT}bash\x1b[0m  false\n"
+    second = f"\x1b[1m●\x1b[0m {ACCENT}bash\x1b[0m(false)\n"
     # two rows up (the cursor sits below both ● lines), then the sibling reprinted as it was
     assert text.count("\x1b[2A\r\x1b[J" + GREEN_BULLET + second) == 1
     await p.handle(ToolCallFinished("2", "bash", True, "exit 1", 1.0, False))
@@ -441,7 +441,8 @@ async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.M
     ]
     assert "\x1b[48;5;235m" in rows[2] and "\x1b[48;5;52m" in rows[3] and "\x1b[48;5;22m" in rows[4]
     assert MONOKAI.diff_remove_mark_code + "-\x1b[0m" in rows[3] and MONOKAI.diff_add_mark_code + "+\x1b[0m" in rows[4]
-    assert sum(r.count("\x1b[2m") for r in rows[1:9]) == 2  # the frame only: no dimmed line
+    # the frame only, no dimmed line: the two borders and the side cells of the six rows
+    assert sum(r.count("\x1b[2m") for r in rows[1:9]) == 14
     assert "\x1b[35m" not in text and "old" in text
     assert rows[9] == DIM + "    0.0s\x1b[0m" and rows[10] == ""
     out = io.StringIO()

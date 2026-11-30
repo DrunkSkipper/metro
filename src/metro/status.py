@@ -182,9 +182,9 @@ def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
     if m.tokens_in or m.tokens_out:
         segs += [
             Seg(" ", "dim"),
-            Seg(f"in {human_tokens(m.tokens_in)}", "dim"),
+            Seg(f"↓ {human_tokens(m.tokens_in)}", "dim"),
             Seg(" · ", "dim"),
-            Seg(f"out {human_tokens(m.tokens_out)}", "dim"),
+            Seg(f"↑ {human_tokens(m.tokens_out)}", "dim"),
         ]
         if m.cache_read:
             segs += [Seg(" · ", "dim"), Seg(f"cache {human_tokens(m.cache_read)}", "dim")]

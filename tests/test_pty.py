@@ -46,7 +46,7 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
     ]
     # pyte names the 256-colour entries: the theme's ok #a6e22e → 148, error #f92672 → 197
     assert [fg for fg, _ in bullets] == ["afd700", "ff005f"]
-    assert bullets[0][1].endswith("echo ok") and bullets[1][1].endswith("false")
+    assert bullets[0][1].endswith("(echo ok)") and bullets[1][1].endswith("(false)")
 
 
 @pytest.mark.slow
@@ -125,12 +125,12 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     assert input_y(open_) == y and input_row(open_) == "› /"  # noqa: RUF001 — the block stays
     assert "effort high" in (toolbar(open_) or "")
     full = [
+        "  /agents           the running sub-agents: select one, see its history, pause …",
         "  /btw <question>   ask a side question outside the session, nothing kept",
         "  /clear            start a new session",
         "  /compact [focus]  summarise the transcript, optionally focusing on a topic",
         "  /effort [level]   show or set the effort level (Ctrl-T)",
-        "  /exit             leave the REPL",
-        "  /help             list the commands and keys ↓",
+        "  /exit             leave the REPL ↓",
     ]  # alphabetical, six rows, ↓ = the list continues below
     assert above_rule(open_) == full
     # the output above gave way: only the turn's summary is left, right above the list
@@ -191,15 +191,15 @@ def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
     assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == "5fd7ff"  # accent #66d9ef → 81
     assert rows(top)[y + 2] == "   • check pytest" and rows(top)[y + 3] == "   • then run"
     assert top.buffer[y + 3][5].bold  # **then**
-    call = find(top, "● bash echo ok")
+    call = find(top, "● bash(echo ok)")
     name = top.buffer[call][2]
     assert name.data == "b" and name.fg in ("cyan", "00ffff", "5fd7ff") and name.bold  # as printed
     assert top.buffer[find(top, "All good.")][4].bold  # **good**
     assert "x = 1" in rows(top)[find(top, "x = 1")] and "⎿ ok" in rows(top)
     assert sum("Plan first" in r for r in rows(top)) == 1  # no live copy next to the message's
-    assert "q / Ctrl-O closes" in rows(top)[-2] and rows(top)[-1].startswith(" j k h l · gg G")
+    assert "q / Ctrl-O closes" in rows(top)[-1]  # the one footer row: title and quit hint, no keys
     opened = shots["open"]
-    assert "x = 1" in "\n".join(rows(opened)) and "closes" in rows(opened)[-2]  # opened at the end
+    assert "x = 1" in "\n".join(rows(opened)) and "closes" in rows(opened)[-1]  # opened at the end
     closed = shots["closed"]
     assert any(r.startswith("✻ work") for r in rows(closed))  # the toolbar is back
     assert any(r.startswith("›") for r in rows(closed))  # noqa: RUF001 — and the input
@@ -207,11 +207,12 @@ def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
 
 @pytest.mark.slow
 def test_transcript_viewer_moves_with_vim_keys() -> None:
-    """The real key path, sixteen lines in a ten-row window: `gg` the top with the cursor on line
-    0; Ctrl-D scrolls half a page — the view starts at line 5 and the cursor follows to the new
-    top line's first non-blank; `2j` two lines down (the view stays); `zz` centres the cursor's
-    line (the view from line 2, the cursor on row 5); `{` the blank line above (row 2); `G` the
-    end, at its first non-blank; `10G` line ten by count; q leaves."""
+    """The real key path, sixteen lines in an eleven-row window (twelve less the one footer row):
+    `gg` the top with the cursor on line 0; Ctrl-D scrolls half a page — the view starts at line 5
+    and the cursor follows to the new top line's first non-blank; `2j` two lines down (the view
+    stays); `zz` centres the cursor's line (the view from line 2, the cursor on row 5); `{` the
+    blank line above (row 2); `G` the end, at its first non-blank; `10G` line ten by count; q
+    leaves."""
     shots: dict[str, Any] = _fixture().run_vim_keys(80, 12)
 
     def rows(shot: Any) -> list[str]:
@@ -221,21 +222,21 @@ def test_transcript_viewer_moves_with_vim_keys() -> None:
         return shot.cursor.y, shot.cursor.x
 
     opened = shots["open"]
-    assert rows(opened)[0] == "   • then run" and rows(opened)[9] == " x = 1"  # lines 6-15
-    assert cursor(opened) == (9, 6)  # the end of the text
+    assert rows(opened)[0] == "   • check pytest" and rows(opened)[10] == " x = 1"  # lines 5-15
+    assert cursor(opened) == (10, 6)  # the end of the text
     top = shots["top"]
     assert rows(top)[1] == "> run the command" and rows(top)[9] == "⎿ ok" and cursor(top) == (0, 0)
     half = shots["half"]
-    assert rows(half)[0] == "   • check pytest" and rows(half)[7] == "All good."  # lines 5-14
+    assert rows(half)[0] == "   • check pytest" and rows(half)[7] == "All good."  # lines 5-15
     assert cursor(half) == (0, 3)  # the cursor followed to the new top line
     assert rows(shots["count"]) == rows(half) and cursor(shots["count"]) == (2, 0)  # cursor only
     center = shots["center"]
-    assert rows(center)[1] == "✻ Plan first." and rows(center)[7] == "⎿ ok"  # lines 2-11
+    assert rows(center)[1] == "✻ Plan first." and rows(center)[7] == "⎿ ok"  # lines 2-12
     assert cursor(center) == (5, 0)  # line 7, centred
     assert rows(shots["paragraph"]) == rows(center) and cursor(shots["paragraph"]) == (2, 0)
     end = shots["end"]
-    assert rows(end)[9] == " x = 1" and cursor(end) == (9, 1)  # the first non-blank
-    assert rows(shots["goto"]) == rows(end) and cursor(shots["goto"]) == (3, 0)  # line 10: `⎿ ok`
+    assert rows(end)[10] == " x = 1" and cursor(end) == (10, 1)  # the first non-blank
+    assert rows(shots["goto"]) == rows(end) and cursor(shots["goto"]) == (4, 0)  # line 10: `⎿ ok`
 
 
 @pytest.mark.slow
