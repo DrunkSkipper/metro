@@ -5,7 +5,7 @@
     uv run python tests/fixtures/_pty.py --completion [WIDTH HEIGHT]  # the /command popup (80x10)
     uv run python tests/fixtures/_pty.py --transcript [WIDTH HEIGHT]  # Ctrl-O viewer (80x18)
     uv run python tests/fixtures/_pty.py --transcript-keys [WIDTH HEIGHT]  # its vim keys (80x12)
-    uv run python tests/fixtures/_pty.py --queued [WIDTH HEIGHT]  # Enter during a turn (80x14)
+    uv run python tests/fixtures/_pty.py --inject [WIDTH HEIGHT]  # a prompt during a turn (80x14)
     uv run python tests/fixtures/_pty.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
     uv run python tests/fixtures/_pty.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
 
@@ -56,7 +56,7 @@ def _conftest() -> Any:
 def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
     """The REPL process: one turn of two bash calls (ok, error) and a final message, then /exit —
     or, with `mode=transcript`, a turn whose thinking and answer are markdown, for Ctrl-O; with
-    `mode=queued`, a `sleep 4` call first, so a second prompt can be queued behind it."""
+    `mode=inject`, a `sleep 4` call first, so a second prompt can join the turn."""
     os.environ.update(METRO_DIR=metro_dir, CLAUDE_CONFIG_DIR=config_dir)
     for key in ("ZAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         os.environ.pop(key, None)
@@ -81,8 +81,8 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
             ),
             c.Say("All **good**.\n\n```python\nx = 1\n```"),
         ]
-    if mode == "queued":
-        script = [c.Call("bash", {"command": "sleep 4"}), c.Say("first"), c.Say("the answer")]
+    if mode == "inject":
+        script = [c.Call("bash", {"command": "sleep 4"}), c.Say("first with the addition")]
     if mode == "btw":
         # requests in order: the turn's first call (slow), the side question sent beside it, the
         # turn's second call, the turn's answer
@@ -378,24 +378,25 @@ def run_vim_keys(
         raise
 
 
-def run_queued(
+def run_inject(
     width: int = 80, height: int = 14, *, timeout: float = 60.0
 ) -> dict[str, pyte.Screen]:
-    """Enter during a turn, over the real prompt: the second prompt prints nothing when it is
-    queued — the toolbar counts it (snapshot `queued`) — and its `> ` line appears only when the
-    drain dispatches it, after the first turn's summary, right before its answer (`done`)."""
-    t = _Pty(width, height, mode="queued")
+    """A prompt typed during a turn, over the real prompt: echoed at once with "(joins the
+    running turn)" while the call is still open (snapshot `joined`: the ● without a result, the
+    `> ` line and the note under it, nothing queued in the toolbar) — the model reads it with the
+    call's result, and the answer that follows is the turn's own (`done`)."""
+    t = _Pty(width, height, mode="inject")
     try:
         t.wait("startup", "/help", timeout=timeout)
         t.type(PROMPT)
         t.wait(
             "slow", "sleep 4", timeout=timeout, settle=0.1
         )  # the call line: the turn is under way
-        t.type("second prompt")
+        t.type("and the tests too")
         t.wait(
-            "queued", "1 queued", timeout=timeout, settle=0.1
+            "joined", "joins the running turn", timeout=timeout, settle=0.1
         )  # the turn ticker redraws every 0.25s
-        t.wait("done", "the answer", timeout=timeout)
+        t.wait("done", "first with the addition", timeout=timeout)
         t.type("/exit")
         code = t.close()
         if code != 0:
@@ -465,10 +466,10 @@ def main(argv: list[str]) -> int:
             print(dump(screen, label))
         print(f"=== exit code {r['code']} ===")
         return 0
-    if argv[:1] == ["--queued"]:
+    if argv[:1] == ["--inject"]:
         width = int(argv[1]) if len(argv) > 1 else 80
         height = int(argv[2]) if len(argv) > 2 else 14
-        for label, screen in run_queued(width, height).items():
+        for label, screen in run_inject(width, height).items():
             print(dump(screen, label))
         return 0
     if argv[:1] in (["--transcript"], ["--transcript-keys"]):

@@ -15,13 +15,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Protocol
 
-from metro.prompts import SIDE_QUESTION_PROMPT
+from metro.prompts import INJECTED_NOTE, SIDE_QUESTION_PROMPT
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
 from metro.session import SessionStore
 from metro.tools import Tool, ToolContext, ToolRegistry, summary_of, validate_args
 from metro.types import (
     Allow,
     Ask,
+    Block,
     Decision,
     Deny,
     LoopError,
@@ -33,6 +34,7 @@ from metro.types import (
     RetryScheduled,
     Role,
     StopReason,
+    TextBlock,
     TextDelta,
     ThinkingDelta,
     ToolCall,
@@ -47,6 +49,7 @@ from metro.types import (
     TurnStep,
     UIEvent,
     Usage,
+    UserInjected,
     preview_of,
     user_message,
 )
@@ -145,6 +148,7 @@ class AgentLoop:
         self.context_used = 0  # tokens the next prompt will carry (last response usage)
         self._active_tools = 0
         self._on_activity = on_activity
+        self._injected: list[str] = []  # prompts sent mid-turn, not yet delivered
 
     # -- plumbing -------------------------------------------------------------------
 
@@ -155,6 +159,26 @@ class AgentLoop:
     def _append(self, message: Message) -> None:
         self.messages.append(message)
         self.session.append_message(message)
+
+    # -- mid-turn prompts ----------------------------------------------------------------
+
+    def inject(self, text: str) -> None:
+        """A prompt the user sent while the turn runs. It reaches the model with the next tool
+        results (`_run_tools` appends it to that message, so the tool_use/tool_result pairing
+        stands); if the turn ends first it stays pending for the frontend
+        (`take_pending_injections`)."""
+        self._injected.append(text)
+
+    @property
+    def pending_injections(self) -> list[str]:
+        return list(self._injected)
+
+    def take_pending_injections(self) -> list[str]:
+        pending, self._injected = self._injected, []
+        return pending
+
+    def clear_injections(self) -> None:
+        self._injected.clear()
 
     def prices_for(self, model: str) -> Prices:
         return self.prices.get(model, Prices())
@@ -443,7 +467,11 @@ class AgentLoop:
                 out.truncated,
                 diff=out.diff,
             )
-        self._append(user_message(blocks=[r for r in results if r is not None]))
+        blocks: list[Block] = [r for r in results if r is not None]
+        for text in self.take_pending_injections():  # after the results: the pairing comes first
+            blocks.append(TextBlock(INJECTED_NOTE.format(text=text)))
+            yield UserInjected(text)
+        self._append(user_message(blocks=blocks))
 
     async def _decide(self, call: ToolCall, tool: Tool) -> Decision:
         if self.permissions is None:

@@ -33,12 +33,14 @@ from metro.types import (
     RetryScheduled,
     Role,
     StopReason,
+    TextBlock,
     TextDelta,
     ToolCallFinished,
     ToolCallStarted,
     ToolResultBlock,
     ToolUseBlock,
     TurnFinished,
+    UserInjected,
     block_to_dict,
     user_message,
 )
@@ -422,3 +424,66 @@ async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path
     events = await collect(loop, "hi")
     done = next(e for e in events if isinstance(e, ToolCallFinished))
     assert done.preview == "x ⏎ y" and done.diff == ""  # a tool that declares nothing
+
+
+# -- mid-turn prompts -----------------------------------------------------------------------
+
+
+async def test_an_injected_prompt_rides_with_the_next_tool_results(tmp_path: Path) -> None:
+    """`inject` during a tool run: the results message carries the prompt after the tool_result
+    blocks (the pairing comes first), the next request shows it, a `UserInjected` event tells the
+    frontend, and nothing stays pending."""
+    gate = asyncio.Event()
+    tool = FakeTool("slow", block=gate)
+    loop = make_loop(
+        FakeProvider([Call("slow", {"text": "x"}), Say("done")]), tmp_path, tools=[tool]
+    )
+    run = asyncio.ensure_future(collect(loop, "first"))
+    async with asyncio.timeout(5):
+        while loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    loop.inject("also check the tests")
+    loop.inject("and the docs")
+    assert loop.pending_injections == ["also check the tests", "and the docs"]
+    gate.set()
+    events = await run
+    injected = [e.text for e in events if isinstance(e, UserInjected)]
+    assert injected == ["also check the tests", "and the docs"]
+    result_msg = loop.messages[2]
+    kinds = [type(b).__name__ for b in result_msg.content]
+    assert kinds == ["ToolResultBlock", "TextBlock", "TextBlock"]  # results first
+    assert [b.text for b in result_msg.content if isinstance(b, TextBlock)] == [
+        "The user sent this while you were working: also check the tests",
+        "The user sent this while you were working: and the docs",
+    ]
+    assert loop.messages[2] in loop.provider.requests[1]["messages"]  # the model saw it
+    assert loop.pending_injections == []
+
+
+async def test_an_injection_the_turn_never_delivered_stays_pending(tmp_path: Path) -> None:
+    """A turn that ends without tool calls has no injection point: the prompt stays pending for
+    the frontend, which runs it as the next turn (`take_pending_injections`)."""
+    loop = make_loop(FakeProvider([Say("done")]), tmp_path)
+    run = asyncio.ensure_future(collect(loop, "first"))
+    loop.inject("and one more thing")
+    await run
+    assert loop.pending_injections == ["and one more thing"]
+    assert loop.messages[-1].text == "done" and len(loop.messages) == 2
+    assert loop.take_pending_injections() == ["and one more thing"]
+    assert loop.pending_injections == [] and loop.take_pending_injections() == []
+
+
+async def test_cancelling_clears_the_injections_with_the_turn(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    tool = FakeTool("slow", block=gate)
+    loop = make_loop(FakeProvider([Call("slow", {"text": "x"})]), tmp_path, tools=[tool])
+    run = asyncio.ensure_future(collect(loop, "first"))
+    async with asyncio.timeout(5):
+        while loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    loop.inject("late")
+    loop.clear_injections()  # what the REPL's Ctrl-C does with the queue
+    gate.set()
+    await run
+    assert loop.pending_injections == []
+    assert all(not isinstance(b, TextBlock) for b in loop.messages[2].content)

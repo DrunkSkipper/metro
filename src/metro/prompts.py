@@ -26,6 +26,9 @@ say so plainly.
   read-only ones run concurrently, the rest in order; a call that depends on another's result
   waits for the next response.
 - Reference code as `file_path:line_number` — it's clickable.
+- A prompt the user sends while you work reaches you with the next tool results, marked "The user
+  sent this while you were working": it is part of the current task — a clarification or an
+  addition — not a new turn; answer it as you go.
 - The user can refresh the instructions, memory index and skills mid-session (`/reload`): the
   versions in the current prompt are the ones to follow.
 
@@ -85,13 +88,18 @@ Each memory file looks like:
   `write_file`/`update_file` — the memory directory never triggers permission prompts.
 """
 
+# a prompt the user sent while the turn ran rides along with the step's tool results
+# (`AgentLoop.inject`), marked so the model knows it is not the transcript's next turn
+INJECTED_NOTE = "The user sent this while you were working: {text}"
+
 # appended to the session's prompt for a sub-agent (the Agent tool): a fresh conversation under
 # the same instructions whose last message is handed back verbatim as a tool result
 SUBAGENT_PROMPT = """\
 # Sub-agent
 
-You are a sub-agent started by another metro conversation for one task: the read-only tools
-only, no memory to write, and nothing of this conversation is kept beyond your final message,
+You are a sub-agent started by another metro conversation for one task. The sections above
+about memory and about changing metro do not apply here: you have the read-only tools only,
+nothing you write persists, and nothing of this conversation is kept beyond your final message,
 which is returned to the caller verbatim as a tool result. Make it the complete answer — the
 findings with `file_path:line_number` references, no preamble — and stop.
 """

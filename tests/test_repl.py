@@ -752,7 +752,7 @@ async def test_queue_commands_act_at_once_mid_turn(tmp_path: Path) -> None:
     repl = LiveRepl(
         cfg,
         tmp_path,
-        script=["one", "/queue", "three", "/queue", "/queue clear", "/queue"],
+        script=["one", "/queue", "/usage", "/queue", "/queue clear", "/queue"],
         runtime=rt,
         out=out,
         history=None,
@@ -761,11 +761,11 @@ async def test_queue_commands_act_at_once_mid_turn(tmp_path: Path) -> None:
     await repl.run()  # the script runs out mid-turn: the turn is cancelled on exit
     text = out.getvalue()
     assert text.count("queue is empty") == 2  # before anything was queued, and after the clear
-    assert "1. three" in text  # /queue on the live queue
-    assert "(queued" not in text and "> three" not in text  # queued silently, dropped unechoed
+    assert "1. /usage" in text  # /queue on the live queue — a command waits; a prompt would join
+    assert "(queued" not in text and "> /usage" not in text  # queued silently, dropped unechoed
     assert "queue cleared (1 dropped)" in text
     assert not repl.queue and repl.model.queued == 0
-    assert len(fake.requests) == 1  # "three" never reached the model: it was dropped, not sent
+    assert len(fake.requests) == 1  # it never reached the model: it was dropped, not sent
 
 
 async def test_a_queued_enter_keeps_the_toolbar_activity(tmp_path: Path) -> None:
@@ -1284,3 +1284,96 @@ async def test_btw_is_cancel_safe(tmp_path: Path) -> None:
     text = out.getvalue()
     assert "partial" in text and "never" not in text and "[cancelled]" in text
     assert rt.loop.messages == [] and not repl._running()
+
+
+# -- a prompt typed during the turn joins it ------------------------------------------------------
+
+
+async def test_a_prompt_typed_during_a_turn_joins_it(tmp_path: Path) -> None:
+    """A plain prompt typed while a tool runs is echoed at once with "(joins the running turn)"
+    and handed to the loop: the model reads it with the tool's result, no turn is queued, and
+    the drain finds nothing to run afterwards. A slash command still waits in the queue, and
+    `/queue` lists both kinds."""
+    gate = asyncio.Event()
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("done with both")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("slow", block=gate))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("first")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await repl._submit_during_turn("also check the tests")
+    await repl._submit_during_turn("/usage")  # a command: queued, as before
+    await repl._submit_during_turn("/nope")  # an unknown one: not a prompt, not queued
+    assert rt.loop.pending_injections == ["also check the tests"]
+    assert list(repl.queue) == ["/usage"]
+    text = out.getvalue()
+    assert "> also check the tests" in text and "(joins the running turn)" in text
+    assert "unknown command or skill: /nope" in text
+    queue_cmd = parse_slash("/queue")
+    assert queue_cmd is not None
+    await repl._command(queue_cmd)
+    assert "1. also check the tests  (joins the running turn)" in out.getvalue()
+    assert "2. /usage" in out.getvalue()
+    gate.set()
+    await repl._wait_idle()
+    second = fake.requests[1]["messages"]  # the request after the tool result
+    assert any(
+        "The user sent this while you were working: also check the tests" in m.text for m in second
+    )
+    assert rt.loop.turn == 1 and rt.loop.pending_injections == [] and not repl.queue
+
+
+async def test_a_prompt_the_turn_never_delivered_runs_as_the_next_turn(tmp_path: Path) -> None:
+    """Typed while the model's final response streams: no tool step follows, nothing delivers it,
+    so the drain runs it as the next turn — already echoed, once."""
+    gate = asyncio.Event()
+
+    class SlowSay(FakeProvider):
+        async def stream(self, **kw: Any) -> AsyncIterator[ProviderEvent]:
+            if not self.requests:  # the first response streams, then waits
+                self.requests.append(kw)
+                yield MessageStart(Usage(input_tokens=10))
+                yield TextDelta("first")
+                await gate.wait()
+                yield MessageDone(Message(role=Role.ASSISTANT, content=[TextBlock("first")]))
+                return
+            async for ev in super().stream(**kw):
+                yield ev
+
+    fake = SlowSay([Say("second answer")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("first")
+    async with asyncio.timeout(5):
+        while repl.printer.buffered_chars == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await repl._submit_during_turn("and this too")
+    gate.set()
+    await repl._wait_idle()
+    assert rt.loop.turn == 2 and rt.loop.pending_injections == []
+    assert fake.requests[1]["messages"][-1].text == "and this too"  # a turn of its own
+    assert out.getvalue().count("> and this too") == 1
+
+
+async def test_ctrl_c_drops_a_pending_injection_with_the_queue(tmp_path: Path) -> None:
+    gate = asyncio.Event()
+    fake = FakeProvider([Call("slow", {"text": "x"})])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("slow", block=gate))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("first")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await repl._submit_during_turn("late")
+    repl._cancel()
+    await repl._wait_idle()
+    assert rt.loop.pending_injections == []
+    assert "cancelled (1 queued dropped)" in out.getvalue()

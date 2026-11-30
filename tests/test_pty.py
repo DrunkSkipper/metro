@@ -243,25 +243,23 @@ def test_transcript_viewer_moves_with_vim_keys() -> None:
 
 
 @pytest.mark.slow
-def test_queued_prompt_is_echoed_only_when_dispatched() -> None:
-    """The real key path: Enter during a turn prints nothing — no `> ` line, no `(queued #N)`;
-    the toolbar counts it. The drain echoes the prompt when it dispatches it: after the running
-    turn's summary, right before that turn's answer."""
-    shots: dict[str, Any] = _fixture().run_queued(80, 14)
+def test_a_prompt_typed_during_a_turn_joins_it() -> None:
+    """The real key path: Enter on a plain prompt during a turn echoes it at once with
+    "(joins the running turn)" — nothing is queued, the toolbar does not count it — and the
+    model's answer after the call is the turn's own, with the addition."""
+    shots: dict[str, Any] = _fixture().run_inject(80, 14)
 
     def rows(shot: Any) -> list[str]:
         return [r.rstrip() for r in shot.display]
 
-    queued = rows(shots["queued"])
-    assert not any(r.startswith("> second") for r in queued)  # nothing echoed while it waits
-    toolbar = next(r for r in queued if "1 queued" in r)  # the toolbar counts it
-    assert "⏵ bash" in toolbar and "turn 1" in toolbar  # and the running turn keeps its indicator
-    assert "sleep 4" in "\n".join(queued)  # behind the turn still running
+    joined = rows(shots["joined"])
+    call = next(i for i, r in enumerate(joined) if r.startswith("● bash") and "sleep 4" in r)
+    echo = next(i for i, r in enumerate(joined) if r == "> and the tests too")
+    assert call < echo and joined[echo + 1] == "  (joins the running turn)"
+    assert not any("⎿" in r for r in joined)  # the call is still open: echoed before any result
+    assert not any("queued" in r for r in joined)  # it joined, it did not queue
     done = rows(shots["done"])
-    echo = next(i for i, r in enumerate(done) if r.startswith("> second prompt"))
-    summary = next(i for i, r in enumerate(done) if "api turns" in r)  # the first turn's
-    assert summary < echo and done[echo + 1] == "the answer"  # dispatched: echo, then its answer
-    assert not any("queued" in r for r in done)  # the count went with it
+    assert "first with the addition" in done and not any("queued" in r for r in done)
 
 
 @pytest.mark.slow

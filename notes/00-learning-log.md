@@ -724,3 +724,27 @@ One entry per work session. Format:
 - next: mid-turn prompt injection (a plain prompt typed during a turn joins the next
   tool-results message; pending at the end → the next turn); show a sub-agent's progress
   (its inner calls) in Ctrl-O; persist a sub-agent's transcript as a child session
+
+## 2026-11-30 — a prompt typed during the turn joins it (Claude Code's turn)
+- did: `AgentLoop.inject` / `pending_injections` / `take_pending_injections` /
+  `clear_injections`; `_run_tools` appends each pending prompt to the results message as a
+  `TextBlock` *after* the `tool_result` blocks (`INJECTED_NOTE` in `prompts.py`), yielding
+  `UserInjected`; the REPL's `_submit_during_turn` injects a plain prompt or skill (`_inject`:
+  echoed at once, `(joins the running turn)`), still queues commands; `_drain_rest` runs what
+  is still pending as the next turn; Ctrl-C and `/queue clear` drop pending prompts with the
+  queue; `/queue` lists both. A Harness bullet tells the model what the marked message is.
+  `SUBAGENT_PROMPT` now says the memory and self-modification sections do not apply to a
+  sub-agent. Tests: three in the loop, three in the REPL, pty `--inject` (the old `--queued`
+  scenario became this — a prompt no longer queues); 288
+- learned: `Message.text` concatenates text blocks with no separator — assert on the blocks;
+  the API wants `tool_result` blocks to answer their `tool_use` right there, so an injected
+  prompt goes after the results, as Claude Code's mid-turn messages do; a FakeProvider turn
+  never suspends, so "typed during the final answer" needs a gated stream, not a gated tool;
+  the user's question about the sub-agent prompt exposed a contradiction in it (sections
+  about writing, in a prompt for a tool that cannot) — answering questions about what was
+  just built is a review step
+- broke: nothing; the first `SUBAGENT_PROMPT` was too polite about the sections it overrides
+- next: compose a sub-agent prompt from the relevant pieces only (base + environment +
+  skills + CLAUDE.md) instead of the whole session prompt plus an override — needs the
+  pieces kept apart from the frozen string; Telegram's frontend ignores `UserInjected`
+  today (it could echo the note); show a sub-agent's inner calls in Ctrl-O

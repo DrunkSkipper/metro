@@ -357,6 +357,14 @@ class TurnStep:
 
 
 @dataclass(slots=True)
+class UserInjected:
+    """A prompt the user sent while the turn ran, delivered to the model with the step's tool
+    results (`AgentLoop.inject`); the frontends already echoed it."""
+
+    text: str
+
+
+@dataclass(slots=True)
 class ToolCallStarted:
     id: str
     name: str
@@ -428,6 +436,7 @@ class LoopError:
 UIEvent = (
     TurnStarted
     | TurnStep
+    | UserInjected
     | TextDelta
     | ThinkingDelta
     | ToolCallStarted

@@ -192,10 +192,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   under the toolbar) shows
   `vim normal mode` + the permission mode; Shift+Tab cycles it. Esc never denies a permission
   ask — it is vim's normal-mode key; y/n/a answer.
-  Inputs typed during a turn go through `Repl.queue` and `_drain` (the turn task) in order:
-  prompts, skills and slash commands alike — `_run_input(drain=…)` is the single dispatcher, so a
+  Inputs typed during a turn (`Repl._submit_during_turn`): a prompt or skill *joins* the turn
+  (`_inject` → `AgentLoop.inject`; `_run_tools` appends it to the results message after the
+  `tool_result` blocks, `UserInjected` tells the frontend; still pending when the turn ends →
+  `_drain_rest` runs it as the next turn); a slash command queues behind the turn and
+  `_drain` runs the queue in order — `_run_input(drain=…)` is the single dispatcher, so a
   command queued mid-turn is never sent to the model as text. `_enqueue` is silent (the toolbar's
-  `N queued` is the only acknowledgement; no `(queued #N)` line).
+  `N queued` is the acknowledgement; `(queued #N)` only under `--no-status`).
   `/btw <question>` is a side question outside the session (`AgentLoop.ask`: the session's prompt
   plus `SIDE_QUESTION_PROMPT`, no tools, no transcript, nothing recorded; it runs like `/compact`
   — a task from the idle prompt, inline from the drain — and renders and cancels like a turn).

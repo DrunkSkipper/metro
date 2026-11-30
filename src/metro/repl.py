@@ -706,8 +706,9 @@ class Repl:
                 t.cancel()
             if self.turn_task is not None and not self.turn_task.done():
                 self.turn_task.cancel()
-            dropped = len(self.queue)
+            dropped = len(self.queue) + len(self.rt.loop.pending_injections)
             self.queue.clear()
+            self.rt.loop.clear_injections()  # a clarification is dropped with the turn it joined
             self.model.queued = 0
             note = f"cancelled ({dropped} queued dropped)" if dropped else "cancelled"
             self.printer.message(self._color(note, "\x1b[2m"))
@@ -847,6 +848,10 @@ class Repl:
         once it is on its way to the model (or running as a command)."""
         if self.btw_tasks:  # the drain renders through `handle` — one live buffer — so a side
             await asyncio.gather(*self.btw_tasks, return_exceptions=True)  # question goes first
+        for text in self.rt.loop.take_pending_injections():  # sent mid-turn but never delivered:
+            if self.exiting:  # the turn ended first — a turn of their own now, already echoed
+                break
+            await self._turn(text)
         while self.queue and not self.exiting:
             item = self.queue.popleft()
             self.model.queued = len(self.queue)
@@ -860,8 +865,9 @@ class Repl:
 
     async def _submit_during_turn(self, text: str) -> None:
         """Enter while something runs: `/queue` acts now, `/btw` goes out beside the turn — it
-        shares nothing with it (no tools, no transcript), so it has no reason to wait; the rest
-        waits in the queue, in order."""
+        shares nothing with it (no tools, no transcript), so it has no reason to wait; a prompt
+        (a skill included) joins the running turn (`_inject`: the model reads it with the next
+        tool results — a clarification in time); a command waits in the queue, in order."""
         cmd = parse_slash(text)
         if cmd is not None and cmd.name == "queue":
             self._echo(text)  # dispatched at once, like an idle input
@@ -872,8 +878,24 @@ class Repl:
                 self._start_btw(cmd.args)
             else:
                 self.printer.message("usage: /btw <question> — answered outside the session")
+        elif cmd is None:
+            self._inject(text)
         else:
             self._enqueue(text)
+
+    def _inject(self, raw: str) -> None:
+        """A prompt typed during the turn: echoed now, handed to the loop (`inject`), which
+        delivers it with the next tool results or leaves it pending — `_drain_rest` then runs
+        what is still pending as the next turn, already echoed."""
+        text = raw
+        if text.startswith("/"):
+            text = expand_slash_skill(self.rt, text)
+            if text == raw:
+                self.printer.message(f"unknown command or skill: {raw.split()[0]} — /help")
+                return
+        self._echo(raw)
+        self.rt.loop.inject(text)
+        self.printer.message(self._color("  (joins the running turn)", "\x1b[2m"))
 
     async def _run_input(self, text: str, *, drain: bool) -> bool:
         """One input: a slash command runs now, `/<skill> args` loads the skill, the rest is a
@@ -1066,15 +1088,19 @@ class Repl:
             p.message("reloaded instructions, memory index and skills (the prompt cache resets)")
         elif cmd.name == "queue":
             if cmd.args.strip() == "clear":
-                dropped = len(self.queue)
+                dropped = len(self.queue) + len(self.rt.loop.pending_injections)
                 self.queue.clear()
+                self.rt.loop.clear_injections()
                 self.model.queued = 0
                 p.message(self._color(f"queue cleared ({dropped} dropped)", "\x1b[2m"))
-            elif self.queue:
-                for i, item in enumerate(self.queue, 1):
-                    p.message(f"{i}. {item}")
             else:
-                p.message("queue is empty")
+                pending = self.rt.loop.pending_injections
+                for i, item in enumerate(pending, 1):
+                    p.message(self._color(f"{i}. {item[:60]}  (joins the running turn)", "\x1b[2m"))
+                for i, item in enumerate(self.queue, 1 + len(pending)):
+                    p.message(f"{i}. {item}")
+                if not self.queue and not pending:
+                    p.message("queue is empty")
         elif cmd.name == "mcp":
             mcp = self.rt.mcp
             if mcp is None:
