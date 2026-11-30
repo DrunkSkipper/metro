@@ -15,11 +15,10 @@ from metro.types import ToolOutput, ToolSpec
 
 
 def summary_of(content: str, width: int = 160) -> str:
-    """One line of a tool's output for the frontends: the first two non-blank lines joined with
-    `⏎`, cut to `width` — what a tool leaves to the loop when it declares no `summary`."""
-    lines = [ln for ln in content.strip().splitlines() if ln.strip()]
-    s = " ⏎ ".join(lines[:2]) if lines else "(empty)"
-    return s if len(s) <= width else s[: width - 1] + "…"
+    """The first two non-blank lines of a tool's output for the frontends, one under the other and
+    each cut to `width` — what a tool leaves to the loop when it declares no `summary`."""
+    lines = [ln for ln in content.strip().splitlines() if ln.strip()][:2]
+    return "\n".join(ln if len(ln) <= width else ln[: width - 1] + "…" for ln in lines) if lines else "(empty)"
 
 
 def truncate(text: str, limit: int) -> tuple[str, bool]:

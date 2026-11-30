@@ -387,6 +387,15 @@ async def test_finished_call_prints_its_duration_on_its_own_line() -> None:
     )
 
 
+async def test_a_two_line_summary_is_two_rows_then_the_time() -> None:
+    """A summary that keeps its lines apart (`tools.summary_of`): the `⎿` row, the next line at
+    the time's column, the truncation note on the last of them."""
+    out = io.StringIO()
+    p = Printer(out=out, color=False)
+    await p.handle(ToolCallFinished("1", "bash", True, "out\n[stderr]", 300.0, True))
+    assert out.getvalue() == "  ✗ out\n    [stderr] · truncated\n    0.3s\n\n"
+
+
 def test_diff_rows_number_the_lines_and_separate_the_hunks() -> None:
     diff = "@@ -1,3 +1,3 @@\n a\n-old\n+new\n@@ -9 +10,2 @@\n-x\n+y\n+z\n… (4 more lines)"
     assert diff_rows(diff) == [

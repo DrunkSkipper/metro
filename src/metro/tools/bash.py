@@ -135,7 +135,7 @@ class Bash:
         if err.strip():
             text += ("\n" if text and not text.endswith("\n") else "") + "[stderr]\n" + err
         text = text.rstrip("\n")
-        summary = summary_of(text)  # the frontends' line, before the timing the model gets
+        summary = summary_of(text)  # the frontends' two lines, before the timing the model gets
         elapsed = time.monotonic() - start
         if timed_out:
             text += f"\n[timeout after {timeout}s — process group killed]"

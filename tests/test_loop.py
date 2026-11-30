@@ -376,18 +376,18 @@ async def test_no_turn_cap_by_default(tmp_path: Path) -> None:
 
 
 def test_result_preview_is_the_tools_summary_or_its_first_lines() -> None:
-    """The loop never parses a result by tool name: a tool declares its one line (`summary` — bash
-    without its timing line, the write tools' summary) and that is the preview; without one the
-    content's first two non-blank lines are (`tools.summary_of`)."""
+    """The loop never parses a result by tool name: a tool declares its summary (`summary` — bash
+    without its timing line, the write tools' one line) and that is the preview; without one the
+    content's first two non-blank lines are (`tools.summary_of`), kept as two lines."""
     from metro.loop import _result_preview
     from metro.tools import summary_of
 
-    assert summary_of("ok\n[0.3s]") == "ok ⏎ [0.3s]"  # nothing declared: the content as it is
+    assert summary_of("ok\n[0.3s]") == "ok\n[0.3s]"  # nothing declared: the content as it is
     assert summary_of("[2.0s]") == "[2.0s]"
-    assert summary_of("a\nb\nc") == "a ⏎ b" and summary_of("") == "(empty)"
+    assert summary_of("a\nb\nc") == "a\nb" and summary_of("") == "(empty)"
     assert summary_of("x" * 200) == "x" * 159 + "…"
     assert _result_preview("ok\n[0.3s]", "ok") == "ok"  # declared
-    assert _result_preview("a\nb\n[2.0s]") == "a ⏎ b"  # not declared: the content's lines
+    assert _result_preview("a\nb\n[2.0s]") == "a\nb"  # not declared: the content's lines
 
 
 async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path) -> None:
@@ -413,7 +413,7 @@ async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path
     loop = make_loop(FakeProvider([Call("read_file", {"text": "x"}), Say("done")]), tmp_path, tools=[plain])
     events = await collect(loop, "hi")
     done = next(e for e in events if isinstance(e, ToolCallFinished))
-    assert done.preview == "x ⏎ y" and done.diff == ""  # a tool that declares nothing
+    assert done.preview == "x\ny" and done.diff == ""  # a tool that declares nothing
 
 
 # -- mid-turn prompts -----------------------------------------------------------------------
