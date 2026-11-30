@@ -760,3 +760,26 @@ One entry per work session. Format:
 - next: a sibling's result under its *own* ● line (Claude Code's layout) instead of all results
   after all call lines — the recolour would have to reprint the block from that ● down with the
   result inserted; `_since` is a flat list of writes today
+
+## 2026-11-30 — review fixes on the sub-agents and the injection (Claude Code's turn)
+- did: `_drain_rest` loops until nothing is pending or queued; `Agent.run` gives the sub-loop
+  `dataclasses.replace(ctx, read_files={})` and `copy.copy(policy)` with `auto = None`, re-raises
+  `CancelledError` when the sub-loop ended cancelled, clamps `max_turns` (`_clamp_max_turns`),
+  and reports `api_turns`; `max_agents = 0` drops the tool (`build_tools`), `--max-agents 0`
+  is honoured (`is not None`), `Agent(0)` is a `ValueError`; `preview_of` keys on the tool;
+  `/queue` shows the typed form (`_injected_raw`); the note depends on `loop.running`;
+  `_expand_skill` shared; help and docstrings brought in line. Tests: stranded injection (fails
+  without the fix), the note, reads not the parent's, no classifier in a sub-agent, direct
+  cancel, clamp, zero agents, preview, request count, CLI zero; 298 by my files' count
+- learned: a snapshot is a bug whenever the thing it snapshots can grow while the snapshot is
+  being worked through — the drain took pending injections once and a turn it started could
+  collect more; `copy.copy` of the policy keeps the rule lists shared (fine, read-only) and
+  drops only the classifier; `dataclasses.replace` is the one-liner for "same context, fresh
+  guard". Metro was live on the tree again with its own in-progress render/transcript edits:
+  the full suite is red in *its* files, green in mine — commit by explicit file list, never
+  `git add -A`, while another agent works the same tree
+- broke: nothing of mine; a first draft of a test had a `if False else None` line and an
+  unused `noqa` — both removed before the commit
+- next: the live wire check of an injected prompt on Z.ai (a `TextBlock` after the
+  `tool_result` blocks) still needs the user's go; a per-turn sub-agent budget; results under
+  their own ● line

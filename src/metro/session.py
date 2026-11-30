@@ -11,7 +11,7 @@ import json
 import secrets
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TextIO
+from typing import Any, Protocol, TextIO
 
 from metro import __version__
 from metro.config import metro_dir
@@ -26,6 +26,14 @@ def sessions_dir(root: Path | None = None) -> Path:
 
 def new_session_id(now: dt.datetime | None = None) -> str:
     return f"{now or dt.datetime.now():%Y%m%dT%H%M%S}-{secrets.token_hex(4)}"
+
+
+class SessionSink(Protocol):
+    """What a loop needs of a session: `SessionStore` (the JSONL file), or `NullSession`."""
+
+    def append(self, type: str, **rec: Any) -> dict[str, Any]: ...
+
+    def append_message(self, message: Message) -> None: ...
 
 
 class NullSession:

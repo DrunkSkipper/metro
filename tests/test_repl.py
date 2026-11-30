@@ -1377,3 +1377,60 @@ async def test_ctrl_c_drops_a_pending_injection_with_the_queue(tmp_path: Path) -
     await repl._wait_idle()
     assert rt.loop.pending_injections == []
     assert "cancelled (1 queued dropped)" in out.getvalue()
+
+
+async def test_an_injection_typed_during_a_turn_the_drain_started_runs_too(tmp_path: Path) -> None:
+    """The drain runs a pending injection as a turn of its own — and a prompt typed during *that*
+    turn is not stranded: the drain takes pending injections again after every turn and command,
+    until nothing is left."""
+    gates = [asyncio.Event(), asyncio.Event()]  # one per turn whose final stream waits
+
+    class SlowSay(FakeProvider):
+        async def stream(self, **kw: Any) -> AsyncIterator[ProviderEvent]:
+            n = len(self.requests)
+            if n <= 1:  # the first two turns stream, then wait on their gate
+                self.requests.append(kw)
+                yield MessageStart(Usage(input_tokens=10))
+                yield TextDelta(f"turn {n + 1}")
+                await gates[n].wait()
+                yield MessageDone(
+                    Message(role=Role.ASSISTANT, content=[TextBlock(f"turn {n + 1}")])
+                )
+                return
+            async for ev in super().stream(**kw):
+                yield ev
+
+    fake = SlowSay([Say("turn 3")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while repl.printer.buffered_chars == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await repl._submit_during_turn("two")  # no tool step follows: pending for the drain
+    gates[0].set()
+    async with asyncio.timeout(5):
+        while len(fake.requests) < 2 or repl.printer.buffered_chars == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)  # the drain started turn two, which is streaming
+    await repl._submit_during_turn("three")  # typed during the turn the drain started
+    gates[1].set()
+    await repl._wait_idle()
+    assert rt.loop.turn == 3 and not rt.loop.pending_injections and not repl._running()
+    assert fake.requests[2]["messages"][-1].text == "three"
+    assert out.getvalue().count("> three") == 1
+
+
+async def test_the_injection_note_names_the_next_turn_when_no_turn_runs(tmp_path: Path) -> None:
+    """Typed while only a side question streams, a prompt can join nothing: it runs as the next
+    turn once the side question is done, and the note says so."""
+    fake = FakeProvider([Say("side answer"), Say("then this")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    await repl._run_input("/btw quick one", drain=False)  # a side question from the idle prompt
+    await repl._submit_during_turn("later")
+    assert "(runs as the next turn)" in out.getvalue()
+    await repl._wait_idle()
+    assert rt.loop.turn == 1 and not rt.loop.pending_injections
+    assert fake.requests[1]["messages"][-1].text == "later"

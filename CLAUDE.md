@@ -160,8 +160,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `Repl.pending` is set, the bold-yellow
   permission question — layout rows, never printed, so they are always the rows before the glyph
   (styles are prompt_toolkit strings there, not ANSI codes). Dispatched inputs are echoed by
-  `Repl._echo` as bold `> ` lines — an idle one at once, a queued one when `_drain_rest` picks
-  it up, never at Enter (a prompt dropped with the queue was never in the transcript); the prompt
+  `Repl._echo` as bold `> ` lines — an idle one at once, an injected prompt when it is sent, a
+  queued command when `_drain_rest` picks it up, never while it merely waits (a command dropped
+  with the queue was never in the transcript); the prompt
   block is erased on accept (`erase_when_done`).
   Ctrl-O makes `prompt_async` return the `_TRANSCRIPT` sentinel; `run()` shows
   `transcript.show_transcript(render_transcript_lines(loop.messages, live…))` on the alternate

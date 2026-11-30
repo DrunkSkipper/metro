@@ -17,7 +17,7 @@ from typing import Any, Protocol
 
 from metro.prompts import INJECTED_NOTE, SIDE_QUESTION_PROMPT
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
-from metro.session import SessionStore
+from metro.session import SessionSink
 from metro.tools import Tool, ToolContext, ToolRegistry, summary_of, validate_args
 from metro.types import (
     Allow,
@@ -97,6 +97,8 @@ class _TurnState:
     extra_usage: Usage = field(default_factory=Usage)  # not this loop's own requests:
     # compaction summaries, sub-agents (the Agent tool's `ToolOutput.usage`)
     extra_cost: float = 0.0
+    extra_api_turns: int = 0  # a sub-agent's requests (`ToolOutput.api_turns`): the usage line's
+    # count is requests made, not this loop's alone
 
 
 MAX_TURNS_REACHED = "max turns reached"  # the LoopError's opening words; tools.agent rewrites them
@@ -117,7 +119,7 @@ class AgentLoop:
         provider: Provider,
         model: str,
         system: str,
-        session: SessionStore,
+        session: SessionSink,
         tools: ToolRegistry | None = None,
         permissions: Any = None,  # PermissionPolicy (phase 2)
         compactor: Compactor | None = None,
@@ -149,6 +151,7 @@ class AgentLoop:
         self._active_tools = 0
         self._on_activity = on_activity
         self._injected: list[str] = []  # prompts sent mid-turn, not yet delivered
+        self.running = False  # a turn is under way (`run_turn`): what the frontend's notes say
 
     # -- plumbing -------------------------------------------------------------------
 
@@ -187,6 +190,7 @@ class AgentLoop:
 
     async def run_turn(self, user_text: str) -> AsyncIterator[UIEvent]:
         self.turn += 1
+        self.running = True
         self.session.append("turn_start", turn=self.turn)
         yield TurnStarted(self.turn)
         st = _TurnState()
@@ -219,6 +223,7 @@ class AgentLoop:
                 if cancelled
                 else "Interrupted: the turn ended before this tool call completed"
             )
+        self.running = False
         total = st.usage + st.extra_usage
         cost = st.usage.cost_usd(self.prices_for(self.model)) + st.extra_cost
         self.usage = self.usage + total
@@ -232,7 +237,9 @@ class AgentLoop:
             cost_usd=round(cost, 6),
             api_turns=st.api_turns,
         )
-        yield TurnFinished(st.stop, total, cost, st.api_turns, cancelled, self.context_used)
+        yield TurnFinished(
+            st.stop, total, cost, st.api_turns + st.extra_api_turns, cancelled, self.context_used
+        )
 
     async def ask(self, text: str) -> AsyncIterator[UIEvent]:
         """A side question (`/btw`): one streamed answer under this loop's system prompt and model,
@@ -445,6 +452,8 @@ class AgentLoop:
             if st is not None and out.usage is not None:
                 st.extra_usage = st.extra_usage + out.usage
                 st.extra_cost += out.usage.cost_usd(self.prices_for(self.model))
+            if st is not None:
+                st.extra_api_turns += out.api_turns
             results[i] = ToolResultBlock(
                 calls[i].id, out.content, out.is_error, out.summary, out.diff
             )

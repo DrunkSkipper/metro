@@ -304,3 +304,120 @@ async def test_an_agent_call_renders_like_any_call(tmp_path: Path) -> None:
     assert text.splitlines()[0] == "● Agent  find the tests"  # by its description, not the prompt
     assert "⎿ tests/test_agent.py:1" in text
     assert "⏵ Agent find the tests" in activities
+
+
+# -- review fixes ----------------------------------------------------------------------------
+
+
+async def test_a_sub_agents_reads_do_not_count_as_the_parent_s(tmp_path: Path) -> None:
+    """The read-before-write guard: a sub-agent's `read_file` happens on a copy of the context, so
+    the parent still has to read a file itself before it may replace it."""
+    (tmp_path / "x.txt").write_text("secret content\n")
+    fake = ByPrompt(
+        [Call("Agent", {"description": "read", "prompt": "read x.txt"}), Say("done")],
+        {"read x.txt": Call("read_file", {"path": "x.txt"})},
+        after=Say("I read it: secret content"),
+    )
+    rt = _runtime(tmp_path, fake)
+    await _run(rt)
+    assert (
+        "secret content" in rt.loop.messages[2].tool_results()[0].content
+    )  # the sub-agent read it
+    assert rt.loop.ctx.read_files == {}  # …but the parent did not
+
+
+async def test_a_sub_agent_never_reaches_the_auto_classifier(tmp_path: Path) -> None:
+    """In auto mode with a read tool in `ask_tools`, a sub-agent's read would go to the classifier
+    and its spend would be lost with the sub-loop; the sub-loop gets the rules without the
+    classifier — the ask stands, and the Agent tool denies it."""
+    from metro.auto_mode import Verdict
+    from metro.permissions import PermissionPolicy
+
+    calls: list[str] = []
+
+    class Classifier:
+        model = "auto"
+
+        class turn_usage:  # the attribute the parent's loop reads
+            total_input = 0
+
+        async def classify(self, call, tool, ctx, request):
+            calls.append(call.name)
+            return Verdict("allow", "test")
+
+    fake = ByPrompt(
+        [Call("Agent", {"description": "read", "prompt": "read x"}), Say("done")],
+        {"read x": Call("read_file", {"path": "x.txt"})},
+        after=Say("refused, nothing found"),
+    )
+    rt = _runtime(tmp_path, fake)
+    policy = PermissionPolicy(mode="auto", ask_tools=["read_file"])
+    policy.auto = Classifier()
+    rt.loop.permissions = policy
+    await _run(rt)
+    assert calls == []  # the classifier never saw the sub-agent's read
+    assert rt.loop.messages[2].tool_results()[0].content == "refused, nothing found"
+    assert policy.auto is not None  # the parent's policy is untouched
+
+
+async def test_a_cancelled_sub_agent_cancels_the_call(tmp_path: Path) -> None:
+    """`Agent.run` awaited directly (not through the loop's gather) must not return normally from
+    a cancellation: the sub-loop absorbs it into `TurnFinished(cancelled)`, the tool re-raises."""
+    gates = {"slow": asyncio.Event()}
+    fake = ByPrompt([], {"slow": Say("never")}, gates=gates)
+    rt = _runtime(tmp_path, fake)
+    agent = rt.loop.tools.get("Agent")
+    assert agent is not None
+    run = asyncio.ensure_future(agent.run({"description": "slow", "prompt": "slow"}, rt.loop.ctx))
+    await _until(lambda: bool(fake.started))
+    run.cancel()
+    (outcome,) = await asyncio.gather(run, return_exceptions=True)
+    assert isinstance(outcome, asyncio.CancelledError)
+
+
+def test_max_turns_is_clamped_to_one_step_and_the_default() -> None:
+    from metro.tools.agent import _clamp_max_turns
+
+    assert _clamp_max_turns(None) == 25 and _clamp_max_turns("abc") == 25  # the default
+    assert _clamp_max_turns(3) == 3
+    assert _clamp_max_turns(0) == 1 and _clamp_max_turns(-5) == 1  # at least one step
+    assert _clamp_max_turns(999) == 25  # never past the default
+
+
+def test_max_agents_zero_means_no_agent_tool(tmp_path: Path) -> None:
+    """`max_agents = 0` removes the tool from the registry — consistently with `--max-agents 0`;
+    a negative or zero `Agent(...)` is a programming error."""
+    from metro.tools.agent import Agent
+
+    rt = build_runtime(replace(Config(), max_agents=0), tmp_path, provider=ByPrompt([]))
+    assert rt.loop.tools.get("Agent") is None
+    assert "Agent" not in [t.name for t in rt.loop.tools.specs()]
+    with pytest.raises(ValueError):
+        Agent(0)
+
+
+def test_preview_of_the_agent_is_keyed_on_the_tool_not_the_argument() -> None:
+    """Only the Agent tool previews by `description`; another tool with a `description` argument
+    (an MCP issue creator, say) keeps its full preview — the title, the branch, not the body."""
+    from metro.types import preview_of
+
+    args = {"title": "Fix X", "target_branch": "main", "description": "body line 1\nline 2"}
+    got = preview_of("mcp__gitlab__create_merge_request", args)
+    assert "Fix X" in got and "main" in got
+    assert preview_of("Agent", {"description": "find a", "prompt": "long " * 50}) == "find a"
+
+
+async def test_the_usage_line_counts_a_sub_agents_requests(tmp_path: Path) -> None:
+    fake = ByPrompt(
+        [
+            Calls(
+                ("Agent", {"description": "a", "prompt": "a"}),
+                ("Agent", {"description": "b", "prompt": "b"}),
+            ),
+            Say("done"),
+        ],
+        {"a": Say("a"), "b": Say("b")},
+    )
+    rt = _runtime(tmp_path, fake)
+    events = await _run(rt)
+    assert isinstance(events[-1], TurnFinished) and events[-1].api_turns == 4  # 2 + 2

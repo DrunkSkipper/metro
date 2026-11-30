@@ -99,16 +99,18 @@ def build_skills(cfg: Config, cwd: Path) -> SkillRegistry:
 
 def build_tools(cfg: Config, cwd: Path, ctx: ToolContext, skills: SkillRegistry) -> ToolRegistry:
     ctx.skills = skills
-    return ToolRegistry(
-        [*builtin_tools(), *search_tools(), Bash(), SkillTool(skills), Agent(cfg.max_agents)]
-    )
+    agents = [Agent(cfg.max_agents)] if cfg.max_agents > 0 else []  # 0 = no sub-agents at all
+    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), SkillTool(skills), *agents])
 
 
 def attach_agent(tools: ToolRegistry, loop: AgentLoop) -> None:
     """The Agent tool spawns its sub-agents from the loop it runs in (`tools.agent`): the loop
     needs the tool, the tool needs the loop — bound here, once both exist."""
     agent = tools.get("Agent")
-    assert isinstance(agent, Agent)
+    if agent is None:  # max_agents = 0
+        return
+    if not isinstance(agent, Agent):
+        raise RuntimeError(f"the Agent tool is a {type(agent).__name__}, not an Agent")
     agent.attach(loop)
 
 

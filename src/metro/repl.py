@@ -3,9 +3,10 @@
 The prompt stays up while a turn runs, at the bottom of the screen just above the toolbar. Turn
 output goes through `patch_stdout`, so text scrolls *above* the prompt and the toolbar is always
 the last line — no ANSI cursor tricks of our own, except `Printer._recolor`, which repaints a
-finished call's `●` row from the cursor and ends at the same position. Enter during a turn queues
-the input (prompt or command, FIFO, `/queue` lists it) silently — its bold `> ` line is printed
-when the drain dispatches it; Ctrl-C cancels the running turn; permission
+finished call's `●` row from the cursor and ends at the same position. Enter during a turn: a
+prompt joins it (echoed at once, the model reads it with the next tool results), a command queues
+behind it silently (FIFO, `/queue` lists it) — its bold `> ` line is printed when the drain
+dispatches it; Ctrl-C cancels the running turn; permission
 asks are answered with y / n / a at the same prompt. Accepted prompts are echoed as bold `> `
 lines (prompt_toolkit erases the input block on accept); Ctrl-O opens the full transcript
 on the alternate screen (`transcript.py`); Ctrl-T floats the effort slider (`widgets.py`) over
@@ -131,7 +132,7 @@ COMMAND_HELP = {
     "sessions": "recent sessions for this directory",
     "resume": "resume a session (the latest by default)",
     "compact": "summarise the transcript, optionally focusing on a topic",
-    "queue": "list the inputs queued behind the running turn",
+    "queue": "list the prompts joining the turn and the inputs queued behind it",
     "effort": "show or set the effort level (Ctrl-T)",
     "keys": "show or set vi / emacs keys",
     "btw": "ask a side question outside the session, nothing kept",
@@ -146,8 +147,9 @@ def help_text() -> str:
     return (
         f"commands: {names}; /<skill-name> args loads a skill; Tab completes commands, skills and "
         "argument values (↑/↓ or Tab cycle the popup, Enter runs what is in the input); Enter "
-        "during a turn queues the input (prompt or command) behind it — echoed when it is sent — "
-        "and /queue acts on it at once; Ctrl-C cancels the turn together with the queue (or exits "
+        "during a turn: a prompt joins it (echoed at once, the model reads it with the next tool "
+        "results) and a command queues behind it, echoed when it runs; /queue lists both at once; "
+        "Ctrl-C cancels the turn together with the queue (or exits "
         "on an empty prompt); "
         "Ctrl-O opens the full transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim "
         "keys by default (Esc → normal mode, j/k history; /keys emacs); Ctrl-D exits"
@@ -324,6 +326,9 @@ class Repl:
         self.theme = cfg.status
         self._input_control: BufferControl | None = None  # set once the prompt exists
         self._sessions: list[tuple[str, str]] | None = None  # /resume choices, read once per prompt
+        self._injected_raw: dict[
+            str, str
+        ] = {}  # an injected prompt → what was typed (/queue shows)
         self.completer = SlashCompleter(
             Sources(
                 # alphabetical like the skills: /help's order is not one a user can guess
@@ -709,6 +714,7 @@ class Repl:
             dropped = len(self.queue) + len(self.rt.loop.pending_injections)
             self.queue.clear()
             self.rt.loop.clear_injections()  # a clarification is dropped with the turn it joined
+            self._injected_raw.clear()
             self.model.queued = 0
             note = f"cancelled ({dropped} queued dropped)" if dropped else "cancelled"
             self.printer.message(self._color(note, "\x1b[2m"))
@@ -818,10 +824,11 @@ class Repl:
         self.turn_task = asyncio.create_task(self._drain(text))
 
     def _enqueue(self, text: str) -> None:
-        """Enter during a turn: the input waits behind it (prompt, skill or command alike) —
-        silently. The toolbar counts it; its `> ` line is printed when the drain dispatches it,
-        so a prompt dropped with the queue never was in the transcript. Without a toolbar
-        (`--no-status`) the count is the one line printed, or Enter would give no sign at all."""
+        """Enter during a turn: a command waits behind it — silently. The toolbar counts it; its
+        `> ` line is printed when the drain dispatches it, so a command dropped with the queue
+        never was in the transcript. Without a toolbar (`--no-status`) the count is the one line
+        printed, or Enter would give no sign at all. A prompt is not queued: it joins the turn
+        (`_inject`)."""
         self.queue.append(text)
         self.model.queued = len(self.queue)
         self._invalidate()
@@ -843,22 +850,31 @@ class Repl:
             self._invalidate()
 
     async def _drain_rest(self) -> None:
-        """Run whatever was queued meanwhile; also what was typed during a compaction. Each item
-        is echoed as it is dispatched — never at Enter — so the transcript shows a prompt only
-        once it is on its way to the model (or running as a command)."""
+        """Run whatever was queued meanwhile; also what was typed during a compaction, and the
+        prompts that joined a turn but never reached it. A queued item is echoed as it is
+        dispatched — never at Enter — so the transcript shows a command only once it runs; an
+        injected prompt was echoed when it was sent. Again and again until nothing is left: a turn
+        run here can itself collect injections, a queued `/compact` or `/btw` too."""
         if self.btw_tasks:  # the drain renders through `handle` — one live buffer — so a side
             await asyncio.gather(*self.btw_tasks, return_exceptions=True)  # question goes first
-        for text in self.rt.loop.take_pending_injections():  # sent mid-turn but never delivered:
-            if self.exiting:  # the turn ended first — a turn of their own now, already echoed
+        while not self.exiting:
+            progress = False
+            for text in self.rt.loop.take_pending_injections():  # sent mid-turn, never delivered
+                self._injected_raw.pop(text, None)
+                if self.exiting:  # /exit: the turn ended first, and so does the REPL
+                    break
+                await self._turn(text)  # a turn of its own now, already echoed
+                progress = True
+            while self.queue and not self.exiting:
+                item = self.queue.popleft()
+                self.model.queued = len(self.queue)
+                self._invalidate()
+                self._echo(item)
+                if await self._run_input(item, drain=True):
+                    self.exiting = True
+                progress = True
+            if not progress:
                 break
-            await self._turn(text)
-        while self.queue and not self.exiting:
-            item = self.queue.popleft()
-            self.model.queued = len(self.queue)
-            self._invalidate()
-            self._echo(item)
-            if await self._run_input(item, drain=True):
-                self.exiting = True
         app = self.pt.app  # queued /exit: the main loop is waiting at the prompt
         if self.exiting and app.is_running and app.future is not None and not app.future.done():
             app.exit(result=_EXIT)
@@ -884,18 +900,29 @@ class Repl:
             self._enqueue(text)
 
     def _inject(self, raw: str) -> None:
-        """A prompt typed during the turn: echoed now, handed to the loop (`inject`), which
+        """A prompt typed while something runs: echoed now, handed to the loop (`inject`), which
         delivers it with the next tool results or leaves it pending — `_drain_rest` then runs
-        what is still pending as the next turn, already echoed."""
-        text = raw
-        if text.startswith("/"):
-            text = expand_slash_skill(self.rt, text)
-            if text == raw:
-                self.printer.message(f"unknown command or skill: {raw.split()[0]} — /help")
-                return
+        what is still pending as the next turn, already echoed. The note says which it will be:
+        with no turn under way (a side question only) it is the next turn."""
+        text = self._expand_skill(raw)
+        if text is None:
+            self.printer.message(f"unknown command or skill: {raw.split()[0]} — /help")
+            return
         self._echo(raw)
         self.rt.loop.inject(text)
-        self.printer.message(self._color("  (joins the running turn)", "\x1b[2m"))
+        self._injected_raw[text] = raw  # what /queue shows: the typed form, not a skill's body
+        self.printer.message(self._color(f"  ({self._injection_note()})", "\x1b[2m"))
+
+    def _injection_note(self) -> str:
+        return "joins the running turn" if self.rt.loop.running else "runs as the next turn"
+
+    def _expand_skill(self, text: str) -> str | None:
+        """What to send: a `/<skill> args` input becomes the skill's instructions, anything else is
+        the input itself; None for an unknown command or skill."""
+        if not text.startswith("/"):
+            return text
+        loaded = expand_slash_skill(self.rt, text)
+        return None if loaded == text else loaded
 
     async def _run_input(self, text: str, *, drain: bool) -> bool:
         """One input: a slash command runs now, `/<skill> args` loads the skill, the rest is a
@@ -933,8 +960,8 @@ class Repl:
             else:
                 return await self._command(cmd)
         elif text.startswith("/"):
-            loaded = expand_slash_skill(self.rt, text)
-            if loaded == text:
+            loaded = self._expand_skill(text)
+            if loaded is None:
                 self.printer.message(f"unknown command or skill: {text.split()[0]} — /help")
                 return False
             text = loaded
@@ -1007,9 +1034,9 @@ class Repl:
             self.printer.message(self._color(f"{loaded} skill(s) loaded (/skills)", "\x1b[2m"))
 
     def _echo(self, text: str) -> None:
-        """A dispatched input becomes a bold `> ` transcript line: an idle one at once, a queued
-        one when the drain picks it up — never while it merely waits, so a dropped prompt leaves
-        nothing behind."""
+        """A dispatched input becomes a bold `> ` transcript line: an idle one at once, an
+        injected prompt when it is sent, a queued command when the drain picks it up — never
+        while it merely waits, so a dropped command leaves nothing behind."""
         first, *rest = text.split("\n")
         lines = [self._color(f"> {first}", "\x1b[1m")]
         lines += [self._color(f"  {line}", "\x1b[1m") for line in rest]
@@ -1091,12 +1118,16 @@ class Repl:
                 dropped = len(self.queue) + len(self.rt.loop.pending_injections)
                 self.queue.clear()
                 self.rt.loop.clear_injections()
+                self._injected_raw.clear()
                 self.model.queued = 0
                 p.message(self._color(f"queue cleared ({dropped} dropped)", "\x1b[2m"))
             else:
                 pending = self.rt.loop.pending_injections
                 for i, item in enumerate(pending, 1):
-                    p.message(self._color(f"{i}. {item[:60]}  (joins the running turn)", "\x1b[2m"))
+                    shown = self._injected_raw.get(item, item)
+                    p.message(
+                        self._color(f"{i}. {shown[:60]}  ({self._injection_note()})", "\x1b[2m")
+                    )
                 for i, item in enumerate(self.queue, 1 + len(pending)):
                     p.message(f"{i}. {item}")
                 if not self.queue and not pending:

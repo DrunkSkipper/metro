@@ -276,6 +276,7 @@ class ToolOutput:
     diff: str = ""  # a write tool's hunks for display; the content carries them for the model
     usage: Usage | None = None  # what the tool spent on the model itself (the Agent tool's
     # sub-agent): added to the turn's totals, since the loop never sees those requests
+    api_turns: int = 0  # …and how many requests that was
 
 
 # --- permission decisions -------------------------------------------------------
@@ -455,7 +456,7 @@ def preview_of(name: str, args: dict[str, Any]) -> str:
     """One-line human summary of a tool call for rendering and permission prompts."""
     if name == "bash":
         s = str(args.get("command", ""))
-    elif "description" in args:  # the Agent tool: its few words, never the whole prompt
+    elif name == "Agent":  # its few words of description, never the whole prompt
         s = str(args.get("description", ""))
     elif "path" in args:
         s = str(args.get("path", ""))
