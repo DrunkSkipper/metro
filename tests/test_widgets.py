@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from prompt_toolkit.formatted_text import split_lines
+from prompt_toolkit.formatted_text import fragment_list_to_text, split_lines
 
 from metro.config import EFFORT_LEVELS
 from metro.status import StatusTheme
@@ -71,3 +71,19 @@ def test_effort_slider_is_a_full_width_window_as_tall_as_its_rows() -> None:
     widget = to_container(effort_slider(EFFORT_LEVELS, lambda: "high", StatusTheme()))
     assert widget.preferred_height(80, 20).preferred == ROWS
     assert widget.preferred_width(80).max is None or widget.preferred_width(80).max > WIDTH
+
+
+def test_menu_box_frames_its_rows_with_the_title_and_the_hint() -> None:
+    """The sub-agent menu: a rounded box as wide as its widest row, the title in the top border,
+    the keys in the bottom one, every row the same width; no rows — said in the box."""
+    from metro.widgets import AGENTS_HINT, agents_menu, menu_box
+
+    box = menu_box("sub-agents · 2 in flight", [[("", " ▸ 1  survey")], [("", " ⏸ 2  check")]], AGENTS_HINT, "")
+    rows = fragment_list_to_text(box).split("\n")
+    assert rows[0].startswith("╭─ sub-agents · 2 in flight ─") and rows[0].endswith("╮")
+    assert rows[1].startswith("│  ▸ 1  survey ") and rows[1].endswith(" │")
+    assert rows[2].startswith("│  ⏸ 2  check ") and rows[2].endswith(" │")
+    assert rows[3].startswith("╰") and AGENTS_HINT.strip() in rows[3] and rows[3].endswith("╯")
+    assert len({len(r) for r in rows}) == 1 and len(rows) == 4
+    empty = agents_menu(lambda: [], "")
+    assert "(none in flight)" in fragment_list_to_text(empty.content.text())

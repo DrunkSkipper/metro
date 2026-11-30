@@ -14,6 +14,7 @@ from conftest import Call, Calls, FakeProvider, ProviderEvent, Say
 from metro.app import build_runtime
 from metro.config import Config
 from metro.permissions import PermissionPolicy
+from metro.tools.agent import CANCELLED, AgentRegistry
 from metro.types import Message, ToolUseBlock, TurnFinished
 
 OUTER = "survey the code for me"
@@ -414,3 +415,105 @@ async def test_the_usage_line_counts_a_sub_agents_requests(tmp_path: Path) -> No
     rt = _runtime(tmp_path, fake)
     events = await _run(rt)
     assert isinstance(events[-1], TurnFinished) and events[-1].api_turns == 4  # 2 + 2
+
+
+# --- the control menu's handle on a sub-agent: the registry, pause, resume, cancel ----------------
+
+
+def test_the_registry_tracks_states_and_refuses_what_does_not_apply() -> None:
+    """`add` → waiting; pause only a running one (its gate shuts), resume only a paused one, cancel
+    only one in flight (a waiting one has no task to stop yet); every change reaches `on_change`."""
+    reg = AgentRegistry()
+    changes: list[int] = []
+    reg.on_change = lambda: changes.append(1)
+    rec = reg.add("survey", "look")
+    assert rec.state == "waiting" and reg.active == [rec] and reg.get(1) is rec and changes
+    assert not reg.pause(1) and not reg.resume(1) and not reg.cancel(2)
+    assert reg.cancel(1) and rec.state == "cancelled" and not reg.active  # a waiting one: marked
+    assert not reg.cancel(1)  # no longer in flight
+    rec = reg.add("second", "look")
+    rec.state = "running"
+    assert reg.pause(2) and rec.state == "paused" and not rec.gate.is_set()
+    assert not reg.pause(2)
+    assert reg.resume(2) and rec.state == "running" and rec.gate.is_set()
+    assert reg.cancel(2) and rec.state == "cancelled" and not reg.active
+    assert not reg.cancel(2) and len(changes) == 6
+
+
+async def test_a_sub_agent_is_paused_and_resumed_from_the_registry(tmp_path: Path) -> None:
+    """`pause` shuts the sub-loop's gate before its first step: no request goes out until `resume`
+    opens it; the parent's turn waits on the call like on any tool, and goes on when it answers."""
+    fake = ByPrompt(
+        [Call("Agent", {"description": "survey", "prompt": "look"}), Say("outer done")],
+        {"look": Say("surveyed")},
+    )
+    rt = _runtime(tmp_path, fake)
+    paused: list[int] = []
+
+    def pause_as_it_runs() -> None:  # the moment the record turns `running`, before its task starts
+        for rec in rt.agents.active:
+            if rec.state == "running" and rec.id not in paused:
+                assert rt.agents.pause(rec.id)
+                paused.append(rec.id)
+
+    rt.agents.on_change = pause_as_it_runs
+    run = asyncio.ensure_future(_run(rt))
+    await _until(lambda: rt.agents.get(1) is not None and rt.agents.get(1).state == "paused")
+    rec = rt.agents.get(1)
+    assert rec is not None
+    await asyncio.sleep(0.02)
+    assert fake.inner_requests == []  # held before its first request
+    assert rec.description == "survey" and rec.steps == 0 and paused == [1]
+    assert rt.agents.resume(1) and rec.state == "running"
+    events = await run
+    assert isinstance(events[-1], TurnFinished) and not events[-1].cancelled
+    assert [r.content for r in rt.loop.messages[2].tool_results()] == ["surveyed"]
+    assert rec.state == "done" and not rt.agents.active and rec.steps == 1
+
+
+async def test_a_sub_agent_cancelled_before_it_starts_answers_its_call_with_an_error(
+    tmp_path: Path,
+) -> None:
+    """`cancel` stops that sub-agent alone: its call answers `[sub-agent cancelled by the user]`
+    as an error result and the parent's turn goes on to its end — Ctrl-C would have cancelled
+    both. Stopped between the registry's word and its task, the task is cancelled as it is made."""
+    fake = ByPrompt(
+        [Call("Agent", {"description": "survey", "prompt": "look"}), Say("outer done")],
+        {"look": Say("never seen")},
+    )
+    rt = _runtime(tmp_path, fake)
+    stopped: list[int] = []
+
+    def cancel_as_it_runs() -> None:
+        for rec in rt.agents.active:
+            if rec.id not in stopped:
+                rt.agents.cancel(rec.id)
+                stopped.append(rec.id)
+
+    rt.agents.on_change = cancel_as_it_runs
+    events = await _run(rt)
+    assert isinstance(events[-1], TurnFinished) and not events[-1].cancelled
+    (result,) = rt.loop.messages[2].tool_results()
+    assert result.is_error and result.content == CANCELLED and stopped == [1]
+    assert fake.inner_requests == [] and rt.agents.get(1).state == "cancelled"
+
+
+async def test_a_cancel_reaches_a_sub_agent_mid_request(tmp_path: Path) -> None:
+    """A sub-agent waiting on its provider is cancelled through its task: the sub-loop absorbs the
+    cancellation, the call answers with the error, the parent finishes its turn."""
+    gate = asyncio.Event()
+    fake = ByPrompt(
+        [Call("Agent", {"description": "survey", "prompt": "look"}), Say("outer done")],
+        {"look": Say("late")},
+        gates={"look": gate},
+    )
+    rt = _runtime(tmp_path, fake)
+    run = asyncio.ensure_future(_run(rt))
+    await _until(lambda: fake.started == ["look"])
+    rec = rt.agents.get(1)
+    assert rec is not None and rec.task is not None and rt.agents.cancel(1)
+    events = await run
+    assert isinstance(events[-1], TurnFinished) and not events[-1].cancelled
+    assert rt.loop.messages[2].tool_results()[0].content == CANCELLED
+    assert rec.state == "cancelled"
+    gate.set()

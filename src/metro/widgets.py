@@ -110,3 +110,49 @@ def effort_slider(levels: Sequence[str], picked: Callable[[], str], theme: Statu
         return slider_text(levels, picked(), theme, title="effort", pad=max(0, columns - WIDTH) // 2)
 
     return Window(FormattedTextControl(text), dont_extend_height=True)
+
+
+AGENTS_HINT = " j/k select · enter history · p pause/resume · x cancel · esc close "
+
+
+def menu_box(title: str, rows: Sequence[StyleAndTextTuples], hint: str, dim: str) -> StyleAndTextTuples:
+    """A rounded box `width` cells wide around `rows`, each padded to that width, the title in the
+    top border and the hint in the bottom one — the sub-agent menu's frame, in the effort slider's
+    style (`dim` is a prompt_toolkit style string; "" draws it plain). A row is `│`, a space, the
+    row, padding, a space, `│`; the borders fill the same width around their text."""
+    widths = [sum(len(text) for _, text in row) for row in rows]
+    width = max(len(title) + 5, len(hint) + 2, max(widths, default=0) + 4, 20)
+    out: StyleAndTextTuples = [
+        (dim, "╭─"),
+        (dim, f" {title} "),
+        (dim, "─" * (width - len(title) - 5) + "╮"),
+        ("", "\n"),
+    ]
+    for row, w in zip(rows, widths, strict=True):
+        out += [
+            (dim, "│"),
+            ("", " "),
+            *row,
+            ("", " " * (width - w - 4)),
+            ("", " "),
+            (dim, "│"),
+            ("", "\n"),
+        ]
+    rest = width - len(hint) - 2
+    out += [(dim, "╰" + "─" * (rest // 2) + hint), (dim, "─" * (rest - rest // 2) + "╯")]
+    return out
+
+
+def agents_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> AnyContainer:
+    """The sub-agent menu as a Window as tall as its box (one row per sub-agent in flight, the
+    picked one in reverse video): the float that carries it spans the input block, like the effort
+    slider's. No rows — the last one finished while the menu was open — is said in the box."""
+
+    def text() -> StyleAndTextTuples:
+        shown = list(rows())
+        title = f"sub-agents · {len(shown)} in flight"
+        if not shown:
+            return menu_box(title, [[("", "(none in flight)")]], "", dim)
+        return menu_box(title, shown, AGENTS_HINT, dim)
+
+    return Window(FormattedTextControl(text), dont_extend_height=True)

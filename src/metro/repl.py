@@ -39,6 +39,7 @@ from prompt_toolkit.filters import (
     to_filter,
     vi_navigation_mode,
 )
+from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.key_binding.vi_state import InputMode
@@ -72,6 +73,7 @@ from metro.render import Printer, safe_text
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, render_toolbar
 from metro.theme import BUILT_INS
+from metro.tools.agent import SubAgent
 from metro.transcript import render_transcript_lines, rich_color_system, show_transcript
 from metro.types import (
     LoopError,
@@ -81,7 +83,7 @@ from metro.types import (
     TurnFinished,
     TurnStep,
 )
-from metro.widgets import effort_slider
+from metro.widgets import agents_menu, effort_slider
 
 COMMANDS = (
     "help",
@@ -102,11 +104,13 @@ COMMANDS = (
     "effort",
     "keys",
     "theme",
+    "agents",
     "btw",
 )
 PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
 _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
+_AGENT_HISTORY = object()  # Enter in the sub-agent menu: open that sub-agent's transcript
 _CTRL_D_AGAIN_S = 3.0  # Ctrl-D on an empty prompt warns once; the second press within this quits
 _ARG_HINTS = {
     "compact": " [focus]",
@@ -139,6 +143,7 @@ COMMAND_HELP = {
     "effort": "show or set the effort level (Ctrl-T)",
     "keys": "show or set vi / emacs keys",
     "theme": "show or set the colour theme (for this session)",
+    "agents": "the running sub-agents: select one, see its history, pause or cancel it (Ctrl-A)",
     "btw": "ask a side question outside the session, nothing kept",
 }
 _GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
@@ -189,6 +194,12 @@ class _TranscriptSignal(Exception):
     pass
 
 
+class _AgentHistorySignal(Exception):
+    """The prompt returned `_AGENT_HISTORY`: show the sub-agent's transcript, then re-prompt."""
+
+    pass
+
+
 class _BottomPromptSession[T](PromptSession[T]):
     """A prompt whose line sits just above the toolbar, at the bottom of the screen.
 
@@ -212,12 +223,14 @@ class _BottomPromptSession[T](PromptSession[T]):
         footer: Any = None,
         floats: list[Float] | None = None,
         menu: AnyContainer | None = None,
+        agents_bar: AnyContainer | None = None,
         **kwargs: Any,
     ) -> None:
         self.rule_style = rule_style  # read by _create_layout, which PromptSession.__init__ runs
         self.footer = footer  # formatted-text callable: the hint row under the toolbar
         self.floats = list(floats or [])  # drawn over the input block, from its bottom row up
         self.menu = menu  # the completion popup, a row of the block above the upper rule
+        self.agents_bar = agents_bar  # a row under the hint row, while sub-agents are in flight
         super().__init__(*args, **kwargs)
 
     def _rule(self) -> Window:
@@ -251,6 +264,8 @@ class _BottomPromptSession[T](PromptSession[T]):
                     dont_extend_height=True,
                 )
             )
+        if self.agents_bar is not None:
+            rows.append(self.agents_bar)  # under the hint row: the mode row, then the sub-agents
         block = ConditionalContainer(HSplit(rows), visible)
 
         def filler_rows() -> int:
@@ -323,6 +338,9 @@ class Repl:
         self._tasks: set[asyncio.Task] = set()
         self._draft = ""  # typed text kept across the Ctrl-O detour
         self.effort_pick: int | None = None  # index into EFFORT_LEVELS while the slider is open
+        self.agents_pick: int | None = None  # index into the sub-agents in flight while the menu is
+        self._agent_history: SubAgent | None = None  # the one Enter opened, for the detour
+        self.rt.agents.on_change = self._agents_changed  # the bar, the menu: redraw on every change
         self.theme = cfg.status  # the toolbar's [status] theme; the colours' theme is printer.theme
         self._input_control: BufferControl | None = None  # set once the prompt exists
         self._sessions: list[tuple[str, str]] | None = None  # /resume choices, read once per prompt
@@ -351,8 +369,9 @@ class Repl:
             style=self.theme.toolbar_style(),
             rule_style=self.theme.pt_style("dim"),
             footer=self._footer,
-            floats=[self._effort_float()],
+            floats=[self._effort_float(), self._agents_float()],
             menu=self._completion_menu(),
+            agents_bar=self._agents_bar_widget(),
             completer=self.completer,
             # only `/` inputs complete: ordinary typing never spawns a completer task
             complete_while_typing=self._slash_input(),
@@ -374,7 +393,8 @@ class Repl:
     def _bindings(self) -> KeyBindings:
         kb = KeyBindings()
         slider = Condition(lambda: self.effort_pick is not None)  # the effort popup is open
-        plain = ~slider  # the bindings a modal popup must not let through
+        agents = Condition(lambda: self.agents_pick is not None)  # the sub-agent menu is open
+        plain = ~slider & ~agents  # the bindings a modal popup must not let through
 
         @kb.add("enter", filter=plain)
         def _enter(event: Any) -> None:
@@ -414,6 +434,45 @@ class Repl:
         def _ctrl_t(event: Any) -> None:
             self._toggle_effort_slider()
 
+        # the sub-agent menu, a popup over the input: Ctrl-A (or /agents) opens it; j / k move
+        # the pick, Enter opens that sub-agent's transcript, p pauses or resumes it, x cancels
+        # it, Esc and Ctrl-C close it. Everything else is swallowed below.
+        @kb.add("c-a", filter=~slider)
+        def _ctrl_a(event: Any) -> None:
+            self._toggle_agents_menu()
+
+        @kb.add("j", filter=agents)
+        @kb.add("down", filter=agents)
+        def _agents_down(event: Any) -> None:
+            self._agents_move(1)
+
+        @kb.add("k", filter=agents)
+        @kb.add("up", filter=agents)
+        def _agents_up(event: Any) -> None:
+            self._agents_move(-1)
+
+        @kb.add("enter", filter=agents)
+        def _agents_enter(event: Any) -> None:
+            self._agents_history(event.app)
+
+        @kb.add("p", filter=agents)
+        def _agents_pause(event: Any) -> None:
+            self._agents_pause()
+
+        @kb.add("x", filter=agents)
+        def _agents_cancel(event: Any) -> None:
+            self._agents_cancel()
+
+        @kb.add("escape", filter=agents)
+        @kb.add("c-c", filter=agents)
+        def _agents_close(event: Any) -> None:
+            self.agents_pick = None
+            self._invalidate()
+
+        @kb.add(Keys.Any, filter=agents)  # modal: nothing reaches the buffer behind the popup
+        def _swallow_agents(event: Any) -> None:
+            pass
+
         @kb.add("h", filter=slider)
         @kb.add("left", filter=slider)
         def _left(event: Any) -> None:
@@ -450,11 +509,11 @@ class Repl:
         # navigation-mode bindings, which the two below would otherwise shadow)
         one_line = Condition(lambda: self.pt.app.current_buffer.document.line_count == 1) & plain & ~has_completions
 
-        @kb.add("j", filter=vi_navigation_mode & one_line)
+        @kb.add("j", filter=vi_navigation_mode & one_line & ~agents)
         def _newer(event: Any) -> None:
             event.app.current_buffer.history_forward()
 
-        @kb.add("k", filter=vi_navigation_mode & one_line)
+        @kb.add("k", filter=vi_navigation_mode & one_line & ~agents)
         def _older(event: Any) -> None:
             event.app.current_buffer.history_backward()
 
@@ -620,6 +679,7 @@ class Repl:
         if self.effort_pick is not None:
             self.effort_pick = None
         else:
+            self.agents_pick = None  # one popup at a time
             current = self.model.effort
             self.effort_pick = EFFORT_LEVELS.index(current) if current in EFFORT_LEVELS else 0
         self._invalidate()
@@ -641,6 +701,123 @@ class Repl:
         """Esc / Ctrl-C: close; the level is whatever it was when the slider opened."""
         self.effort_pick = None
         self._invalidate()
+
+    # -- sub-agents: the bar under the hint row, the control menu ------------------------------------
+
+    def _agents_changed(self) -> None:
+        """The registry changed (a sub-agent appeared, moved state or finished): the pick stays on
+        a record that is still in flight, or the menu closes with the last one."""
+        active = self.rt.agents.active
+        if self.agents_pick is not None and self.agents_pick >= len(active):
+            self.agents_pick = 0 if active else None
+        self._invalidate()
+
+    def _agents_bar_widget(self) -> AnyContainer:
+        """One row under the hint row, only while sub-agents are in flight — a ConditionalContainer
+        keeps it out of the layout otherwise, so the block is exactly as tall as its rows."""
+        row = Window(FormattedTextControl(self._agents_bar), height=1, dont_extend_height=True)
+        return ConditionalContainer(row, filter=Condition(lambda: bool(self.rt.agents.active)))
+
+    def _agents_bar(self) -> StyleAndTextTuples:
+        """Each sub-agent in flight: its state glyph, number, description, steps and age; then the
+        menu's key. Styled with the colour theme (hex strings are prompt_toolkit styles too)."""
+        t = self.printer.theme
+        out: StyleAndTextTuples = [("", "  ")]
+        for i, rec in enumerate(self.rt.agents.active):
+            glyph, style = _agent_glyph(rec, t)
+            out.append((t.dim, " · " if i else ""))
+            out += [
+                (style, f"{glyph} {rec.id} {rec.description[:40]}".rstrip()),
+                (t.dim, f"  {rec.state} · {rec.steps} steps · {_age(rec.started)}"),
+            ]
+        out.append((t.dim, "   Ctrl-A manage"))
+        return out
+
+    def _agents_float(self) -> Float:
+        """The sub-agent menu as a full-width Float over the input block's bottom rows, like the
+        effort slider: as tall as its rows (the title, one per sub-agent, the key hint)."""
+        popup = agents_menu(self._agents_menu_rows, self.printer.theme.dim)
+        open_ = Condition(lambda: self.agents_pick is not None)
+        return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
+
+    def _agents_menu_rows(self) -> list[StyleAndTextTuples]:
+        t = self.printer.theme
+        rows: list[StyleAndTextTuples] = []
+        for i, rec in enumerate(self.rt.agents.active):
+            glyph, style = _agent_glyph(rec, t)
+            mark = "reverse" if i == self.agents_pick else style
+            rows.append(
+                [
+                    (mark, f" {glyph} {rec.id}  {rec.description[:56]}".ljust(66)),
+                    (mark, f" {rec.state} · {rec.steps} steps · {_age(rec.started)} "),
+                ]
+            )
+        return rows
+
+    def _toggle_agents_menu(self) -> None:
+        """Ctrl-A / `/agents`: open the menu on the first sub-agent in flight, or close it."""
+        if self.agents_pick is not None:
+            self.agents_pick = None
+        elif self.rt.agents.active:
+            self.effort_pick = None  # one popup at a time
+            self.agents_pick = 0
+        else:
+            self.printer.message("no sub-agents running")
+        self._invalidate()
+
+    def _agents_selected(self) -> SubAgent | None:
+        active = self.rt.agents.active
+        if self.agents_pick is None or self.agents_pick >= len(active):
+            return None
+        return active[self.agents_pick]
+
+    def _agents_move(self, delta: int) -> None:
+        """j / k: move the pick, clamped to the ends."""
+        if self.agents_pick is not None:
+            self.agents_pick = max(0, min(len(self.rt.agents.active) - 1, self.agents_pick + delta))
+            self._invalidate()
+
+    def _agents_pause(self) -> None:
+        """p: a running one is paused (no step starts until resumed), a paused one resumes."""
+        rec = self._agents_selected()
+        if rec is None:
+            return
+        done = self.rt.agents.resume(rec.id) if rec.state == "paused" else self.rt.agents.pause(rec.id)
+        if not done:
+            self.printer.message(f"sub-agent {rec.id} is {rec.state}: nothing to pause or resume")
+
+    def _agents_cancel(self) -> None:
+        """x: stop it — its call answers with an error, the parent goes on."""
+        rec = self._agents_selected()
+        if rec is not None:
+            self.rt.agents.cancel(rec.id)
+
+    def _agents_history(self, app: Any) -> None:
+        """Enter: that sub-agent's transcript in the viewer (the Ctrl-O detour's path), after the
+        prompt returns; the pick closes, the draft survives like Ctrl-O's."""
+        rec = self._agents_selected()
+        if rec is None or rec.loop is None:
+            return
+        self._agent_history = rec
+        self.agents_pick = None
+        app.exit(result=_AGENT_HISTORY)
+
+    async def _show_agent_history(self) -> None:
+        """A sub-agent's transcript so far — its prompt, thinking, calls and results — in the
+        viewer; q returns to the prompt (the turn, and the sub-agent, ran on meanwhile)."""
+        rec, self._agent_history = self._agent_history, None
+        if rec is None or rec.loop is None:
+            return
+        lines = render_transcript_lines(
+            rec.loop.messages,
+            color=rich_color_system(),
+            code_theme=self.printer.code_theme,
+        )
+        await show_transcript(
+            lines,
+            title=f" sub-agent {rec.id} · {rec.description[:48]} ",
+            theme=self.printer.theme,
+        )
 
     def _set_keys(self, mode: str) -> None:
         self.pt.app.editing_mode = EditingMode.VI if mode == "vi" else EditingMode.EMACS
@@ -756,6 +933,9 @@ class Repl:
                 except _TranscriptSignal:
                     await self._show_transcript()
                     continue
+                except _AgentHistorySignal:
+                    await self._show_agent_history()
+                    continue
                 if not text or not text.strip():
                     continue
                 text = text.strip()
@@ -790,6 +970,9 @@ class Repl:
         if result is _TRANSCRIPT:
             self._draft = self.pt.default_buffer.text  # what was typed survives the detour
             raise _TranscriptSignal from None
+        if result is _AGENT_HISTORY:
+            self._draft = self.pt.default_buffer.text
+            raise _AgentHistorySignal from None
         return str(result)
 
     async def _show_transcript(self) -> None:
@@ -1073,6 +1256,8 @@ class Repl:
             else:
                 self._set_keys(mode)
                 p.message(f"keys: {mode}" + ("  (Esc → normal mode, j/k history, h/l…)" if mode == "vi" else ""))
+        elif cmd.name == "agents":
+            self._toggle_agents_menu()
         elif cmd.name == "theme":
             name = cmd.args.strip()
             themes = {**BUILT_INS, **self.cfg.themes}
@@ -1259,3 +1444,19 @@ class Repl:
         for note in await self.rt.connect_mcp():
             self.printer.message(self._color(f"metro: {note}", self.printer.theme.dim_code))
         self._refresh_mcp_status()
+
+
+def _age(started: float) -> str:
+    """Seconds since `started`, as `12s` or `3m05s`."""
+    secs = int(time.monotonic() - started)
+    return f"{secs // 60}m{secs % 60:02d}s" if secs >= 60 else f"{secs}s"
+
+
+def _agent_glyph(rec: SubAgent, theme: Any) -> tuple[str, str]:
+    """A sub-agent's state as a glyph and the prompt_toolkit style to show it in: running in the
+    accent, paused in the warning colour, waiting dim."""
+    if rec.state == "running":
+        return "▸", theme.accent
+    if rec.state == "paused":
+        return "⏸", theme.warn
+    return "⋯", theme.dim

@@ -27,7 +27,7 @@ from metro.provider import AnthropicProvider
 from metro.session import SessionMeta, SessionStore, load_session
 from metro.skills import SkillRegistry
 from metro.tools import ToolContext, ToolRegistry
-from metro.tools.agent import Agent
+from metro.tools.agent import Agent, AgentRegistry
 from metro.tools.bash import Bash
 from metro.tools.files import builtin_tools
 from metro.tools.search import search_tools
@@ -46,6 +46,7 @@ class Runtime:
     skills: SkillRegistry
     mcp: MCPManager | None = None
     mcp_notes: list[str] = field(default_factory=list)
+    agents: AgentRegistry = field(default_factory=AgentRegistry)  # sub-agents in flight, for the UI
 
     async def connect_mcp(self) -> list[str]:
         """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""
@@ -97,10 +98,16 @@ def build_skills(cfg: Config, cwd: Path) -> SkillRegistry:
     return SkillRegistry.discover(cwd)
 
 
-def build_tools(cfg: Config, cwd: Path, ctx: ToolContext, skills: SkillRegistry) -> ToolRegistry:
+def build_tools(
+    cfg: Config,
+    cwd: Path,
+    ctx: ToolContext,
+    skills: SkillRegistry,
+    agents: AgentRegistry | None = None,
+) -> ToolRegistry:
     ctx.skills = skills
-    agents = [Agent(cfg.max_agents)] if cfg.max_agents > 0 else []  # 0 = no sub-agents at all
-    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), SkillTool(skills), *agents])
+    tool = [Agent(cfg.max_agents, registry=agents)] if cfg.max_agents > 0 else []  # 0 = none at all
+    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), SkillTool(skills), *tool])
 
 
 def attach_agent(tools: ToolRegistry, loop: AgentLoop) -> None:
@@ -166,6 +173,7 @@ def build_runtime(
         chat_id=chat_id,
     )
     ctx = build_context(cfg, cwd)
+    agents = AgentRegistry()  # before the tools: the Agent tool registers its sub-agents here
     permissions = build_permissions(cfg)
     permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model or pc.model)
     mcp: MCPManager | None = None
@@ -182,7 +190,7 @@ def build_runtime(
         fast_model=pc.fast_model,
         system=system_prompt,
         session=session,
-        tools=build_tools(cfg, cwd, ctx, skills),
+        tools=build_tools(cfg, cwd, ctx, skills, agents),
         permissions=permissions,
         compactor=Compactor(
             limit=pc.context_limit,
@@ -208,6 +216,7 @@ def build_runtime(
         skills=skills,
         mcp=mcp,
         mcp_notes=notes,
+        agents=agents,
     )
 
 

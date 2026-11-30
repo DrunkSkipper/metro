@@ -15,6 +15,7 @@ import pytest
 from conftest import AllowAll, Call, FakeProvider, FakeTool, Say
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import fragment_list_to_text
+from prompt_toolkit.layout import ConditionalContainer
 
 from metro.app import build_runtime
 from metro.config import Config
@@ -490,9 +491,10 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         filler, block = layout.container.children
         assert isinstance(layout.container, HSplit)
         assert isinstance(filler, Window)  # the spare rows above the block
-        # one popup floats over the block, anchored to its bottom rows: the effort slider (covers
-        # the input); the completion list is a row of the block above the input instead
-        assert isinstance(block, FloatContainer) and len(block.floats) == 1
+        # two popups float over the block, anchored to its bottom rows: the effort slider and the
+        # sub-agent menu (both cover the input); the completion list is a row of the block above
+        # the input instead
+        assert isinstance(block, FloatContainer) and len(block.floats) == 2
         assert all(f.bottom == 0 and f.left == 0 and f.right == 0 for f in block.floats)
         inner = block.content
         assert isinstance(inner, ConditionalContainer)  # hidden until the rows below are known
@@ -742,6 +744,73 @@ async def test_theme_command_lists_and_switches_for_the_session(tmp_path: Path) 
     assert repl.printer.theme.name == "monokai" and repl.printer.code_theme == "dracula"
 
 
+# --- sub-agents: the bar under the hint row, the menu, the history detour ------------------------------
+
+
+class _App:
+    def __init__(self) -> None:
+        self.result: object = None
+
+    def exit(self, result: object = None) -> None:
+        self.result = result
+
+
+async def test_the_sub_agent_bar_shows_in_flight_agents_and_the_menu_controls_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bar is in the layout only while sub-agents are in flight — glyph, number, description,
+    state, steps, age, the menu's key; `/agents` opens the menu on the first one (a message when
+    there is none), j / k move the pick, p pauses or resumes, x cancels; Enter hands that
+    sub-agent's transcript to the viewer on the Ctrl-O detour's path."""
+    import metro.repl as repl_mod
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    repl = ScriptedRepl(Config(), tmp_path, script=[""], runtime=rt, out=io.StringIO(), history=None)
+    bar = repl.pt.agents_bar
+    assert isinstance(bar, ConditionalContainer) and not bar.filter()  # nothing in flight
+    await repl._command(parse_slash("/agents"))
+    assert repl.agents_pick is None and "no sub-agents running" in repl.out.getvalue()
+
+    rec = rt.agents.add("survey the code", "look around")
+    text = fragment_list_to_text(repl._agents_bar())
+    assert bar.filter() and "⋯ 1 survey the code" in text and "waiting" in text and "Ctrl-A manage" in text
+    rec.state = "running"
+    await repl._command(parse_slash("/agents"))
+    assert repl.agents_pick == 0
+    repl._agents_move(1)
+    assert repl.agents_pick == 0  # clamped: one record
+    assert "▸ 1 survey the code" in fragment_list_to_text(repl._agents_bar())
+    repl._agents_pause()
+    assert rec.state == "paused" and not rec.gate.is_set()
+    assert "⏸ 1 survey the code" in fragment_list_to_text(repl._agents_bar())
+    row = fragment_list_to_text(repl._agents_menu_rows()[0])
+    assert "1  survey the code" in row and "paused" in row
+    repl._agents_pause()
+    assert rec.state == "running" and rec.gate.is_set()
+
+    shown: list[tuple[str, int]] = []
+
+    async def fake_viewer(lines: object, *, title: str = "", theme: object = None) -> None:
+        shown.append((title, len(lines)))  # type: ignore[arg-type]
+
+    monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
+    app = _App()
+    repl._agents_history(app)
+    assert app.result is None  # nothing to show yet: no loop under the record
+    rec.loop = rt.loop
+    repl.agents_pick = 0
+    repl._agents_history(app)
+    assert app.result is repl_mod._AGENT_HISTORY and repl.agents_pick is None
+    await repl._show_agent_history()
+    assert shown == [(" sub-agent 1 · survey the code ", len(rt.loop.messages))]
+
+    repl.agents_pick = 0
+    repl._agents_cancel()
+    assert rec.state == "cancelled" and not bar.filter()
+    other = rt.agents.add("second", "p")
+    repl.agents_pick = 0
+    rt.agents.cancel(other.id)  # the registry's change closes the menu with the last one
+    assert repl.agents_pick is None
+
+
 # --- the queue: /queue acts at once, Ctrl-C drops it, commands run from the drain ---------------
 
 
@@ -804,7 +873,7 @@ async def test_a_queued_enter_keeps_the_toolbar_activity(tmp_path: Path) -> None
     repl.serialize_prompts = False  # the real REPL keeps reading input while the turn runs
     await repl.run()  # the script runs out right after "two" was queued: the turn is cancelled
     assert seen[0] is None  # idle
-    assert seen[1] is not None and seen[1].startswith("⏵ slow")  # the tool is running
+    assert seen[1] is not None and seen[1].startswith("⏵ executing slow")  # the tool runs
     assert seen[2] == seen[1]  # and still is after Enter queued "two"
 
 
@@ -961,8 +1030,9 @@ async def test_vim_keys_by_default_j_k_walk_history_and_keys_command(tmp_path: P
         repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
         app = repl.pt.app
         assert app.editing_mode == EditingMode.VI
-        j = next(b for b in repl.pt.key_bindings._bindings if b.keys == ("j",))
-        k = next(b for b in repl.pt.key_bindings._bindings if b.keys == ("k",))
+        # the history bindings, not the sub-agent menu's j / k (active only while it is open)
+        j = next(b for b in repl.pt.key_bindings._bindings if b.keys == ("j",) and b.handler.__name__ == "_newer")
+        k = next(b for b in repl.pt.key_bindings._bindings if b.keys == ("k",) and b.handler.__name__ == "_older")
         with set_app(app):  # filters read the current app
             app.vi_state.input_mode = InputMode.NAVIGATION  # after Esc
             assert j.filter() and k.filter()  # one-line prompt: j / k are history
@@ -1128,7 +1198,7 @@ async def test_btw_beside_the_turn_leaves_the_toolbar_to_it(tmp_path: Path) -> N
         while repl.btw_tasks:  # noqa: ASYNC110 — until the side block is out
             await asyncio.sleep(0.01)
     assert not gate.is_set()  # the tool still runs…
-    assert (repl.model.activity or "").startswith("⏵ slow")  # …and the toolbar still says so
+    assert (repl.model.activity or "").startswith("⏵ executing slow")  # …and the toolbar says so
     gate.set()
     await repl._wait_idle()
 

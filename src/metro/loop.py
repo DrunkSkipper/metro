@@ -128,6 +128,7 @@ class AgentLoop:
         fast_model: str | None = None,
         messages: list[Message] | None = None,
         on_activity: Callable[[str | None], None] | None = None,
+        resume_gate: asyncio.Event | None = None,  # a sub-agent's pause: awaited before each step
     ) -> None:
         self.provider = provider
         self.model = model
@@ -150,6 +151,7 @@ class AgentLoop:
         self._on_activity = on_activity
         self._injected: list[str] = []  # prompts sent mid-turn, not yet delivered
         self.running = False  # a turn is under way (`run_turn`): what the frontend's notes say
+        self._gate = resume_gate  # None for the session's own loop: it is never paused
 
     # -- plumbing -------------------------------------------------------------------
 
@@ -266,6 +268,9 @@ class AgentLoop:
     async def _steps(self, st: _TurnState) -> AsyncIterator[UIEvent]:
         consecutive_bad = 0
         for api_turn in itertools.count(1):
+            if self._gate is not None:
+                await self._gate.wait()  # paused from the sub-agent menu: no step starts until
+                # resumed; the step under way (its API call, its tools) finished first
             if self.max_turns is not None and api_turn > self.max_turns:
                 raise MaxTurnsReached
             assert_pairing(self.messages)

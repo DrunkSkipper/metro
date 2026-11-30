@@ -3,6 +3,11 @@ with the read-only tools only, for at most `max_turns` steps; its final message 
 result. The loop runs it beside its siblings (the tool is read-only itself), at most
 `max_agents` at a time: more wait on a semaphore. Nothing of the sub-agent reaches the session
 file; what it spent reaches the turn's totals through `ToolOutput.usage` (`loop._run_tools`).
+
+Every sub-agent in flight is a `SubAgent` in the `AgentRegistry` (`Runtime.agents`): the frontends'
+control menu lists them, shows a transcript (`loop.messages`), pauses one (its gate: no step
+starts until resumed) or cancels it — the call then answers with an error and the parent goes on,
+unlike Ctrl-C, which cancels the parent and everything under it.
 """
 
 from __future__ import annotations
@@ -10,6 +15,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import dataclasses
+import time
+from collections.abc import Callable
 from typing import Any
 
 from metro.loop import MAX_TURNS_REACHED, AgentLoop
@@ -27,6 +34,7 @@ from metro.types import (
 
 DEFAULT_MAX_TURNS = 25  # steps a sub-agent may take before it must answer; the parent's brake
 MAX_RESULT_CHARS = 30_000
+CANCELLED = "[sub-agent cancelled by the user]"  # its call's result: the parent goes on
 
 
 def _clamp_max_turns(value: Any) -> int:
@@ -49,15 +57,103 @@ def _final_text(loop: AgentLoop) -> str:
     return ""
 
 
+class SubAgent:
+    """A sub-agent in flight, as a control menu sees it. `state`: `waiting` for a slot, `running`,
+    `paused` (its gate is shut: no step starts until `resume`), `cancelled` (stopped from the menu;
+    its call answers with an error) or `done`. `loop` is its transcript once it runs; `task` the
+    task its turn runs in, so a cancel reaches it and nothing else."""
+
+    def __init__(self, id: int, description: str, prompt: str) -> None:
+        self.id = id
+        self.description = description
+        self.prompt = prompt
+        self.state = "waiting"
+        self.started = time.monotonic()
+        self.gate = asyncio.Event()
+        self.gate.set()
+        self.loop: AgentLoop | None = None
+        self.task: asyncio.Task[Any] | None = None
+        self.usage = Usage()
+        self.api_turns = 0
+
+    @property
+    def active(self) -> bool:
+        return self.state in ("waiting", "running", "paused")
+
+    @property
+    def steps(self) -> int:
+        """API turns taken so far: the assistant messages of its transcript."""
+        return sum(1 for m in self.loop.messages if m.role is Role.ASSISTANT) if self.loop else 0
+
+
+class AgentRegistry:
+    """The sub-agents in flight. The Agent tool registers each one; the frontends list and control
+    them (`pause`, `resume`, `cancel`) and are told of every change through `on_change`."""
+
+    def __init__(self, on_change: Callable[[], None] | None = None) -> None:
+        self.records: list[SubAgent] = []
+        self.on_change = on_change
+        self._next = 0
+
+    def add(self, description: str, prompt: str) -> SubAgent:
+        self._next += 1
+        rec = SubAgent(self._next, description, prompt)
+        self.records.append(rec)
+        self.changed()
+        return rec
+
+    @property
+    def active(self) -> list[SubAgent]:
+        return [r for r in self.records if r.active]
+
+    def get(self, id: int) -> SubAgent | None:
+        return next((r for r in self.records if r.id == id), None)
+
+    def pause(self, id: int) -> bool:
+        rec = self.get(id)
+        if rec is None or rec.state != "running":
+            return False
+        rec.state = "paused"
+        rec.gate.clear()
+        self.changed()
+        return True
+
+    def resume(self, id: int) -> bool:
+        rec = self.get(id)
+        if rec is None or rec.state != "paused":
+            return False
+        rec.state = "running"
+        rec.gate.set()
+        self.changed()
+        return True
+
+    def cancel(self, id: int) -> bool:
+        """Stop it: a running one's task is cancelled (the call then answers with an error); one
+        still waiting for a slot is only marked — the tool returns at once when it gets the slot."""
+        rec = self.get(id)
+        if rec is None or not rec.active:
+            return False
+        rec.state = "cancelled"
+        if rec.task is not None:
+            rec.task.cancel()
+        self.changed()
+        return True
+
+    def changed(self) -> None:
+        if self.on_change is not None:
+            self.on_change()
+
+
 class Agent:
     name = "Agent"
     is_read_only = True  # it only reads — its tools are the read-only ones — so it runs beside its
     # siblings, and the permission class lets it through like a read
 
-    def __init__(self, max_agents: int = 4) -> None:
+    def __init__(self, max_agents: int = 4, registry: AgentRegistry | None = None) -> None:
         if max_agents < 1:  # "no sub-agents" is `max_agents = 0`, and then the tool is not built
             raise ValueError(f"max_agents must be at least 1, got {max_agents}")
         self.max_agents = max_agents
+        self._registry = registry  # where the control menu finds the sub-agents; None = none kept
         self.description = (
             "Run a sub-agent on a task of its own: a fresh conversation with the read-only tools "
             "(read_file, list_dir, glob, grep, Skill) under the same instructions, for at most "
@@ -92,50 +188,96 @@ class Agent:
         tool, the tool needs the loop)."""
         self._parent = loop
 
+    async def _drive(self, loop: AgentLoop, prompt: str, rec: SubAgent | None) -> tuple[str | None, Usage, bool, int]:
+        """The sub-loop's turn in a task of its own (the record's `task`), so a cancel from the menu
+        reaches this sub-agent and nothing else; what it spends is kept on the record as it ends."""
+        error: str | None = None
+        usage, cancelled, api_turns = Usage(), False, 0
+        async for ev in loop.run_turn(prompt):
+            if isinstance(ev, PermissionRequest):
+                ev.future.set_result(False)  # a sub-agent cannot ask: what is not allowed is denied
+            elif isinstance(ev, LoopError):
+                error = ev.message
+            elif isinstance(ev, TurnFinished):
+                usage, cancelled, api_turns = ev.usage, ev.cancelled, ev.api_turns
+                if rec is not None:
+                    rec.usage, rec.api_turns = usage, api_turns
+        return error, usage, cancelled, api_turns
+
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         parent = self._parent
         if parent is None:  # pragma: no cover - build_runtime attaches before any turn
             return ToolOutput("Agent tool is not attached to a loop", True)
         prompt = str(args["prompt"])
         max_turns = _clamp_max_turns(args.get("max_turns"))
-        async with self._sem:  # max_agents at a time; the rest wait here, in launch order
-            policy = copy.copy(parent.permissions)  # the rules, without the classifier: a
-            if policy is not None:  # sub-agent cannot ask, so nothing goes to `auto` either —
-                policy.auto = None  # and its spend would be lost with this loop
-            loop = AgentLoop(
-                provider=parent.provider,
-                model=parent.model,
-                fast_model=parent.fast_model,
-                system=parent.system + SUBAGENT_PROMPT,
-                session=NullSession(),
-                tools=ToolRegistry(
-                    t for t in parent.tools if t.is_read_only and t.name != self.name
-                ),  # read-only, and never a sub-agent of its own
-                permissions=policy,
-                context=dataclasses.replace(ctx, read_files={}),  # its reads are not the parent's:
-                # the read-before-write guard must not pass on a file the parent never saw
-                max_turns=max_turns,
-                max_tokens=parent.max_tokens,
-                prices=parent.prices,
-                on_activity=None,  # the toolbar is the parent's
-            )
-            error: str | None = None
-            cancelled = False
-            usage, api_turns = Usage(), 0
-            async for ev in loop.run_turn(prompt):
-                if isinstance(ev, PermissionRequest):
-                    # a sub-agent cannot ask: what is not allowed is denied
-                    ev.future.set_result(False)
-                elif isinstance(ev, LoopError):
-                    error = ev.message
-                elif isinstance(ev, TurnFinished):
-                    usage, cancelled, api_turns = ev.usage, ev.cancelled, ev.api_turns
-            answer = _final_text(loop)
+        rec = self._registry.add(str(args.get("description", "")), prompt) if self._registry is not None else None
+        try:
+            async with self._sem:  # max_agents at a time; the rest wait here, in launch order
+                if rec is not None and rec.state == "cancelled":  # stopped while it waited
+                    return ToolOutput(CANCELLED, True, summary=summary_of(CANCELLED))
+                policy = copy.copy(parent.permissions)  # the rules, without the classifier: a
+                if policy is not None:  # sub-agent cannot ask, so nothing goes to `auto` either —
+                    policy.auto = None  # and its spend would be lost with this loop
+                loop = AgentLoop(
+                    provider=parent.provider,
+                    model=parent.model,
+                    fast_model=parent.fast_model,
+                    system=parent.system + SUBAGENT_PROMPT,
+                    session=NullSession(),
+                    tools=ToolRegistry(
+                        t for t in parent.tools if t.is_read_only and t.name != self.name
+                    ),  # read-only, and never a sub-agent of its own
+                    permissions=policy,
+                    context=dataclasses.replace(ctx, read_files={}),  # its reads are not the parent's:
+                    # the read-before-write guard must not pass on a file the parent never saw
+                    max_turns=max_turns,
+                    max_tokens=parent.max_tokens,
+                    prices=parent.prices,
+                    on_activity=None,  # the toolbar is the parent's
+                    resume_gate=rec.gate if rec is not None else None,
+                )
+                if rec is not None:
+                    rec.loop, rec.state = loop, "running"
+                    self._registry.changed()
+                task = asyncio.create_task(self._drive(loop, prompt, rec))
+                if rec is not None:
+                    rec.task = task
+                    if rec.state == "cancelled":  # stopped between the word and the task
+                        task.cancel()
+                try:
+                    error, usage, cancelled, api_turns = await task
+                except asyncio.CancelledError:
+                    if rec is None or rec.state != "cancelled":
+                        raise  # the parent's own cancellation (Ctrl-C), not this sub-agent's
+                    error, usage, api_turns = None, rec.usage, rec.api_turns
+                    cancelled = True
+                finally:
+                    if not task.done():
+                        task.cancel()
+                    answer = _final_text(loop)
+            if rec is not None:
+                rec.task = None
+                if rec.state != "cancelled":
+                    rec.state = "done"
+                self._registry.changed()
+        except BaseException:
+            if rec is not None and rec.active:  # Ctrl-C on the parent: no record lingers as live
+                rec.state = "done"
+                self._registry.changed()
+            raise
         if cancelled:
             # the sub-loop absorbs its cancellation into TurnFinished(cancelled); a tool must not
             # return normally from one — a direct `await` of it would carry the parent on past
-            # Ctrl-C
-            raise asyncio.CancelledError
+            # Ctrl-C — unless the menu stopped this sub-agent: then the parent is told, and goes on
+            if rec is None or rec.state != "cancelled":
+                raise asyncio.CancelledError
+            return ToolOutput(
+                CANCELLED,
+                is_error=True,
+                summary=summary_of(CANCELLED),
+                usage=usage,
+                api_turns=api_turns,
+            )
         if error is not None:
             note = (
                 f"stopped after {max_turns} steps without finishing; ask again with a higher max_turns or a narrower prompt"
