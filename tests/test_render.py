@@ -289,10 +289,13 @@ async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
     assert text.count("\x1b[2A\r\x1b[J" + GREEN_BULLET + second) == 1
     await p.handle(ToolCallFinished("2", "bash", True, "exit 1", 1.0, False))
     text = out.getvalue()
-    # the second rewrite starts at its own row (four up: the sibling, the result, its time and
-    # the blank): the green ● above is neither erased nor reprinted
-    assert "\x1b[4A\r\x1b[J\x1b[31m●\x1b[0m " in text and text.count(GREEN_BULLET) == 1
-    assert "\x1b[31m✗\x1b[0m exit 1\n" in text and "\x1b[2m    0.0s\x1b[0m\n" in text  # own line
+    # the second rewrite starts at its own row (three up: the sibling, the result and its time —
+    # no blank yet, the step is still open): the green ● above is neither erased nor reprinted
+    assert "\x1b[3A\r\x1b[J\x1b[31m●\x1b[0m " in text and text.count(GREEN_BULLET) == 1
+    assert (
+        "\x1b[31m✗\x1b[0m exit 1\n" in text and "\x1b[2m    0.0s\x1b[0m\n\n" in text
+    )  # the blank closes the step
+    assert text.count("\n\n") == 1  # one blank for the whole step, after its last result
 
 
 async def test_recolor_is_skipped_after_a_resize_or_for_an_unknown_call(

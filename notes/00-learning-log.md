@@ -748,3 +748,15 @@ One entry per work session. Format:
   skills + CLAUDE.md) instead of the whole session prompt plus an override — needs the
   pieces kept apart from the frozen string; Telegram's frontend ignores `UserInjected`
   today (it could echo the note); show a sub-agent's inner calls in Ctrl-O
+
+## 2026-11-30 — one blank per step (Claude Code's turn)
+- did: `Printer._open_calls` — the blank after a tool result is printed when the last call of
+  the step has finished, not after each sibling's result; reset with the ●s. The sibling-recolor
+  test's row arithmetic changed with it (the second rewrite starts three up, not four); 286
+- learned: the blank was per call because the handler saw one `ToolCallFinished` at a time and
+  had no notion of the step; a counter is all it takes — `_bullets` would have done but is only
+  kept with colour on
+- broke: nothing
+- next: a sibling's result under its *own* ● line (Claude Code's layout) instead of all results
+  after all call lines — the recolour would have to reprint the block from that ● down with the
+  result inserted; `_since` is a flat list of writes today

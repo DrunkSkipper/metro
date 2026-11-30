@@ -390,6 +390,8 @@ class Printer:
         # in-place recolour of a finished call's ● (`_recolor`): rows written so far, the ● line
         # of each running call, and every write since the oldest of them (None unless colour is on)
         self._rows = 0
+        self._open_calls = 0  # calls of the step still running: the blank closes the step, not
+        # each call — a blank after every sibling result reads as "done" while others still run
         self._bullets: dict[str, _Bullet] = {}
         self._since: list[tuple[int, str]] = []  # (row where the write started, text)
 
@@ -470,6 +472,7 @@ class Printer:
         loop): no ● will be recoloured, so none stays open and `_since` stops growing."""
         self._bullets.clear()
         self._since.clear()
+        self._open_calls = 0
 
     def _usage_line(self, ev: TurnFinished, seconds: float | None = None) -> str:
         """`seconds` is the turn's (`_started`) unless the caller times its own request."""
@@ -663,6 +666,7 @@ class Printer:
             self._think_open.clear()
             self._bullets.clear()  # a cancelled turn leaves ●s without an outcome
             self._since.clear()
+            self._open_calls = 0
         elif isinstance(ev, TurnStep):
             self._think_open.clear()  # the response before it is in the message list now
         elif isinstance(ev, TextDelta):
@@ -674,6 +678,7 @@ class Printer:
             self._think_open.clear()
             if self.color:
                 self._bullets[ev.id] = _Bullet(self._rows, ev.name, ev.preview, _terminal_size())
+            self._open_calls += 1
             self._line(self._call_line(ev.name, ev.preview, _BOLD))
         elif isinstance(ev, PermissionRequest):
             self._flush_text()
@@ -696,7 +701,10 @@ class Printer:
             self._line(f"  {mark} {ev.preview}{more}")  # like the call: only the notes are dim
             self._diff_block(ev.diff)  # the write tools: the change itself, under its summary
             self._line(self._c(_DIM, f"    {ev.duration_ms / 1000:.1f}s"))  # its own line, under
-            self._line("")  # the execution stands alone: the next call or the answer starts fresh
+            self._open_calls -= 1
+            if self._open_calls <= 0:  # the last of its step: the execution stands alone, the next
+                self._open_calls = 0  # call or the answer starts fresh
+                self._line("")
         elif isinstance(ev, RetryScheduled):
             self._flush_text()
             self._line(self._c(_YELLOW, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"))
@@ -718,6 +726,7 @@ class Printer:
             self._flush_text()
             self._bullets.clear()
             self._since.clear()
+            self._open_calls = 0
             # the pane is the running turn's: a finished turn's last thought would otherwise sit
             # above the input as a `✻ …` row that reads like a new one — it is Ctrl-O's now
             self._think_done.clear()
