@@ -23,6 +23,8 @@ uv run pytest -m "not slow"                     # skip tests that spawn real sub
 make lint                                       # ruff check + ruff format --check
 make format                                     # ruff format + ruff check --fix
 make check                                      # lint + test — run before committing
+make build                                      # pyinstaller (metro.spec) → dist/metro, one file per OS/arch — only when asked for a binary; metro itself runs from the sources via uv
+make install [PREFIX=~/.local]                  # build + install -m755 into $(PREFIX)/bin (sudo … PREFIX=/usr/local)
 make run P="prompt" | make repl | make doctor | make telegram
 ```
 
@@ -128,17 +130,31 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   output carries both apart as well (`ToolOutput.summary`/`.diff`, kept on the result block and
   in the session record, never on the wire): a tool declares its one line, the loop and the
   frontends read it — no result is parsed by tool name. The REPL prints the summary and the
-  diff as a box (`render.diff_box`: a rounded frame, `-`/`+` rows on a red/green ground, nothing
-  dimmed but the frame; markdown goes through `_write` too, so `_rows` is exact) and the Ctrl-O
-  viewer the same rows by class.
+  diff as a box (`render.diff_box`: a rounded frame, `-`/`+` rows on the theme's red/green
+  grounds, nothing dimmed but the frame; markdown goes through `_write` too, so `_rows` is
+  exact) and the Ctrl-O viewer the same rows by class. A line of an answer ending in `?` is
+  bold (`render.model_markdown`: strong tokens added around rich's parsed inline tokens, so no
+  `**` in the text clashes; thinking is rendered with `questions=False`; Telegram's
+  `markdown_to_html` flattens inner `<b>` into one span).
+- **Themes** (`theme.py`, vim's colorschemes): a `Theme` is hex colours by role (`dim`,
+  `accent`, `ok`, `error`, `warn`, `user`, `prompt_bg`, `diff_frame`, `diff_*_bg`, `diff_remove`,
+  `diff_add`) plus `code_theme`; built in `monokai` (the default) and `terminal` (the basic-ANSI
+  look). The `Printer` takes SGR codes from it (each hex → the nearest xterm-256 entry,
+  `xterm256`), the viewer its prompt_toolkit rules (`transcript.viewer_style`), the toolbar keeps
+  its own `[status]`. `[ui] theme = "name"`, `[themes.<name>]` with `extends = "…"` define or
+  override one (roles are `#rrggbb` or `""`; a layer's `[markdown] code_theme` beats the theme's);
+  `/theme [name]` lists and switches for the session (`printer.theme`/`code_theme`; the next
+  Ctrl-O takes it). No colour literal outside `theme.py`: `_c(self.theme.X_code, …)` in the
+  Printer, `self.printer.theme.*` in the REPL.
 - **Config** (`config.py`): defaults → `~/.config/metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
   `~/.claude/settings.json`. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
   endpoint (bearer auth, `thinking={"type": "adaptive", …}` — without it reasoning leaks into
   the text channel; `cache_control=False` — accepted but never reports cache reads). `[status]`
-  is the toolbar `StatusTheme`; `[markdown] code_theme` (default `ansi_dark` = the terminal's own
-  palette) drives rich code blocks through `Printer(code_theme=…)`; `[providers.<name>] effort`
+  is the toolbar `StatusTheme`; `[markdown] code_theme` (the theme's `monokai` unless set;
+  `ansi_dark` = the terminal's own palette) drives rich code blocks through
+  `Printer(code_theme=…)`; `[providers.<name>] effort`
   (`EFFORT_LEVELS`, default `high`) is sent as `output_config.effort` per streamed request —
   `AnthropicProvider.effort` is read at request time so the REPL can change it live (Ctrl-T),
   while `complete()` (classifier, compaction summaries) is pinned to `utility_effort=low`.
@@ -146,7 +162,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   keeps the schema of the older hand-rolled server so Claude Code keeps working; `--poll` adds
   the receive side and is for metro's own `METRO_BOT_TOKEN` only — one long-poller per token).
   `telegram_ui.py` talks to Telegram *only* through that private server (`MCPBus`), one runtime
-  per chat.
+  per chat — launched as `sys.executable -m metro.telegram_mcp --poll`, or as
+  `metro mcp telegram --poll` when `sys.frozen` (a PyInstaller build, `metro.spec`, is its own
+  interpreter and has no `-m`).
 - **REPL**: one live prompt_toolkit prompt with `patch_stdout`; the bottom toolbar *is* the
   status line (`StatusModel` → toolbar / OSC title / Telegram text). Colours come from the
   `[status]` table (`StatusTheme`): a `Style` rule on `class:bottom-toolbar` passed to
@@ -157,10 +175,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   Thinking is buffered in `Printer` and never written in the REPL: the prompt `message` is a
   callable that prepends a dim tail line (`printer.thinking_lines`; the turn's text kept in
   `thinking_all` until `TurnFinished` clears it — the pane is the running turn's) and, while
-  `Repl.pending` is set, the bold-yellow
-  permission question — layout rows, never printed, so they are always the rows before the glyph
+  `Repl.pending` is set, the bold
+  permission question in the theme's `warn` colour — layout rows, never printed, so they are always the rows before the glyph
   (styles are prompt_toolkit strings there, not ANSI codes). Dispatched inputs are echoed by
-  `Repl._echo` as bold `> ` lines — an idle one at once, an injected prompt when it is sent, a
+  `Repl._echo` as `> ` lines on the theme's prompt ground (`Printer.prompt`: every row padded to
+  the terminal width — the bar marks the running prompt) — an idle one at once, an injected
+  prompt when it is sent, a
   queued command when `_drain_rest` picks it up, never while it merely waits (a command dropped
   with the queue was never in the transcript); the prompt
   block is erased on accept (`erase_when_done`).
@@ -206,7 +226,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `/help` is generated from the `COMMANDS` table in `repl.py` — add commands there, not in prose
   (and in `COMMAND_HELP` next to it: a command without a description fails at startup).
   Typing `/` completes (`completion.py`): `SlashCompleter` over the commands (alphabetically),
-  the skills and the values `/effort` `/keys` `/queue` `/resume` `/model` take; the list is a row
+  the skills and the values `/effort` `/keys` `/theme` `/queue` `/resume` `/model` take; the list is a row
   of the input block between the thinking row and the upper rule (`_BottomPromptSession(menu=…)`,
   `COMPLETION_ROWS = 6`, a `ConditionalContainer` over a `dont_extend_height` Window), so the
   block grows by its height: the scrolled output above moves up while the list is open and blank

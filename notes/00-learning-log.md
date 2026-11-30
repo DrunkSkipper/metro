@@ -785,3 +785,32 @@ One entry per work session. Format:
   `[ToolResultBlock, TextBlock]` was accepted, the follow-up request succeeded and the answer
   carried the clarification ("…and 2+2 is 4") — from outside the turn task, because no event
   reaches the consumer while a tool runs (`_active_tools` is 0 at every yield)
+
+## 2026-11-30 — themes (monokai the default), bold questions, the prompt bar, the frozen build (metro's turn)
+- did: `theme.py` — a `Theme` is hex colours by role plus the Pygments style; built-in `monokai`
+  (default) and `terminal`; `[ui] theme`, `[themes.<name>]` + `extends`, `/theme [name]`
+  (completion too). `Printer(theme=…)` replaces render.py's colour constants (each hex → the
+  nearest xterm-256 entry, `xterm256`); the REPL's `"\x1b[2m"` literals → `printer.theme.dim_code`,
+  the permission question → `warn_style`, the yolo banner → error on the remove ground;
+  `transcript.viewer_style(theme)` replaces the viewer's `Style.from_dict`; `Printer.prompt` — the
+  echoed `> ` line on `prompt_bg`, padded to the width. `model_markdown` bolds a line of model
+  text ending in `?` (strong tokens around rich's parsed inline tokens; thinking
+  `questions=False`; Telegram flattens inner `<b>` into one span). `metro.spec` + `make
+  build`/`install` (PyInstaller, entry `src/metro/__main__.py`; `collect_all` anthropic + mcp
+  minus `mcp.cli`, pygments lexers/styles), `MCPBus` launches `metro mcp telegram --poll` when
+  `sys.frozen`. Tests: config (themes), render (questions, bar), transcript, telegram ×2, the
+  pty colour names; 302
+- learned: rich 15 keeps markdown-it tokens on `Markdown.parsed` (not `.tokens`) — adding
+  `strong_open/close` there beats wrapping `**` in the source (the flanking rules make
+  `**a **b** c?**` mostly work, not always); `collect_all("mcp")` dies on `mcp.cli` (it calls
+  `sys.exit(1)` without `typer` — a SystemExit kills PyInstaller's isolated scan, `on_error` cannot
+  catch it; `filter_submodules` is the way); certifi is not even a dependency (httpx2 uses the OS
+  trust store) — `metro doctor` on a dummy key is the free end-to-end check of a frozen build (real
+  401s over TLS); under monokai rich pads code-block lines with *styled* spaces to the console
+  width, and the viewer's window wraps a line that reaches its own edge — render one column short;
+  a styled pad also put the cursor after the padding — the viewer opens at the text's end
+- broke: the pty viewer test shifted by two rows (the padding); 14 tests asserting the old ANSI
+  codes — all updated against the theme's codes
+- next: the toolbar could take theme defaults too (it keeps `[status]`); the running prompt's bar
+  could revert when the turn ends (a `_recolor`-style rewrite — only while the row is on screen);
+  a Linux build of the binary on sbx

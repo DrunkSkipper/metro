@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import io
+import re
+import shutil
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
@@ -19,6 +21,7 @@ from metro.config import Config
 from metro.repl import _GLYPH, Repl, parse_slash
 from metro.session import list_sessions, read_records
 from metro.status import StatusTheme
+from metro.theme import MONOKAI
 from metro.types import (
     Message,
     MessageDone,
@@ -597,7 +600,7 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(
 
         shown: list[str] = []
 
-        async def fake_viewer(lines: object, *, title: str = "") -> None:
+        async def fake_viewer(lines: object, *, title: str = "", theme: object = None) -> None:
             shown.append("\n".join(fragment_list_to_text(line) for line in lines))  # type: ignore[arg-type]
 
         monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
@@ -625,7 +628,7 @@ async def test_run_loop_shows_the_transcript_then_reprompts(
 
     shown: list[str] = []
 
-    async def fake_viewer(text: str, *, title: str = "") -> None:
+    async def fake_viewer(text: str, *, title: str = "", theme: object = None) -> None:
         shown.append(text)
 
     monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
@@ -707,7 +710,7 @@ async def test_allow_question_is_a_yellow_layout_row(
 
     assert await run() == 0
     question = "  Allow? [y]es [n]o [a]lways (this session)\n"
-    assert seen and ("bold yellow", question) in seen[0]  # a layout row above the glyph
+    assert seen and (f"bold {MONOKAI.warn}", question) in seen[0]  # a layout row above the glyph
     assert "Allow?" not in out.getvalue()  # the question is layout, not a printed line
 
 
@@ -726,9 +729,35 @@ async def test_accepted_inputs_are_echoed_as_bold_transcript_lines(tmp_path: Pat
     repl.printer.color = True
     assert await repl.run() == 0
     text = out.getvalue()
-    assert "\x1b[1m> go\x1b[0m\n\x1b[1m  second line\x1b[0m\n" in text  # the prompt, standing out
-    assert "\x1b[1m> /usage\x1b[0m\n" in text  # commands too
+    bar = repl.printer.theme.prompt_code  # bold on the theme's prompt ground, a bar of the width
+    width = shutil.get_terminal_size().columns
+    for prompt in ("> go", "  second line", "> /usage"):  # the prompt, and commands too
+        row = next(ln for ln in text.split("\n") if ln.startswith(bar + prompt))
+        assert row.endswith("\x1b[0m") and len(re.sub(r"\x1b\[[0-9;]*m", "", row)) == width
     assert repl.pt.app.erase_when_done  # the input block is erased on accept; `> ` replaces it
+
+
+async def test_theme_command_lists_and_switches_for_the_session(tmp_path: Path) -> None:
+    """`/theme` lists the themes with the current one marked; `/theme <name>` swaps the Printer's
+    colours and, while the code blocks follow the theme, their style too; unknown names say so."""
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(
+        Config(),
+        tmp_path,
+        script=["/theme nope", "/theme terminal", "/theme", ""],
+        runtime=rt,
+        out=out,
+        history=None,
+    )
+    assert await repl.run() == 0
+    assert repl.printer.theme.name == "terminal" and repl.printer.code_theme == "ansi_dark"
+    text = out.getvalue()
+    assert "theme: unknown 'nope'" in text and "theme: terminal · code blocks: ansi_dark" in text
+    assert "themes: monokai  terminal ●" in text
+    repl.printer.code_theme = "dracula"  # set apart from the theme: a switch leaves it alone
+    await repl._command(parse_slash("/theme monokai"))  # type: ignore[arg-type]
+    assert repl.printer.theme.name == "monokai" and repl.printer.code_theme == "dracula"
 
 
 # --- the queue: /queue acts at once, Ctrl-C drops it, commands run from the drain ---------------

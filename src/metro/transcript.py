@@ -42,9 +42,9 @@ from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import Style
 from rich.console import Console
-from rich.markdown import Markdown
 
-from metro.render import diff_box
+from metro.render import diff_box, model_markdown
+from metro.theme import Theme, default_theme
 from metro.types import (
     Message,
     Role,
@@ -79,6 +79,26 @@ def _class(cls: str) -> str:
     return f"class:transcript.{cls}"
 
 
+def viewer_style(theme: Theme) -> dict[str, str]:
+    """The viewer's prompt_toolkit rules from the theme: the block classes (the markers — the
+    blocks' own text carries rich's styles) and the diff rows, whose ground carries the colour."""
+    return {
+        f"transcript.{USER}": f"bold {theme.user}".rstrip(),
+        f"transcript.{THINK}": theme.accent,
+        f"transcript.{TOOL}": theme.accent,
+        f"transcript.{RESULT}": "",
+        f"transcript.{ERROR}": theme.error,
+        f"transcript.{DIFF_FRAME}": theme.diff_frame,
+        f"transcript.{DIFF_CTX}": f"bg:{theme.diff_ctx_bg}",
+        f"transcript.{DIFF_REMOVE}": f"bg:{theme.diff_remove_bg}",
+        f"transcript.{DIFF_ADD}": f"bg:{theme.diff_add_bg}",
+        f"transcript.{DIFF_REMOVE_MARK}": f"bold {theme.diff_remove} bg:{theme.diff_remove_bg}",
+        f"transcript.{DIFF_ADD_MARK}": f"bold {theme.diff_add} bg:{theme.diff_add_bg}",
+        "transcript.help": "reverse",
+        "transcript.keys": theme.diff_frame,
+    }
+
+
 def _rstrip_plain(line: StyleAndTextTuples) -> StyleAndTextTuples:
     """Drop trailing plain spaces: rich pads code blocks to its width and the viewer wraps
     itself; padding that carries a background (other code themes) stays."""
@@ -92,30 +112,41 @@ def _rstrip_plain(line: StyleAndTextTuples) -> StyleAndTextTuples:
 
 @lru_cache(maxsize=512)
 def _markdown_lines(
-    text: str, color: str | None, code_theme: str, width: int
+    text: str, color: str | None, code_theme: str, width: int, questions: bool
 ) -> tuple[StyleAndTextTuples, ...]:
     """rich's rendering of `text` as fragment lines, cached per block: a long session reopens
     its transcript instantly. No soft wrapping (the viewer wraps to its own width), no trailing
-    blank line (blocks are stacked directly)."""
+    blank line (blocks are stacked directly). `questions`: model text, whose questions to the
+    user are bold — not the thinking."""
     buf = io.StringIO()
-    Console(file=buf, width=width, color_system=color, soft_wrap=True).print(
-        Markdown(text, code_theme=code_theme), markup=False, highlight=False
+    # one column short of the width: rich pads code-block lines to the console width, and the
+    # viewer's window wraps a line that reaches its own edge (a styled pad is kept, see below)
+    Console(file=buf, width=max(width - 1, 20), color_system=color, soft_wrap=True).print(
+        model_markdown(text, code_theme=code_theme, questions=questions),
+        markup=False,
+        highlight=False,
     )
     lines = [
         _rstrip_plain(list(line)) for line in split_lines(to_formatted_text(ANSI(buf.getvalue())))
     ]
-    while lines and not fragment_list_to_text(lines[-1]):
+    # trailing rows that are blank or only padding (a styled code block keeps its spaces) go
+    while lines and not fragment_list_to_text(lines[-1]).strip():
         lines.pop()
     return tuple(tuple(line) for line in lines)
 
 
 def markdown_lines(
-    text: str, *, color: str | None, code_theme: str = "ansi_dark", width: int | None = None
+    text: str,
+    *,
+    color: str | None,
+    code_theme: str = "ansi_dark",
+    width: int | None = None,
+    questions: bool = False,
 ) -> list[StyleAndTextTuples]:
     """Markdown as fragment lines — headings, emphasis, code blocks and colours as rich renders
     them; `color=None` is structure without colour."""
     width = width or shutil.get_terminal_size().columns
-    return [list(line) for line in _markdown_lines(text, color, code_theme, width)]
+    return [list(line) for line in _markdown_lines(text, color, code_theme, width, questions)]
 
 
 def _marked(lines: Sequence[StyleAndTextTuples], marker: str, cls: str) -> list[StyleAndTextTuples]:
@@ -198,7 +229,7 @@ def render_transcript_lines(
                 out += _marked(md(b.thinking, color=color, code_theme=code_theme), "✻ ", THINK)
                 out.append([("", "")])  # the thought entry stands alone
             elif isinstance(b, TextBlock) and b.text.strip():
-                out += md(b.text, color=color, code_theme=code_theme)
+                out += md(b.text, color=color, code_theme=code_theme, questions=True)
             elif isinstance(b, ToolUseBlock):
                 head = _class(TOOL)
                 out.append(
@@ -211,7 +242,7 @@ def render_transcript_lines(
     if live_thinking.strip():
         out += _marked(md(live_thinking, color=color, code_theme=code_theme), "✻ ", THINK)
     if live_text.strip():
-        out += md(live_text, color=color, code_theme=code_theme)
+        out += md(live_text, color=color, code_theme=code_theme, questions=True)
     return out
 
 
@@ -499,13 +530,16 @@ class _Pager:
 
 
 async def show_transcript(
-    lines: Sequence[StyleAndTextTuples], *, title: str = "transcript"
+    lines: Sequence[StyleAndTextTuples], *, title: str = "transcript", theme: Theme | None = None
 ) -> None:
     """Full-screen, alternate buffer; closes on q / Esc / Ctrl-O / Ctrl-C. Opens at the end; the
     keys are vim's normal mode (KEYS in the footer), counts included: the digits build `event.arg`,
-    and a `0` is the line start unless a count is under way."""
+    and a `0` is the line start unless a count is under way. The markers and the diff rows take
+    the theme's colours (`viewer_style`). Opens with the cursor after the last text, not after a
+    code block's background padding."""
     text = "\n".join(fragment_list_to_text(line) for line in lines)
-    buffer = Buffer(document=Document(text, cursor_position=len(text)), read_only=True)
+    end = len(text) if text.endswith("\n") else len(text.rstrip())  # not after a code block's pad
+    buffer = Buffer(document=Document(text, cursor_position=end), read_only=True)
     window = Window(
         BufferControl(buffer=buffer, lexer=_LineLexer(lines), focusable=True), wrap_lines=True
     )
@@ -679,24 +713,6 @@ async def show_transcript(
         key_bindings=kb,
         full_screen=True,
         mouse_support=True,
-        style=Style.from_dict(
-            {
-                # markers: the blocks' own text carries rich's styles (or is plain)
-                f"transcript.{USER}": "bold",
-                f"transcript.{THINK}": "ansicyan",
-                f"transcript.{TOOL}": "cyan",
-                f"transcript.{RESULT}": "",
-                f"transcript.{ERROR}": "red",
-                # a write tool's diff: the ground carries the colour, the rows are never dimmed
-                f"transcript.{DIFF_FRAME}": "ansibrightblack",
-                f"transcript.{DIFF_CTX}": "bg:#262626",  # rich's ansi_dark code-block backdrop
-                f"transcript.{DIFF_REMOVE}": "bg:#5f0000",
-                f"transcript.{DIFF_ADD}": "bg:#005f00",
-                f"transcript.{DIFF_REMOVE_MARK}": "bold ansired bg:#5f0000",
-                f"transcript.{DIFF_ADD_MARK}": "bold ansigreen bg:#005f00",
-                "transcript.help": "reverse",
-                "transcript.keys": "ansibrightblack",
-            }
-        ),
+        style=Style.from_dict(viewer_style(theme or default_theme())),
     )
     await app.run_async()

@@ -12,6 +12,8 @@ from typing import Any
 
 import httpx2
 
+from metro.render import is_question
+
 API = "https://api.telegram.org/bot{token}/{method}"
 MAX_PART = 3800
 
@@ -71,7 +73,10 @@ def _inline(line: str) -> str:
     m = re.match(r"^(#{1,6})\s+(.*)$", s)
     if m:
         return f"<b>{_rest(m.group(2))}</b>"
-    return _rest(s)
+    out = _rest(s)
+    if is_question(line):  # a question to the user is bold; nested <b> is rejected, so flattened
+        out = f"<b>{out.replace('<b>', '').replace('</b>', '')}</b>"
+    return out
 
 
 def _rest(s: str) -> str:

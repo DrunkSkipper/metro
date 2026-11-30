@@ -44,7 +44,8 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
         for y, rows_cells in screen.buffer.items()
         if rows_cells and rows_cells[0].data == "●"
     ]
-    assert [fg for fg, _ in bullets] == ["green", "red"]
+    # pyte names the 256-colour entries: the theme's ok #a6e22e → 148, error #f92672 → 197
+    assert [fg for fg, _ in bullets] == ["afd700", "ff005f"]
     assert bullets[0][1].endswith("echo ok") and bullets[1][1].endswith("false")
 
 
@@ -192,12 +193,12 @@ def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
     assert rows(top)[0] == "" and rows(top)[1] == "> run the command"
     assert top.buffer[1][0].bold  # the prompt block is bold
     y = find(top, "✻ Plan first.")
-    assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == "cyan"
+    assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == "5fd7ff"  # accent #66d9ef → 81
     assert rows(top)[y + 2] == "   • check pytest" and rows(top)[y + 3] == "   • then run"
     assert top.buffer[y + 3][5].bold  # **then**
     call = find(top, "● bash echo ok")
     name = top.buffer[call][2]
-    assert name.data == "b" and name.fg in ("cyan", "00ffff") and name.bold  # the printed look
+    assert name.data == "b" and name.fg in ("cyan", "00ffff", "5fd7ff") and name.bold  # as printed
     assert top.buffer[find(top, "All good.")][4].bold  # **good**
     assert "x = 1" in rows(top)[find(top, "x = 1")] and "⎿ ok" in rows(top)
     assert sum("Plan first" in r for r in rows(top)) == 1  # no live copy next to the message's

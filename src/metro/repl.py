@@ -71,6 +71,7 @@ from metro.config import EFFORT_LEVELS, Config, metro_dir
 from metro.render import Printer, safe_text
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, render_toolbar
+from metro.theme import BUILT_INS
 from metro.transcript import render_transcript_lines, rich_color_system, show_transcript
 from metro.types import (
     LoopError,
@@ -100,6 +101,7 @@ COMMANDS = (
     "queue",
     "effort",
     "keys",
+    "theme",
     "btw",
 )
 PHASE_NOTE: dict[str, int] = {}
@@ -113,6 +115,7 @@ _ARG_HINTS = {
     "queue": " [clear]",
     "effort": " [level]",
     "keys": " [vi|emacs]",
+    "theme": " [name]",
     "btw": " <question>",
 }
 COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
@@ -135,10 +138,10 @@ COMMAND_HELP = {
     "queue": "list the prompts joining the turn and the inputs queued behind it",
     "effort": "show or set the effort level (Ctrl-T)",
     "keys": "show or set vi / emacs keys",
+    "theme": "show or set the colour theme (for this session)",
     "btw": "ask a side question outside the session, nothing kept",
 }
 _GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
-_ASK_STYLE = "bold yellow"  # a prompt_toolkit style string: the question row is layout
 
 
 def help_text() -> str:
@@ -310,6 +313,7 @@ class Repl:
             ask=self._ask,
             context_limit=pc.context_limit,
             code_theme=cfg.code_theme,
+            theme=cfg.theme,
         )
         self.pending: PermissionRequest | None = None
         self.turn_task: asyncio.Task | None = None
@@ -323,7 +327,7 @@ class Repl:
         self._tasks: set[asyncio.Task] = set()
         self._draft = ""  # typed text kept across the Ctrl-O detour
         self.effort_pick: int | None = None  # index into EFFORT_LEVELS while the slider is open
-        self.theme = cfg.status
+        self.theme = cfg.status  # the toolbar's [status] theme; the colours' theme is printer.theme
         self._input_control: BufferControl | None = None  # set once the prompt exists
         self._sessions: list[tuple[str, str]] | None = None  # /resume choices, read once per prompt
         self._injected_raw: dict[
@@ -338,6 +342,7 @@ class Repl:
                 sessions=self._session_choices,
                 models=self._model_choices,
                 levels=EFFORT_LEVELS,
+                themes=tuple(BUILT_INS) + tuple(cfg.themes),
             )
         )
         # The toolbar Window carries `class:bottom-toolbar` (prompt_toolkit default: `reverse`):
@@ -507,7 +512,8 @@ class Repl:
         if line := self.printer.thinking_lines(shutil.get_terminal_size().columns - 2, 1):
             rows.append((self.theme.pt_style("dim"), f"✻ {line[0]}\n"))
         if self.pending is not None:
-            rows.append((_ASK_STYLE, "  Allow? [y]es [n]o [a]lways (this session)\n"))
+            question = self.printer.theme.warn_style  # a prompt_toolkit style string, not ANSI
+            rows.append((question, "  Allow? [y]es [n]o [a]lways (this session)\n"))
         if not rows:
             return _GLYPH
         return [*rows, ("", _GLYPH)]
@@ -698,7 +704,9 @@ class Repl:
             app.exit(result=_EXIT)
         else:
             self._ctrl_d_at = time.monotonic()
-            self.printer.message(self._color("press Ctrl-D again to quit", "\x1b[2m"))
+            self.printer.message(
+                self._color("press Ctrl-D again to quit", self.printer.theme.dim_code)
+            )
             app.invalidate()
 
     def _running(self) -> bool:
@@ -717,7 +725,7 @@ class Repl:
             self._injected_raw.clear()
             self.model.queued = 0
             note = f"cancelled ({dropped} queued dropped)" if dropped else "cancelled"
-            self.printer.message(self._color(note, "\x1b[2m"))
+            self.printer.message(self._color(note, self.printer.theme.dim_code))
 
     async def _wait_idle(self) -> None:
         tasks = [t for t in (self.turn_task, *self.btw_tasks) if t is not None]
@@ -756,7 +764,7 @@ class Repl:
         self._banner()
         try:
             for note in await self.rt.connect_mcp():
-                self.printer.message(self._color(f"metro: {note}", "\x1b[2m"))
+                self.printer.message(self._color(f"metro: {note}", self.printer.theme.dim_code))
             self._refresh_mcp_status()
             while not self.exiting:
                 if self.serialize_prompts:
@@ -816,9 +824,13 @@ class Repl:
             live_thinking=self.printer.uncommitted_thinking,
             live_text=self.printer.live_text,
             color=rich_color_system(),
-            code_theme=self.cfg.code_theme,
+            code_theme=self.printer.code_theme,  # `/theme` may have changed it since startup
         )
-        await show_transcript(lines, title=f" transcript · session {self.rt.session.id[:8]} ")
+        await show_transcript(
+            lines,
+            title=f" transcript · session {self.rt.session.id[:8]} ",
+            theme=self.printer.theme,
+        )
 
     def _start_turn(self, text: str) -> None:
         self.turn_task = asyncio.create_task(self._drain(text))
@@ -833,7 +845,9 @@ class Repl:
         self.model.queued = len(self.queue)
         self._invalidate()
         if self.cfg.no_status:
-            self.printer.message(self._color(f"  (queued #{len(self.queue)})", "\x1b[2m"))
+            self.printer.message(
+                self._color(f"  (queued #{len(self.queue)})", self.printer.theme.dim_code)
+            )
 
     async def _drain(self, text: str) -> None:
         """The first input, then everything queued meanwhile, in order. This task *is* the turn
@@ -911,7 +925,9 @@ class Repl:
         self._echo(raw)
         self.rt.loop.inject(text)
         self._injected_raw[text] = raw  # what /queue shows: the typed form, not a skill's body
-        self.printer.message(self._color(f"  ({self._injection_note()})", "\x1b[2m"))
+        self.printer.message(
+            self._color(f"  ({self._injection_note()})", self.printer.theme.dim_code)
+        )
 
     def _injection_note(self) -> str:
         return "joins the running turn" if self.rt.loop.running else "runs as the next turn"
@@ -1025,22 +1041,24 @@ class Repl:
         pc = self.cfg.active_provider()
         self.printer.message(f"metro {__version__} · {pc.model} via {pc.name} · {self.cwd} · /help")
         if self.cfg.permission_mode == "yolo":
+            t = self.printer.theme
             self.printer.message(
-                self.printer.colorize("\x1b[41m\x1b[1m", " yolo mode ")
-                + self.printer.colorize("\x1b[31m", " every tool call runs without asking")
+                self.printer.colorize(
+                    "\x1b[1m" + t.error_code + t.diff_remove_bg_code, " yolo mode "
+                )
+                + self.printer.colorize(t.error_code, " every tool call runs without asking")
             )
         loaded = len(self.rt.skills)
         if loaded:
-            self.printer.message(self._color(f"{loaded} skill(s) loaded (/skills)", "\x1b[2m"))
+            self.printer.message(
+                self._color(f"{loaded} skill(s) loaded (/skills)", self.printer.theme.dim_code)
+            )
 
     def _echo(self, text: str) -> None:
-        """A dispatched input becomes a bold `> ` transcript line: an idle one at once, an
-        injected prompt when it is sent, a queued command when the drain picks it up — never
-        while it merely waits, so a dropped command leaves nothing behind."""
-        first, *rest = text.split("\n")
-        lines = [self._color(f"> {first}", "\x1b[1m")]
-        lines += [self._color(f"  {line}", "\x1b[1m") for line in rest]
-        self.printer.message("\n".join(lines))
+        """A dispatched input becomes a `> ` transcript line on the theme's prompt bar: an idle
+        one at once, an injected prompt when it is sent, a queued command when the drain picks
+        it up — never while it merely waits, so a dropped command leaves nothing behind."""
+        self.printer.prompt(text)
 
     # -- commands --------------------------------------------------------------------------
 
@@ -1098,6 +1116,24 @@ class Repl:
                     f"keys: {mode}"
                     + ("  (Esc → normal mode, j/k history, h/l…)" if mode == "vi" else "")
                 )
+        elif cmd.name == "theme":
+            name = cmd.args.strip()
+            themes = {**BUILT_INS, **self.cfg.themes}
+            if not name:
+                current = self.printer.theme.name
+                p.message(
+                    "themes: "
+                    + "  ".join(f"{n}{' ●' if n == current else ''}" for n in themes)
+                    + "  — /theme <name> switches for this session; [ui] theme keeps it"
+                )
+            elif name not in themes:
+                p.message(f"theme: unknown {name!r} — {', '.join(themes)}")
+            else:
+                following = self.printer.code_theme == self.printer.theme.code_theme
+                self.printer.theme = themes[name]
+                if following:  # code blocks follow the theme unless something set them apart
+                    self.printer.code_theme = themes[name].code_theme
+                p.message(f"theme: {name} · code blocks: {self.printer.code_theme}")
         elif cmd.name == "model":
             if not cmd.args:
                 p.message(f"model: {self.rt.loop.model} (fast: {self.rt.loop.fast_model})")
@@ -1120,13 +1156,18 @@ class Repl:
                 self.rt.loop.clear_injections()
                 self._injected_raw.clear()
                 self.model.queued = 0
-                p.message(self._color(f"queue cleared ({dropped} dropped)", "\x1b[2m"))
+                p.message(
+                    self._color(f"queue cleared ({dropped} dropped)", self.printer.theme.dim_code)
+                )
             else:
                 pending = self.rt.loop.pending_injections
                 for i, item in enumerate(pending, 1):
                     shown = self._injected_raw.get(item, item)
                     p.message(
-                        self._color(f"{i}. {shown[:60]}  ({self._injection_note()})", "\x1b[2m")
+                        self._color(
+                            f"{i}. {shown[:60]}  ({self._injection_note()})",
+                            self.printer.theme.dim_code,
+                        )
                     )
                 for i, item in enumerate(self.queue, 1 + len(pending)):
                     p.message(f"{i}. {item}")
@@ -1198,7 +1239,8 @@ class Repl:
             elif isinstance(ev, RetryScheduled):  # a plain line, counted: safe beside an open ●
                 self.printer.message(
                     self._color(
-                        f"  btw: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}", "\x1b[2m"
+                        f"  btw: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}",
+                        self.printer.theme.dim_code,
                     )
                 )
         if finished is not None:
@@ -1227,7 +1269,7 @@ class Repl:
             async for ev in compactor.compact(self.rt.loop, focus=focus):
                 await self.printer.handle(ev)
         except asyncio.CancelledError:
-            self.printer.message(self._color("compaction cancelled", "\x1b[2m"))
+            self.printer.message(self._color("compaction cancelled", self.printer.theme.dim_code))
         except Exception as e:
             self.printer.message(f"compaction failed: {e}")
         finally:
@@ -1262,5 +1304,5 @@ class Repl:
         self.model.turn = self.rt.loop.turn
         self.model.api_turn = 0
         for note in await self.rt.connect_mcp():
-            self.printer.message(self._color(f"metro: {note}", "\x1b[2m"))
+            self.printer.message(self._color(f"metro: {note}", self.printer.theme.dim_code))
         self._refresh_mcp_status()

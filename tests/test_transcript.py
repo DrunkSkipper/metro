@@ -8,6 +8,7 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import fragment_list_to_text
 
+from metro.theme import MONOKAI
 from metro.transcript import (
     KEYS,
     QUIT,
@@ -15,6 +16,7 @@ from metro.transcript import (
     _Pager,
     render_transcript,
     render_transcript_lines,
+    viewer_style,
 )
 from metro.types import (
     Message,
@@ -127,6 +129,25 @@ def test_markdown_is_rendered_with_colours_when_asked() -> None:
     assert "italic" in _styles(lines[-1])  # *later*
     indented = next(line for line in lines if fragment_list_to_text(line).endswith("• a"))
     assert indented[0] == ("class:transcript.thinking", "  ")  # still the thinking block
+
+
+def test_questions_to_the_user_are_bold_and_the_thinking_s_is_not() -> None:
+    """A line of model text ending in `?` is bold — the question to the user — while the thinking's
+    questions are left as written; `viewer_style` maps the theme onto the markers and diff rows."""
+    msgs = [
+        user_message("q"),
+        Message(
+            role=Role.ASSISTANT, content=[ThinkingBlock("Why?"), TextBlock("Keep it?\n\nAll good.")]
+        ),
+    ]
+    lines = render_transcript_lines(msgs, color="standard")  # rich emits the bold
+    by = {fragment_list_to_text(line).strip(): line for line in lines}
+    assert "bold" not in _styles(by["✻ Why?"][1:]) and "bold" in _styles(by["Keep it?"])
+    assert "bold" not in _styles(by["All good."])
+    style = viewer_style(MONOKAI)
+    assert style["transcript.thinking"] == "#66d9ef" and style["transcript.user"] == "bold"
+    assert style["transcript.diff.add-mark"] == "bold #a6e22e bg:#005f00"
+    assert style["transcript.diff.ctx"] == "bg:#272822" and style["transcript.help"] == "reverse"
 
 
 def test_thinking_and_text_are_rendered_not_raw_markdown() -> None:

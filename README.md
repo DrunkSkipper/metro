@@ -33,6 +33,15 @@ the transcript valid (every `tool_use` gets exactly one `tool_result`, even on e
 
 ## Usage
 
+Install: `uv tool install -e .` puts `metro` on the PATH from this checkout (`uv tool install .` for a
+copy; the `-e` keeps the self-modification block active, since `own_checkout` finds the repo). `make build`
+freezes it with PyInstaller (`metro.spec`, entry `src/metro/__main__.py`) into one `dist/metro` with the
+interpreter bundled — per OS/arch, self-editing off, the Telegram poller launched through
+`metro mcp telegram --poll` — and `make install` (or `sudo make install PREFIX=/usr/local`) copies it into
+place. Colours: `[ui] theme = "monokai"` (the default; `terminal` is the basic-ANSI look), `[themes.<name>]`
+with `extends = "…"` and any role (`accent`, `ok`, `error`, `warn`, `dim`, `prompt_bg`, `diff_*`,
+`code_theme`) defines or overrides one, `/theme` lists and switches for the session.
+
 ```
 metro "prompt"                     one-shot in the cwd (piped stdin is appended to the prompt)
 metro                              REPL when stdin is a TTY
@@ -56,7 +65,7 @@ turn ends first it runs as the next turn; a command queues behind the turn, in o
 the toolbar shows `N queued`, the bold `> ` line comes when the drain dispatches it, so a command
 dropped with the queue never was in the transcript;
 `/queue` lists both kinds and `/queue clear` drops them — both act at once, even mid-turn — and Ctrl-C cancels the turn together with the queue and the pending prompts. `/help /exit /quit /clear /compact [focus] /usage
-/skills /permissions /model <id> /effort [level] /reload /retry /sessions /resume [id] /mcp
+/skills /permissions /model <id> /effort [level] /theme [name] /reload /retry /sessions /resume [id] /mcp
 /queue [clear] /btw <question>` and `/<skill-name> args` load a skill. `/btw <question>` asks a
 side question outside the session — the same instructions and model, no tools, no transcript: the
 answer prints like a turn's and nothing is kept (its one usage line is the only record). Typing `/`
@@ -72,15 +81,18 @@ permission mode. Enter submits (trailing `\` continues the line, Alt+Enter /
 Ctrl-J insert a newline), Ctrl-D exits, Ctrl-C cancels the running turn (or exits on an empty
 prompt) and also clears a non-empty input line; permission asks are answered at the prompt with
 `y` / `n` / `a` (always, this session).
-Replies render as markdown (code blocks in the terminal's own palette — `[markdown] code_theme`,
-default `ansi_dark`; `ansi_light` or any Pygments style name such as `monokai`). The model's
+Replies render as markdown (code blocks in the theme's Pygments style — `monokai` by default;
+`[markdown] code_theme` overrides: `ansi_dark` for the terminal's own palette, `ansi_light`, any
+style name); a line of the answer ending in `?` — the question to you — is bold (strong tokens added
+to rich's parsed markdown, so no `**` in the text clashes; Telegram gets one `<b>`). The model's
 thinking is a pane above the prompt, not output: one dim line with its latest text, which stays
 after the turn and is never printed. Tool call lines and their results are printed in the normal
 colour, the call's name in bold cyan (`● bash …`, in the Ctrl-O transcript too), its duration
 on its own dim line under the result and a blank line after the execution (after each `✻` thought
 entry too, in one-shot and the transcript); only notes like `⚡ auto-denied` or `· truncated`
-are dim; an auto-allowed call prints nothing. Accepted prompts become bold `> ` lines (the input block is
-erased on accept), so running and finished prompts stand out in the scrollback. Ctrl-O opens the
+are dim; an auto-allowed call prints nothing. Accepted prompts become bold `> ` lines on the theme's prompt ground — a bar across the width,
+marking the running prompt (the input block is erased on accept), so prompts stand out in the
+scrollback. Ctrl-O opens the
 full transcript on the alternate screen — every prompt, the complete thinking behind a cyan `✻`,
 each call with its result, the turn in progress; model text and thinking are rendered as markdown
 in colour, like the answers — moved with vim's normal-mode keys: `j k h l`, `gg` / `G`, `{ }`
@@ -275,6 +287,9 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-30 | A prompt typed during a turn joins it: `Repl._inject` echoes it at once with `(joins the running turn)` and hands it to `AgentLoop.inject`; `_run_tools` appends it to the step's results message as a text block after the `tool_result` blocks (`INJECTED_NOTE`, a `UserInjected` event), so the pairing stands and the model reads the clarification with the results; a turn that ends first leaves it pending and `_drain_rest` runs it as the next turn, already echoed. Commands still queue; `/queue` lists both kinds; Ctrl-C and `/queue clear` drop the pending ones with the queue. The Harness section tells the model what the marked message is | a clarification typed while a tool runs was queued as the next turn: the model finished the task on the stale prompt, then got the correction as a separate turn and redid work — Claude Code delivers mid-turn messages alongside the next tool result for the same reason. After the results, never before: the API wants the `tool_result` blocks to answer their `tool_use` right there. Pending at the end rather than dropped: a clarification that arrived during the final answer is still the user's next turn |
 | 2026-11-30 | The blank line after a tool result closes the *step*: `Printer._open_calls` counts the calls of a step still running, and the blank is printed when the last sibling's result is out — one per step, after it, not after every result | three sibling `grep`s finishing one by one printed `⎿ … 0.0s` + a blank each: a blank after a result reads as "done", and the two still-running calls said otherwise; Claude Code groups a step's results and separates steps. Reset with the ●s (`TurnStarted`, `TurnFinished`, `close_calls`) |
 | 2026-11-30 | Review fixes on the sub-agents and the injection: the drain re-takes pending injections after every turn and command it runs (one typed during a turn the drain itself started was stranded); the sub-loop gets a copy of the context with `read_files={}` (a sub-agent's read no longer satisfies the parent's read-before-write guard) and a copy of the policy without `.auto` (no classifier spend lost with the sub-loop; asks stay denials); `Agent.run` re-raises on a cancelled sub-loop instead of returning (a direct `await` would have carried the parent past Ctrl-C); `max_turns` is clamped to `1..25`; `max_agents = 0` means no Agent tool, and `--max-agents 0` is honoured; `ToolOutput.api_turns` makes the usage line count a sub-agent's requests; `preview_of` keys the description on `name == "Agent"`; `/queue` shows the typed `/<skill> args`; the note says "runs as the next turn" when no turn is under way; `_expand_skill` is shared with `_run_input`; `/help`, `COMMAND_HELP` and the docstrings say what happens now | a review (standard + OCR) of the two features found each of these; the stranded injection was reproduced before the fix and the regression test fails without it (the turn stuck at 2, the prompt never sent). The read-before-write bypass mattered most in principle: the guard is the one thing between a blind `write_file` and a file the model never saw, and a sub-agent reading it is not the model seeing it |
+| 2026-11-30 | Colour themes (`theme.py`): hex colours by role + the Pygments style, `monokai` the default and `terminal` the basic-ANSI look; `[ui] theme`, `[themes.<name>]` with `extends`, `/theme` for the session; the `Printer` takes SGR codes (each hex the nearest xterm-256 entry), the viewer prompt_toolkit rules (`viewer_style`), the diff box its grounds and markers | colours lived as module constants in `render.py`, one literal `\x1b[2m` at a time in `repl.py`, and a `Style.from_dict` in the viewer — three places to change for one look, no way to switch; the toolbar keeps its own `[status]` table |
+| 2026-11-30 | A dispatched prompt is printed on the theme's prompt ground (`Printer.prompt`, every row padded to the terminal width); a line of model text ending in `?` is bold (`model_markdown`: strong tokens around the parsed inline tokens), thinking is not | the running prompt is the line to find in a scrollback; a question is the one line of an answer that waits for the user — adding tokens after parsing means no `**` in the text can clash and an already bold one is not doubled; Telegram's converter flattens inner `<b>` instead (nested `<b>` is rejected) |
+| 2026-11-30 | `uv tool install` for the PATH, PyInstaller (`metro.spec`, `make build` → one `dist/metro` per OS/arch, `make install`) for a standalone binary; `MCPBus` launches `metro mcp telegram --poll` when `sys.frozen` | the frozen binary is its own interpreter, so `sys.executable -m` cannot start the poller; `collect_all` for `anthropic` and `mcp` (submodules resolved by name; `mcp.cli` left out — it exits at import without `typer`) and pygments' lexers/styles; verified with `metro doctor` on a dummy key: real 401s over TLS (httpx2 uses the OS trust store, no certifi) |
 
 ## Secrets policy
 

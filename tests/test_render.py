@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import io
 import re
+from dataclasses import replace
 
 import pytest
 
 from metro.render import Printer, diff_box, diff_rows, safe_text, thinking_lines
+from metro.theme import MONOKAI
 from metro.types import (
     LoopError,
     StopReason,
@@ -22,6 +24,7 @@ from metro.types import (
 )
 
 END = TurnFinished(StopReason.END_TURN, Usage(), 0.0, 1, False, 0)
+ACCENT, OK, ERR, DIM = MONOKAI.accent_code, MONOKAI.ok_code, MONOKAI.error_code, MONOKAI.dim_code
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -103,7 +106,7 @@ async def test_thinking_expanded_writes_whole_paragraphs_only() -> None:
     p = Printer(out=out, color=True, thinking="expanded")
     await p.handle(ThinkingDelta("Para one.\n\nPara two, part"))
     text = out.getvalue()
-    assert text == "\x1b[1;36m✻ \x1b[0mPara one.\n\n"  # the marker, rich, then a blank line
+    assert text == ACCENT + "✻ \x1b[0mPara one.\n\n"  # the marker, rich, then a blank line
     assert "Para two" not in text
     await p.handle(ThinkingDelta(" two.\n\n```python\nx = 1\n\nstill code\n```\n"))
     text = out.getvalue()
@@ -133,7 +136,7 @@ async def test_thinking_expanded_renders_markdown_in_colour(
     p = Printer(out=out, color=True, thinking="expanded")
     await p.handle(ThinkingDelta("## Plan\n\nRun **now**, *really*.\n\n- a\n\n> note\n\n"))
     text = out.getvalue()
-    assert text.startswith("\x1b[1;36m✻ \x1b[0m")
+    assert text.startswith(ACCENT + "✻ \x1b[0m")
     assert "Plan\x1b[0m\n\nRun \x1b[1mnow\x1b[0m, \x1b[3mreally\x1b[0m." in text  # h2 underlined
     assert "\x1b[1m • \x1b[0ma" in text and "▌ " in text and "note" in text
     assert any(p >= 30 for p in _sgr_params(text))  # the heading's colour
@@ -244,6 +247,7 @@ async def test_markdown_code_blocks_use_the_configured_theme(
     class Recorder:
         def __init__(self, text: str, *, code_theme: str) -> None:
             seen.append(code_theme)
+            self.parsed = []  # what model_markdown reads
 
     monkeypatch.setattr(render_mod, "Markdown", Recorder)
     p = Printer(out=io.StringIO(), color=True)
@@ -253,10 +257,69 @@ async def test_markdown_code_blocks_use_the_configured_theme(
     assert seen == ["dracula"]
 
 
+# --- questions to the user: bold ------------------------------------------------------------------
+
+
+async def test_questions_to_the_user_are_bold(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A line of the answer ending in `?` — a paragraph, a list item — is set bold, so the question
+    stands out; statements, fenced code and the thinking are left as written."""
+    monkeypatch.setenv("TERM", "xterm-256color")  # rich's own styles need a terminal
+    monkeypatch.delenv("COLORTERM", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    out = _Tty()
+    p = Printer(out=out, color=True, thinking="expanded")
+    await p.handle(ThinkingDelta("Why this?\n\n"))
+    await p.handle(
+        TextDelta("Added it.\n\n- Keep it?\n- Drop it.\n\n```sh\necho hi?\n```\n\nWant more?")
+    )
+    await p.handle(END)
+    text = out.getvalue()
+    assert "\x1b[1mWant more?\x1b[0m" in text and "\x1b[1mKeep it?\x1b[0m" in text
+    assert "Added it." in text and "\x1b[1mAdded it.\x1b[0m" not in text
+    assert "Drop it." in text and "\x1b[1mDrop it.\x1b[0m" not in text
+    assert "\x1b[1mecho hi?\x1b[0m" not in text and "\x1b[1mWhy this?\x1b[0m" not in text
+
+
+async def test_only_the_last_line_of_a_hard_wrapped_paragraph_is_bold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A paragraph wrapped over several source lines (rich shows the breaks as spaces): the line
+    ending in `?` is bold, the lines before it in the same paragraph are not."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    out = _Tty()
+    p = Printer(out=out, color=True)
+    await p.handle(TextDelta("Added the spec.\nWant a formula too?\n\nSecond para\nnot a question"))
+    await p.handle(END)
+    text = out.getvalue()
+    assert "\x1b[1mWant a formula too?\x1b[0m" in text and "\x1b[1mAdded" not in text
+    assert "\x1b[1mSecond para" not in text and "\x1b[1mnot a question" not in text
+
+
+def test_prompt_bar_pads_to_the_width_only_with_colour(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A dispatched prompt is bold on the theme's prompt ground, every row padded to the terminal
+    width; without colour, or with a theme that has no ground, it is the bare line — no blanks."""
+    monkeypatch.setenv("COLUMNS", "40")
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    p.prompt("go\nsecond line")
+    bar = p.theme.prompt_code
+    rows_ = out.getvalue().split("\n")[:2]
+    assert all(r.startswith(bar) and r.endswith("\x1b[0m") for r in rows_)
+    assert [len(_ANSI.sub("", r)) for r in rows_] == [40, 40]
+    plain = io.StringIO()
+    Printer(out=plain, color=False).prompt("go")
+    assert plain.getvalue() == "> go\n"
+    bare = io.StringIO()
+    Printer(out=bare, color=True, theme=replace(MONOKAI, prompt_bg="")).prompt("go")
+    assert bare.getvalue() == "\x1b[1m> go\x1b[0m\n"
+
+
 # --- finished calls: the ● is recoloured where it was printed ------------------------------------
 
-WHITE_BULLET = "\x1b[1m●\x1b[0m \x1b[1;36mbash\x1b[0m  true\n"
-GREEN_BULLET = "\x1b[32m●\x1b[0m \x1b[1;36mbash\x1b[0m  true\n"
+WHITE_BULLET = f"\x1b[1m●\x1b[0m {ACCENT}bash\x1b[0m  true\n"
+GREEN_BULLET = f"{OK}●\x1b[0m {ACCENT}bash\x1b[0m  true\n"
 
 
 async def test_finished_call_recolors_its_bullet_one_row_up(
@@ -271,7 +334,7 @@ async def test_finished_call_recolors_its_bullet_one_row_up(
     assert text.startswith(WHITE_BULLET)
     # one row up, erase to the end of the screen, the same line in green, then the result line
     assert text[len(WHITE_BULLET) :].startswith("\x1b[1A\r\x1b[J" + GREEN_BULLET)
-    assert "⎿" in text and "ok" in text and "\x1b[31m" not in text
+    assert "⎿" in text and "ok" in text and ERR not in text
 
 
 async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
@@ -284,16 +347,16 @@ async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
     await p.handle(ToolCallStarted("2", "bash", {}, "false"))
     await p.handle(ToolCallFinished("1", "bash", False, "", 1.0, False))
     text = out.getvalue()
-    second = "\x1b[1m●\x1b[0m \x1b[1;36mbash\x1b[0m  false\n"
+    second = f"\x1b[1m●\x1b[0m {ACCENT}bash\x1b[0m  false\n"
     # two rows up (the cursor sits below both ● lines), then the sibling reprinted as it was
     assert text.count("\x1b[2A\r\x1b[J" + GREEN_BULLET + second) == 1
     await p.handle(ToolCallFinished("2", "bash", True, "exit 1", 1.0, False))
     text = out.getvalue()
     # the second rewrite starts at its own row (three up: the sibling, the result and its time —
     # no blank yet, the step is still open): the green ● above is neither erased nor reprinted
-    assert "\x1b[3A\r\x1b[J\x1b[31m●\x1b[0m " in text and text.count(GREEN_BULLET) == 1
+    assert f"\x1b[3A\r\x1b[J{ERR}●\x1b[0m " in text and text.count(GREEN_BULLET) == 1
     assert (
-        "\x1b[31m✗\x1b[0m exit 1\n" in text and "\x1b[2m    0.0s\x1b[0m\n\n" in text
+        f"{ERR}✗\x1b[0m exit 1\n" in text and f"{DIM}    0.0s\x1b[0m\n\n" in text
     )  # the blank closes the step
     assert text.count("\n\n") == 1  # one blank for the whole step, after its last result
 
@@ -331,7 +394,7 @@ async def test_finished_call_prints_its_duration_on_its_own_line() -> None:
     await p.handle(ToolCallStarted("1", "bash", {}, "sleep 1"))
     await p.handle(ToolCallFinished("1", "bash", False, "", 1234.0, True))
     assert out.getvalue().endswith(
-        "  ⎿ \x1b[2m · truncated\x1b[0m\n\x1b[2m    1.2s\x1b[0m\n\n"  # result, time, blank
+        f"  ⎿ {DIM} · truncated\x1b[0m\n{DIM}    1.2s\x1b[0m\n\n"  # result, time, blank
     )
 
 
@@ -392,10 +455,13 @@ async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.M
         "20 + b",
     ]
     assert "\x1b[48;5;235m" in rows[2] and "\x1b[48;5;52m" in rows[3] and "\x1b[48;5;22m" in rows[4]
-    assert "\x1b[1;31;48;5;52m-\x1b[0m" in rows[3] and "\x1b[1;32;48;5;22m+\x1b[0m" in rows[4]
+    assert (
+        MONOKAI.diff_remove_mark_code + "-\x1b[0m" in rows[3]
+        and MONOKAI.diff_add_mark_code + "+\x1b[0m" in rows[4]
+    )
     assert sum(r.count("\x1b[2m") for r in rows[1:9]) == 2  # the frame only: no dimmed line
     assert "\x1b[35m" not in text and "old" in text
-    assert rows[9] == "\x1b[2m    0.0s\x1b[0m" and rows[10] == ""
+    assert rows[9] == DIM + "    0.0s\x1b[0m" and rows[10] == ""
     out = io.StringIO()
     p = Printer(out=out, color=False)  # without colour the box is still the layout, in plain text
     await p.handle(

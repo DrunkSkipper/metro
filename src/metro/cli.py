@@ -104,6 +104,7 @@ async def run_oneshot(
         ask=make_terminal_ask(rt.loop.permissions),
         thinking="expanded",
         code_theme=cfg.code_theme,
+        theme=cfg.theme,
     )
     prompt = expand_slash_skill(rt, prompt)
     code = 0

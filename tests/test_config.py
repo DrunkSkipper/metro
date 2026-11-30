@@ -147,12 +147,53 @@ def test_status_layers_merge_like_the_other_tables() -> None:
 
 
 def test_markdown_code_theme_is_validated() -> None:
-    assert Config().code_theme == "ansi_dark"  # the terminal's own palette, not monokai RGB
+    assert Config().code_theme == "monokai"  # the default theme's; [markdown] code_theme overrides
     cfg = apply_toml(Config(), {"markdown": {"code_theme": "dracula"}})
     assert cfg.code_theme == "dracula"
     assert apply_toml(cfg, {"markdown": {"code_theme": "ansi_light"}}).code_theme == "ansi_light"
     with pytest.raises(ConfigError, match="code_theme 'no-such-theme'"):
         apply_toml(Config(), {"markdown": {"code_theme": "no-such-theme"}})
+
+
+def test_theme_selection_and_user_themes() -> None:
+    """`[ui] theme` picks a built-in or a `[themes.<name>]` one, which may extend another; the
+    theme's code-block style comes along unless the same layer sets `[markdown] code_theme`."""
+    assert Config().theme.name == "monokai" and Config().themes == {}
+    cfg = apply_toml(Config(), {"ui": {"theme": "terminal"}})
+    assert cfg.theme.name == "terminal" and cfg.code_theme == "ansi_dark"
+    cfg = apply_toml(cfg, {"markdown": {"code_theme": "dracula"}, "ui": {"theme": "monokai"}})
+    assert cfg.theme.name == "monokai" and cfg.code_theme == "dracula"  # the layer's own setting
+    mine = {"extends": "terminal", "prompt_bg": "#112233", "accent": ""}
+    cfg = apply_toml(Config(), {"themes": {"mine": mine}, "ui": {"theme": "mine"}})
+    assert cfg.theme.name == "mine" and cfg.theme.prompt_bg == "#112233" and cfg.theme.accent == ""
+    assert cfg.theme.ok == "#00ff00" and cfg.theme.code_theme == "ansi_dark"  # inherited
+    assert list(cfg.themes) == ["mine"]  # the built-ins are not repeated
+    for bad, msg in (
+        ({"ui": {"theme": "nope"}}, "unknown theme 'nope'"),
+        ({"ui": {"colour": "x"}}, r"\[ui\] unknown keys: colour"),
+        ({"themes": {"x": {"accent": "red"}}}, r"\[themes.x\] accent: expected #rrggbb"),
+        ({"themes": {"x": {"extends": "zzz"}}}, "extends unknown theme 'zzz'"),
+    ):
+        with pytest.raises(ConfigError, match=msg):
+            apply_toml(Config(), bad)
+
+
+def test_themes_and_code_theme_across_config_layers() -> None:
+    """A later layer keeps the earlier layers' themes (and may extend them); a changed theme
+    brings its code-block style along, the same theme keeps the one set; a built-in may be
+    overridden and stays overridable in `themes` for `/theme`."""
+    cfg = apply_toml(Config(), {"themes": {"mine": {"accent": "#112233"}}, "ui": {"theme": "mine"}})
+    cfg = apply_toml(
+        cfg, {"themes": {"other": {"extends": "mine"}}, "markdown": {"code_theme": "dracula"}}
+    )
+    assert cfg.theme.name == "mine" and cfg.theme.accent == "#112233"
+    assert cfg.themes["other"].accent == "#112233" and cfg.code_theme == "dracula"
+    same = apply_toml(cfg, {"ui": {"theme": "mine"}})
+    assert same.theme == cfg.theme and same.code_theme == "dracula"  # unchanged theme, style kept
+    moved = apply_toml(same, {"ui": {"theme": "other"}})
+    assert moved.code_theme == "monokai"  # a changed theme brings its own
+    over = apply_toml(moved, {"themes": {"terminal": {"prompt_bg": "#000000"}}})
+    assert over.themes["terminal"].prompt_bg == "#000000" and over.theme.name == "other"
 
 
 def test_effort_per_provider_with_flag_override_and_validation() -> None:

@@ -32,6 +32,18 @@ def test_markdown_to_html() -> None:
     assert "<i>it</i>" in html and "**" not in html
 
 
+def test_markdown_to_html_bolds_questions_to_the_user() -> None:
+    """A line ending in `?` goes out as one bold span — inner bold flattened, Telegram rejects a
+    nested `<b>`; a heading is bold already and code stays as it is."""
+    assert markdown_to_html("Added it.\n\nWant more?") == "Added it.\n\n<b>Want more?</b>"
+    assert markdown_to_html("Keep **this**?") == "<b>Keep this?</b>"
+    assert markdown_to_html("## Which?") == "<b>Which?</b>"
+    assert (
+        markdown_to_html("```sh\necho hi?\n```")
+        == '<pre><code class="language-sh">echo hi?</code></pre>'
+    )
+
+
 def test_split_parts_header_and_numbering() -> None:
     assert split_parts("short", "H") == ["<b>H</b>\nshort"]
     paras = "\n\n".join(f"paragraph {i} " + "word " * 400 for i in range(6))

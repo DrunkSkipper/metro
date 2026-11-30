@@ -21,10 +21,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, fields
 from typing import Any, TextIO
 
+from markdown_it.token import Token
 from rich.console import Console
 from rich.markdown import Markdown
 
 from metro.status import StatusBar, human_tokens
+from metro.theme import Theme, default_theme
 from metro.types import (
     CompactionFinished,
     CompactionStarted,
@@ -43,19 +45,16 @@ from metro.types import (
 )
 
 _RESET = "\x1b[0m"
-_BOLD = "\x1b[1m"
-_DIM = "\x1b[2m"
-_RED = "\x1b[31m"
-_GREEN = "\x1b[32m"
-_YELLOW = "\x1b[33m"
-_CYAN = "\x1b[1;36m"  # bold cyan: tool names, the thinking marker
+_BOLD = "\x1b[1m"  # an attribute, not a colour: the theme has no say in it
 
 __all__ = [
     "Printer",
     "diff_box",
     "diff_rows",
     "human_tokens",
+    "is_question",
     "make_terminal_ask",
+    "model_markdown",
     "plain_markdown",
     "safe_text",
     "thinking_lines",
@@ -122,12 +121,6 @@ def diff_rows(diff: str) -> list[DiffRow]:
 # can paint the marker on its own — `before` is the number column, `after` the text; `pad` is the
 # blank cells to the box's inner edge
 DiffBoxRow = tuple[str, str, str, str, int]
-
-_DIFF_BG = "\x1b[48;5;235m"  # the code block's ground, rich's backdrop for ansi_dark
-_REMOVE_BG = "\x1b[48;5;52m"  # a `-` row: dark red
-_ADD_BG = "\x1b[48;5;22m"  # a `+` row: dark green
-_REMOVE_MARK = "\x1b[1;31;48;5;52m"
-_ADD_MARK = "\x1b[1;32;48;5;22m"
 
 
 def _cut(text: str, width: int) -> str:
@@ -294,6 +287,41 @@ def plain_markdown(text: str, width: int | None = None) -> list[str]:
     return lines
 
 
+# A prose line ending in a question mark (a closing quote or bracket may follow) is the model
+# asking the user something; such a line is set bold, so the question stands out in the answer.
+_QUESTION = re.compile(r"\?[\"'”’)\]]*$")  # noqa: RUF001 — the curly quotes are matched on purpose
+
+
+def is_question(line: str) -> bool:
+    """A line of model text that asks the user something (see `_QUESTION`)."""
+    return bool(_QUESTION.search(line.rstrip()))
+
+
+def model_markdown(text: str, *, code_theme: str = "ansi_dark", questions: bool = True) -> Markdown:
+    """rich's `Markdown` for a block of model text; with `questions`, every source line ending in
+    `?` is bold: strong tokens are added around that line's parsed inline tokens (`Markdown.parsed`
+    is markdown-it's list; a soft line break is rich's space), so no `**` in the text can clash
+    with it and an already bold one is not doubled; fenced code has no inline tokens. Thinking is
+    rendered with `questions=False`."""
+    md = Markdown(text, code_theme=code_theme)
+    if questions:
+        for tok in md.parsed:
+            if tok.type != "inline" or not tok.children:
+                continue
+            if not is_question(tok.content[tok.content.rfind("\n") + 1 :]):  # its last line
+                continue
+            start = 0
+            for i, child in enumerate(tok.children):
+                if child.type in ("softbreak", "hardbreak"):
+                    start = i + 1  # the last line's first token; what precedes it stays as it was
+            tok.children = [
+                Token("strong_open", "strong", 1),
+                *tok.children[start:],
+                Token("strong_close", "strong", -1),
+            ]
+    return md
+
+
 def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
     """The last `max_rows` lines of `text` as plain prose (`plain_markdown`), at most `width`
     columns; a line cut above is marked with a leading `…`. The pane is the frontend's."""
@@ -367,7 +395,8 @@ class Printer:
         show_thinking: bool = True,
         status: StatusBar | None = None,
         thinking: str = "collapsed",
-        code_theme: str = "ansi_dark",
+        code_theme: str | None = None,
+        theme: Theme | None = None,
     ) -> None:
         self.out = out  # None = whatever sys.stdout is at call time (patch_stdout in the REPL)
         stream = out or sys.stdout
@@ -377,7 +406,8 @@ class Printer:
         self.show_thinking = show_thinking
         self.status = status
         self.thinking_expanded = thinking == "expanded"
-        self.code_theme = code_theme  # code blocks follow the terminal palette, not monokai RGB
+        self.theme = theme or default_theme()  # the colours; `/theme` swaps it
+        self.code_theme = code_theme or self.theme.code_theme  # code blocks follow the theme
         self._started = 0.0
         self._at_line_start = True
         self._buffer: list[
@@ -444,7 +474,7 @@ class Printer:
             return
         self._newline()
         if self.render_markdown:
-            self._render_markdown(text.strip())
+            self._render_markdown(text.strip(), questions=True)
         else:
             self._write(text.rstrip("\n") + "\n")
         self._at_line_start = True
@@ -455,12 +485,12 @@ class Printer:
         """A side question answered beside a running turn: dim `btw` header, the answer as one
         block (it was not streamed — the live buffer is the turn's), the usage line under the
         same marker. Counted lines like any other: a ● recoloured later reprints the block."""
-        self._line(self._c(_DIM, "  btw"))
+        self._line(self._c(self.theme.dim_code, "  btw"))
         if error is not None:
-            self._line(self._c(_RED, f"  ✗ {safe_text(error)}"))
+            self._line(self._c(self.theme.error_code, f"  ✗ {safe_text(error)}"))
         else:
             self.block(safe_text(text))
-        self._line(self._c(_DIM, f"  btw · {self._usage_line(ev, seconds)}"))
+        self._line(self._c(self.theme.dim_code, f"  btw · {self._usage_line(ev, seconds)}"))
 
     @property
     def calls_in_flight(self) -> bool:
@@ -491,12 +521,13 @@ class Printer:
             parts.append(f"${ev.cost_usd:.4f}")
         return "  · ".join(parts) + ("  [cancelled]" if ev.cancelled else "")
 
-    def _render_markdown(self, text: str) -> None:
+    def _render_markdown(self, text: str, *, questions: bool = False) -> None:
         """Markdown through rich, then out through `_write` as one counted write: `_rows` and
         `_since` stay exact, so a ● recoloured later reprints a block that landed while it was
         open instead of erasing it, and a side answer needs no quiet moment to print in. Rich
         renders into a buffer with the terminal's own colour system and width — a probe Console
-        on the stream reads both (a buffer on its own would detect neither)."""
+        on the stream reads both (a buffer on its own would detect neither). `questions`: an
+        answer, whose questions to the user are set bold (`model_markdown`); the thinking is not."""
         probe = Console(
             file=self.out or sys.stdout, color_system="auto" if self.color else None, soft_wrap=True
         )
@@ -507,7 +538,11 @@ class Printer:
             color_system=probe.color_system,
             soft_wrap=True,
             legacy_windows=False,
-        ).print(Markdown(text, code_theme=self.code_theme), markup=False, highlight=False)
+        ).print(
+            model_markdown(text, code_theme=self.code_theme, questions=questions),
+            markup=False,
+            highlight=False,
+        )
         self._write(buf.getvalue())
 
     # -- thinking ----------------------------------------------------------------------
@@ -557,7 +592,9 @@ class Printer:
             return
         if self.thinking_expanded:
             self._newline()
-            self._write(self._c(_CYAN, "✻ "))  # the thinking marker, as in the transcript viewer
+            self._write(
+                self._c(self.theme.accent_code, "✻ ")
+            )  # the thinking marker, as in the transcript viewer
             self._render_markdown(text.strip())
             self._line("")  # the thought entry stands alone too
         elif final:
@@ -589,10 +626,23 @@ class Printer:
         """Plain line outside any turn (slash-command output, banners)."""
         self._line(text)
 
+    def prompt(self, text: str) -> None:
+        """A dispatched prompt as a bold `> ` transcript line on the theme's prompt ground: the
+        bar marks the running prompt, a multi-line one continues indented with every row on it.
+        Padded to the terminal width only with colour — without it the blanks would trail. The
+        text is the user's buffer: control characters go (a tab would defeat the width count)."""
+        first, *rest = safe_text(text).expandtabs(4).split("\n")
+        code = self.theme.prompt_code
+        width = _terminal_size()[0] if self.color and self.theme.prompt_bg else 0
+        for line in [f"> {first}", *(f"  {r}" for r in rest)]:
+            pad = " " * max(width - _cwidth(line), 0)
+            self._line(self._c(code, line + pad))
+
     # -- finished calls: the ● in place ------------------------------------------------
 
     def _call_line(self, name: str, preview: str, bullet: str) -> str:
-        return f"{self._c(bullet, '●')} {self._c(_CYAN, name)} {' ' + preview}"  # not dim: a call
+        accent = self.theme.accent_code  # not dim: a call
+        return f"{self._c(bullet, '●')} {self._c(accent, name)} {' ' + preview}"
 
     def _diff_block(self, diff: str) -> None:
         """A write tool's diff under the `⎿` line: the box of `diff_box`, two cells in. The frame
@@ -602,10 +652,22 @@ class Printer:
         box = diff_box(diff, _terminal_size()[0] - 2)
         for kind, before, marker, after, pad in box:
             if kind == "border":
-                self._line("  " + self._c(_DIM, before))
+                self._line("  " + self._c(self.theme.dim_code, before))
                 continue
-            bg = _REMOVE_BG if kind == "-" else _ADD_BG if kind == "+" else _DIFF_BG
-            mark = _REMOVE_MARK if kind == "-" else _ADD_MARK if kind == "+" else bg
+            bg = (
+                self.theme.diff_remove_bg_code
+                if kind == "-"
+                else self.theme.diff_add_bg_code
+                if kind == "+"
+                else self.theme.diff_ctx_bg_code
+            )
+            mark = (
+                self.theme.diff_remove_mark_code
+                if kind == "-"
+                else self.theme.diff_add_mark_code
+                if kind == "+"
+                else bg
+            )
             tail = after + " " * pad
             row = (
                 self._c(bg, "│ " + before) + self._c(mark, marker) + self._c(bg, tail + " │")
@@ -629,7 +691,12 @@ class Printer:
         size = shutil.get_terminal_size()
         up = self._rows - b.row
         if (size.columns, size.lines) == b.size and up < size.lines:
-            line = self._call_line(b.name, b.preview, _RED if is_error else _GREEN) + "\n"
+            line = (
+                self._call_line(
+                    b.name, b.preview, self.theme.error_code if is_error else self.theme.ok_code
+                )
+                + "\n"
+            )
             rest = "".join(t for r, t in self._since if r > b.row)
             self._emit(f"\x1b[{up}A\r\x1b[J" + line + rest)
             # an earlier ● rewritten later reprints everything after it: keep the coloured text
@@ -683,45 +750,53 @@ class Printer:
         elif isinstance(ev, PermissionRequest):
             self._flush_text()
             name = safe_text(ev.call.name)  # the ToolCall is shared with the loop; never mutate it
-            self._line(f"  {self._c(_YELLOW, '⚠')} {self._c(_BOLD, name)}: {ev.preview}")
+            self._line(
+                f"  {self._c(self.theme.warn_code, '⚠')} {self._c(_BOLD, name)}: {ev.preview}"
+            )
             if not sys.stdin.isatty():
-                self._line(self._c(_DIM, "  [no terminal to ask — denied]"))
+                self._line(self._c(self.theme.dim_code, "  [no terminal to ask — denied]"))
             allowed = await self.ask(ev)
             if not ev.future.done():
                 ev.future.set_result(allowed)
         elif isinstance(ev, PermissionDecided):
             if ev.source == "auto" and not ev.allowed:  # an auto-allow is noise; a denial is news
-                self._line(self._c(_YELLOW, f"  ⚡ auto-denied: {ev.reason}"))
+                self._line(self._c(self.theme.warn_code, f"  ⚡ auto-denied: {ev.reason}"))
             elif not ev.allowed:
-                self._line(self._c(_DIM, f"  [denied] {ev.reason}"))
+                self._line(self._c(self.theme.dim_code, f"  [denied] {ev.reason}"))
         elif isinstance(ev, ToolCallFinished):
             self._recolor(ev.id, ev.is_error)
-            mark = self._c(_RED, "✗") if ev.is_error else "⎿"
-            more = self._c(_DIM, " · truncated") if ev.truncated else ""
+            mark = self._c(self.theme.error_code, "✗") if ev.is_error else "⎿"
+            more = self._c(self.theme.dim_code, " · truncated") if ev.truncated else ""
             self._line(f"  {mark} {ev.preview}{more}")  # like the call: only the notes are dim
             self._diff_block(ev.diff)  # the write tools: the change itself, under its summary
-            self._line(self._c(_DIM, f"    {ev.duration_ms / 1000:.1f}s"))  # its own line, under
+            self._line(
+                self._c(self.theme.dim_code, f"    {ev.duration_ms / 1000:.1f}s")
+            )  # its own line, under
             self._open_calls -= 1
             if self._open_calls <= 0:  # the last of its step: the execution stands alone, the next
                 self._open_calls = 0  # call or the answer starts fresh
                 self._line("")
         elif isinstance(ev, RetryScheduled):
             self._flush_text()
-            self._line(self._c(_YELLOW, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"))
+            self._line(
+                self._c(
+                    self.theme.warn_code, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"
+                )
+            )
         elif isinstance(ev, (CompactionStarted, CompactionFinished)):
             self._flush_text()
             if isinstance(ev, CompactionFinished):
                 self._line(
                     self._c(
-                        _DIM,
+                        self.theme.dim_code,
                         f"⚙ compacted {human_tokens(ev.before)} → {human_tokens(ev.after)} tokens",
                     )
                 )
             else:
-                self._line(self._c(_DIM, "⚙ compacting context…"))
+                self._line(self._c(self.theme.dim_code, "⚙ compacting context…"))
         elif isinstance(ev, LoopError):
             self._flush_text()
-            self._line(self._c(_RED, f"✗ {ev.message}"))
+            self._line(self._c(self.theme.error_code, f"✗ {ev.message}"))
         elif isinstance(ev, TurnFinished):
             self._flush_text()
             self._bullets.clear()
@@ -731,7 +806,7 @@ class Printer:
             # above the input as a `✻ …` row that reads like a new one — it is Ctrl-O's now
             self._think_done.clear()
             self._think_open.clear()
-            self._line(self._c(_DIM, self._usage_line(ev)))
+            self._line(self._c(self.theme.dim_code, self._usage_line(ev)))
 
 
 def _no_color() -> bool:

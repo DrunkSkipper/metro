@@ -33,6 +33,7 @@ from prompt_toolkit.layout.controls import UIContent, UIControl
 from prompt_toolkit.utils import get_cwidth
 
 from metro.status import StatusTheme
+from metro.theme import BUILT_INS
 
 Choices = Sequence[tuple[str, str]]  # (inserted text, description shown in the menu)
 
@@ -48,6 +49,7 @@ class Sources:
     models: Callable[[], Sequence[str]]  # for /model
     levels: Sequence[str]  # for /effort
     keys: Sequence[str] = ("vi", "emacs")  # for /keys
+    themes: Sequence[str] = tuple(BUILT_INS)  # for /theme
 
 
 class SlashCompleter(Completer):
@@ -91,6 +93,8 @@ class SlashCompleter(Completer):
             return [(level, "") for level in s.levels]
         if command == "keys":
             return [(key, "") for key in s.keys]
+        if command == "theme":
+            return [(name, "") for name in s.themes]
         if command == "queue":
             return [("clear", "drop the queued inputs")]
         if command == "resume":

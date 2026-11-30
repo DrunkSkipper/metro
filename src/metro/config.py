@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from metro.status import StatusTheme
+from metro.theme import Theme, default_theme, resolve_theme
 from metro.types import Prices
 
 
@@ -181,7 +182,9 @@ class Config:
     mcp_import_claude: bool = True
     telegram: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_TELEGRAM))
     status: StatusTheme = field(default_factory=StatusTheme)  # REPL toolbar colours
-    code_theme: str = "ansi_dark"  # markdown code blocks: the terminal's own palette
+    theme: Theme = field(default_factory=default_theme)  # the colours ([ui] theme, [themes.*])
+    themes: dict[str, Theme] = field(default_factory=dict)  # user themes, for `/theme`
+    code_theme: str = "monokai"  # markdown code blocks: the theme's unless [markdown] sets one
     editing_mode: str = "vi"  # REPL keys: vi (Esc → normal mode, j/k history) or emacs
     config_paths: list[Path] = field(default_factory=list)
 
@@ -304,6 +307,29 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         except Exception as e:
             raise ConfigError(f"[markdown] code_theme {theme!r}: {e}") from e
         cfg = replace(cfg, code_theme=str(theme))
+    if "ui" in data or "themes" in data:
+        ui = data.get("ui") or {}
+        user = data.get("themes") or {}
+        if not isinstance(ui, dict) or not isinstance(user, dict):
+            raise ConfigError("[ui] and [themes] must be tables")
+        if unknown := set(ui) - {"theme"}:
+            raise ConfigError(f"[ui] unknown keys: {', '.join(sorted(unknown))}")
+        name = ui.get("theme", cfg.theme.name)
+        if not isinstance(name, str):
+            raise ConfigError("[ui] theme must be a string")
+        try:
+            theme, themes = resolve_theme(name, user, cfg.themes)
+        except ValueError as e:
+            raise ConfigError(str(e)) from e
+        cfg = replace(
+            cfg,
+            theme=theme,
+            themes=themes,
+            # a changed theme brings its code-block style along, unless the layer sets one
+            code_theme=(
+                cfg.code_theme if "markdown" in data or theme == cfg.theme else theme.code_theme
+            ),
+        )
     if "repl" in data:
         mode = (data["repl"] or {}).get("editing_mode", cfg.editing_mode)
         if mode not in ("vi", "emacs"):
