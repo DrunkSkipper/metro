@@ -780,6 +780,8 @@ One entry per work session. Format:
   `git add -A`, while another agent works the same tree
 - broke: nothing of mine; a first draft of a test had a `if False else None` line and an
   unused `noqa` — both removed before the commit
-- next: the live wire check of an injected prompt on Z.ai (a `TextBlock` after the
-  `tool_result` blocks) still needs the user's go; a per-turn sub-agent budget; results under
-  their own ● line
+- next: a per-turn sub-agent budget; results under their own ● line. The live wire check ran
+  after the commit (the user's go): on Z.ai / glm-5.4 the results message
+  `[ToolResultBlock, TextBlock]` was accepted, the follow-up request succeeded and the answer
+  carried the clarification ("…and 2+2 is 4") — from outside the turn task, because no event
+  reaches the consumer while a tool runs (`_active_tools` is 0 at every yield)
