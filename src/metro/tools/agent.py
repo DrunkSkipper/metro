@@ -265,6 +265,14 @@ class Agent:
                 rec.state = "done"
                 self._registry.changed()
             raise
+        if not cancelled and parent.hooks is not None:  # SubagentStop is the parent's moment
+            outcome = await parent.hooks.run(
+                "SubagentStop",
+                {"tool_name": self.name, "tool_input": args, "stop_hook_active": False},
+                tool_name=self.name,
+            )
+            if outcome.blocked and answer:  # Claude Code sends the sub-agent on; the parent is told
+                answer += f"\n\n[SubagentStop hook] {outcome.reason or outcome.message}"
         if cancelled:
             # the sub-loop absorbs its cancellation into TurnFinished(cancelled); a tool must not
             # return normally from one — a direct `await` of it would carry the parent on past

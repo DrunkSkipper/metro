@@ -429,6 +429,14 @@ class LoopError:
     message: str
 
 
+@dataclass(slots=True)
+class HookNotice:
+    """A lifecycle hook's non-blocking trouble (a timeout, a crash, a malformed entry): said
+    once as a dim line, the turn goes on."""
+
+    text: str
+
+
 UIEvent = (
     TurnStarted
     | TurnStep
@@ -444,6 +452,7 @@ UIEvent = (
     | CompactionFinished
     | TurnFinished
     | LoopError
+    | HookNotice
 )
 
 

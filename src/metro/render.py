@@ -30,6 +30,7 @@ from metro.theme import Theme, default_theme
 from metro.types import (
     CompactionFinished,
     CompactionStarted,
+    HookNotice,
     LoopError,
     PermissionDecided,
     PermissionRequest,
@@ -740,8 +741,11 @@ class Printer:
         elif isinstance(ev, ToolCallFinished):
             self._recolor(ev.id, ev.is_error)
             mark = self._c(self.theme.error_code, "✗") if ev.is_error else "⎿"
-            more = self._c(self.theme.dim_code, " · truncated") if ev.truncated else ""
-            self._line(f"  {mark} {ev.preview}{more}")  # like the call: only the notes are dim
+            lines = ev.preview.split("\n")  # a summary of two lines (`tools.summary_of`): two rows
+            lines[-1] += self._c(self.theme.dim_code, " · truncated") if ev.truncated else ""
+            self._line(f"  {mark} {lines[0]}")  # like the call: only the notes are dim
+            for line in lines[1:]:  # the rest under the first, at the time's column
+                self._line(f"    {line}" if line else "")
             self._diff_block(ev.diff)  # the write tools: the change itself, under its summary
             self._line(self._c(self.theme.dim_code, f"    {ev.duration_ms / 1000:.1f}s"))  # its own line, under
             self._open_calls -= 1
@@ -765,6 +769,9 @@ class Printer:
         elif isinstance(ev, LoopError):
             self._flush_text()
             self._line(self._c(self.theme.error_code, f"✗ {ev.message}"))
+        elif isinstance(ev, HookNotice):
+            self._flush_text()
+            self._line(self._c(self.theme.warn_code, f"  ⚠ {safe_text(ev.text)}"))
         elif isinstance(ev, TurnFinished):
             self._flush_text()
             self._bullets.clear()

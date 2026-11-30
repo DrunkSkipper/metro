@@ -94,6 +94,13 @@ Each memory file looks like:
 # (`AgentLoop.inject`), marked so the model knows it is not the transcript's next turn
 INJECTED_NOTE = "The user sent this while you were working: {text}"
 
+# a hook's stdout when it is context (UserPromptSubmit, SessionStart), appended to the user's
+# message and marked — the model must know the user did not type it; a Stop hook's
+# `decision: block` sends the model on, its reason as the next user message
+HOOK_CONTEXT_NOTE = "Context from a {event} hook, not typed by the user:\n{text}"
+STOP_HOOK_NOTE = "A Stop hook blocked the end of the turn — continue: {reason}"
+_STOP_HOOK_CONTINUATIONS = 5  # times a Stop hook may send the model on within one turn
+
 # appended to the session's prompt for a sub-agent (the Agent tool): a fresh conversation under
 # the same instructions whose last message is handed back verbatim as a tool result
 SUBAGENT_PROMPT = """\

@@ -917,6 +917,8 @@ class Repl:
         try:
             for note in await self.rt.connect_mcp():
                 self.printer.message(self._color(f"metro: {note}", self.printer.theme.dim_code))
+            for note in await self.rt.session_start():
+                self.printer.message(self._color(f"metro: {note}", self.printer.theme.dim_code))
             self._refresh_mcp_status()
             while not self.exiting:
                 if self.serialize_prompts:
@@ -950,6 +952,7 @@ class Repl:
             if self._running():
                 self._cancel()
             await self._wait_idle()
+            await self.rt.session_end()
             await self.rt.aclose()
         return self.exit_code
 

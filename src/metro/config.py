@@ -165,6 +165,7 @@ class Config:
     max_turns: int | None = None  # None = no cap on API turns per user turn (Ctrl-C is the brake)
     max_agents: int = 4  # sub-agents (the Agent tool) running at a time; more wait their turn
     no_mcp: bool = False
+    no_hooks: bool = False  # do not load Claude Code's lifecycle hooks from the settings files
     no_status: bool = False
     prices: dict[str, Prices] = field(default_factory=dict)
     compact_at: float = 0.8
@@ -240,6 +241,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "max_turns",
         "max_agents",
         "no_mcp",
+        "no_hooks",
         "no_status",
         "compact_at",
         "keep_turns",

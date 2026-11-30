@@ -127,6 +127,24 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `~/.metro/logs/mcp-<name>.log`. Server specs: metro's `[mcp.servers.*]` wins by name over
   Claude Code's `~/.claude.json` (user + `projects/<cwd>` local scope) and `<cwd>/.mcp.json`;
   stdio transport only.
+- **Hooks** (`hooks.py`) are Claude Code's, from the same settings files (`~/.claude/settings.json`,
+  `<cwd>/.claude/settings.json`, `.claude/settings.local.json`; `Hooks.load`, concatenated per
+  event; malformed entries → `problems`, said at startup). `Hooks.run(event, data, tool_name=)`
+  fires the matching commands (`matcher`, `async`) with Claude Code's JSON + newline on stdin,
+  bounded by `timeout`, in the hook's own process group, and returns a `HookOutcome`: all hooks
+  run, the **first** block (exit 2) is kept (`message`), exits 0 give `context` and a JSON
+  decision (`_decide`: PreToolUse's `hookSpecificOutput.permissionDecision` — `ask` reads as deny,
+  metro cannot ask after its rules — and Stop/SubagentStop's top-level `decision: block`), the
+  rest are `errors` → `HookNotice` events (a dim `⚠` line). The loop's moments: UserPromptSubmit
+  at the top of `run_turn` (a block → `LoopError`, nothing appended; context → `HOOK_CONTEXT_NOTE`
+  under the prompt), PreToolUse after the permission decisions (a denial is `finished[i]` with an
+  error output, permission `"hook"` in the record, so the pairing holds), PostToolUse in `one(i)`
+  (a block appended to the content as `[PostToolUse hook]`), PermissionRequest + Notification
+  before a `PermissionRequest` is yielded, Stop after `_steps` ended with END_TURN (`block` →
+  `STOP_HOOK_NOTE` as the next user message, `_STOP_HOOK_CONTINUATIONS` = 5 per turn), PreCompact
+  in `_compact`; the Agent tool fires SubagentStop with the parent's hooks (sub-loops have
+  `hooks=None`); the frontends call `rt.session_start()` (stdout → `loop.hook_context`, for the
+  first turn only) and `rt.session_end()`. `--no-hooks` / `no_hooks` → `Runtime.hooks is None`.
 - **Prompts** (`prompts.py`): the environment block names ripgrep when `rg` is installed, and
   the bash/grep tool descriptions point at `rg` / the `grep` tool instead of shell `grep` —
   keep that nudge. Tools: bash and `rg` are subprocesses (own process group, cancellable);

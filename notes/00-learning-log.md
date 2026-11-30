@@ -839,5 +839,29 @@ One entry per work session. Format:
   let me write — the project's `.claude/skills` is the legitimate home here
 - broke: the pty completion and vim-keys tests (one more command, one row less footer); the diff
   test's dim count (the side cells) and width
-- next: hooks (Claude Code's lifecycle shell hooks) — the next ask; the toolbar under the
-  colour theme; the running prompt's bar reverting
+- next: the toolbar under the colour theme; the running prompt's bar reverting
+
+## 2026-11-30 — hooks, Claude Code's (metro's turn)
+- did: `hooks.py` — the `hooks` tables of the same three settings files, concatenated per event;
+  `Hooks.run` fires the commands with Claude Code's JSON (+ newline) on stdin, in their own
+  process group, bounded by `timeout`, `async` ones left alone; the outcome keeps the first
+  block, the context of the exits 0, a JSON decision, and the rest as errors → `HookNotice` (a
+  dim ⚠ line). The loop: UserPromptSubmit (refuse → LoopError, nothing appended; context under
+  the prompt), PreToolUse after the permission decisions (a denial is an error output with
+  permission "hook" in the record, so the pairing holds), PostToolUse (a block appended to the
+  result), PermissionRequest + Notification before an ask, Stop after an END_TURN (`decision:
+  block` → `STOP_HOOK_NOTE` as the next user message, five a turn), PreCompact in `_compact`;
+  the Agent tool fires SubagentStop; `rt.session_start()` → `loop.hook_context` for the first
+  turn, `rt.session_end()` at the end; `--no-hooks`. Tests: 13, real `sh -c` hooks. 324
+- learned: the user's `~/.claude/settings.json` already has the full set (iTerm status on every
+  event, caffeinate, a Telegram note and a beep on Stop) — metro's "same setup" makes them run
+  unchanged, so the semantics had to be Claude Code's, not mine: all matching hooks run and the
+  first block counts (I had "a block ends the event" first); Stop's `decision` is top-level
+  while PreToolUse nests under `hookSpecificOutput`; `head` on `~/.config/iterm2/cc-status`
+  dumped a binary — look before reading a hook; `yield from` is a SyntaxError in an async
+  generator; a `sh -c` inside `sh -c` expands `$var` in the outer shell — the stdin needs the
+  trailing newline for `read -r line` hooks; FakeTool's schema is `{text}` and awaits `on_run`
+- broke: nothing in the suite (hooks are inert without settings); the hooks tests caught the
+  last-block bug and the whole-group drop on one bad hook
+- next: `updatedInput` (PreToolUse rewriting a call's arguments) is not honoured; a metro-native
+  `[hooks.<event>]` table in config.toml; the Telegram frontend fires no SessionStart/End

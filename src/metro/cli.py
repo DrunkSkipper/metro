@@ -57,6 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="continue the latest session for this cwd",
     )
     p.add_argument("--no-mcp", action="store_true", help="do not start MCP servers")
+    p.add_argument("--no-hooks", action="store_true", help="do not run the lifecycle hooks")
     p.add_argument("--no-status", action="store_true", help="hide the status line")
     p.add_argument("--config", type=Path, help="extra config file (default: ~/.config/metro/config.toml)")
     p.add_argument("--version", action="version", version=f"metro {__version__}")
@@ -75,6 +76,7 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         max_agents=args.max_agents if args.max_agents is not None else cfg.max_agents,
         permission_mode=args.permission_mode or cfg.permission_mode,
         no_mcp=cfg.no_mcp or args.no_mcp,
+        no_hooks=cfg.no_hooks or args.no_hooks,
         no_status=cfg.no_status or args.no_status,
     )
 
@@ -98,6 +100,8 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
     try:
         for note in await rt.connect_mcp():
             print(f"metro: {note}", file=sys.stderr)
+        for note in await rt.session_start():
+            print(f"metro: {note}", file=sys.stderr)
         async for ev in rt.loop.run_turn(prompt):
             if isinstance(ev, LoopError):
                 code = 1
@@ -105,6 +109,7 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
                 code = 130
             await printer.handle(ev)
     finally:
+        await rt.session_end()
         await rt.aclose()
     return code
 

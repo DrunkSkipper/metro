@@ -13,6 +13,7 @@ from metro import __version__
 from metro.auto_mode import AutoModeClassifier
 from metro.compact import Compactor
 from metro.config import Config, ProviderConfig, metro_dir
+from metro.hooks import Hooks
 from metro.instructions import (
     load_instructions,
     load_memory_index,
@@ -47,6 +48,8 @@ class Runtime:
     mcp: MCPManager | None = None
     mcp_notes: list[str] = field(default_factory=list)
     agents: AgentRegistry = field(default_factory=AgentRegistry)  # sub-agents in flight, for the UI
+    hooks: Hooks | None = None  # Claude Code's lifecycle hooks; None with --no-hooks
+    hook_notes: list[str] = field(default_factory=list)  # malformed settings entries, start notes
 
     async def connect_mcp(self) -> list[str]:
         """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""
@@ -56,6 +59,23 @@ class Runtime:
         for tool in tools:
             self.loop.tools.add(tool)
         return list(self.mcp_notes)
+
+    async def session_start(self) -> list[str]:
+        """The SessionStart hooks, once: their stdout becomes the first turn's context, their
+        troubles notes. The malformed settings entries are notes too."""
+        notes = list(self.hook_notes)
+        if self.hooks is None:
+            return notes
+        outcome = await self.hooks.run("SessionStart", {"source": "startup"})
+        self.loop.hook_context = outcome.context
+        return notes + [f"SessionStart hook: {e}" for e in outcome.errors]
+
+    async def session_end(self, reason: str = "exit") -> None:
+        """The SessionEnd hooks (bounded by their timeouts), then the fire-and-forget ones."""
+        if self.hooks is None:
+            return
+        await self.hooks.run("SessionEnd", {"reason": reason})
+        await self.hooks.close()
 
     async def aclose(self) -> None:
         if self.mcp is not None:
@@ -184,6 +204,7 @@ def build_runtime(
         except ValueError as e:
             specs, notes = [], [f"mcp: {e}"]
         mcp = MCPManager(specs, log_dir=metro_dir() / "logs", warn=notes.append)
+    hooks = None if cfg.no_hooks else Hooks.load(cwd, session.id, session.path)
     loop = AgentLoop(
         provider=provider,
         model=pc.model,
@@ -204,6 +225,7 @@ def build_runtime(
         prices=cfg.prices,
         messages=messages,
         on_activity=on_activity,
+        hooks=hooks,
     )
     attach_agent(loop.tools, loop)
     return Runtime(
@@ -217,6 +239,8 @@ def build_runtime(
         mcp=mcp,
         mcp_notes=notes,
         agents=agents,
+        hooks=hooks,
+        hook_notes=list(hooks.problems) if hooks is not None else [],
     )
 
 

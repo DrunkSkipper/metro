@@ -54,8 +54,9 @@ metro telegram [--cwd DIR] [--allow CHAT_ID]…   headless, driven from Telegram
 
 Flags: `--provider` `--model` `--base-url` `--max-tokens` `--effort low|medium|high|xhigh|max`
 `--max-turns` `-p/--permission-mode auto|ask|yolo`
-`--no-mcp` `--no-status` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
-same parser (`--resume`/`--continue` and a prompt are ignored there).
+`--no-mcp` `--no-hooks` `--no-status` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
+same parser (`--resume`/`--continue` and a prompt are ignored there). Hooks — Claude Code's, from the same
+settings files — are a section below.
 
 REPL: the prompt stays live during turns, at the bottom of the screen just above the toolbar and
 outlined by a rule above and below the input row — text scrolls above it and the toolbar is the
@@ -301,6 +302,25 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-30 | Sub-agent control: the Agent tool registers every sub-agent in flight in `AgentRegistry` (`Runtime.agents`: waiting / running / paused / cancelled / done, its loop, its task); the sub-loop runs in a task of its own with a `resume_gate` awaited before each step; the REPL shows a bar under the hint row only while sub-agents run and a menu over the prompt (Ctrl-A / `/agents`: j/k select, Enter the transcript in the viewer, p pause/resume, x cancel) | sub-agents could only be watched; a pause between steps needs no streaming interrupt (the step under way finishes, the parent waits on the call like on any tool); a cancel must reach that sub-agent's task alone — the call's task is the parent's gather child, so cancelling it would cancel the turn, hence the inner task and the `[sub-agent cancelled by the user]` error result; the viewer reuses the Ctrl-O detour (`_AGENT_HISTORY`) so the draft survives like Ctrl-O's |
 | 2026-11-30 | Tool calls print as `● name(args)` (Printer and viewer); the status bar's activity is `⏵ executing <tool>` and its tokens `↓ in · ↑ out`; the diff box paints only its inside (the side `│` are the frame's) and, in the viewer, is one column short of the width; the viewer's footer is one row (title and quit hint, no key list) | Claude Code's call shape; the bar is a glance — the arguments are on the call line; the ground on the side cells made the outline look broken against the plain top and bottom; a row that reaches the viewer window's edge wraps into a blank row under every line; the keys are in the README, a vim user does not read them off a footer |
 | 2026-11-30 | Ruff line length 140 (was 100); the working rules forbid editing through shell scripts (`sed -i`, `python - <<EOF` + `write_text`) — the file tools only; a project-level `code-review` skill (`.claude/skills/code-review`) for the standard pass of `review-full` | 100 wrapped the dataclass and f-string lines the theme and menu code is made of; the user: "this won't fly on built binary" — a frozen build has no source tree, and the file tools' read-before-write check and diff are the audit trail; the user-level skill dir is agent configuration the agent may not write |
+| 2026-11-30 | Hooks, Claude Code's: `hooks.py` reads the `hooks` tables of the same settings files (user, project, project-local; concatenated per event), runs the commands with Claude Code's JSON on stdin and reads Claude Code's exit codes (0 = context or a JSON decision, 2 = block; anything else = a dim notice), with `matcher`, `timeout`, `async`; the loop asks at UserPromptSubmit (refuse or context), PreToolUse (deny → the call's error result), PostToolUse (a block appended to the result), PermissionRequest + Notification, Stop and SubagentStop (`decision: block` sends the model on, five times a turn at most), PreCompact; the frontends fire SessionStart (context for the first turn) and SessionEnd; `--no-hooks`; sub-loops carry no hooks | the user's own `~/.claude/settings.json` already has the full set (iTerm status, caffeinate, a Telegram note and a beep on Stop) — "same setup as Claude Code" means they run under metro unchanged; a Stop hook's block must be bounded or a hook loops the model forever; a PreToolUse denial is answered like any error result so the transcript stays paired; `async` hooks are awaited at the session end, bounded by their timeouts |
+
+## Hooks
+
+Claude Code's hooks, the same setup: the `hooks` tables of `~/.claude/settings.json`, `<cwd>/.claude/settings.json`
+and `<cwd>/.claude/settings.local.json` (`CLAUDE_CONFIG_DIR` honoured; one event's lists are concatenated in that
+order). A hook is a shell command that gets Claude Code's JSON on stdin — `session_id`, `transcript_path` (metro's
+JSONL session file), `cwd`, `hook_event_name` and the event's fields (`prompt`; `tool_name`, `tool_input`,
+`tool_response`; `message`) — and answers with its exit code: 0 is success (stdout is context for `UserPromptSubmit`
+and `SessionStart`, appended to the user's message and marked as a hook's; a JSON `hookSpecificOutput.permissionDecision`
+denies a `PreToolUse` with its reason, a top-level `decision: block` sends a `Stop` or `SubagentStop` on with its
+`reason`, five times a turn at most), 2 blocks — stderr goes to the model as the call's result (`PreToolUse`,
+`PostToolUse`), to the user as a line while the prompt is not sent (`UserPromptSubmit`), or to the model as the next
+user message (`Stop`) — anything else is a non-blocking error, a dim `⚠` line. `matcher` is a tool name or a regex over
+it ("" = every tool), `timeout` seconds (60), `async: true` fires and forgets (waited for at the session end). Events:
+`SessionStart`, `UserPromptSubmit`, `PreToolUse`, `PostToolUse`, `PermissionRequest` and `Notification` (a permission
+ask), `Stop`, `SubagentStop`, `PreCompact`, `SessionEnd`; events metro has no moment for are ignored, malformed entries
+are skipped and said at startup. `--no-hooks` or `no_hooks = true` turns them off; sub-agents fire no hooks of their
+own — the parent's `SubagentStop` is their moment.
 
 ## Secrets policy
 
