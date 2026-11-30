@@ -74,10 +74,7 @@ async def test_thinking_collapsed_writes_nothing_but_keeps_the_turn_for_the_pane
 
 
 def test_thinking_lines_render_markdown_markers_as_structure() -> None:
-    text = (
-        "### Heading\n\n- item one with `code` and *emphasis*\n- item two\n\n"
-        "```python\nx = 1\n```\n\ntail\n"
-    )
+    text = "### Heading\n\n- item one with `code` and *emphasis*\n- item two\n\n```python\nx = 1\n```\n\ntail\n"
     assert thinking_lines(text, 40, 10) == [
         "Heading",
         "",
@@ -110,9 +107,7 @@ async def test_thinking_expanded_writes_whole_paragraphs_only() -> None:
     assert "Para two" not in text
     await p.handle(ThinkingDelta(" two.\n\n```python\nx = 1\n\nstill code\n```\n"))
     text = out.getvalue()
-    assert (
-        "✻ \x1b[0mPara two, part two." in text and "still code" in text
-    )  # the fence kept its blank line
+    assert "✻ \x1b[0mPara two, part two." in text and "still code" in text  # the fence kept its blank line
     await p.handle(TextDelta("answer"))
     assert "answer" not in out.getvalue()  # text is still buffered for the end of the message
     await p.handle(END)
@@ -214,9 +209,7 @@ async def test_side_answer_is_counted_like_any_line() -> None:
     await p.handle(ToolCallStarted("1", "bash", {}, "sleep 2"))
     await p.handle(TextDelta("live"))  # the turn's buffer, not the side answer's
     assert p.calls_in_flight
-    done = TurnFinished(
-        StopReason.END_TURN, Usage(input_tokens=150, output_tokens=5), 0.0, 1, False, 155
-    )
+    done = TurnFinished(StopReason.END_TURN, Usage(input_tokens=150, output_tokens=5), 0.0, 1, False, 155)
     rows = p._rows
     p.side_answer("**side** answer", done, 1.8)  # printed under the open ●
     assert p._rows - rows == 3  # header, one markdown row, the usage line — every one counted
@@ -269,9 +262,7 @@ async def test_questions_to_the_user_are_bold(monkeypatch: pytest.MonkeyPatch) -
     out = _Tty()
     p = Printer(out=out, color=True, thinking="expanded")
     await p.handle(ThinkingDelta("Why this?\n\n"))
-    await p.handle(
-        TextDelta("Added it.\n\n- Keep it?\n- Drop it.\n\n```sh\necho hi?\n```\n\nWant more?")
-    )
+    await p.handle(TextDelta("Added it.\n\n- Keep it?\n- Drop it.\n\n```sh\necho hi?\n```\n\nWant more?"))
     await p.handle(END)
     text = out.getvalue()
     assert "\x1b[1mWant more?\x1b[0m" in text and "\x1b[1mKeep it?\x1b[0m" in text
@@ -355,9 +346,7 @@ async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
     # the second rewrite starts at its own row (three up: the sibling, the result and its time —
     # no blank yet, the step is still open): the green ● above is neither erased nor reprinted
     assert f"\x1b[3A\r\x1b[J{ERR}●\x1b[0m " in text and text.count(GREEN_BULLET) == 1
-    assert (
-        f"{ERR}✗\x1b[0m exit 1\n" in text and f"{DIM}    0.0s\x1b[0m\n\n" in text
-    )  # the blank closes the step
+    assert f"{ERR}✗\x1b[0m exit 1\n" in text and f"{DIM}    0.0s\x1b[0m\n\n" in text  # the blank closes the step
     assert text.count("\n\n") == 1  # one blank for the whole step, after its last result
 
 
@@ -434,11 +423,7 @@ async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.M
     p = Printer(out=out, color=True)
     diff = "@@ -3,2 +3,2 @@\n keep\n-\x1b[35mold\n+new\n@@ -20 +20 @@\n-a\n+b"
     await p.handle(ToolCallStarted("1", "update_file", {}, "a.py"))
-    await p.handle(
-        ToolCallFinished(
-            "1", "update_file", False, "Updated a.py (2 replacements, +2 -2)", 5.0, False, diff=diff
-        )
-    )
+    await p.handle(ToolCallFinished("1", "update_file", False, "Updated a.py (2 replacements, +2 -2)", 5.0, False, diff=diff))
     text = out.getvalue()
     rows = text[text.index("  ⎿") :].split("\n")
     plain = [_ANSI.sub("", r) for r in rows]
@@ -455,18 +440,13 @@ async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.M
         "20 + b",
     ]
     assert "\x1b[48;5;235m" in rows[2] and "\x1b[48;5;52m" in rows[3] and "\x1b[48;5;22m" in rows[4]
-    assert (
-        MONOKAI.diff_remove_mark_code + "-\x1b[0m" in rows[3]
-        and MONOKAI.diff_add_mark_code + "+\x1b[0m" in rows[4]
-    )
+    assert MONOKAI.diff_remove_mark_code + "-\x1b[0m" in rows[3] and MONOKAI.diff_add_mark_code + "+\x1b[0m" in rows[4]
     assert sum(r.count("\x1b[2m") for r in rows[1:9]) == 2  # the frame only: no dimmed line
     assert "\x1b[35m" not in text and "old" in text
     assert rows[9] == DIM + "    0.0s\x1b[0m" and rows[10] == ""
     out = io.StringIO()
     p = Printer(out=out, color=False)  # without colour the box is still the layout, in plain text
-    await p.handle(
-        ToolCallFinished("1", "update_file", False, "Created a.py (1 line)", 5.0, False, diff="")
-    )
+    await p.handle(ToolCallFinished("1", "update_file", False, "Created a.py (1 line)", 5.0, False, diff=""))
     assert out.getvalue() == "  ⎿ Created a.py (1 line)\n    0.0s\n\n"  # no hunks: no box
     await p.handle(
         ToolCallFinished(

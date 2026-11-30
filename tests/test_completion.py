@@ -127,9 +127,7 @@ def test_menu_rows_mark_the_selection_and_truncate() -> None:
     # a long description is cut with an ellipsis to the row's width: 2 + 5 + 2 + 11 = 20
     (row,) = menu_rows([("/exit", "x" * 50)], None, 20, theme)
     assert "".join(t for _, t in row) == "  /exit  " + "x" * 10 + "…"
-    assert menu_rows([("/exit", "x" * 50)], None, 8, theme) == [
-        [(dim, "  "), ("", "/exit  "), (dim, ""), (dim, "")]
-    ]
+    assert menu_rows([("/exit", "x" * 50)], None, 8, theme) == [[(dim, "  "), ("", "/exit  "), (dim, ""), (dim, "")]]
 
 
 def test_menu_rows_mark_a_list_that_continues() -> None:
@@ -158,9 +156,7 @@ async def test_repl_wires_the_completer_and_the_popup(tmp_path: Path) -> None:
         assert repl._slash_input()() and buf.text == "/e"
         menu = repl.pt.menu  # ConditionalContainer → Window → control
         control = menu.content.content
-        assert (
-            isinstance(control, CompletionMenuControl) and control.max_rows == COMPLETION_ROWS == 6
-        )
+        assert isinstance(control, CompletionMenuControl) and control.max_rows == COMPLETION_ROWS == 6
         main = repl.pt.app.layout.container.children[1].content.content.children[0]
         rows = main.alternative_content.content.children  # prompt rows, popup, rule, input, search
         assert rows[1] is menu and rows[2].char == "─"  # right above the input's upper rule

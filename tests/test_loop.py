@@ -69,9 +69,7 @@ async def test_text_only_turn(tmp_path: Path) -> None:
 
 async def test_tool_round_trip_keeps_pairing(tmp_path: Path) -> None:
     tool = FakeTool("echo", output="pong")
-    loop = make_loop(
-        FakeProvider([Call("echo", {"text": "ping"}), Say("pong!")]), tmp_path, tools=[tool]
-    )
+    loop = make_loop(FakeProvider([Call("echo", {"text": "ping"}), Say("pong!")]), tmp_path, tools=[tool])
     events = await collect(loop, "hi")
     assert tool.calls == [{"text": "ping"}]
     assert [m.role for m in loop.messages] == [Role.USER, Role.ASSISTANT, Role.USER, Role.ASSISTANT]
@@ -184,9 +182,7 @@ async def test_permission_ask_answered_no(tmp_path: Path) -> None:
 async def test_max_tokens_tool_use_is_never_run(tmp_path: Path) -> None:
     tool = FakeTool("echo")
     loop = make_loop(
-        FakeProvider(
-            [Stop(StopReason.MAX_TOKENS, tool=("echo", {"text": "partial"})), Say("retried")]
-        ),
+        FakeProvider([Stop(StopReason.MAX_TOKENS, tool=("echo", {"text": "partial"})), Say("retried")]),
         tmp_path,
         tools=[tool],
     )
@@ -235,9 +231,7 @@ async def test_max_turns(tmp_path: Path) -> None:
 async def test_cancel_during_tool_closes_tool_uses(tmp_path: Path) -> None:
     gate = asyncio.Event()  # never set: the tool blocks until the cancel
     slow = FakeTool("slow", block=gate)
-    loop = make_loop(
-        FakeProvider([Call("slow", {"text": "x"}), Say("never")]), tmp_path, tools=[slow]
-    )
+    loop = make_loop(FakeProvider([Call("slow", {"text": "x"}), Say("never")]), tmp_path, tools=[slow])
 
     async def run() -> list:
         return await collect(loop, "hi")
@@ -403,9 +397,7 @@ async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path
     diff = "@@ -2 +2 @@\n-two\n+TWO"
     summary = "Updated a.py (1 replacement, +1 -1)"
     tool = FakeTool("update_file", output=f"{summary}\n{diff}", summary=summary, diff=diff)
-    loop = make_loop(
-        FakeProvider([Call("update_file", {"text": "x"}), Say("done")]), tmp_path, tools=[tool]
-    )
+    loop = make_loop(FakeProvider([Call("update_file", {"text": "x"}), Say("done")]), tmp_path, tools=[tool])
     events = await collect(loop, "hi")
     done = next(e for e in events if isinstance(e, ToolCallFinished))
     assert done.preview == summary and done.diff == diff
@@ -418,9 +410,7 @@ async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path
     assert record["summary"] == summary and record["diff"] == diff
     assert Message.from_dict(loop.messages[2].to_dict()).tool_results()[0] == block  # replayed
     plain = FakeTool("read_file", output="x\ny")
-    loop = make_loop(
-        FakeProvider([Call("read_file", {"text": "x"}), Say("done")]), tmp_path, tools=[plain]
-    )
+    loop = make_loop(FakeProvider([Call("read_file", {"text": "x"}), Say("done")]), tmp_path, tools=[plain])
     events = await collect(loop, "hi")
     done = next(e for e in events if isinstance(e, ToolCallFinished))
     assert done.preview == "x ⏎ y" and done.diff == ""  # a tool that declares nothing
@@ -435,9 +425,7 @@ async def test_an_injected_prompt_rides_with_the_next_tool_results(tmp_path: Pat
     frontend, and nothing stays pending."""
     gate = asyncio.Event()
     tool = FakeTool("slow", block=gate)
-    loop = make_loop(
-        FakeProvider([Call("slow", {"text": "x"}), Say("done")]), tmp_path, tools=[tool]
-    )
+    loop = make_loop(FakeProvider([Call("slow", {"text": "x"}), Say("done")]), tmp_path, tools=[tool])
     run = asyncio.ensure_future(collect(loop, "first"))
     async with asyncio.timeout(5):
         while loop._active_tools == 0:  # noqa: ASYNC110

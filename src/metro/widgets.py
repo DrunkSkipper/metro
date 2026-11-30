@@ -48,9 +48,7 @@ def label_starts(labels: Sequence[str], columns: Sequence[int], width: int = TRA
     return starts
 
 
-def slider_rows(
-    levels: Sequence[str], picked: str, theme: StatusTheme, *, title: str, width: int = TRACK
-) -> list[StyleAndTextTuples]:
+def slider_rows(levels: Sequence[str], picked: str, theme: StatusTheme, *, title: str, width: int = TRACK) -> list[StyleAndTextTuples]:
     """The box's four rows, each `width + 4` cells: the title border, the labels (the picked one
     bold magenta), the track (magenta up to the bold knob, dim after it), the hint border."""
     dim = theme.pt_style("dim")
@@ -102,17 +100,13 @@ def slider_text(
     return out
 
 
-def effort_slider(
-    levels: Sequence[str], picked: Callable[[], str], theme: StatusTheme
-) -> AnyContainer:
+def effort_slider(levels: Sequence[str], picked: Callable[[], str], theme: StatusTheme) -> AnyContainer:
     """The slider as a full-width Window as tall as its rows: the float that carries it spans
     the input block, and the box is centred inside it per render, so the block's own text never
     shows beside the box."""
 
     def text() -> StyleAndTextTuples:
         columns = get_app().output.get_size().columns
-        return slider_text(
-            levels, picked(), theme, title="effort", pad=max(0, columns - WIDTH) // 2
-        )
+        return slider_text(levels, picked(), theme, title="effort", pad=max(0, columns - WIDTH) // 2)
 
     return Window(FormattedTextControl(text), dont_extend_height=True)

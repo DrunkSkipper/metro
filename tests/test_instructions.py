@@ -23,9 +23,7 @@ def make_tree(root: Path) -> tuple[Path, Path]:
     proj = root / "work" / "proj"
     (proj / ".claude" / "rules").mkdir(parents=True)
     (root / "work" / "CLAUDE.md").write_text("parent dir instructions\n")
-    (proj / "CLAUDE.md").write_text(
-        "project root\n@./docs/style.md\n@missing/file.md\ncontact me@example.com\n"
-    )
+    (proj / "CLAUDE.md").write_text("project root\n@./docs/style.md\n@missing/file.md\ncontact me@example.com\n")
     (proj / ".claude" / "CLAUDE.md").write_text("project .claude\n")
     (proj / "CLAUDE.local.md").write_text("local private\n")
     (proj / ".claude" / "rules" / "b.md").write_text("rule b\n")
@@ -64,13 +62,8 @@ def test_expand_imports_relative_and_depth(tmp_path: Path) -> None:
     base = tmp_path / "a.md"
     base.write_text("x\n@./home.md\n@b.md\n")
     (tmp_path / "home.md").write_text("from home\n")
-    assert expand_imports(base.read_text(), base) == (
-        "x\n<!-- from " + str(tmp_path / "home.md") + " -->\nfrom home\n\n@b.md\n"
-    )
-    assert (
-        expand_imports("top\n@./home.md", base, depth=0)
-        == "top\n<!-- from " + str(tmp_path / "home.md") + " -->\nfrom home\n"
-    )
+    assert expand_imports(base.read_text(), base) == ("x\n<!-- from " + str(tmp_path / "home.md") + " -->\nfrom home\n\n@b.md\n")
+    assert expand_imports("top\n@./home.md", base, depth=0) == "top\n<!-- from " + str(tmp_path / "home.md") + " -->\nfrom home\n"
 
 
 def test_memory_slug_and_dir(tmp_path: Path) -> None:
@@ -99,15 +92,11 @@ def test_environment_block_names_ripgrep_when_installed(monkeypatch: pytest.Monk
 
     from metro.prompts import environment_block
 
-    monkeypatch.setattr(
-        "shutil.which", lambda name: "/opt/homebrew/bin/rg" if name == "rg" else None
-    )
+    monkeypatch.setattr("shutil.which", lambda name: "/opt/homebrew/bin/rg" if name == "rg" else None)
     block = environment_block(Path("/tmp/proj"), now=datetime(2026, 11, 29))
     assert "ripgrep (`rg`) is installed" in block and "not `grep`" in block
     monkeypatch.setattr("shutil.which", lambda name: None)
-    assert "no ripgrep installed" in environment_block(
-        Path("/tmp/proj"), now=datetime(2026, 11, 29)
-    )
+    assert "no ripgrep installed" in environment_block(Path("/tmp/proj"), now=datetime(2026, 11, 29))
 
 
 def test_own_source_block_names_the_running_checkout() -> None:
@@ -158,8 +147,4 @@ def test_composed_prompt_has_the_self_modification_section() -> None:
     )
     assert "# Harness" in prompt and "# Changing metro itself" in prompt
     # after the environment (the facts), before the user's instructions
-    assert (
-        prompt.index("# Environment")
-        < prompt.index("# Changing metro itself")
-        < prompt.index("# Instructions from")
-    )
+    assert prompt.index("# Environment") < prompt.index("# Changing metro itself") < prompt.index("# Instructions from")

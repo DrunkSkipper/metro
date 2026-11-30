@@ -19,9 +19,7 @@ def test_defaults() -> None:
     assert pc.name == "zai" and pc.auth == "bearer" and pc.model == "glm-5.4"
     assert pc.cache_control is False and pc.fast_model == "glm-5.3-flash"
     assert pc.base_url == "https://api.z.ai/api/anthropic" and pc.context_limit == 1_000_000
-    assert (
-        cfg.permissions["allow_tools"][0] == "read_file" and "sudo " in cfg.permissions["deny_bash"]
-    )
+    assert cfg.permissions["allow_tools"][0] == "read_file" and "sudo " in cfg.permissions["deny_bash"]
     assert cfg.permission_mode == "auto" and cfg.max_turns is None  # no cap by default
     assert pc.auto_mode_model == ""  # empty = the main model classifies
 
@@ -56,15 +54,10 @@ allowed_chats = ["123"]
     )
     cfg = load_config([f])
     assert cfg.provider == "anthropic" and cfg.model == "claude-sonnet-5-5" and cfg.max_turns == 7
-    assert (
-        cfg.providers["zai"].model == "glm-5.3-flash[1m]"
-        and cfg.providers["zai"].cache_control is False
-    )
+    assert cfg.providers["zai"].model == "glm-5.3-flash[1m]" and cfg.providers["zai"].cache_control is False
     assert cfg.providers["zai"].base_url  # untouched by the partial section
     assert cfg.prices["glm-5.4[1m]"] == Prices(2.0, 8.0, 0.4)
-    assert cfg.permissions["allow_bash"] == ["ls"] and cfg.permissions["deny_tools"] == [
-        "mcp__gitlab__*"
-    ]
+    assert cfg.permissions["allow_bash"] == ["ls"] and cfg.permissions["deny_tools"] == ["mcp__gitlab__*"]
     assert cfg.permissions["allow_tools"]  # defaults survive partial sections
     assert cfg.read_roots == [Path.home() / "src"] and cfg.write_roots == [Path("/tmp/w")]
     assert cfg.mcp_servers["echo"]["args"] == ["s3cret"]
@@ -85,9 +78,7 @@ def test_unknown_provider_and_keys(tmp_path: Path) -> None:
         load_config([tmp_path / "missing.toml"])
 
 
-def test_missing_explicit_config_but_default_optional(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_missing_explicit_config_but_default_optional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
     assert load_config().config_paths == []
 
@@ -108,9 +99,7 @@ def test_key_resolution_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.delenv("ZAI_API_KEY")
     key_file.unlink()
     (tmp_path / "claude").mkdir()
-    (tmp_path / "claude" / "settings.json").write_text(
-        json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "from-claude"}})
-    )
+    (tmp_path / "claude" / "settings.json").write_text(json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "from-claude"}}))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     assert cfg.active_provider().resolve_key() == "from-claude"
 
@@ -183,9 +172,7 @@ def test_themes_and_code_theme_across_config_layers() -> None:
     brings its code-block style along, the same theme keeps the one set; a built-in may be
     overridden and stays overridable in `themes` for `/theme`."""
     cfg = apply_toml(Config(), {"themes": {"mine": {"accent": "#112233"}}, "ui": {"theme": "mine"}})
-    cfg = apply_toml(
-        cfg, {"themes": {"other": {"extends": "mine"}}, "markdown": {"code_theme": "dracula"}}
-    )
+    cfg = apply_toml(cfg, {"themes": {"other": {"extends": "mine"}}, "markdown": {"code_theme": "dracula"}})
     assert cfg.theme.name == "mine" and cfg.theme.accent == "#112233"
     assert cfg.themes["other"].accent == "#112233" and cfg.code_theme == "dracula"
     same = apply_toml(cfg, {"ui": {"theme": "mine"}})

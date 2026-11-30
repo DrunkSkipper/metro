@@ -74,17 +74,11 @@ class Agent:
                 },
                 "prompt": {
                     "type": "string",
-                    "description": (
-                        "the task, self-contained: the sub-agent sees only this and the "
-                        "instructions"
-                    ),
+                    "description": ("the task, self-contained: the sub-agent sees only this and the instructions"),
                 },
                 "max_turns": {
                     "type": "integer",
-                    "description": (
-                        f"steps it may take before it must answer (default {DEFAULT_MAX_TURNS}, "
-                        f"at most {DEFAULT_MAX_TURNS})"
-                    ),
+                    "description": (f"steps it may take before it must answer (default {DEFAULT_MAX_TURNS}, at most {DEFAULT_MAX_TURNS})"),
                 },
             },
             ["description", "prompt"],
@@ -144,15 +138,12 @@ class Agent:
             raise asyncio.CancelledError
         if error is not None:
             note = (
-                f"stopped after {max_turns} steps without finishing; ask again with a higher "
-                "max_turns or a narrower prompt"
+                f"stopped after {max_turns} steps without finishing; ask again with a higher max_turns or a narrower prompt"
                 if error.startswith(MAX_TURNS_REACHED)
                 else error
             )
             body = (answer + "\n\n" if answer else "") + f"[{note}]"
-            return ToolOutput(
-                body, is_error=True, summary=summary_of(body), usage=usage, api_turns=api_turns
-            )
+            return ToolOutput(body, is_error=True, summary=summary_of(body), usage=usage, api_turns=api_turns)
         if not answer:
             body = "(the sub-agent produced no answer)"
             return ToolOutput(body, is_error=True, summary=body, usage=usage, api_turns=api_turns)

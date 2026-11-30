@@ -62,16 +62,12 @@ def fast_sleep(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
 
 class Say:
-    def __init__(
-        self, text: str, *, stop: StopReason = StopReason.END_TURN, think: str = ""
-    ) -> None:
+    def __init__(self, text: str, *, stop: StopReason = StopReason.END_TURN, think: str = "") -> None:
         self.text, self.stop, self.think = text, stop, think
 
 
 class Call:
-    def __init__(
-        self, name: str, input: dict[str, Any], *, text: str = "", think: str = ""
-    ) -> None:
+    def __init__(self, name: str, input: dict[str, Any], *, text: str = "", think: str = "") -> None:
         self.text, self.think, self.calls = text, think, [(name, input)]
 
 
@@ -81,9 +77,7 @@ class Calls:
 
 
 class Stop:
-    def __init__(
-        self, reason: StopReason, *, tool: tuple[str, dict[str, Any]] | None = None, text: str = ""
-    ) -> None:
+    def __init__(self, reason: StopReason, *, tool: tuple[str, dict[str, Any]] | None = None, text: str = "") -> None:
         self.reason, self.tool, self.text = reason, tool, text
 
 
@@ -160,13 +154,7 @@ class FakeProvider:
             yield ToolUseStart(tid, name)
             yield ToolInputDelta(tid, json.dumps(inp))
             blocks.append(ToolUseBlock(tid, name, inp))
-        stop = (
-            step.stop
-            if isinstance(step, Say)
-            else step.reason
-            if isinstance(step, Stop)
-            else StopReason.TOOL_USE
-        )
+        stop = step.stop if isinstance(step, Say) else step.reason if isinstance(step, Stop) else StopReason.TOOL_USE
         msg = Message(
             role=Role.ASSISTANT,
             content=blocks,
@@ -178,12 +166,8 @@ class FakeProvider:
     async def close(self) -> None:
         return None
 
-    async def complete(
-        self, *, model: str, system: str, messages: list[Message], max_tokens: int
-    ) -> Message:
-        self.complete_requests.append(
-            {"model": model, "system": system, "messages": list(messages)}
-        )
+    async def complete(self, *, model: str, system: str, messages: list[Message], max_tokens: int) -> Message:
+        self.complete_requests.append({"model": model, "system": system, "messages": list(messages)})
         if self.script and isinstance(self.script[0], Fail):
             raise self.script.pop(0).error
         return Message(

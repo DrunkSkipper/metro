@@ -24,16 +24,8 @@ def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 def test_parser_flags() -> None:
-    ns = build_parser().parse_args(
-        ["hello", "--model", "m", "--permission-mode", "yolo", "--no-mcp", "--max-turns", "3"]
-    )
-    assert (
-        ns.prompt == ["hello"]
-        and ns.model == "m"
-        and ns.permission_mode == "yolo"
-        and ns.no_mcp
-        and ns.max_turns == 3
-    )
+    ns = build_parser().parse_args(["hello", "--model", "m", "--permission-mode", "yolo", "--no-mcp", "--max-turns", "3"])
+    assert ns.prompt == ["hello"] and ns.model == "m" and ns.permission_mode == "yolo" and ns.no_mcp and ns.max_turns == 3
 
 
 def test_unknown_verb_and_future_verbs(capsys: pytest.CaptureFixture[str]) -> None:
@@ -42,9 +34,7 @@ def test_unknown_verb_and_future_verbs(capsys: pytest.CaptureFixture[str]) -> No
     assert main(["mcp"]) == 2 and "usage: metro mcp telegram" in capsys.readouterr().err
 
 
-async def test_one_shot_with_injected_runtime(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+async def test_one_shot_with_injected_runtime(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     fake = FakeProvider([Say("Hello from fake")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
     assert rt.session.path.exists()
@@ -55,9 +45,7 @@ async def test_one_shot_with_injected_runtime(
     assert f"Working directory: {tmp_path.resolve()}" in fake.requests[0]["system"]  # noqa: ASYNC240
 
 
-async def test_one_shot_loop_error_exit_code(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str]
-) -> None:
+async def test_one_shot_loop_error_exit_code(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     from conftest import Fail
 
     fake = FakeProvider([Fail(ProviderError("boom"))])
@@ -79,19 +67,9 @@ async def test_printer_handles_events(tmp_path: Path) -> None:
     await p.handle(TextDelta("Hel"))
     await p.handle(TextDelta("lo\n"))
     await p.handle(ToolCallFinished("1", "bash", True, "exit 1", 1200.0, False))
-    await p.handle(
-        TurnFinished(
-            StopReason.END_TURN, Usage(input_tokens=10, output_tokens=5), 0.0, 1, False, 15
-        )
-    )
+    await p.handle(TurnFinished(StopReason.END_TURN, Usage(input_tokens=10, output_tokens=5), 0.0, 1, False, 15))
     text = out.getvalue()
-    assert (
-        "Hello\n" in text
-        and "exit 1" in text
-        and "1.2s" in text
-        and "in 10" in text
-        and "ctx 15/1.0k" in text
-    )
+    assert "Hello\n" in text and "exit 1" in text and "1.2s" in text and "in 10" in text and "ctx 15/1.0k" in text
 
 
 def test_short_permission_flag() -> None:
@@ -99,9 +77,7 @@ def test_short_permission_flag() -> None:
     assert ns.permission_mode == "yolo" and ns.prompt == ["hi"]
 
 
-def test_bare_metro_on_a_tty_reaches_the_repl(
-    capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
-) -> None:
+def test_bare_metro_on_a_tty_reaches_the_repl(capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     """Regression: a leftover empty-prompt check made bare `metro` exit 2 (no REPL)."""
     import metro.repl as repl_mod
 
@@ -131,9 +107,4 @@ def test_max_agents_zero_is_a_value_not_unset() -> None:
     ns = build_parser().parse_args(["hi", "--max-agents", "0"])
     assert apply_overrides(Config(), ns).max_agents == 0
     assert apply_overrides(Config(), build_parser().parse_args(["hi"])).max_agents == 4
-    assert (
-        apply_overrides(
-            replace(Config(), max_agents=2), build_parser().parse_args(["hi"])
-        ).max_agents
-        == 2
-    )
+    assert apply_overrides(replace(Config(), max_agents=2), build_parser().parse_args(["hi"])).max_agents == 2

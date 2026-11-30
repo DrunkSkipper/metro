@@ -31,9 +31,7 @@ def resolve_token(env: str = "METRO_BOT_TOKEN", fallback: str = "TELEGRAM_BOT_TO
 
 def resolve_proxy(explicit: str | None = None) -> str | None:
     """1. explicit TELEGRAM_HTTP_PROXY (`none` forces direct) 2. HTTPS_PROXY/ALL_PROXY env."""
-    proxy = (
-        explicit if explicit is not None else os.environ.get("TELEGRAM_HTTP_PROXY", "")
-    ).strip()
+    proxy = (explicit if explicit is not None else os.environ.get("TELEGRAM_HTTP_PROXY", "")).strip()
     if proxy.lower() == "none":
         return None
     if proxy:
@@ -120,10 +118,7 @@ def split_parts(text: str, header: str | None = None, max_len: int = MAX_PART) -
         chunks.append(current)
     total = len(chunks)
     head = f"<b>{html.escape(header)}</b>\n" if header else ""
-    return [
-        head + (f"<b>({i}/{total})</b> " if total > 1 else "") + markdown_to_html(chunk)
-        for i, chunk in enumerate(chunks, 1)
-    ]
+    return [head + (f"<b>({i}/{total})</b> " if total > 1 else "") + markdown_to_html(chunk) for i, chunk in enumerate(chunks, 1)]
 
 
 # --- Bot API --------------------------------------------------------------------------
@@ -145,9 +140,7 @@ class TelegramAPI:
         await self._client.aclose()
 
     async def _call(self, method: str, payload: dict[str, Any] | None = None) -> Any:
-        r = await self._client.post(
-            API.format(token=self._token, method=method), json=payload or {}
-        )
+        r = await self._client.post(API.format(token=self._token, method=method), json=payload or {})
         try:
             data = r.json()
         except ValueError:
@@ -170,9 +163,7 @@ class TelegramAPI:
             },
         )
 
-    async def send_message(
-        self, chat_id: str, text: str, reply_markup: dict[str, Any] | None = None
-    ) -> dict[str, Any]:
+    async def send_message(self, chat_id: str, text: str, reply_markup: dict[str, Any] | None = None) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "chat_id": chat_id,
             "text": text,
@@ -198,9 +189,7 @@ class TelegramAPI:
         return await self._call("editMessageText", payload)
 
     async def delete_message(self, chat_id: str, message_id: int) -> bool:
-        return bool(
-            await self._call("deleteMessage", {"chat_id": chat_id, "message_id": message_id})
-        )
+        return bool(await self._call("deleteMessage", {"chat_id": chat_id, "message_id": message_id}))
 
     async def answer_callback_query(self, callback_id: str, text: str | None = None) -> bool:
         payload: dict[str, Any] = {"callback_query_id": callback_id}

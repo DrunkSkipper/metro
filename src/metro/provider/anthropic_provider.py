@@ -43,9 +43,7 @@ def describe(e: BaseException) -> str:
 
 
 def map_sdk_error(e: BaseException) -> BaseException:
-    if isinstance(
-        e, anthropic.RateLimitError | anthropic.InternalServerError | anthropic.APIConnectionError
-    ):
+    if isinstance(e, anthropic.RateLimitError | anthropic.InternalServerError | anthropic.APIConnectionError):
         return RetryableProviderError(describe(e))
     if isinstance(e, anthropic.APIStatusError):
         body = getattr(e, "body", None)
@@ -100,10 +98,7 @@ def to_sdk_messages(messages: Sequence[Message], *, cache_last: bool) -> list[di
 
 def to_sdk_tools(tools: Sequence[ToolSpec]) -> list[dict[str, Any]]:
     # sorted by name: deterministic order keeps the cached prefix (tools render before system)
-    return [
-        {"name": t.name, "description": t.description, "input_schema": t.input_schema}
-        for t in sorted(tools, key=lambda t: t.name)
-    ]
+    return [{"name": t.name, "description": t.description, "input_schema": t.input_schema} for t in sorted(tools, key=lambda t: t.name)]
 
 
 class AnthropicProvider:
@@ -129,9 +124,7 @@ class AnthropicProvider:
         )
         self.cache_control = cache_control
         self.thinking = thinking
-        self.effort = (
-            effort  # output_config.effort; read per request so the REPL can change it live
-        )
+        self.effort = effort  # output_config.effort; read per request so the REPL can change it live
         self.utility_effort = "low"  # complete(): the classifier and compaction summaries
 
     async def close(self) -> None:
@@ -181,9 +174,7 @@ class AnthropicProvider:
         tools: list[ToolSpec],
         max_tokens: int,
     ) -> AsyncIterator[ProviderEvent]:
-        params = self._params(
-            model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens
-        )
+        params = self._params(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens)
         final = None
         try:
             async with self._client.messages.stream(**params) as s:

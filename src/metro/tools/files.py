@@ -78,8 +78,7 @@ class ReadFile:
             return ToolOutput(f"{path} is not a regular file", True)
         if info.size > MAX_FILE_BYTES:
             return ToolOutput(
-                f"File is too large ({info.size} bytes > {MAX_FILE_BYTES}); "
-                "read a part with a shell command",
+                f"File is too large ({info.size} bytes > {MAX_FILE_BYTES}); read a part with a shell command",
                 True,
             )
         data = await asyncio.to_thread(path.read_bytes)
@@ -94,17 +93,13 @@ class ReadFile:
             lines.pop()
         total = len(lines)
         if offset > total:
-            return ToolOutput(
-                f"offset {offset} is beyond the end of the file ({total} lines)", True
-            )
+            return ToolOutput(f"offset {offset} is beyond the end of the file ({total} lines)", True)
         selected = lines[offset - 1 : offset - 1 + limit]
         numbered = "".join(f"{i:>6}\t{line}\n" for i, line in enumerate(selected, start=offset))
         content, truncated = truncate(numbered, MAX_READ_CHARS)
         last = offset - 1 + len(selected)
         if last < total:
-            content += (
-                f"\n[showing lines {offset}-{last} of {total}; continue with offset={last + 1}]"
-            )
+            content += f"\n[showing lines {offset}-{last} of {total}; continue with offset={last + 1}]"
         elif truncated:
             content += f"\n[output truncated; continue with offset={offset + len(selected) // 2}]"
         return ToolOutput(content, truncated)
@@ -175,14 +170,11 @@ class UpdateFile:
         text = await asyncio.to_thread(target.read_text, encoding="utf-8")
         count = text.count(old)
         if count == 0:
-            return ToolOutput(
-                f"old_string not found in {target}; re-read the file and copy the exact text", True
-            )
+            return ToolOutput(f"old_string not found in {target}; re-read the file and copy the exact text", True)
         replace_all = bool(args.get("replace_all", False))
         if count > 1 and not replace_all:
             return ToolOutput(
-                f"found {count} matches of old_string; include more surrounding lines to make it "
-                "unique, or set replace_all",
+                f"found {count} matches of old_string; include more surrounding lines to make it unique, or set replace_all",
                 True,
             )
         updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
@@ -196,9 +188,7 @@ class _Refused(Exception):
     """A write the context refuses; the message is the tool's error output."""
 
 
-async def _writable(
-    path_arg: str, ctx: ToolContext, verb: str, *, must_exist: bool
-) -> tuple[Path, Probe]:
+async def _writable(path_arg: str, ctx: ToolContext, verb: str, *, must_exist: bool) -> tuple[Path, Probe]:
     """The checks every write shares: inside the write roots, not a directory, read first; an
     update also needs an existing regular file that has not changed since it was read."""
     target, err = ctx.resolve_write(path_arg)
@@ -218,9 +208,7 @@ async def _writable(
     return target, info
 
 
-async def _changed(
-    target: Path, ctx: ToolContext, old: str, new: str, note: str = ""
-) -> ToolOutput:
+async def _changed(target: Path, ctx: ToolContext, old: str, new: str, note: str = "") -> ToolOutput:
     """The write tools' answer: a summary line, then the unified diff — together in the content
     for the model, apart (`summary`, `diff`) for the frontends. The diff is worked out in a
     thread: on a multi-megabyte file it is the one slow step, and the status line must not
@@ -237,9 +225,7 @@ def _diff(old: str, new: str) -> tuple[str, int, int, bool]:
     """Unified diff hunks of old → new, without the ---/+++ headers (the summary names the file):
     the text, the added and removed line counts over the whole change, and whether the hunks were
     cut at MAX_DIFF_LINES."""
-    hunks = difflib.unified_diff(
-        old.splitlines(keepends=True), new.splitlines(keepends=True), n=DIFF_CONTEXT, lineterm=""
-    )
+    hunks = difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True), n=DIFF_CONTEXT, lineterm="")
     lines = [ln for hunk in hunks for ln in hunk.split("\n") if ln][2:]
     added = sum(1 for ln in lines if ln.startswith("+"))
     removed = sum(1 for ln in lines if ln.startswith("-"))
@@ -269,9 +255,7 @@ class ListDir:
     name = "list_dir"
     is_read_only = True
     description = "List a directory (sorted, directories marked with a trailing /, .git hidden)."
-    input_schema = schema(
-        {"path": {"type": "string", "description": "directory (default: working directory)"}}, []
-    )
+    input_schema = schema({"path": {"type": "string", "description": "directory (default: working directory)"}}, [])
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         path = ctx.resolve_read(str(args.get("path") or "."))

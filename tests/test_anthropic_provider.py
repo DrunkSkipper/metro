@@ -92,9 +92,7 @@ def text_events(text: str = "Hi", stop: str = "end_turn") -> list[tuple[str, dic
     ]
 
 
-def tool_events(
-    stop: str = "tool_use", partial: str | None = '{"text": "ping"}'
-) -> list[tuple[str, dict[str, Any]]]:
+def tool_events(stop: str = "tool_use", partial: str | None = '{"text": "ping"}') -> list[tuple[str, dict[str, Any]]]:
     evs = text_events("", stop="tool_use")[:1]
     evs += [
         (
@@ -229,11 +227,7 @@ async def test_thinking_signature_and_tool_input_streaming() -> None:
     kinds = [type(e).__name__ for e in events]
     assert "ThinkingDelta" in kinds and "ToolUseStart" in kinds and "ToolInputDelta" in kinds
     thinking, use = done.message.content
-    assert (
-        isinstance(thinking, ThinkingBlock)
-        and thinking.thinking == "hmm"
-        and thinking.signature == "sig"
-    )
+    assert isinstance(thinking, ThinkingBlock) and thinking.thinking == "hmm" and thinking.signature == "sig"
     assert isinstance(use, ToolUseBlock) and use.name == "echo" and use.input == {"text": "ping"}
     assert done.message.stop_reason is StopReason.TOOL_USE
     # request shape: cache_control on the system block, tools sorted by name
@@ -302,9 +296,7 @@ async def test_retryable_status_then_success() -> None:
     provider = make_provider(rec)
     seen: list[tuple[int, float, str]] = []
     msg = await retry_call(
-        lambda: provider.complete(
-            model="m", system="s", messages=[user_message("hi")], max_tokens=16
-        ),
+        lambda: provider.complete(model="m", system="s", messages=[user_message("hi")], max_tokens=16),
         on_retry=lambda a, d, r: seen.append((a, d, r)),
         sleep=_no_sleep,
     )
@@ -340,9 +332,7 @@ async def test_mid_stream_error_event_raises_retryable() -> None:
 async def test_complete_non_stream() -> None:
     rec = Recorder(json_message("Hi"))
     provider = make_provider(rec)
-    msg = await provider.complete(
-        model="m", system="s", messages=[user_message("hi")], max_tokens=16
-    )
+    msg = await provider.complete(model="m", system="s", messages=[user_message("hi")], max_tokens=16)
     assert msg.text == "Hi" and msg.stop_reason is StopReason.END_TURN
     assert rec.requests[0]["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
 

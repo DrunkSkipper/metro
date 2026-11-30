@@ -176,9 +176,7 @@ class SkillRegistry:
         return [self._skills[k] for k in sorted(self._skills)]
 
     def model_listing(self) -> list[tuple[str, str]]:
-        return [
-            (s.qualified_name, s.description) for s in self.all() if not s.disable_model_invocation
-        ]
+        return [(s.qualified_name, s.description) for s in self.all() if not s.disable_model_invocation]
 
     def slash_targets(self) -> dict[str, Skill]:
         targets: dict[str, Skill] = {}

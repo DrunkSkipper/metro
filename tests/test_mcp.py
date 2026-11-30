@@ -31,12 +31,7 @@ def test_sanitize_schema() -> None:
             "$defs": {"x": {}},
         }
     )
-    assert (
-        s["type"] == "object"
-        and s["required"] == ["a"]
-        and "$defs" not in s
-        and "$ref" not in s["properties"]["a"]
-    )
+    assert s["type"] == "object" and s["required"] == ["a"] and "$defs" not in s and "$ref" not in s["properties"]["a"]
     assert sanitize_schema(None) == {"type": "object", "properties": {}, "required": []}
     assert sanitize_schema({"properties": "nope"})["properties"] == {}
 
@@ -44,18 +39,14 @@ def test_sanitize_schema() -> None:
 def test_format_content() -> None:
     text = SimpleNamespace(type="text", text="hello")
     img = SimpleNamespace(type="image", mime_type="image/png", data="AAAA")
-    res = SimpleNamespace(
-        type="resource", resource=SimpleNamespace(text="file body", mime_type="text/plain")
-    )
+    res = SimpleNamespace(type="resource", resource=SimpleNamespace(text="file body", mime_type="text/plain"))
     other = SimpleNamespace(type="weird", model_dump=lambda: {"k": 1})
     out = format_content([text, img, res, other], {"structured": True})
     assert "hello" in out and "[image image/png, 4 bytes" in out and "file body" in out
     assert '{"k": 1}' in out and '{"structured": true}' in out
 
 
-def test_load_server_specs_merges_claude_scopes(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_load_server_specs_merges_claude_scopes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GITLAB_PERSONAL_ACCESS_TOKEN", "tok")
     claude = tmp_path / "claude"
     claude.mkdir()
@@ -74,33 +65,23 @@ def test_load_server_specs_merges_claude_scopes(
                     "youtrack": {"type": "http", "url": "https://x/mcp"},
                     "disabled-one": {"command": "true"},
                 },
-                "projects": {
-                    str(cwd.resolve()): {
-                        "mcpServers": {"local-only": {"command": "python3", "args": ["s.py"]}}
-                    }
-                },
+                "projects": {str(cwd.resolve()): {"mcpServers": {"local-only": {"command": "python3", "args": ["s.py"]}}}},
             }
         )
     )
-    (cwd / ".mcp.json").write_text(
-        json.dumps({"mcpServers": {"proj": {"command": "docker", "args": ["run"]}}})
-    )
+    (cwd / ".mcp.json").write_text(json.dumps({"mcpServers": {"proj": {"command": "docker", "args": ["run"]}}}))
     cfg = Config()
     cfg.mcp_disabled = ["disabled-one"]
     cfg.mcp_servers = {"gitlab": {"command": "my-gitlab", "trust": "read_only"}}
     notes: list[str] = []
     specs = {s.name: s for s in load_server_specs(cfg, cwd, claude, notes)}
     assert set(specs) == {"codegraph", "gitlab", "local-only", "proj"}
-    assert (
-        specs["gitlab"].command == "my-gitlab" and specs["gitlab"].trust == "read_only"
-    )  # metro wins
+    assert specs["gitlab"].command == "my-gitlab" and specs["gitlab"].trust == "read_only"  # metro wins
     assert specs["codegraph"].env == {"K": "1"} and specs["codegraph"].args == [
         "-c",
         "exec codegraph start stdio",
     ]
-    assert any("youtrack" in n and "http" in n for n in notes) and any(
-        "disabled-one" in n for n in notes
-    )
+    assert any("youtrack" in n and "http" in n for n in notes) and any("disabled-one" in n for n in notes)
     cfg.mcp_import_claude = False
     assert [s.name for s in load_server_specs(cfg, cwd, claude)] == ["gitlab"]
 
@@ -140,9 +121,7 @@ async def test_real_stdio_server(tmp_path: Path) -> None:
 async def test_close_from_another_task_than_connect(tmp_path: Path) -> None:
     """A queued /clear closes the servers from the drain task, not the prompt task that opened
     them: anyio forbids exiting a cancel scope from another task, so one task owns them."""
-    manager = MCPManager(
-        [ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs"
-    )
+    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
     tools = await asyncio.create_task(manager.connect_all())
     assert tools and manager.connected
     await asyncio.create_task(manager.aclose())  # must not raise "cancel scope in a different task"

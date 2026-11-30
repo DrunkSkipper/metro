@@ -98,11 +98,7 @@ async def test_compaction_replaces_history_and_records(tmp_path: Path) -> None:
     assert "CompactionStarted" in kinds and "CompactionFinished" in kinds
     assert len(fake.complete_requests) == 1
     req = fake.complete_requests[0]
-    assert (
-        req["model"] == "fast"
-        and "question 0" in req["messages"][0].text
-        and "answer 2" in req["messages"][0].text
-    )
+    assert req["model"] == "fast" and "question 0" in req["messages"][0].text and "answer 2" in req["messages"][0].text
     assert "question 3" not in req["messages"][0].text  # kept turns are not summarized
     msgs = loop.messages
     assert msgs[0].text == "<summary>\nsummary\n</summary>"
@@ -172,6 +168,4 @@ _ = Usage
 
 def test_keep_turns_is_clamped_to_one() -> None:
     msgs = history(3)
-    assert Compactor(limit=10, keep_turns=0).split_index(msgs) == Compactor(
-        limit=10, keep_turns=1
-    ).split_index(msgs)
+    assert Compactor(limit=10, keep_turns=0).split_index(msgs) == Compactor(limit=10, keep_turns=1).split_index(msgs)

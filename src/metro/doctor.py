@@ -74,8 +74,7 @@ async def probe_text(client: anthropic.AsyncAnthropic, model: str, verbose: bool
             Row(
                 "text stream",
                 "ok",
-                f"ttfb {ttfb * 1000:.0f} ms, stop={final.stop_reason}, "
-                f"events={', '.join(dict.fromkeys(seen))}",
+                f"ttfb {ttfb * 1000:.0f} ms, stop={final.stop_reason}, events={', '.join(dict.fromkeys(seen))}",
             )
         )
         rows.append(
@@ -92,9 +91,7 @@ async def probe_text(client: anthropic.AsyncAnthropic, model: str, verbose: bool
     return rows
 
 
-async def probe_tool_use(
-    provider: AnthropicProvider, client: anthropic.AsyncAnthropic, model: str
-) -> list[Row]:
+async def probe_tool_use(provider: AnthropicProvider, client: anthropic.AsyncAnthropic, model: str) -> list[Row]:
     rows: list[Row] = []
     tools = [
         {
@@ -107,20 +104,13 @@ async def probe_tool_use(
             },
         }
     ]
-    messages: list[dict[str, Any]] = [
-        {"role": "user", "content": "Call the echo tool with text 'ping'."}
-    ]
+    messages: list[dict[str, Any]] = [{"role": "user", "content": "Call the echo tool with text 'ping'."}]
     deltas = 0
     start_input: Any = None
     try:
-        async with client.messages.stream(
-            model=model, max_tokens=512, tools=tools, messages=messages
-        ) as s:
+        async with client.messages.stream(model=model, max_tokens=512, tools=tools, messages=messages) as s:
             async for ev in s:
-                if (
-                    ev.type == "raw_content_block_start"
-                    and getattr(ev.content_block, "type", "") == "tool_use"
-                ):
+                if ev.type == "raw_content_block_start" and getattr(ev.content_block, "type", "") == "tool_use":
                     start_input = ev.content_block.input
                 elif ev.type == "content_block_delta" and ev.delta.type == "input_json_delta":
                     deltas += 1
@@ -132,11 +122,7 @@ async def probe_tool_use(
                 "ok" if uses and final.stop_reason == "tool_use" else "warn",
                 f"stop={final.stop_reason}, "
                 + (f"name={uses[0].name} input={uses[0].input}, " if uses else "")
-                + (
-                    f"input streamed in {deltas} input_json_delta(s)"
-                    if deltas
-                    else "input buffered at content_block_start"
-                )
+                + (f"input streamed in {deltas} input_json_delta(s)" if deltas else "input buffered at content_block_start")
                 + ("" if start_input in (None, {}) else f" (start input={start_input})"),
             )
         )
@@ -149,9 +135,7 @@ async def probe_tool_use(
             if uses
             else {"role": "user", "content": "thanks"}
         )
-        reply = await client.messages.create(
-            model=model, max_tokens=64, tools=tools, messages=messages
-        )
+        reply = await client.messages.create(model=model, max_tokens=64, tools=tools, messages=messages)
         text = "".join(getattr(b, "text", "") for b in reply.content)
         rows.append(Row("tool_result accepted", "ok", f"reply: {text[:80]!r}"))
     except Exception as e:
@@ -174,8 +158,7 @@ async def probe_tool_use(
             Row(
                 "metro provider round-trip",
                 "ok" if ok else "warn",
-                f"stop={final.stop_reason if final else None}, "
-                f"blocks={[block_to_dict(b)['type'] for b in final.content] if final else []}",
+                f"stop={final.stop_reason if final else None}, blocks={[block_to_dict(b)['type'] for b in final.content] if final else []}",
             )
         )
     except Exception as e:
@@ -187,12 +170,8 @@ async def probe_cache(client: anthropic.AsyncAnthropic, model: str) -> list[Row]
     system = [{"type": "text", "text": FILLER, "cache_control": {"type": "ephemeral"}}]
     msgs = [{"role": "user", "content": "Reply with one word: ready"}]
     try:
-        first = await client.messages.create(
-            model=model, max_tokens=16, system=system, messages=msgs
-        )
-        second = await client.messages.create(
-            model=model, max_tokens=16, system=system, messages=msgs
-        )
+        first = await client.messages.create(model=model, max_tokens=16, system=system, messages=msgs)
+        second = await client.messages.create(model=model, max_tokens=16, system=system, messages=msgs)
         u1, u2 = (
             Usage.from_dict(first.usage.model_dump()),
             Usage.from_dict(second.usage.model_dump()),
@@ -200,8 +179,7 @@ async def probe_cache(client: anthropic.AsyncAnthropic, model: str) -> list[Row]
         if u2.cache_read_input_tokens > 0:
             status, note = (
                 "ok",
-                f"cache_read={u2.cache_read_input_tokens} on the 2nd call "
-                f"(created {u1.cache_creation_input_tokens} on the 1st)",
+                f"cache_read={u2.cache_read_input_tokens} on the 2nd call (created {u1.cache_creation_input_tokens} on the 1st)",
             )
         else:
             status, note = (
@@ -223,9 +201,7 @@ async def probe_thinking(client: anthropic.AsyncAnthropic, model: str) -> list[R
                 model=model,
                 max_tokens=2048,
                 thinking=cfg,
-                messages=[
-                    {"role": "user", "content": "What is 17 * 23? Answer with the number only."}
-                ],
+                messages=[{"role": "user", "content": "What is 17 * 23? Answer with the number only."}],
             )
             blocks = [b.model_dump() for b in m.content]
             thinking = [b for b in blocks if b.get("type") in ("thinking", "redacted_thinking")]
@@ -234,8 +210,7 @@ async def probe_thinking(client: anthropic.AsyncAnthropic, model: str) -> list[R
                 Row(
                     f"thinking ({label})",
                     "ok",
-                    f"accepted; {len(thinking)} thinking block(s), {signed} signed; "
-                    f"output_tokens={m.usage.output_tokens}",
+                    f"accepted; {len(thinking)} thinking block(s), {signed} signed; output_tokens={m.usage.output_tokens}",
                 )
             ]
         except Exception as e:
@@ -246,12 +221,8 @@ async def probe_thinking(client: anthropic.AsyncAnthropic, model: str) -> list[R
 async def probe_limits(client: anthropic.AsyncAnthropic, model: str) -> list[Row]:
     rows: list[Row] = []
     try:
-        m = await client.messages.create(
-            model=model, max_tokens=128000, messages=[{"role": "user", "content": "Reply with: ok"}]
-        )
-        rows.append(
-            Row("max_tokens=128000", "ok", f"accepted (output_tokens={m.usage.output_tokens})")
-        )
+        m = await client.messages.create(model=model, max_tokens=128000, messages=[{"role": "user", "content": "Reply with: ok"}])
+        rows.append(Row("max_tokens=128000", "ok", f"accepted (output_tokens={m.usage.output_tokens})"))
     except Exception as e:
         rows.append(Row("max_tokens=128000", "warn", _err(e)))
     try:
@@ -268,9 +239,7 @@ async def probe_limits(client: anthropic.AsyncAnthropic, model: str) -> list[Row
     except Exception as e:
         rows.append(Row("error shape (400)", "warn", _err(e)))
     try:
-        await client.messages.create(
-            model="metro-no-such-model", max_tokens=16, messages=[{"role": "user", "content": "hi"}]
-        )
+        await client.messages.create(model="metro-no-such-model", max_tokens=16, messages=[{"role": "user", "content": "hi"}])
         rows.append(Row("unknown model", "warn", "accepted?!"))
     except anthropic.APIStatusError as e:
         rows.append(Row("unknown model", "ok", f"{type(e).__name__} status={e.status_code}"))
@@ -306,8 +275,7 @@ def local_rows(cfg: Config, cwd: Path) -> list[Row]:
         Row(
             "instructions",
             "ok" if docs else "info",
-            f"{len(docs)} file(s), {total} chars (~{total // 4} tokens): "
-            + ", ".join(str(d.path) for d in docs),
+            f"{len(docs)} file(s), {total} chars (~{total // 4} tokens): " + ", ".join(str(d.path) for d in docs),
         )
     ]
     idx = load_memory_index(cwd)
@@ -323,12 +291,7 @@ def local_rows(cfg: Config, cwd: Path) -> list[Row]:
         Row(
             "prices",
             "ok" if pc.model in cfg.prices else "info",
-            f"{pc.model}: "
-            + (
-                "configured"
-                if pc.model in cfg.prices
-                else "no price — the cost segment stays hidden"
-            ),
+            f"{pc.model}: " + ("configured" if pc.model in cfg.prices else "no price — the cost segment stays hidden"),
         )
     )
     try:
@@ -386,8 +349,5 @@ async def run(cfg: Config, *, verbose: bool = False, cwd: Path | None = None) ->
     _print(rows)
     failed = [r for r in rows if r.status == "fail"]
     if failed:
-        print(
-            f"\n{len(failed)} failed check(s). `metro doctor` only reports: fix config or "
-            "credentials, then re-run."
-        )
+        print(f"\n{len(failed)} failed check(s). `metro doctor` only reports: fix config or credentials, then re-run.")
     return 1 if failed else 0

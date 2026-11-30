@@ -37,7 +37,7 @@ build-backend = "uv_build"
 package = true
 
 [tool.ruff]
-line-length = 100
+line-length = 140
 target-version = "py312"
 
 [tool.ruff.lint]

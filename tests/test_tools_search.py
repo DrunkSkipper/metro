@@ -40,16 +40,12 @@ async def test_glob_sorted_capped_and_skipping(ctx: ToolContext) -> None:
 
 
 @pytest.mark.parametrize("use_rg", [True, False])
-async def test_grep_content_and_files_modes(
-    ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, use_rg: bool
-) -> None:
+async def test_grep_content_and_files_modes(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, use_rg: bool) -> None:
     real = shutil.which("rg")
     if use_rg and not real:
         pytest.skip("rg not installed")
     if not use_rg:
-        monkeypatch.setattr(
-            "shutil.which", lambda name: None if name == "rg" else shutil.which(name)
-        )
+        monkeypatch.setattr("shutil.which", lambda name: None if name == "rg" else shutil.which(name))
     out = await Grep().run({"pattern": "alpha"}, ctx)
     assert not out.is_error
     assert "src/b.py:1:alpha = 1" in out.content

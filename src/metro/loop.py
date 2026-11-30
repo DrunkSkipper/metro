@@ -69,9 +69,7 @@ def assert_pairing(messages: Sequence[Message]) -> None:
             continue
         nxt = messages[i + 1] if i + 1 < len(messages) else None
         if nxt is None or nxt.role is not Role.USER:
-            raise PairingError(
-                f"message {i} has tool_use blocks without a following tool_result turn"
-            )
+            raise PairingError(f"message {i} has tool_use blocks without a following tool_result turn")
         got = {b.tool_use_id for b in nxt.tool_results()}
         want = {b.id for b in uses}
         if got != want:
@@ -219,9 +217,7 @@ class AgentLoop:
             yield LoopError(f"{type(e).__name__}: {e}")
         finally:
             self._close_open_tool_uses(
-                "Interrupted: the turn was cancelled"
-                if cancelled
-                else "Interrupted: the turn ended before this tool call completed"
+                "Interrupted: the turn was cancelled" if cancelled else "Interrupted: the turn ended before this tool call completed"
             )
         self.running = False
         total = st.usage + st.extra_usage
@@ -237,9 +233,7 @@ class AgentLoop:
             cost_usd=round(cost, 6),
             api_turns=st.api_turns,
         )
-        yield TurnFinished(
-            st.stop, total, cost, st.api_turns + st.extra_api_turns, cancelled, self.context_used
-        )
+        yield TurnFinished(st.stop, total, cost, st.api_turns + st.extra_api_turns, cancelled, self.context_used)
 
     async def ask(self, text: str) -> AsyncIterator[UIEvent]:
         """A side question (`/btw`): one streamed answer under this loop's system prompt and model,
@@ -261,9 +255,7 @@ class AgentLoop:
             cancelled = True
         except ProviderError as e:
             yield LoopError(str(e))
-        except (
-            Exception
-        ) as e:  # as run_turn: a fault becomes a line, never a task that dies silently
+        except Exception as e:  # as run_turn: a fault becomes a line, never a task that dies silently
             yield LoopError(f"{type(e).__name__}: {e}")
         msg = st.final
         usage = msg.usage if msg is not None and msg.usage is not None else Usage()
@@ -386,9 +378,7 @@ class AgentLoop:
                 if activity:
                     self._activity(None)
 
-    async def _run_tools(
-        self, calls: list[ToolCall], st: _TurnState | None = None
-    ) -> AsyncIterator[UIEvent]:
+    async def _run_tools(self, calls: list[ToolCall], st: _TurnState | None = None) -> AsyncIterator[UIEvent]:
         """Run one step's calls. `st` collects what a tool spent on the model itself (a
         sub-agent): those requests never pass through this loop, so their usage is added here."""
         tools = [self.tools.get(c.name) for c in calls]
@@ -454,9 +444,7 @@ class AgentLoop:
                 st.extra_cost += out.usage.cost_usd(self.prices_for(self.model))
             if st is not None:
                 st.extra_api_turns += out.api_turns
-            results[i] = ToolResultBlock(
-                calls[i].id, out.content, out.is_error, out.summary, out.diff
-            )
+            results[i] = ToolResultBlock(calls[i].id, out.content, out.is_error, out.summary, out.diff)
             d = decisions[i]
             self.session.append(
                 "tool_result",
@@ -489,11 +477,7 @@ class AgentLoop:
         if decide_async is None:
             return self.permissions.decide(call, tool, self.ctx)
         request = next(
-            (
-                m.text
-                for m in reversed(self.messages)
-                if m.role is Role.USER and not m.tool_results()
-            ),
+            (m.text for m in reversed(self.messages) if m.role is Role.USER and not m.tool_results()),
             "",
         )
         self._active_tools += 1

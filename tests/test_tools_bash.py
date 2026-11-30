@@ -32,9 +32,7 @@ def ctx(tmp_path: Path) -> ToolContext:
 async def test_output_format_and_exit_code(ctx: ToolContext) -> None:
     out = await Bash().run({"command": "echo out; echo err >&2; exit 3"}, ctx)
     assert out.content.startswith("out\n[stderr]\nerr\n[exit 3]\n[")
-    assert (
-        out.is_error
-    )  # a non-zero exit is a failed call (the bullet turns red, the model is told)
+    assert out.is_error  # a non-zero exit is a failed call (the bullet turns red, the model is told)
     assert out.summary == "out ⏎ [stderr]"  # the frontends' line, without the timing
     out = await Bash().run({"command": "pwd"}, ctx)
     assert str(ctx.root) in out.content and not out.is_error

@@ -56,9 +56,7 @@ class SlashCompleter(Completer):
     def __init__(self, sources: Sources) -> None:
         self.sources = sources
 
-    def get_completions(
-        self, document: Document, complete_event: CompleteEvent
-    ) -> Iterable[Completion]:
+    def get_completions(self, document: Document, complete_event: CompleteEvent) -> Iterable[Completion]:
         text = document.text_before_cursor
         if not text.startswith("/") or "\n" in text:
             return
@@ -205,9 +203,7 @@ class CompletionMenuControl(UIControl):
         index = state.complete_index if state else None
         items = [(c.display_text, c.display_meta_text) for c in completions]
         self._start = start = visible_window(len(items), index, height, self._start)
-        rows = menu_rows(
-            items[start : start + height], index, width, self.theme, start=start, total=len(items)
-        )
+        rows = menu_rows(items[start : start + height], index, width, self.theme, start=start, total=len(items))
         return UIContent(get_line=lambda i: rows[i], line_count=len(rows))
 
 

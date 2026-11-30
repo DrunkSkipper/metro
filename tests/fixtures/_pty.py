@@ -196,9 +196,7 @@ class _Pty:
                 self.shots[label] = copy.deepcopy(self.screen)
                 return
             if time.monotonic() > deadline:
-                raise TimeoutError(
-                    f"{label}: {shown!r} never went away:\n{dump(self.screen, label)}"
-                )
+                raise TimeoutError(f"{label}: {shown!r} never went away:\n{dump(self.screen, label)}")
 
     def close(self) -> int:
         try:
@@ -212,9 +210,7 @@ class _Pty:
             shutil.rmtree(self.tmp, ignore_errors=True)
 
 
-def run_repl(
-    width: int = 80, height: int = 10, *, timeout: float = 60.0
-) -> tuple[pyte.Screen, dict[str, pyte.Screen]]:
+def run_repl(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> tuple[pyte.Screen, dict[str, pyte.Screen]]:
     """The final screen and a snapshot per phase: `startup` (banner + prompt) and `turn` (after
     the scripted turn: two bash calls, a final message, the turn summary, the prompt back)."""
     t = _Pty(width, height)
@@ -232,9 +228,7 @@ def run_repl(
     return t.screen, t.shots
 
 
-def run_slider(
-    width: int = 80, height: int = 14, *, timeout: float = 60.0
-) -> dict[str, pyte.Screen]:
+def run_slider(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """Ctrl-T's effort popup, end to end: opened at `high`, one → moves the knob, Esc closes it
     (the toolbar is still at high), Ctrl-T + ← + Enter sets `medium`, then /exit.
     The popup covers the toolbar, so the waits follow the knob's cell (stop 27 is xhigh, 9 is
@@ -265,9 +259,7 @@ def run_slider(
     return t.shots
 
 
-def run_completion(
-    width: int = 80, height: int = 10, *, timeout: float = 60.0
-) -> dict[str, pyte.Screen]:
+def run_completion(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """The slash-command popup over the real prompt, on a screen the scripted turn has filled:
     `/` opens the list above the input's upper rule (six rows — alphabetical, btw, clear, compact
     are the first — pushing the output above up, the block stays), `e` narrows it to two rows
@@ -329,9 +321,7 @@ def _leave_viewer(t: _Pty, timeout: float) -> dict[str, pyte.Screen]:
     return t.shots
 
 
-def run_transcript(
-    width: int = 80, height: int = 18, *, timeout: float = 60.0
-) -> dict[str, pyte.Screen]:
+def run_transcript(width: int = 80, height: int = 18, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """Ctrl-O over the real prompt, on a turn whose thinking and answer are markdown: the viewer
     opens at the end (snapshot `open`), `gg` shows the top (`top`: the prompt, the `✻ ` thinking
     block, the call, the answer), q returns to the prompt (`closed`). Eighteen rows fit the whole
@@ -347,9 +337,7 @@ def run_transcript(
         raise
 
 
-def run_vim_keys(
-    width: int = 80, height: int = 12, *, timeout: float = 60.0
-) -> dict[str, pyte.Screen]:
+def run_vim_keys(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """The viewer's vim keys over the real prompt_toolkit path, sixteen lines in a ten-row window:
     `gg` the top (`top`), Ctrl-D half a page with the cursor on the new top line (`half`), `2j`
     two lines down (`count`), `zz` centring its line (`center`), `{` back to the blank line above
@@ -378,9 +366,7 @@ def run_vim_keys(
         raise
 
 
-def run_inject(
-    width: int = 80, height: int = 14, *, timeout: float = 60.0
-) -> dict[str, pyte.Screen]:
+def run_inject(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """A prompt typed during a turn, over the real prompt: echoed at once with "(joins the
     running turn)" while the call is still open (snapshot `joined`: the ● without a result, the
     `> ` line and the note under it, nothing queued in the toolbar) — the model reads it with the
@@ -389,13 +375,9 @@ def run_inject(
     try:
         t.wait("startup", "/help", timeout=timeout)
         t.type(PROMPT)
-        t.wait(
-            "slow", "sleep 4", timeout=timeout, settle=0.1
-        )  # the call line: the turn is under way
+        t.wait("slow", "sleep 4", timeout=timeout, settle=0.1)  # the call line: the turn is under way
         t.type("and the tests too")
-        t.wait(
-            "joined", "joins the running turn", timeout=timeout, settle=0.1
-        )  # the turn ticker redraws every 0.25s
+        t.wait("joined", "joins the running turn", timeout=timeout, settle=0.1)  # the turn ticker redraws every 0.25s
         t.wait("done", "first with the addition", timeout=timeout)
         t.type("/exit")
         code = t.close()
@@ -417,9 +399,7 @@ def run_btw(width: int = 80, height: int = 26, *, timeout: float = 60.0) -> dict
     try:
         t.wait("startup", "/help", timeout=timeout)
         t.type(PROMPT)
-        t.wait(
-            "slow", "sleep 2", timeout=timeout, settle=0.1
-        )  # the call line: the turn is under way
+        t.wait("slow", "sleep 2", timeout=timeout, settle=0.1)  # the call line: the turn is under way
         t.type("/btw quick one")
         t.wait("asked", "quick one", timeout=timeout, settle=0.1)
         t.wait("done", "turn done", timeout=timeout)

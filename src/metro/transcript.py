@@ -111,9 +111,7 @@ def _rstrip_plain(line: StyleAndTextTuples) -> StyleAndTextTuples:
 
 
 @lru_cache(maxsize=512)
-def _markdown_lines(
-    text: str, color: str | None, code_theme: str, width: int, questions: bool
-) -> tuple[StyleAndTextTuples, ...]:
+def _markdown_lines(text: str, color: str | None, code_theme: str, width: int, questions: bool) -> tuple[StyleAndTextTuples, ...]:
     """rich's rendering of `text` as fragment lines, cached per block: a long session reopens
     its transcript instantly. No soft wrapping (the viewer wraps to its own width), no trailing
     blank line (blocks are stacked directly). `questions`: model text, whose questions to the
@@ -126,9 +124,7 @@ def _markdown_lines(
         markup=False,
         highlight=False,
     )
-    lines = [
-        _rstrip_plain(list(line)) for line in split_lines(to_formatted_text(ANSI(buf.getvalue())))
-    ]
+    lines = [_rstrip_plain(list(line)) for line in split_lines(to_formatted_text(ANSI(buf.getvalue())))]
     # trailing rows that are blank or only padding (a styled code block keeps its spaces) go
     while lines and not fragment_list_to_text(lines[-1]).strip():
         lines.pop()
@@ -209,9 +205,7 @@ def render_transcript_lines(
                 if not r.is_error and r.diff:  # the tool said so; no sniffing of its output
                     out += _diff_block(r)
                     continue
-                out += _marked(
-                    _plain(lines[:MAX_RESULT_LINES], cls), "✗ " if r.is_error else "⎿ ", cls
-                )
+                out += _marked(_plain(lines[:MAX_RESULT_LINES], cls), "✗ " if r.is_error else "⎿ ", cls)
                 if len(lines) > MAX_RESULT_LINES:
                     out.append([(_class(cls), f"  … ({len(lines) - MAX_RESULT_LINES} more lines)")])
             if any(isinstance(b, ToolResultBlock) for b in m.content):
@@ -363,9 +357,7 @@ class _Pager:
         """The cursor to the first non-blank of line `row`, clamped to the document."""
         doc = self.doc
         row = max(0, min(row, doc.line_count - 1))
-        self.buffer.cursor_position = doc.translate_row_col_to_index(
-            row, _first_non_blank(doc.lines[row])
-        )
+        self.buffer.cursor_position = doc.translate_row_col_to_index(row, _first_non_blank(doc.lines[row]))
 
     def line(self, count: int, *, down: bool) -> None:
         """`j` / `k`: `count` lines, the wanted column kept across shorter lines (on their last
@@ -373,9 +365,7 @@ class _Pager:
         doc = self.doc
         column = self.buffer.preferred_column or doc.cursor_position_col
         row = max(0, min(doc.cursor_position_row + (count if down else -count), doc.line_count - 1))
-        self.buffer.cursor_position = doc.translate_row_col_to_index(
-            row, min(column, max(0, len(doc.lines[row]) - 1))
-        )
+        self.buffer.cursor_position = doc.translate_row_col_to_index(row, min(column, max(0, len(doc.lines[row]) - 1)))
         self.buffer.preferred_column = column
 
     def column(self, count: int, *, right: bool) -> None:
@@ -396,9 +386,7 @@ class _Pager:
         """`$` / End: the last character, `count - 1` lines down."""
         self.line(count - 1, down=True)
         doc = self.doc
-        self.buffer.cursor_position = doc.translate_row_col_to_index(
-            doc.cursor_position_row, max(0, len(doc.current_line) - 1)
-        )
+        self.buffer.cursor_position = doc.translate_row_col_to_index(doc.cursor_position_row, max(0, len(doc.current_line) - 1))
 
     def word(self, count: int, *, forward: bool, end: bool = False) -> None:
         """`w` / `b`, or `e`, by prompt_toolkit's word rules (a run of punctuation is a word too);
@@ -419,11 +407,7 @@ class _Pager:
         — the `count`-th, or the last one there is; the document's last / first line when there is
         none at all."""
         doc = self.doc
-        rel = (
-            doc.find_next_matching_line(_blank, count)
-            if forward
-            else doc.find_previous_matching_line(_blank, count)
-        )
+        rel = doc.find_next_matching_line(_blank, count) if forward else doc.find_previous_matching_line(_blank, count)
         if rel is None:
             self.goto(doc.line_count - 1 if forward else 0)
         else:
@@ -529,9 +513,7 @@ class _Pager:
         return y
 
 
-async def show_transcript(
-    lines: Sequence[StyleAndTextTuples], *, title: str = "transcript", theme: Theme | None = None
-) -> None:
+async def show_transcript(lines: Sequence[StyleAndTextTuples], *, title: str = "transcript", theme: Theme | None = None) -> None:
     """Full-screen, alternate buffer; closes on q / Esc / Ctrl-O / Ctrl-C. Opens at the end; the
     keys are vim's normal mode (KEYS in the footer), counts included: the digits build `event.arg`,
     and a `0` is the line start unless a count is under way. The markers and the diff rows take
@@ -540,9 +522,7 @@ async def show_transcript(
     text = "\n".join(fragment_list_to_text(line) for line in lines)
     end = len(text) if text.endswith("\n") else len(text.rstrip())  # not after a code block's pad
     buffer = Buffer(document=Document(text, cursor_position=end), read_only=True)
-    window = Window(
-        BufferControl(buffer=buffer, lexer=_LineLexer(lines), focusable=True), wrap_lines=True
-    )
+    window = Window(BufferControl(buffer=buffer, lexer=_LineLexer(lines), focusable=True), wrap_lines=True)
     pager = _Pager(buffer, _WindowView(window))
     kb = KeyBindings()
 

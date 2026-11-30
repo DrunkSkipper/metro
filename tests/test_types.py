@@ -59,16 +59,11 @@ def test_message_round_trip_and_helpers() -> None:
 
 
 def test_usage_total_add_cost() -> None:
-    u = Usage(
-        input_tokens=10, output_tokens=5, cache_read_input_tokens=20, cache_creation_input_tokens=2
-    )
+    u = Usage(input_tokens=10, output_tokens=5, cache_read_input_tokens=20, cache_creation_input_tokens=2)
     assert u.total_input == 32
     assert (u + u).total_input == 64
     assert Usage.from_dict(None) == Usage()
-    assert (
-        u.cost_usd(Prices(input=2.0, output=8.0, cache_read=0.2))
-        == (10 * 2 + 5 * 8 + 20 * 0.2) / 1e6
-    )
+    assert u.cost_usd(Prices(input=2.0, output=8.0, cache_read=0.2)) == (10 * 2 + 5 * 8 + 20 * 0.2) / 1e6
 
 
 def test_stop_reason_parse() -> None:

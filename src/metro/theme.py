@@ -35,12 +35,7 @@ _PALETTE: list[tuple[int, int, int]] = [
     (255, 0, 255),
     (0, 255, 255),
     (255, 255, 255),
-    *(
-        (r, g, b)
-        for r in (0, 95, 135, 175, 215, 255)
-        for g in (0, 95, 135, 175, 215, 255)
-        for b in (0, 95, 135, 175, 215, 255)
-    ),
+    *((r, g, b) for r in (0, 95, 135, 175, 215, 255) for g in (0, 95, 135, 175, 215, 255) for b in (0, 95, 135, 175, 215, 255)),
     *((8 + 10 * i,) * 3 for i in range(24)),
 ]
 
@@ -49,9 +44,7 @@ _PALETTE: list[tuple[int, int, int]] = [
 def xterm256(hex: str) -> int:
     """The nearest xterm-256 palette entry for `#rrggbb` (squared RGB distance)."""
     rgb = tuple(int(hex[i : i + 2], 16) for i in (1, 3, 5))
-    return min(
-        range(256), key=lambda i: sum((c - d) ** 2 for c, d in zip(_PALETTE[i], rgb, strict=True))
-    )
+    return min(range(256), key=lambda i: sum((c - d) ** 2 for c, d in zip(_PALETTE[i], rgb, strict=True)))
 
 
 def fg(hex: str) -> str:
@@ -224,9 +217,7 @@ def theme_from_toml(name: str, data: Any, known: dict[str, Theme]) -> Theme:
     return replace(base, name=name, **values)
 
 
-def resolve_theme(
-    name: str, user: dict[str, Any], known: dict[str, Theme] | None = None
-) -> tuple[Theme, dict[str, Theme]]:
+def resolve_theme(name: str, user: dict[str, Any], known: dict[str, Theme] | None = None) -> tuple[Theme, dict[str, Theme]]:
     """The theme `name` names and the user-defined themes: an earlier layer's (`known`, which may
     override a built-in), then `[themes.*]` in file order — each extending a built-in or an
     earlier one — then `[ui] theme`. ValueError on anything unknown."""

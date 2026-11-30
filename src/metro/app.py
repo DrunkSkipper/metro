@@ -116,11 +116,7 @@ def attach_agent(tools: ToolRegistry, loop: AgentLoop) -> None:
 
 def build_permissions(cfg: Config) -> PermissionPolicy:
     rules = {k: v for k, v in cfg.permissions.items() if k != "mode"}
-    trust = {
-        name: str(spec["trust"])
-        for name, spec in cfg.mcp_servers.items()
-        if isinstance(spec, dict) and spec.get("trust")
-    }
+    trust = {name: str(spec["trust"]) for name, spec in cfg.mcp_servers.items() if isinstance(spec, dict) and spec.get("trust")}
     return PermissionPolicy(mode=cfg.permission_mode, trust=trust, **rules)
 
 

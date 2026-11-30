@@ -136,9 +136,7 @@ def test_questions_to_the_user_are_bold_and_the_thinking_s_is_not() -> None:
     questions are left as written; `viewer_style` maps the theme onto the markers and diff rows."""
     msgs = [
         user_message("q"),
-        Message(
-            role=Role.ASSISTANT, content=[ThinkingBlock("Why?"), TextBlock("Keep it?\n\nAll good.")]
-        ),
+        Message(role=Role.ASSISTANT, content=[ThinkingBlock("Why?"), TextBlock("Keep it?\n\nAll good.")]),
     ]
     lines = render_transcript_lines(msgs, color="standard")  # rich emits the bold
     by = {fragment_list_to_text(line).strip(): line for line in lines}
@@ -248,9 +246,7 @@ class _FakeView:
         return self.scroll
 
 
-def _pager(
-    text: str, *, at: int = 0, rows: int = 10, heights: list[int] | None = None
-) -> tuple[_Pager, _FakeView]:
+def _pager(text: str, *, at: int = 0, rows: int = 10, heights: list[int] | None = None) -> tuple[_Pager, _FakeView]:
     buffer = Buffer(document=Document(text, cursor_position=at), read_only=True)
     view = _FakeView(text.count("\n") + 1, rows, heights)
     return _Pager(buffer, view), view
@@ -382,9 +378,7 @@ def test_scrolling_moves_the_window_and_keeps_the_cursor_in_it() -> None:
 
 
 def test_h_m_l_are_the_windows_lines_counted_in_rows() -> None:
-    pager, view = _pager(
-        "\n".join(f"l{i}" for i in range(12)), rows=6, heights=[1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1, 1]
-    )
+    pager, view = _pager("\n".join(f"l{i}" for i in range(12)), rows=6, heights=[1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1, 1])
     pager.window_line("top")
     assert _at(pager) == (0, 0)
     pager.window_line("top", 3)
@@ -401,9 +395,7 @@ def test_h_m_l_are_the_windows_lines_counted_in_rows() -> None:
 
 
 def test_z_commands_put_the_cursor_line_top_middle_or_bottom() -> None:
-    pager, view = _pager(
-        "\n".join(f"l{i}" for i in range(12)), rows=6, heights=[1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1, 1]
-    )
+    pager, view = _pager("\n".join(f"l{i}" for i in range(12)), rows=6, heights=[1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1, 1])
     pager.goto(5)
     pager.scroll_cursor("top")
     assert view.scroll == 5 and _at(pager) == (5, 0)  # the cursor does not move

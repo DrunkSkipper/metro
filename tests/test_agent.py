@@ -219,12 +219,7 @@ async def test_a_sub_agent_cannot_ask_and_stops_at_its_step_limit(tmp_path: Path
     assert capped.is_error and "stopped after 1 steps without finishing" in capped.content
     assert "raise --max-turns" not in capped.content
     # the first sub-agent saw its denial as a tool result, never as a question
-    assert any(
-        "Permission denied" in r.content
-        for req in fake.inner_requests
-        for m in req["messages"]
-        for r in m.tool_results()
-    )
+    assert any("Permission denied" in r.content for req in fake.inner_requests for m in req["messages"] for r in m.tool_results())
 
 
 async def test_cancelling_the_turn_cancels_the_sub_agents(tmp_path: Path) -> None:
@@ -320,9 +315,7 @@ async def test_a_sub_agents_reads_do_not_count_as_the_parent_s(tmp_path: Path) -
     )
     rt = _runtime(tmp_path, fake)
     await _run(rt)
-    assert (
-        "secret content" in rt.loop.messages[2].tool_results()[0].content
-    )  # the sub-agent read it
+    assert "secret content" in rt.loop.messages[2].tool_results()[0].content  # the sub-agent read it
     assert rt.loop.ctx.read_files == {}  # …but the parent did not
 
 

@@ -94,11 +94,7 @@ class Compactor:
     def split_index(self, messages: Sequence[Message]) -> int | None:
         """Start of the k-th-from-last real user turn; None when there is too little to compact."""
         # an earlier summary is not a turn of its own, so repeated /compact does not re-summarize it
-        real = [
-            i
-            for i, m in enumerate(messages)
-            if m.role is Role.USER and not m.tool_results() and not m.text.startswith("<summary>")
-        ]
+        real = [i for i, m in enumerate(messages) if m.role is Role.USER and not m.tool_results() and not m.text.startswith("<summary>")]
         if len(real) <= self.keep_turns:
             return None
         return real[-self.keep_turns]

@@ -20,26 +20,19 @@ def make_world(tmp_path: Path) -> tuple[Path, Path]:
     )
     (claude / "skills" / "hidden").mkdir()
     (claude / "skills" / "hidden" / "SKILL.md").write_text(
-        "---\nname: hidden\ndescription: not for the model.\n"
-        "disable-model-invocation: true\n---\nbody\n"
+        "---\nname: hidden\ndescription: not for the model.\ndisable-model-invocation: true\n---\nbody\n"
     )
     (claude / "skills" / "group" / "nested").mkdir(parents=True)
-    (claude / "skills" / "group" / "nested" / "SKILL.md").write_text(
-        "---\nname: nested\n---\n# Nested\n"
-    )
+    (claude / "skills" / "group" / "nested" / "SKILL.md").write_text("---\nname: nested\n---\n# Nested\n")
     (cwd / ".claude" / "skills" / "local").mkdir(parents=True)
-    (cwd / ".claude" / "skills" / "local" / "SKILL.md").write_text(
-        "---\nname: local\n---\n# Local\n"
-    )
+    (cwd / ".claude" / "skills" / "local" / "SKILL.md").write_text("---\nname: local\n---\n# Local\n")
     (cwd / ".claude" / "skills" / "dup").mkdir()
     (cwd / ".claude" / "skills" / "dup" / "SKILL.md").write_text("---\nname: dup\n---\n# project\n")
     (claude / "skills" / "dup").mkdir()
     (claude / "skills" / "dup" / "SKILL.md").write_text("---\nname: dup\n---\n# user\n")
     plugin = tmp_path / "plugins" / "ocr" / "1.0.0" / "skills" / "review"
     plugin.mkdir(parents=True)
-    (plugin / "SKILL.md").write_text(
-        "---\nname: review\ndescription: Run the OCR review.\n---\n# Review\n"
-    )
+    (plugin / "SKILL.md").write_text("---\nname: review\ndescription: Run the OCR review.\n---\n# Review\n")
     plugin_off = tmp_path / "plugins" / "off" / "1.0.0" / "skills" / "x"
     plugin_off.mkdir(parents=True)
     (plugin_off / "SKILL.md").write_text("---\nname: x\n---\n# off\n")
@@ -65,17 +58,12 @@ def make_world(tmp_path: Path) -> tuple[Path, Path]:
             }
         )
     )
-    (claude / "settings.json").write_text(
-        json.dumps({"enabledPlugins": {"ocr@market": True, "off@market": False}})
-    )
+    (claude / "settings.json").write_text(json.dumps({"enabledPlugins": {"ocr@market": True, "off@market": False}}))
     return claude, cwd
 
 
 def test_frontmatter_parser() -> None:
-    meta, body = parse_frontmatter(
-        "---\nname: a\nflag: true\ncount: 3\nlist:\n  - x\n  - 'y'\n"
-        "text: >\n  folded\n  text\n---\nbody\n"
-    )
+    meta, body = parse_frontmatter("---\nname: a\nflag: true\ncount: 3\nlist:\n  - x\n  - 'y'\ntext: >\n  folded\n  text\n---\nbody\n")
     assert meta == {
         "name": "a",
         "flag": True,
@@ -128,6 +116,4 @@ async def test_skill_tool(tmp_path: Path) -> None:
     out = await tool.run({"skill": "ocr:review", "args": "x"}, ctx)
     assert "# Review" in out.content and "# Arguments\nx" in out.content
     out = await tool.run({"skill": "missing"}, ctx)
-    assert (
-        out.is_error and "unknown skill: missing" in out.content and "mr-description" in out.content
-    )
+    assert out.is_error and "unknown skill: missing" in out.content and "mr-description" in out.content

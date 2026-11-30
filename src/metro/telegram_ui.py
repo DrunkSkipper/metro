@@ -101,17 +101,12 @@ class MCPBus(Bus):
             env={"METRO_BOT_TOKEN": token},
             startup_timeout=60,
         )
-        self.manager = MCPManager(
-            [spec], log_dir=log_dir or metro_dir() / "logs", call_timeout=POLL_SECONDS + 30
-        )
+        self.manager = MCPManager([spec], log_dir=log_dir or metro_dir() / "logs", call_timeout=POLL_SECONDS + 30)
 
     async def start(self) -> None:
         tools = await self.manager.connect_all()
         if not any(t.name == "mcp__telegram__poll_telegram" for t in tools):
-            raise BusError(
-                "the private telegram MCP server did not start: "
-                + "; ".join(self.manager.summary())
-            )
+            raise BusError("the private telegram MCP server did not start: " + "; ".join(self.manager.summary()))
 
     async def stop(self) -> None:
         await self.manager.aclose()
@@ -135,16 +130,10 @@ class MCPBus(Bus):
         return int(await self._call("post_status", {"text": text}))
 
     async def edit(self, message_id: int, text: str) -> bool:
-        return (
-            await self._call("edit_telegram", {"message_id": message_id, "text": text})
-        ) != "unchanged"
+        return (await self._call("edit_telegram", {"message_id": message_id, "text": text})) != "unchanged"
 
     async def ask(self, text: str, buttons: list[tuple[str, str]]) -> int:
-        return int(
-            await self._call(
-                "ask_permission", {"text": text, "buttons": [list(b) for b in buttons]}
-            )
-        )
+        return int(await self._call("ask_permission", {"text": text, "buttons": [list(b) for b in buttons]}))
 
     async def answer(self, callback_id: str, text: str | None = None) -> None:
         args: dict[str, Any] = {"callback_id": callback_id}
@@ -166,9 +155,7 @@ class ChatState:
     turn_task: asyncio.Task | None = None
     runtime: Runtime | None = None
     model: StatusModel | None = None
-    pending: dict[str, tuple[asyncio.Future[str], int]] = field(
-        default_factory=dict
-    )  # call id -> (future, msg)
+    pending: dict[str, tuple[asyncio.Future[str], int]] = field(default_factory=dict)  # call id -> (future, msg)
     session_id: str | None = None
 
 
@@ -214,9 +201,7 @@ class TelegramFrontend:
 
     # -- wiring ----------------------------------------------------------------------
 
-    def _default_factory(
-        self, cwd: Path, chat_id: str, session_id: str | None, mode: str
-    ) -> Runtime:
+    def _default_factory(self, cwd: Path, chat_id: str, session_id: str | None, mode: str) -> Runtime:
         from dataclasses import replace
 
         cfg = replace(self.cfg, permission_mode=mode)
@@ -353,9 +338,7 @@ class TelegramFrontend:
         try:
             if name == "start":
                 rt = await self._ensure_runtime(state)
-                await self.bus.send(
-                    f"metro {rt.session.id} ready · cwd `{state.cwd}` · mode {state.mode}\n{HELP}"
-                )
+                await self.bus.send(f"metro {rt.session.id} ready · cwd `{state.cwd}` · mode {state.mode}\n{HELP}")
             elif name == "new":
                 if state.runtime is not None:
                     state.runtime.session.append("session_end", reason="/new")
@@ -371,13 +354,9 @@ class TelegramFrontend:
                         state.runtime.session.append("session_end", reason="/cd")
                         await state.runtime.aclose()
                         self._reset_runtime(state)
-                    await self.bus.send(
-                        f"cwd set to {target} (next prompt starts a new session there)"
-                    )
+                    await self.bus.send(f"cwd set to {target} (next prompt starts a new session there)")
                 else:
-                    await self.bus.send(
-                        f"not allowed: {target} is outside {', '.join(map(str, self.allowed_dirs))}"
-                    )
+                    await self.bus.send(f"not allowed: {target} is outside {', '.join(map(str, self.allowed_dirs))}")
                 self._bind(state)
             elif name == "mode":
                 if args in ("auto", "ask", "yolo"):
@@ -420,10 +399,7 @@ class TelegramFrontend:
                     )
             elif name == "sessions":
                 metas = list_sessions(cwd=state.cwd, limit=5)
-                await self.bus.send(
-                    "\n".join(f"{m.id} · {m.turns} turns · {m.first_prompt}" for m in metas)
-                    or "no sessions"
-                )
+                await self.bus.send("\n".join(f"{m.id} · {m.turns} turns · {m.first_prompt}" for m in metas) or "no sessions")
             elif name == "resume":
                 meta = find_session(args or "latest", cwd=state.cwd)
                 if state.runtime is not None:
@@ -461,9 +437,7 @@ class TelegramFrontend:
         model.turn = loop.turn + 1
         model.api_turn = 0
         model.set_activity("streaming…")
-        status_id = await self._swallow(
-            lambda: self.bus.post_status("⏳ " + render_telegram(model))
-        )
+        status_id = await self._swallow(lambda: self.bus.post_status("⏳ " + render_telegram(model)))
         ticker = asyncio.create_task(self._ticker(state, status_id))
         pieces: list[str] = []
         error: str | None = None
@@ -509,9 +483,7 @@ class TelegramFrontend:
         while True:
             await asyncio.sleep(self.status_interval)
             if status_id:
-                await self._swallow(
-                    lambda: self.bus.edit(status_id, "⏳ " + render_telegram(state.model))
-                )
+                await self._swallow(lambda: self.bus.edit(status_id, "⏳ " + render_telegram(state.model)))
 
     async def _permission(self, state: ChatState, req: PermissionRequest) -> None:
         assert state.runtime is not None
@@ -527,14 +499,10 @@ class TelegramFrontend:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[str] = loop.create_future()
         msg_id = await self._swallow(
-            lambda: self.bus.ask(
-                f"⚠ <b>{req.call.name}</b>\n<code>{_escape(req.preview)}</code>\nAllow?", buttons
-            )
+            lambda: self.bus.ask(f"⚠ <b>{req.call.name}</b>\n<code>{_escape(req.preview)}</code>\nAllow?", buttons)
         )
         if msg_id is None:
-            req.future.set_result(
-                False
-            )  # no TTY equivalent here: a chat we cannot reach cannot allow
+            req.future.set_result(False)  # no TTY equivalent here: a chat we cannot reach cannot allow
             return
         state.pending[req.call.id] = (fut, msg_id)
         decision = "timeout"
@@ -547,11 +515,7 @@ class TelegramFrontend:
         allowed = decision in ("allow", "always")
         if decision == "always":
             policy.grant(req.call)
-        await self._swallow(
-            lambda: self.bus.edit(
-                msg_id, f"⚠ {req.call.name}: {_escape(req.preview)[:200]}\n→ {decision.upper()}"
-            )
-        )
+        await self._swallow(lambda: self.bus.edit(msg_id, f"⚠ {req.call.name}: {_escape(req.preview)[:200]}\n→ {decision.upper()}"))
         if not req.future.done():
             req.future.set_result(allowed)
 
@@ -587,9 +551,7 @@ def _escape(text: str) -> str:
     return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
-async def run_telegram(
-    cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus: Bus | None = None
-) -> int:
+async def run_telegram(cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus: Bus | None = None) -> int:
     tg = cfg.telegram
     try:
         token = resolve_token(
@@ -598,8 +560,7 @@ async def run_telegram(
         )
     except TelegramError as e:
         print(
-            f"metro telegram: {e} (metro needs its own bot while the old bridge polls: "
-            "Telegram answers a second poller with 409)",
+            f"metro telegram: {e} (metro needs its own bot while the old bridge polls: Telegram answers a second poller with 409)",
             file=sys.stderr,
         )
         return 2

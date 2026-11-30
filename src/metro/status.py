@@ -203,9 +203,7 @@ def _plain(segs: list[Seg]) -> str:
     return "".join(s.text for s in segs)
 
 
-def render_line(
-    m: StatusModel, width: int | None = None, *, color: bool = True, now: float | None = None
-) -> str:
+def render_line(m: StatusModel, width: int | None = None, *, color: bool = True, now: float | None = None) -> str:
     """One ANSI line; truncated with … to `width` (ANSI-aware)."""
     segs = segments(m, now)
     if not color:
@@ -280,9 +278,7 @@ class StatusTheme:
 DEFAULT_THEME = StatusTheme()
 
 
-def render_toolbar(
-    m: StatusModel, now: float | None = None, *, theme: StatusTheme | None = None
-) -> list[tuple[str, str]]:
+def render_toolbar(m: StatusModel, now: float | None = None, *, theme: StatusTheme | None = None) -> list[tuple[str, str]]:
     """prompt_toolkit formatted text fragments for `bottom_toolbar`. The row background is not
     baked in here: `theme.toolbar_style()` paints the whole Window, fragments only colour text."""
     theme = theme or DEFAULT_THEME

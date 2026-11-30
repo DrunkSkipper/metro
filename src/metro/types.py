@@ -161,15 +161,12 @@ class Usage:
             input_tokens=self.input_tokens + other.input_tokens,
             output_tokens=self.output_tokens + other.output_tokens,
             cache_read_input_tokens=self.cache_read_input_tokens + other.cache_read_input_tokens,
-            cache_creation_input_tokens=self.cache_creation_input_tokens
-            + other.cache_creation_input_tokens,
+            cache_creation_input_tokens=self.cache_creation_input_tokens + other.cache_creation_input_tokens,
         )
 
     def cost_usd(self, prices: Prices) -> float:
         return (
-            self.input_tokens * prices.input
-            + self.output_tokens * prices.output
-            + self.cache_read_input_tokens * prices.cache_read
+            self.input_tokens * prices.input + self.output_tokens * prices.output + self.cache_read_input_tokens * prices.cache_read
         ) / 1e6
 
     def to_dict(self) -> dict[str, int]:
@@ -336,9 +333,7 @@ class MessageDone:
     message: Message
 
 
-ProviderEvent = (
-    MessageStart | TextDelta | ThinkingDelta | ToolUseStart | ToolInputDelta | MessageDone
-)
+ProviderEvent = MessageStart | TextDelta | ThinkingDelta | ToolUseStart | ToolInputDelta | MessageDone
 
 # events that mean "text is already on screen" — a failure after them must not be auto-retried
 DELTA_EVENTS = (TextDelta, ThinkingDelta, ToolInputDelta)
@@ -460,11 +455,7 @@ def preview_of(name: str, args: dict[str, Any]) -> str:
         s = str(args.get("description", ""))
     elif "path" in args:
         s = str(args.get("path", ""))
-        extra = {
-            k: v
-            for k, v in args.items()
-            if k != "path" and isinstance(v, (str, int, float, bool)) and len(repr(v)) <= 40
-        }
+        extra = {k: v for k, v in args.items() if k != "path" and isinstance(v, (str, int, float, bool)) and len(repr(v)) <= 40}
         s = s + (" " + " ".join(f"{k}={v!r}" for k, v in extra.items()) if extra else "")
     else:
         import json

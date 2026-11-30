@@ -63,9 +63,7 @@ def sanitize_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
     props = out.get("properties")
     out["properties"] = props if isinstance(props, dict) else {}
     required = out.get("required")
-    out["required"] = (
-        [r for r in required if isinstance(r, str)] if isinstance(required, list) else []
-    )
+    out["required"] = [r for r in required if isinstance(r, str)] if isinstance(required, list) else []
     return out
 
 
@@ -77,32 +75,19 @@ def format_content(content: list[Any], structured: Any) -> str:
             parts.append(str(getattr(block, "text", "")))
         elif kind == "image":
             size = len(getattr(block, "data", "") or "")
-            parts.append(
-                f"[image {getattr(block, 'mime_type', '?')}, {size} bytes base64; "
-                "images arrive in a later phase]"
-            )
+            parts.append(f"[image {getattr(block, 'mime_type', '?')}, {size} bytes base64; images arrive in a later phase]")
         elif kind == "audio":
-            parts.append(
-                f"[audio {getattr(block, 'mime_type', '?')}; audio arrives in a later phase]"
-            )
+            parts.append(f"[audio {getattr(block, 'mime_type', '?')}; audio arrives in a later phase]")
         elif kind in ("resource", "embedded_resource") or hasattr(block, "resource"):
             res = getattr(block, "resource", None)
             text = getattr(res, "text", None) if res is not None else None
-            parts.append(
-                text
-                if isinstance(text, str)
-                else f"[resource {getattr(res, 'mime_type', getattr(res, 'uri', '?'))}]"
-            )
+            parts.append(text if isinstance(text, str) else f"[resource {getattr(res, 'mime_type', getattr(res, 'uri', '?'))}]")
         else:
             try:
                 parts.append(json.dumps(block.model_dump(), ensure_ascii=False, default=str)[:4000])
             except Exception:
                 parts.append(str(block)[:4000])
-    if structured and not (
-        isinstance(structured, dict)
-        and list(structured) == ["result"]
-        and str(structured["result"]) in parts
-    ):
+    if structured and not (isinstance(structured, dict) and list(structured) == ["result"] and str(structured["result"]) in parts):
         # the SDK wraps plain return values as {"result": <text>} — that is the text again, not data
         parts.append(json.dumps(structured, ensure_ascii=False, default=str))
     return "\n".join(p for p in parts if p)
@@ -114,9 +99,7 @@ class MCPTool:
         self.server = server
         self.tool_name = tool.name
         self.name = f"mcp__{server}__{tool.name}"
-        self.description = (
-            getattr(tool, "description", None) or f"MCP tool {tool.name} (server {server})"
-        ).strip()
+        self.description = (getattr(tool, "description", None) or f"MCP tool {tool.name} (server {server})").strip()
         self.input_schema = sanitize_schema(getattr(tool, "input_schema", None))
         ann = getattr(tool, "annotations", None)
         self.is_read_only = bool(ann is not None and getattr(ann, "read_only_hint", False))
@@ -148,9 +131,7 @@ class MCPManager:
         # the servers' anyio cancel scopes must be exited by the task that entered them, and the
         # caller differs (the prompt task connects, a queued /clear closes): one task owns them all
         self._owner: asyncio.Task[None] | None = None
-        self._calls: asyncio.Queue[
-            tuple[Callable[[], Awaitable[Any]] | None, asyncio.Future[Any] | None]
-        ] = asyncio.Queue()
+        self._calls: asyncio.Queue[tuple[Callable[[], Awaitable[Any]] | None, asyncio.Future[Any] | None]] = asyncio.Queue()
 
     @property
     def connected(self) -> bool:
@@ -218,9 +199,7 @@ class MCPManager:
             from mcp.client.stdio import stdio_client
 
             self.log_dir.mkdir(parents=True, exist_ok=True)
-            log = await asyncio.to_thread(
-                open, self.log_dir / f"mcp-{spec.name}.log", "a", encoding="utf-8"
-            )
+            log = await asyncio.to_thread(open, self.log_dir / f"mcp-{spec.name}.log", "a", encoding="utf-8")
             assert self._stack is not None
             self._stack.callback(log.close)
             params = StdioServerParameters(
@@ -236,9 +215,7 @@ class MCPManager:
             )
             await self._stack.enter_async_context(client)
             self._clients[spec.name] = client
-            self.status[spec.name] = ServerStatus(
-                spec.name, "ok", connect_ms=(time.monotonic() - t0) * 1000
-            )
+            self.status[spec.name] = ServerStatus(spec.name, "ok", connect_ms=(time.monotonic() - t0) * 1000)
         except asyncio.CancelledError:
             raise
         except Exception as e:
@@ -272,14 +249,10 @@ class MCPManager:
         except MCPError as e:
             return ToolOutput(f"MCP error from {server}/{name}: {getattr(e, 'message', e)}", True)
         except TimeoutError:
-            return ToolOutput(
-                f"MCP call timed out after {self.call_timeout:.0f}s: {server}/{name}", True
-            )
+            return ToolOutput(f"MCP call timed out after {self.call_timeout:.0f}s: {server}/{name}", True)
         except Exception as e:
             return ToolOutput(f"{type(e).__name__} calling {server}/{name}: {e}", True)
-        content, truncated = truncate(
-            format_content(list(result.content or []), result.structured_content), MAX_RESULT_CHARS
-        )
+        content, truncated = truncate(format_content(list(result.content or []), result.structured_content), MAX_RESULT_CHARS)
         return ToolOutput(content, bool(result.is_error), truncated)
 
     async def aclose(self) -> None:
@@ -313,20 +286,14 @@ class MCPManager:
 # --- server specs: metro's config + Claude Code's ------------------------------------
 
 
-def load_server_specs(
-    cfg: Config, cwd: Path, claude: Path | None = None, notes: list[str] | None = None
-) -> list[ServerSpec]:
+def load_server_specs(cfg: Config, cwd: Path, claude: Path | None = None, notes: list[str] | None = None) -> list[ServerSpec]:
     """metro `[mcp.servers.*]` wins by name; otherwise Claude Code's stdio servers are imported."""
     notes = notes if notes is not None else []
     raw: dict[str, tuple[dict[str, Any], str]] = {}
     if cfg.mcp_import_claude:
         claude = claude or claude_dir()
         # Claude Code keeps .claude.json in the home dir (or $CLAUDE_CONFIG_DIR when set)
-        config_file = (
-            claude / ".claude.json"
-            if os.environ.get("CLAUDE_CONFIG_DIR")
-            else Path.home() / ".claude.json"
-        )
+        config_file = claude / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude.json"
         if config_file.is_file():
             try:
                 data = json.loads(config_file.read_text())

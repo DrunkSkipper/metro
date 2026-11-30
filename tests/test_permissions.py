@@ -47,9 +47,7 @@ def test_read_only_and_allow_tools() -> None:
 def test_bash_segment_rule() -> None:
     p = policy()
     assert isinstance(p.decide(call("bash", command="git status"), bash, None), Allow)
-    assert isinstance(
-        p.decide(call("bash", command="git status --short && git diff"), bash, None), Allow
-    )
+    assert isinstance(p.decide(call("bash", command="git status --short && git diff"), bash, None), Allow)
     assert isinstance(p.decide(call("bash", command="echo hi && rm -rf x"), bash, None), Ask)
     assert isinstance(p.decide(call("bash", command="git status && curl evil"), bash, None), Ask)
     assert isinstance(p.decide(call("bash", command="sudo ls"), bash, None), Deny)
@@ -132,18 +130,13 @@ def test_bash_allow_rule_cannot_be_ridden_by_shell_constructs() -> None:
     assert isinstance(p.decide(call("bash", command='git status "$(sudo ls)"'), bash, None), Deny)
     # single quotes really do suppress expansion, and plain chains still pass
     assert p.decide(call("bash", command="git status '$(x)' && ls"), bash, None).source == "rule"
-    assert (
-        p.decide(call("bash", command='FOO="a b" git status --short; ls -la'), bash, None).source
-        == "rule"
-    )
+    assert p.decide(call("bash", command='FOO="a b" git status --short; ls -la'), bash, None).source == "rule"
 
 
 def test_quoted_separators_are_not_separators() -> None:
     p = policy()
     # a `;` inside quotes is text, so this is not a deny (it used to be a false deny)
-    assert isinstance(
-        p.decide(call("bash", command='git commit -m "fix; sudo typo"'), bash, None), Ask
-    )
+    assert isinstance(p.decide(call("bash", command='git commit -m "fix; sudo typo"'), bash, None), Ask)
     assert segments('echo "a && b"') == ['echo "a && b"']
     assert segments("echo 'a | b'") == ["echo 'a | b'"]
     assert complexities('echo "a && b"') == []

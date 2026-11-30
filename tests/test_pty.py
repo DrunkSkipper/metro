@@ -119,8 +119,7 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     y = input_y(shots["turn"])
     assert y == len(rows(shots["turn"])) - 4  # rule / input / rule / toolbar / hint row
     assert (
-        "done" in "\n".join(rows(shots["turn"])[: y - 1])
-        and "api turn" in rows(shots["turn"])[y - 2]
+        "done" in "\n".join(rows(shots["turn"])[: y - 1]) and "api turn" in rows(shots["turn"])[y - 2]
     )  # the screen is full: the summary is the last output row
     open_ = shots["open"]
     assert input_y(open_) == y and input_row(open_) == "› /"  # noqa: RUF001 — the block stays
@@ -157,18 +156,14 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     assert above_rule(shots["widened"]) == full
     closed = shots["closed"]
     assert input_row(closed) == "› /effort" and above_rule(closed) == [""] * 6  # noqa: RUF001
-    assert toolbar(closed) is not None and "effort high" in toolbar(
-        closed
-    )  # the block is whole again
+    assert toolbar(closed) is not None and "effort high" in toolbar(closed)  # the block is whole again
     values = shots["values"]
     assert input_row(values) == "› /effort"  # plus a trailing space the screen does not show  # noqa: RUF001
     assert above_rule(values) == ["", "  low", "  medium", "  high", "  xhigh", "  max"]
     assert input_row(shots["value-picked"]) == "› /effort low"  # noqa: RUF001
     assert rows(shots["value-picked"])[y - 6].startswith("▸ low")
     run = shots["run"]
-    assert "> /effort low" in rows(run) and "effort: low (applies from the next request)" in rows(
-        run
-    )
+    assert "> /effort low" in rows(run) and "effort: low (applies from the next request)" in rows(run)
     assert toolbar(run) is not None and "effort low" in toolbar(run)
     assert not any(r.startswith(("▸", "  /")) for r in rows(run))  # accepted: the list is gone
     assert input_y(run) == y

@@ -122,9 +122,7 @@ class TelegramState:
         if chat_id in self.allowed:
             return True
         if not self.allowed and self.chat_id_file is not None and self.learn_first_chat:
-            if (
-                self.current_chat_id() is None
-            ):  # first contact with --learn: trust this chat and remember it
+            if self.current_chat_id() is None:  # first contact with --learn: trust this chat and remember it
                 try:
                     self.chat_id_file.parent.mkdir(parents=True, exist_ok=True)
                     self.chat_id_file.write_text(chat_id + "\n")
@@ -188,9 +186,7 @@ def build_server(
         if not chat_id:
             raise ToolError("error: no Telegram chat known yet")
         try:
-            await api.edit_message_text(
-                chat_id, int(message_id), split_parts(text, combined_header(header))[0]
-            )
+            await api.edit_message_text(chat_id, int(message_id), split_parts(text, combined_header(header))[0])
         except TelegramError as e:
             if "message is not modified" in str(e):
                 return "unchanged"  # a status ticker may rewrite the same line
@@ -254,20 +250,13 @@ def build_server(
 
         @mcp.tool(
             name="ask_permission",
-            description=(
-                "Post a permission question with inline buttons ([[label, callback_data], ...]); "
-                "returns its message id."
-            ),
+            description=("Post a permission question with inline buttons ([[label, callback_data], ...]); returns its message id."),
         )
         async def ask_permission(text: str, buttons: list[list[str]]) -> str:
             chat_id = state.current_chat_id()
             if not chat_id:
                 raise ToolError("error: no Telegram chat known yet")
-            keyboard = {
-                "inline_keyboard": [
-                    {"text": str(b[0]), "callback_data": str(b[1])} for b in buttons
-                ]
-            }
+            keyboard = {"inline_keyboard": [{"text": str(b[0]), "callback_data": str(b[1])} for b in buttons]}
             try:
                 msg = await api.send_message(chat_id, text, reply_markup=keyboard)
             except TelegramError as e:

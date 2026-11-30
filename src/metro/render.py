@@ -341,9 +341,7 @@ def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = inpu
     async def ask(req: PermissionRequest) -> bool:
         if not sys.stdin.isatty():
             return False  # the Printer explains; scripts must never hang on a prompt
-        choices = (
-            "  Allow? [y]es [n]o [a]lways (this session): " if policy else "  Allow? [y]es [n]o: "
-        )
+        choices = "  Allow? [y]es [n]o [a]lways (this session): " if policy else "  Allow? [y]es [n]o: "
         try:
             answer = (await asyncio.to_thread(input_fn, choices)).strip().lower()
         except EOFError:
@@ -410,9 +408,7 @@ class Printer:
         self.code_theme = code_theme or self.theme.code_theme  # code blocks follow the theme
         self._started = 0.0
         self._at_line_start = True
-        self._buffer: list[
-            str
-        ] = []  # the current assistant message, rendered as markdown at the end
+        self._buffer: list[str] = []  # the current assistant message, rendered as markdown at the end
         self._think: list[str] = []  # the current thinking block, never written mid-line
         self._think_done: list[str] = []  # finished blocks of this turn, kept for the pane
         self._think_open: list[str] = []  # finished blocks the message list does not hold yet
@@ -479,9 +475,7 @@ class Printer:
             self._write(text.rstrip("\n") + "\n")
         self._at_line_start = True
 
-    def side_answer(
-        self, text: str, ev: TurnFinished, seconds: float, error: str | None = None
-    ) -> None:
+    def side_answer(self, text: str, ev: TurnFinished, seconds: float, error: str | None = None) -> None:
         """A side question answered beside a running turn: dim `btw` header, the answer as one
         block (it was not streamed — the live buffer is the turn's), the usage line under the
         same marker. Counted lines like any other: a ● recoloured later reprints the block."""
@@ -528,9 +522,7 @@ class Printer:
         renders into a buffer with the terminal's own colour system and width — a probe Console
         on the stream reads both (a buffer on its own would detect neither). `questions`: an
         answer, whose questions to the user are set bold (`model_markdown`); the thinking is not."""
-        probe = Console(
-            file=self.out or sys.stdout, color_system="auto" if self.color else None, soft_wrap=True
-        )
+        probe = Console(file=self.out or sys.stdout, color_system="auto" if self.color else None, soft_wrap=True)
         buf = io.StringIO()
         Console(
             file=buf,
@@ -592,9 +584,7 @@ class Printer:
             return
         if self.thinking_expanded:
             self._newline()
-            self._write(
-                self._c(self.theme.accent_code, "✻ ")
-            )  # the thinking marker, as in the transcript viewer
+            self._write(self._c(self.theme.accent_code, "✻ "))  # the thinking marker, as in the transcript viewer
             self._render_markdown(text.strip())
             self._line("")  # the thought entry stands alone too
         elif final:
@@ -608,11 +598,7 @@ class Printer:
         return f"{code}{text}{_RESET}" if self.color else text
 
     def _newline(self) -> None:
-        at_start = (
-            self.status.at_line_start
-            if self.status is not None and self.status.enabled
-            else self._at_line_start
-        )
+        at_start = self.status.at_line_start if self.status is not None and self.status.enabled else self._at_line_start
         if not at_start:
             self._write("\n")
         self._at_line_start = True
@@ -661,13 +647,7 @@ class Printer:
                 if kind == "+"
                 else self.theme.diff_ctx_bg_code
             )
-            mark = (
-                self.theme.diff_remove_mark_code
-                if kind == "-"
-                else self.theme.diff_add_mark_code
-                if kind == "+"
-                else bg
-            )
+            mark = self.theme.diff_remove_mark_code if kind == "-" else self.theme.diff_add_mark_code if kind == "+" else bg
             tail = after + " " * pad
             row = (
                 self._c(bg, "│ " + before) + self._c(mark, marker) + self._c(bg, tail + " │")
@@ -691,12 +671,7 @@ class Printer:
         size = shutil.get_terminal_size()
         up = self._rows - b.row
         if (size.columns, size.lines) == b.size and up < size.lines:
-            line = (
-                self._call_line(
-                    b.name, b.preview, self.theme.error_code if is_error else self.theme.ok_code
-                )
-                + "\n"
-            )
+            line = self._call_line(b.name, b.preview, self.theme.error_code if is_error else self.theme.ok_code) + "\n"
             rest = "".join(t for r, t in self._since if r > b.row)
             self._emit(f"\x1b[{up}A\r\x1b[J" + line + rest)
             # an earlier ● rewritten later reprints everything after it: keep the coloured text
@@ -750,9 +725,7 @@ class Printer:
         elif isinstance(ev, PermissionRequest):
             self._flush_text()
             name = safe_text(ev.call.name)  # the ToolCall is shared with the loop; never mutate it
-            self._line(
-                f"  {self._c(self.theme.warn_code, '⚠')} {self._c(_BOLD, name)}: {ev.preview}"
-            )
+            self._line(f"  {self._c(self.theme.warn_code, '⚠')} {self._c(_BOLD, name)}: {ev.preview}")
             if not sys.stdin.isatty():
                 self._line(self._c(self.theme.dim_code, "  [no terminal to ask — denied]"))
             allowed = await self.ask(ev)
@@ -769,20 +742,14 @@ class Printer:
             more = self._c(self.theme.dim_code, " · truncated") if ev.truncated else ""
             self._line(f"  {mark} {ev.preview}{more}")  # like the call: only the notes are dim
             self._diff_block(ev.diff)  # the write tools: the change itself, under its summary
-            self._line(
-                self._c(self.theme.dim_code, f"    {ev.duration_ms / 1000:.1f}s")
-            )  # its own line, under
+            self._line(self._c(self.theme.dim_code, f"    {ev.duration_ms / 1000:.1f}s"))  # its own line, under
             self._open_calls -= 1
             if self._open_calls <= 0:  # the last of its step: the execution stands alone, the next
                 self._open_calls = 0  # call or the answer starts fresh
                 self._line("")
         elif isinstance(ev, RetryScheduled):
             self._flush_text()
-            self._line(
-                self._c(
-                    self.theme.warn_code, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"
-                )
-            )
+            self._line(self._c(self.theme.warn_code, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"))
         elif isinstance(ev, (CompactionStarted, CompactionFinished)):
             self._flush_text()
             if isinstance(ev, CompactionFinished):

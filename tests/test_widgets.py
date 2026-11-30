@@ -28,9 +28,7 @@ def test_knob_columns_span_the_track_and_labels_stay_clear_of_each_other() -> No
     starts = label_starts(EFFORT_LEVELS, knob_columns(5))
     assert starts == [0, 6, 16, 25, 34]
     # inside the track, no two labels touching, each centred on its stop (±1)
-    for i, (label, start, col) in enumerate(
-        zip(EFFORT_LEVELS, starts, knob_columns(5), strict=True)
-    ):
+    for i, (label, start, col) in enumerate(zip(EFFORT_LEVELS, starts, knob_columns(5), strict=True)):
         assert 0 <= start and start + len(label) <= TRACK
         assert abs(start + len(label) / 2 - col - 0.5) <= 1
         if i:
@@ -45,12 +43,8 @@ def test_slider_text_is_a_box_with_the_knob_under_the_picked_level() -> None:
     assert rows[2] == "│ " + "━" * 18 + "●" + "─" * 18 + " │"
     assert rows[3] == "╰── " + HINT + " ──╯"  # the key hint rides in the bottom border
     # the knob follows the pick: first and last stop sit at the track's ends
-    assert plain(slider_text(EFFORT_LEVELS, "low", StatusTheme(), title="e"))[2] == (
-        "│ ●" + "─" * 36 + " │"
-    )
-    assert plain(slider_text(EFFORT_LEVELS, "max", StatusTheme(), title="e"))[2] == (
-        "│ " + "━" * 36 + "● │"
-    )
+    assert plain(slider_text(EFFORT_LEVELS, "low", StatusTheme(), title="e"))[2] == ("│ ●" + "─" * 36 + " │")
+    assert plain(slider_text(EFFORT_LEVELS, "max", StatusTheme(), title="e"))[2] == ("│ " + "━" * 36 + "● │")
     # an unknown pick (a provider off the API's set) still draws, at the first stop
     assert "●" in plain(slider_text(EFFORT_LEVELS, "ultra", StatusTheme(), title="e"))[2]
     # `pad` indents every row: how the full-width float centres the box

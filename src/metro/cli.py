@@ -40,23 +40,14 @@ def build_parser() -> argparse.ArgumentParser:
         choices=EFFORT_LEVELS,
         help="reasoning effort (output_config.effort; Ctrl-T opens its slider in the REPL)",
     )
-    p.add_argument(
-        "--cwd", type=Path, default=Path.cwd(), help="working directory (default: current)"
-    )
-    p.add_argument(
-        "--max-turns", type=int, help="stop after N API turns per user turn (default: no cap)"
-    )
-    p.add_argument(
-        "--max-agents", type=int, help="sub-agents running at a time (default: 4); more wait"
-    )
+    p.add_argument("--cwd", type=Path, default=Path.cwd(), help="working directory (default: current)")
+    p.add_argument("--max-turns", type=int, help="stop after N API turns per user turn (default: no cap)")
+    p.add_argument("--max-agents", type=int, help="sub-agents running at a time (default: 4); more wait")
     p.add_argument(
         "-p",
         "--permission-mode",
         choices=("auto", "ask", "yolo"),
-        help=(
-            "auto: a classifier model approves safe calls (default); ask: always prompt; "
-            "yolo: never ask"
-        ),
+        help=("auto: a classifier model approves safe calls (default); ask: always prompt; yolo: never ask"),
     )
     p.add_argument("--resume", metavar="ID", help="continue a session: id, id prefix or 'latest'")
     p.add_argument(
@@ -67,9 +58,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--no-mcp", action="store_true", help="do not start MCP servers")
     p.add_argument("--no-status", action="store_true", help="hide the status line")
-    p.add_argument(
-        "--config", type=Path, help="extra config file (default: ~/.config/metro/config.toml)"
-    )
+    p.add_argument("--config", type=Path, help="extra config file (default: ~/.config/metro/config.toml)")
     p.add_argument("--version", action="version", version=f"metro {__version__}")
     return p
 
@@ -95,9 +84,7 @@ def load_cfg(args: argparse.Namespace) -> Config:
     return apply_overrides(cfg, args)
 
 
-async def run_oneshot(
-    cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime | None = None
-) -> int:
+async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime | None = None) -> int:
     rt = runtime or build_runtime(cfg, cwd)
     printer = Printer(  # one-shot has no prompt line: thinking prints as grey markdown paragraphs
         context_limit=rt.cfg.active_provider().context_limit,
@@ -259,14 +246,8 @@ def _sessions(rest: list[str]) -> int:
             console.print(dump(records), markup=False, highlight=False)
             return 0
         if not ns.usage:
-            console.print(
-                f"[bold]{meta.id}[/] · {meta.frontend} · {meta.model} · {meta.cwd}"
-                f"  (started {meta.started[:19]})"
-            )
-        console.print(
-            f"turns {meta.turns} · "
-            + format_usage(meta.tokens_in, meta.tokens_out, meta.cache_read, meta.cost_usd)
-        )
+            console.print(f"[bold]{meta.id}[/] · {meta.frontend} · {meta.model} · {meta.cwd}  (started {meta.started[:19]})")
+        console.print(f"turns {meta.turns} · " + format_usage(meta.tokens_in, meta.tokens_out, meta.cache_read, meta.cost_usd))
         return 0
     from metro.session import list_sessions
 

@@ -76,24 +76,15 @@ async def test_update_file_semantics(ctx: ToolContext) -> None:
     assert out.is_error and "identical" in out.content
     out = await UpdateFile().run({"path": "a.txt", "old_string": "two", "new_string": "TWO"}, ctx)
     # the summary, then the hunk with its context lines — what changed, not the new text
-    assert not out.is_error and out.content == (
-        "Updated a.txt (1 replacement, +1 -1)\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three"
-    )
+    assert not out.is_error and out.content == ("Updated a.txt (1 replacement, +1 -1)\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three")
     assert (ctx.root / "a.txt").read_text() == "one\nTWO\nthree\n"
-    assert (
-        "does not exist"
-        in (
-            await UpdateFile().run({"path": "new.txt", "old_string": "a", "new_string": "b"}, ctx)
-        ).content
-    )
+    assert "does not exist" in (await UpdateFile().run({"path": "new.txt", "old_string": "a", "new_string": "b"}, ctx)).content
     # ambiguous match needs replace_all or more context
     (ctx.root / "c.txt").write_text("a\na\n")
     await ReadFile().run({"path": "c.txt"}, ctx)
     out = await UpdateFile().run({"path": "c.txt", "old_string": "a", "new_string": "b"}, ctx)
     assert out.is_error and "found 2 matches" in out.content
-    out = await UpdateFile().run(
-        {"path": "c.txt", "old_string": "a", "new_string": "b", "replace_all": True}, ctx
-    )
+    out = await UpdateFile().run({"path": "c.txt", "old_string": "a", "new_string": "b", "replace_all": True}, ctx)
     assert not out.is_error and (ctx.root / "c.txt").read_text() == "b\nb\n"
     assert out.content.startswith("Updated c.txt (2 replacements, +2 -2)\n")
 
@@ -103,9 +94,7 @@ async def test_update_file_diff_is_cut_but_counts_everything(ctx: ToolContext) -
     await ReadFile().run({"path": "big.txt"}, ctx)
     out = await UpdateFile().run({"path": "big.txt", "old_string": "l", "new_string": "L"}, ctx)
     assert out.is_error  # 400 matches: replace_all is required, nothing was written
-    out = await UpdateFile().run(
-        {"path": "big.txt", "old_string": "l", "new_string": "L", "replace_all": True}, ctx
-    )
+    out = await UpdateFile().run({"path": "big.txt", "old_string": "l", "new_string": "L", "replace_all": True}, ctx)
     lines = out.content.splitlines()
     assert lines[0] == "Updated big.txt (400 replacements, +400 -400)"  # the totals are whole
     assert out.truncated and len(lines) == 102 and lines[-1].endswith("more lines)")
@@ -117,12 +106,7 @@ async def test_update_file_detects_staleness(ctx: ToolContext) -> None:
     os.utime(ctx.root / "a.txt", (later, later))
     out = await UpdateFile().run({"path": "a.txt", "old_string": "one", "new_string": "1"}, ctx)
     assert out.is_error and "modified since" in out.content
-    assert (
-        "Cannot update"
-        in (
-            await UpdateFile().run({"path": "../x", "old_string": "a", "new_string": "b"}, ctx)
-        ).content
-    )
+    assert "Cannot update" in (await UpdateFile().run({"path": "../x", "old_string": "a", "new_string": "b"}, ctx)).content
 
 
 async def test_list_dir(ctx: ToolContext) -> None:

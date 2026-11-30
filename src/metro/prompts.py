@@ -170,9 +170,7 @@ def git_branch(cwd: Path) -> str | None:
     return branch if out.returncode == 0 and branch else None
 
 
-def environment_block(
-    cwd: Path, *, frontend: str = "terminal", now: dt.datetime | None = None
-) -> str:
+def environment_block(cwd: Path, *, frontend: str = "terminal", now: dt.datetime | None = None) -> str:
     now = now or dt.datetime.now()
     branch = git_branch(cwd)
     lines = [
@@ -185,10 +183,7 @@ def environment_block(
     if branch:
         lines.append(f"- Git branch: {branch}")
     if shutil.which("rg"):
-        lines.append(
-            "- Search: ripgrep (`rg`) is installed — use `rg`, not `grep`, in shell commands; "
-            "the `grep` tool is rg-backed"
-        )
+        lines.append("- Search: ripgrep (`rg`) is installed — use `rg`, not `grep`, in shell commands; the `grep` tool is rg-backed")
     else:
         lines.append("- Search: no ripgrep installed; the `grep` tool uses its Python fallback")
     return "\n".join(lines) + "\n"
@@ -226,10 +221,7 @@ def own_source_block(package_file: Path | None = None) -> str:
             "write). Makefile, `tests/`, a README with a decisions log, and a CLAUDE.md to read "
             "first (the architecture and the traps are in it).\n"
         )
-        check = (
-            "- Run `make check` in the repository (ruff + the test suite, no network, no keys) "
-            "before calling a change done.\n"
-        )
+        check = "- Run `make check` in the repository (ruff + the test suite, no network, no keys) before calling a change done.\n"
     else:
         where = (
             f"- Package: `{source}` — a plain install, not a checkout; the source tree is not "

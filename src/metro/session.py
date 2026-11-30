@@ -172,18 +172,14 @@ def scan_session(path: Path) -> SessionMeta | None:
             meta.cache_read += int(usage.get("cache_read_input_tokens") or 0)
             meta.cost_usd += float(r.get("cost_usd") or 0.0)
         elif r.get("type") == "message" and not meta.first_prompt and r.get("role") == "user":
-            first = next(
-                (b.get("text") for b in r.get("content", []) if b.get("type") == "text"), ""
-            )
+            first = next((b.get("text") for b in r.get("content", []) if b.get("type") == "text"), "")
             meta.first_prompt = " ".join(str(first).split())[:80]
         if r.get("ts"):
             meta.last_ts = str(r["ts"])
     return meta
 
 
-def list_sessions(
-    root: Path | None = None, *, cwd: str | None = None, limit: int = 20
-) -> list[SessionMeta]:
+def list_sessions(root: Path | None = None, *, cwd: str | None = None, limit: int = 20) -> list[SessionMeta]:
     metas = []
     for path in sorted(sessions_dir(root).glob("*.jsonl"), reverse=True):
         meta = scan_session(path)
@@ -271,8 +267,7 @@ def dump(records: list[dict[str, Any]]) -> str:
             lines.append(
                 f"--- turn {rec.get('turn')} · {rec.get('stop_reason')} · "
                 + format_usage(
-                    int(usage.get("input_tokens") or 0)
-                    + int(usage.get("cache_read_input_tokens") or 0),
+                    int(usage.get("input_tokens") or 0) + int(usage.get("cache_read_input_tokens") or 0),
                     int(usage.get("output_tokens") or 0),
                     int(usage.get("cache_read_input_tokens") or 0),
                     cost,
@@ -280,7 +275,5 @@ def dump(records: list[dict[str, Any]]) -> str:
                 + (" · cancelled" if rec.get("cancelled") else "")
             )
         elif kind == "compaction":
-            lines.append(
-                f"--- compacted: {len(rec.get('summarized_ids') or [])} message(s) summarized"
-            )
+            lines.append(f"--- compacted: {len(rec.get('summarized_ids') or [])} message(s) summarized")
     return "\n".join(lines)

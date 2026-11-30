@@ -102,12 +102,7 @@ async def test_round_trip_through_real_store(tmp_path: Path) -> None:
     assert messages == loop.messages  # identical after serialization
     assert_pairing(messages)
     meta = scan_session(loop.session.path)
-    assert (
-        meta is not None
-        and meta.turns == 1
-        and meta.tokens_in == 150
-        and meta.first_prompt == "hello"
-    )
+    assert meta is not None and meta.turns == 1 and meta.tokens_in == 150 and meta.first_prompt == "hello"
     assert meta.model == "fake" and meta.frontend == "terminal"
 
 

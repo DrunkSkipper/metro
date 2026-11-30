@@ -236,16 +236,12 @@ class _BottomPromptSession[T](PromptSession[T]):
         rows = main.alternative_content.content  # HSplit: [rows above the input, input, search]
         prompt_rows, *rest = rows.children
         # the `/` popup, when there is one, is a row between the thinking row and the upper rule
-        main.alternative_content.content = HSplit(
-            [prompt_rows, *([self.menu] if self.menu is not None else []), self._rule(), *rest]
-        )
+        main.alternative_content.content = HSplit([prompt_rows, *([self.menu] if self.menu is not None else []), self._rule(), *rest])
         # prompt_toolkit's completion menus float at the cursor *inside* this container — two
         # rows tall here, so they would show one clipped row over the upper rule. The REPL draws
         # its own as a row of the container instead (Repl._completion_menu).
         menus = (CompletionsMenu, MultiColumnCompletionsMenu)
-        main.alternative_content.floats = [
-            f for f in main.alternative_content.floats if not isinstance(f.content, menus)
-        ]
+        main.alternative_content.floats = [f for f in main.alternative_content.floats if not isinstance(f.content, menus)]
         rows = [main, self._rule(), *outer.children[1:]]
         if self.footer is not None:
             rows.append(
@@ -330,9 +326,7 @@ class Repl:
         self.theme = cfg.status  # the toolbar's [status] theme; the colours' theme is printer.theme
         self._input_control: BufferControl | None = None  # set once the prompt exists
         self._sessions: list[tuple[str, str]] | None = None  # /resume choices, read once per prompt
-        self._injected_raw: dict[
-            str, str
-        ] = {}  # an injected prompt → what was typed (/queue shows)
+        self._injected_raw: dict[str, str] = {}  # an injected prompt → what was typed (/queue shows)
         self.completer = SlashCompleter(
             Sources(
                 # alphabetical like the skills: /help's order is not one a user can guess
@@ -353,9 +347,7 @@ class Repl:
             history=history or file_history(str(metro_dir() / "history")),
             key_bindings=self._bindings(),
             editing_mode=EditingMode.VI if cfg.editing_mode == "vi" else EditingMode.EMACS,
-            bottom_toolbar=(
-                None if cfg.no_status else lambda: render_toolbar(self.model, theme=self.theme)
-            ),
+            bottom_toolbar=(None if cfg.no_status else lambda: render_toolbar(self.model, theme=self.theme)),
             style=self.theme.toolbar_style(),
             rule_style=self.theme.pt_style("dim"),
             footer=self._footer,
@@ -456,11 +448,7 @@ class Repl:
         # vim keys: in normal mode (Esc) j / k walk the history of a one-line prompt, as in zsh;
         # with the completion popup open they move in the list instead (prompt_toolkit's own
         # navigation-mode bindings, which the two below would otherwise shadow)
-        one_line = (
-            Condition(lambda: self.pt.app.current_buffer.document.line_count == 1)
-            & plain
-            & ~has_completions
-        )
+        one_line = Condition(lambda: self.pt.app.current_buffer.document.line_count == 1) & plain & ~has_completions
 
         @kb.add("j", filter=vi_navigation_mode & one_line)
         def _newer(event: Any) -> None:
@@ -523,9 +511,7 @@ class Repl:
         normal mode is active, then the permission mode with the keys that change it."""
         dim = self.theme.pt_style("dim")
         app = self.pt.app
-        normal = (
-            app.editing_mode == EditingMode.VI and app.vi_state.input_mode is InputMode.NAVIGATION
-        )
+        normal = app.editing_mode == EditingMode.VI and app.vi_state.input_mode is InputMode.NAVIGATION
         mode = self.model.mode
         text = {
             "auto": "⏵ auto mode · safe calls pass, the rest ask (y/n/a)",
@@ -542,11 +528,7 @@ class Repl:
     def _cycle_permission_mode(self) -> None:
         """Shift+Tab: auto → ask → yolo → auto, for the rest of the session."""
         modes = ("auto", "ask", "yolo")
-        mode = (
-            modes[(modes.index(self.model.mode) + 1) % len(modes)]
-            if self.model.mode in modes
-            else "auto"
-        )
+        mode = modes[(modes.index(self.model.mode) + 1) % len(modes)] if self.model.mode in modes else "auto"
         self.cfg = replace(self.cfg, permission_mode=mode)
         if self.rt.loop.permissions is not None:
             self.rt.loop.permissions.mode = mode
@@ -611,10 +593,7 @@ class Repl:
         dropped and the next keystroke starts a fresh scan."""
 
         def choices() -> list[tuple[str, str]]:
-            return [
-                (m.id, f"{m.turns} turns · {m.first_prompt[:40]}")
-                for m in list_sessions(cwd=self.cwd, limit=8)
-            ]
+            return [(m.id, f"{m.turns} turns · {m.first_prompt[:40]}") for m in list_sessions(cwd=self.cwd, limit=8)]
 
         async def load() -> None:
             found = await asyncio.to_thread(choices)
@@ -704,9 +683,7 @@ class Repl:
             app.exit(result=_EXIT)
         else:
             self._ctrl_d_at = time.monotonic()
-            self.printer.message(
-                self._color("press Ctrl-D again to quit", self.printer.theme.dim_code)
-            )
+            self.printer.message(self._color("press Ctrl-D again to quit", self.printer.theme.dim_code))
             app.invalidate()
 
     def _running(self) -> bool:
@@ -748,9 +725,7 @@ class Repl:
     async def _ask(self, req: PermissionRequest) -> bool:
         if not sys.stdin.isatty():
             return False  # the Printer has already explained; scripts never hang on a prompt
-        self.pending = (
-            req  # the question is a layout row right above the input (see _prompt_message)
-        )
+        self.pending = req  # the question is a layout row right above the input (see _prompt_message)
         self._invalidate()
         try:
             return await req.future
@@ -845,9 +820,7 @@ class Repl:
         self.model.queued = len(self.queue)
         self._invalidate()
         if self.cfg.no_status:
-            self.printer.message(
-                self._color(f"  (queued #{len(self.queue)})", self.printer.theme.dim_code)
-            )
+            self.printer.message(self._color(f"  (queued #{len(self.queue)})", self.printer.theme.dim_code))
 
     async def _drain(self, text: str) -> None:
         """The first input, then everything queued meanwhile, in order. This task *is* the turn
@@ -925,9 +898,7 @@ class Repl:
         self._echo(raw)
         self.rt.loop.inject(text)
         self._injected_raw[text] = raw  # what /queue shows: the typed form, not a skill's body
-        self.printer.message(
-            self._color(f"  ({self._injection_note()})", self.printer.theme.dim_code)
-        )
+        self.printer.message(self._color(f"  ({self._injection_note()})", self.printer.theme.dim_code))
 
     def _injection_note(self) -> str:
         return "joins the running turn" if self.rt.loop.running else "runs as the next turn"
@@ -961,9 +932,7 @@ class Repl:
                 elif drain:
                     await self._compact(compactor, cmd.args)  # already inside the turn task
                 else:
-                    self.turn_task = asyncio.create_task(
-                        self._compact_then_drain(compactor, cmd.args)
-                    )
+                    self.turn_task = asyncio.create_task(self._compact_then_drain(compactor, cmd.args))
                 return False
             elif cmd.name == "btw":
                 if not cmd.args:
@@ -1043,16 +1012,12 @@ class Repl:
         if self.cfg.permission_mode == "yolo":
             t = self.printer.theme
             self.printer.message(
-                self.printer.colorize(
-                    "\x1b[1m" + t.error_code + t.diff_remove_bg_code, " yolo mode "
-                )
+                self.printer.colorize("\x1b[1m" + t.error_code + t.diff_remove_bg_code, " yolo mode ")
                 + self.printer.colorize(t.error_code, " every tool call runs without asking")
             )
         loaded = len(self.rt.skills)
         if loaded:
-            self.printer.message(
-                self._color(f"{loaded} skill(s) loaded (/skills)", self.printer.theme.dim_code)
-            )
+            self.printer.message(self._color(f"{loaded} skill(s) loaded (/skills)", self.printer.theme.dim_code))
 
     def _echo(self, text: str) -> None:
         """A dispatched input becomes a `> ` transcript line on the theme's prompt bar: an idle
@@ -1084,24 +1049,19 @@ class Repl:
         elif cmd.name == "skills":
             for skill in self.rt.skills.all():
                 flag = "  (slash only)" if skill.disable_model_invocation else ""
-                p.message(
-                    f"{skill.qualified_name} [{skill.source}] — {skill.description[:100]}{flag}"
-                )
+                p.message(f"{skill.qualified_name} [{skill.source}] — {skill.description[:100]}{flag}")
             if not len(self.rt.skills):
                 p.message("no skills found")
         elif cmd.name == "permissions":
             info = self.rt.loop.permissions.describe()
             grants = ", ".join(info["session_grants"]) or "(none)"
             auto = getattr(self.rt.loop.permissions, "auto", None)
-            classifier = (
-                f" · classifier {auto.model}" if auto is not None and info["mode"] == "auto" else ""
-            )
+            classifier = f" · classifier {auto.model}" if auto is not None and info["mode"] == "auto" else ""
             p.message(f"mode {info['mode']}{classifier} · session grants: {grants}")
         elif cmd.name == "effort":
             if not cmd.args:
                 p.message(
-                    f"effort: {self.model.effort} · {' / '.join(EFFORT_LEVELS)} "
-                    "(Ctrl-T opens the slider; applies from the next request)"
+                    f"effort: {self.model.effort} · {' / '.join(EFFORT_LEVELS)} (Ctrl-T opens the slider; applies from the next request)"
                 )
             else:
                 self._set_effort(cmd.args.strip())
@@ -1112,10 +1072,7 @@ class Repl:
                 p.message("keys: vi or emacs")
             else:
                 self._set_keys(mode)
-                p.message(
-                    f"keys: {mode}"
-                    + ("  (Esc → normal mode, j/k history, h/l…)" if mode == "vi" else "")
-                )
+                p.message(f"keys: {mode}" + ("  (Esc → normal mode, j/k history, h/l…)" if mode == "vi" else ""))
         elif cmd.name == "theme":
             name = cmd.args.strip()
             themes = {**BUILT_INS, **self.cfg.themes}
@@ -1156,9 +1113,7 @@ class Repl:
                 self.rt.loop.clear_injections()
                 self._injected_raw.clear()
                 self.model.queued = 0
-                p.message(
-                    self._color(f"queue cleared ({dropped} dropped)", self.printer.theme.dim_code)
-                )
+                p.message(self._color(f"queue cleared ({dropped} dropped)", self.printer.theme.dim_code))
             else:
                 pending = self.rt.loop.pending_injections
                 for i, item in enumerate(pending, 1):
@@ -1198,9 +1153,7 @@ class Repl:
             except SessionError as e:
                 p.message(f"cannot resume: {e}")
                 return False
-            await self._rebuild(
-                resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity)
-            )
+            await self._rebuild(resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity))
             p.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
         else:
             p.message(f"/{cmd.name} arrives in phase {PHASE_NOTE[cmd.name]}")

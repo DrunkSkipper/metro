@@ -17,9 +17,7 @@ async def echo(text: str) -> str:
     return f"echo: {text}"
 
 
-@mcp.tool(
-    name="add", description="Add two integers.", annotations=ToolAnnotations(read_only_hint=True)
-)
+@mcp.tool(name="add", description="Add two integers.", annotations=ToolAnnotations(read_only_hint=True))
 async def add(a: int, b: int) -> int:
     return a + b
 

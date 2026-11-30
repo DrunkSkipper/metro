@@ -156,9 +156,7 @@ DEFAULT_TELEGRAM: dict[str, Any] = {
 @dataclass
 class Config:
     provider: str = "zai"
-    providers: dict[str, ProviderConfig] = field(
-        default_factory=lambda: {k: replace(v) for k, v in DEFAULT_PROVIDERS.items()}
-    )
+    providers: dict[str, ProviderConfig] = field(default_factory=lambda: {k: replace(v) for k, v in DEFAULT_PROVIDERS.items()})
     model: str | None = None  # overrides the provider's model
     base_url: str | None = None  # overrides the provider's base_url
     max_tokens: int | None = None
@@ -171,9 +169,7 @@ class Config:
     prices: dict[str, Prices] = field(default_factory=dict)
     compact_at: float = 0.8
     keep_turns: int = 2
-    permissions: dict[str, list[str]] = field(
-        default_factory=lambda: {k: list(v) for k, v in DEFAULT_PERMISSIONS.items()}
-    )
+    permissions: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_PERMISSIONS.items()})
     read_roots: list[Path] = field(default_factory=list)  # empty = reads unrestricted
     write_roots: list[Path] = field(default_factory=list)  # extra roots beyond cwd + memory dir
     shell: str = "/bin/zsh"
@@ -190,9 +186,7 @@ class Config:
 
     def active_provider(self) -> ProviderConfig:
         if self.provider not in self.providers:
-            raise ConfigError(
-                f"unknown provider '{self.provider}' (known: {', '.join(sorted(self.providers))})"
-            )
+            raise ConfigError(f"unknown provider '{self.provider}' (known: {', '.join(sorted(self.providers))})")
         pc = self.providers[self.provider]
         return replace(
             pc,
@@ -326,9 +320,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
             theme=theme,
             themes=themes,
             # a changed theme brings its code-block style along, unless the layer sets one
-            code_theme=(
-                cfg.code_theme if "markdown" in data or theme == cfg.theme else theme.code_theme
-            ),
+            code_theme=(cfg.code_theme if "markdown" in data or theme == cfg.theme else theme.code_theme),
         )
     if "repl" in data:
         mode = (data["repl"] or {}).get("editing_mode", cfg.editing_mode)

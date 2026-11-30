@@ -97,11 +97,7 @@ class AutoModeClassifier:
         path = call.input.get("path")
         if isinstance(path, str):
             target, err = ctx.resolve_write(path)
-            where = (
-                "inside the working directory"
-                if target is not None
-                else (err or "outside the working directory")
-            )
+            where = "inside the working directory" if target is not None else (err or "outside the working directory")
             lines.append(f"Target path: {path} ({where})")
         lines += [
             f"Tool: {call.name}",

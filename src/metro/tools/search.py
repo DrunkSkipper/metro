@@ -60,11 +60,7 @@ class Glob:
             found = await asyncio.to_thread(lambda: list(root.glob(pattern)))
         except (ValueError, OSError, NotImplementedError) as e:
             return ToolOutput(f"Invalid glob pattern {pattern!r}: {e}", True)
-        rels = sorted(
-            str(m.relative_to(root))
-            for m in found
-            if m.is_file() and not _under_skipped(m.relative_to(root))
-        )
+        rels = sorted(str(m.relative_to(root)) for m in found if m.is_file() and not _under_skipped(m.relative_to(root)))
         files, note = rels, ""
         if len(rels) > MAX_GLOB:
             files = rels[:MAX_GLOB]
@@ -128,9 +124,7 @@ class Grep:
         if rg:
             matches = await self._rg(rg, target, pattern, file_glob, ignore_case, max_results)
         else:
-            matches = await asyncio.to_thread(
-                self._python, target, pattern, ignore_case, file_glob, max_results
-            )
+            matches = await asyncio.to_thread(self._python, target, pattern, ignore_case, file_glob, max_results)
         if mode == "files_with_matches":
             seen: list[str] = []
             for path, _, _ in matches:
@@ -212,11 +206,7 @@ class Grep:
             base, files = target, []
             for dirpath, dirnames, filenames in os.walk(target):
                 dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
-                files.extend(
-                    Path(dirpath) / name
-                    for name in sorted(filenames)
-                    if fnmatch.fnmatch(name, file_glob)
-                )
+                files.extend(Path(dirpath) / name for name in sorted(filenames) if fnmatch.fnmatch(name, file_glob))
         for path in files:
             if len(matches) >= limit:
                 break

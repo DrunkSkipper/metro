@@ -32,9 +32,7 @@ def truncate(text: str, limit: int) -> tuple[str, bool]:
     return text[:head] + f"\n… [{omitted} chars truncated] …\n" + text[-tail:], True
 
 
-def schema(
-    properties: dict[str, Any], required: Sequence[str], description: str = ""
-) -> dict[str, Any]:
+def schema(properties: dict[str, Any], required: Sequence[str], description: str = "") -> dict[str, Any]:
     return {
         "type": "object",
         "properties": properties,
@@ -161,9 +159,7 @@ class ToolRegistry:
 
     def specs(self) -> list[ToolSpec]:
         # sorted by name: a deterministic tool order keeps the cached prefix stable
-        return [
-            ToolSpec(t.name, t.description, t.input_schema) for _, t in sorted(self._tools.items())
-        ]
+        return [ToolSpec(t.name, t.description, t.input_schema) for _, t in sorted(self._tools.items())]
 
     def __len__(self) -> int:
         return len(self._tools)

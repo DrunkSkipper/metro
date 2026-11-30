@@ -89,9 +89,7 @@ class Bash:
             "command": {"type": "string", "description": "the shell command to run"},
             "timeout": {
                 "type": "integer",
-                "description": (
-                    f"seconds before the process group is killed (default {DEFAULT_TIMEOUT})"
-                ),
+                "description": (f"seconds before the process group is killed (default {DEFAULT_TIMEOUT})"),
             },
         },
         ["command"],

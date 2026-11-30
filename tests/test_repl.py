@@ -313,9 +313,7 @@ async def test_compact_is_cancel_safe_and_refreshes_ctx(tmp_path: Path) -> None:
     fake = FakeProvider([Say("x")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
     out = io.StringIO()
-    repl = ScriptedRepl(
-        Config(), tmp_path, script=["/compact", ""], runtime=rt, out=out, history=None
-    )
+    repl = ScriptedRepl(Config(), tmp_path, script=["/compact", ""], runtime=rt, out=out, history=None)
     for i in range(3):
         rt.loop.messages.append(user_message(f"q{i}"))
         rt.loop.messages.append(
@@ -332,9 +330,7 @@ async def test_compact_is_cancel_safe_and_refreshes_ctx(tmp_path: Path) -> None:
     assert repl.model.ctx_used == rt.loop.context_used != 1500
 
 
-async def test_permission_ask_is_answered_at_the_live_prompt(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_permission_ask_is_answered_at_the_live_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The prompt stays up during the turn; a pending ask is resolved by the y/n/a keys."""
     from conftest import Call
 
@@ -518,9 +514,7 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         await rt.aclose()
 
 
-async def test_closed_terminal_at_the_prompt_exits_cleanly(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_closed_terminal_at_the_prompt_exits_cleanly(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """EOF/Ctrl-D on the main prompt exits the REPL instead of a traceback."""
     from metro.repl import _ExitSignal
 
@@ -530,9 +524,7 @@ async def test_closed_terminal_at_the_prompt_exits_cleanly(
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     monkeypatch.setattr(PromptSession, "prompt_async", boom)
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("x")]))
-    repl = ScriptedRepl(
-        Config(), tmp_path, script=["unused"], runtime=rt, out=io.StringIO(), history=None
-    )
+    repl = ScriptedRepl(Config(), tmp_path, script=["unused"], runtime=rt, out=io.StringIO(), history=None)
     with pytest.raises(_ExitSignal):
         await Repl._prompt(repl)  # the scripted subclass overrides _prompt
 
@@ -558,9 +550,7 @@ async def test_prompt_patches_stdout_raw(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setattr(PromptSession, "prompt_async", boom)
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("x")]))
     try:
-        repl = ScriptedRepl(
-            Config(), tmp_path, script=["unused"], runtime=rt, out=io.StringIO(), history=None
-        )
+        repl = ScriptedRepl(Config(), tmp_path, script=["unused"], runtime=rt, out=io.StringIO(), history=None)
         with pytest.raises(_ExitSignal):
             await Repl._prompt(repl)
     finally:
@@ -571,9 +561,7 @@ async def test_prompt_patches_stdout_raw(tmp_path: Path, monkeypatch: pytest.Mon
 # --- thinking: a running line above the prompt; Ctrl-O expands it -------------------------------
 
 
-async def test_ctrl_opens_the_transcript_and_keeps_the_draft(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Ctrl-O leaves the prompt with a sentinel; the loop shows the transcript and the typed
     draft is restored for the next prompt. Thinking stays layout: one dim tail line."""
     import metro.repl as repl_mod
@@ -620,9 +608,7 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(
         await rt.aclose()
 
 
-async def test_run_loop_shows_the_transcript_then_reprompts(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_run_loop_shows_the_transcript_then_reprompts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import metro.repl as repl_mod
     from metro.repl import _TranscriptSignal
 
@@ -660,9 +646,7 @@ async def test_repl_thinking_is_collapsed_by_default(tmp_path: Path) -> None:
     rt.loop.permissions = AllowAll()
     rt.loop.tools.add(FakeTool("write_file", output="Wrote x"))
     out = io.StringIO()
-    repl = ScriptedRepl(
-        Config(), tmp_path, script=["go", "/nope"], runtime=rt, out=out, history=None
-    )
+    repl = ScriptedRepl(Config(), tmp_path, script=["go", "/nope"], runtime=rt, out=out, history=None)
     assert await repl.run() == 0
     text = out.getvalue()
     assert "planning the change" not in text and "wrapping up" not in text
@@ -682,9 +666,7 @@ async def test_pane_shows_the_running_turn_s_thinking_only(tmp_path: Path) -> No
     assert repl._prompt_message() == _GLYPH and repl.printer.thinking_lines(80, 1) == []
 
 
-async def test_allow_question_is_a_yellow_layout_row(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_allow_question_is_a_yellow_layout_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fake = FakeProvider([Call("write_file", {"text": "x"}), Say("done")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
     rt.loop.tools.add(FakeTool("write_file", output="Wrote"))
@@ -818,9 +800,7 @@ async def test_a_queued_enter_keeps_the_toolbar_activity(tmp_path: Path) -> None
             seen.append(self.model.activity)
             return await super()._prompt()
 
-    repl = LiveRepl(
-        cfg, tmp_path, script=["one", "two"], runtime=rt, out=io.StringIO(), history=None
-    )
+    repl = LiveRepl(cfg, tmp_path, script=["one", "two"], runtime=rt, out=io.StringIO(), history=None)
     repl.serialize_prompts = False  # the real REPL keeps reading input while the turn runs
     await repl.run()  # the script runs out right after "two" was queued: the turn is cancelled
     assert seen[0] is None  # idle
@@ -1020,9 +1000,7 @@ async def test_footer_shows_vim_normal_mode_or_the_permission_mode(tmp_path: Pat
         assert repl.model.mode == "ask" and repl.cfg.permission_mode == "ask"
         assert rt.loop.permissions is not None and rt.loop.permissions.mode == "ask"
         repl._cycle_permission_mode()
-        assert repl.model.mode == "yolo" and any(
-            style == "ansibrightred" for style, _ in repl._footer()
-        )
+        assert repl.model.mode == "yolo" and any(style == "ansibrightred" for style, _ in repl._footer())
         repl._cycle_permission_mode()
         assert repl.model.mode == "auto"
     finally:
@@ -1061,9 +1039,7 @@ async def test_btw_typed_during_a_turn_goes_out_beside_it(tmp_path: Path) -> Non
     marker; nothing is kept, and the question never joins the transcript the next turn carries."""
     gate = asyncio.Event()
     slow = FakeTool("slow", block=gate)
-    fake = FakeProvider(
-        [Call("slow", {"text": "x"}), Say("side answer"), Say("turn one done"), Say("turn two")]
-    )
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("side answer"), Say("turn one done"), Say("turn two")])
     cfg = replace(Config(), permission_mode="yolo")
     rt = build_runtime(cfg, tmp_path, provider=fake)
     rt.loop.tools.add(slow)
@@ -1176,9 +1152,7 @@ async def test_btw_reports_a_broken_stream_as_a_line(tmp_path: Path) -> None:
     assert "✗ RuntimeError: sdk exploded" in out.getvalue()
 
 
-async def test_btw_beside_the_turn_shows_a_retry(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_btw_beside_the_turn_shows_a_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A retrying side request says so in a dim `btw: retry …` line (a turn's `⟳ retry`), then
     answers. The backoff is patched to zero rather than `asyncio.sleep`: the REPL's ticker
     sleeps too, and a stub that never suspends starves the loop."""
@@ -1188,9 +1162,7 @@ async def test_btw_beside_the_turn_shows_a_retry(
 
     gate = asyncio.Event()
     slow = FakeTool("slow", block=gate)
-    fake = FakeProvider(
-        [Call("slow", {"text": "x"}), Fail(retryable("429")), Say("side answer"), Say("done")]
-    )
+    fake = FakeProvider([Call("slow", {"text": "x"}), Fail(retryable("429")), Say("side answer"), Say("done")])
     cfg = replace(Config(), permission_mode="yolo")
     rt = build_runtime(cfg, tmp_path, provider=fake)
     rt.loop.tools.add(slow)
@@ -1350,9 +1322,7 @@ async def test_a_prompt_typed_during_a_turn_joins_it(tmp_path: Path) -> None:
     gate.set()
     await repl._wait_idle()
     second = fake.requests[1]["messages"]  # the request after the tool result
-    assert any(
-        "The user sent this while you were working: also check the tests" in m.text for m in second
-    )
+    assert any("The user sent this while you were working: also check the tests" in m.text for m in second)
     assert rt.loop.turn == 1 and rt.loop.pending_injections == [] and not repl.queue
 
 
@@ -1422,9 +1392,7 @@ async def test_an_injection_typed_during_a_turn_the_drain_started_runs_too(tmp_p
                 yield MessageStart(Usage(input_tokens=10))
                 yield TextDelta(f"turn {n + 1}")
                 await gates[n].wait()
-                yield MessageDone(
-                    Message(role=Role.ASSISTANT, content=[TextBlock(f"turn {n + 1}")])
-                )
+                yield MessageDone(Message(role=Role.ASSISTANT, content=[TextBlock(f"turn {n + 1}")]))
                 return
             async for ev in super().stream(**kw):
                 yield ev

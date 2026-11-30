@@ -196,9 +196,7 @@ class PermissionPolicy:
         self.session_grants: set[str] = set()
         self.auto: Any = None  # AutoModeClassifier, attached by build_runtime
 
-    async def decide_async(
-        self, call: ToolCall, tool: Tool, ctx: ToolContext, request: str = ""
-    ) -> Decision:
+    async def decide_async(self, call: ToolCall, tool: Tool, ctx: ToolContext, request: str = "") -> Decision:
         """Static rules first; in auto mode the remaining "ask" goes to the classifier."""
         d = self.decide(call, tool, ctx)
         if isinstance(d, Ask) and self.mode == "auto" and self.auto is not None:
@@ -206,9 +204,7 @@ class PermissionPolicy:
             if verdict.decision == "allow":
                 return Allow("auto", verdict.reason)
             if verdict.decision == "deny":
-                return Deny(
-                    f"auto mode: {verdict.reason}" if verdict.reason else "auto mode denied"
-                )
+                return Deny(f"auto mode: {verdict.reason}" if verdict.reason else "auto mode denied")
         return d
 
     def decide(self, call: ToolCall, tool: Tool, ctx: ToolContext) -> Decision:

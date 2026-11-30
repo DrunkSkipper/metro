@@ -134,9 +134,7 @@ def test_toolbar_theme(tmp_path: Path) -> None:
 def test_segments_hide_empty_parts(tmp_path: Path) -> None:
     m = StatusModel(cwd=tmp_path / "x")
     assert strip(render_line(m, color=False)).startswith("✻ x")
-    assert "%" not in strip(render_line(m, color=False)) and "in " not in strip(
-        render_line(m, color=False)
-    )
+    assert "%" not in strip(render_line(m, color=False)) and "in " not in strip(render_line(m, color=False))
     assert render_title(m) == "metro — x"
 
 
@@ -144,9 +142,7 @@ def test_activity_elapsed_and_ctx_pct(tmp_path: Path) -> None:
     m = sample(tmp_path)
     m.set_activity("streaming…")
     t0 = m.activity_started or 0.0
-    assert (
-        m.activity_text(t0 + 0.5) == "streaming…" and m.activity_text(t0 + 12.0) == "streaming… 12s"
-    )
+    assert m.activity_text(t0 + 0.5) == "streaming…" and m.activity_text(t0 + 12.0) == "streaming… 12s"
     assert m.ctx_pct == 12.3
     m.set_activity(None)
     assert m.activity_text() == "" and m.activity_started is None
@@ -170,11 +166,7 @@ def test_status_bar_scratch_row_protocol(tmp_path: Path) -> None:
     line = render_line(m, color=False)
     wipe = "\r\x1b[2K"
     assert body() == line and bar.active
-    assert (
-        "\x1b[s" not in out.getvalue()
-        and "\x1b[u" not in out.getvalue()
-        and "\x1b[1A" not in out.getvalue()
-    )
+    assert "\x1b[s" not in out.getvalue() and "\x1b[u" not in out.getvalue() and "\x1b[1A" not in out.getvalue()
     bar.print("hel")  # wipes the row, writes onto it
     assert body() == line + wipe + "hel" and not bar.active and not bar.at_line_start
     bar.update(force=True)  # mid-line: nothing is drawn

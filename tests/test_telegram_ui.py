@@ -63,9 +63,7 @@ class FakeBus(Bus):
         self.answers.append((callback_id, text))
 
     def push_message(self, text: str, chat: str = CHAT) -> None:
-        self.updates.put_nowait(
-            [{"kind": "message", "chat_id": chat, "message_id": 1, "text": text, "date": 0}]
-        )
+        self.updates.put_nowait([{"kind": "message", "chat_id": chat, "message_id": 1, "text": text, "date": 0}])
 
     def push_callback(self, data: str, chat: str = CHAT) -> None:
         self.updates.put_nowait(
@@ -149,9 +147,7 @@ async def test_message_runs_a_turn_with_live_status(tmp_path: Path) -> None:
     code = await h.stop()
     assert code == 0 and h.bus.started
     bindings = json.loads((tmp_path / "telegram.json").read_text())
-    assert (
-        bindings[CHAT]["session_id"] == h.runtimes[0].session.id and bindings[CHAT]["mode"] == "ask"
-    )
+    assert bindings[CHAT]["session_id"] == h.runtimes[0].session.id and bindings[CHAT]["mode"] == "ask"
 
 
 async def test_permission_buttons_allow_deny_and_timeout(tmp_path: Path) -> None:
@@ -217,9 +213,7 @@ async def test_always_grants_for_the_session(tmp_path: Path) -> None:
 async def test_stop_cancels_a_running_turn(tmp_path: Path) -> None:
     gate = asyncio.Event()
     slow = FakeTool("bash", block=gate)
-    h = await Harness(
-        tmp_path, [Call("bash", {"text": "sleep 100"}), Say("never")], tools=[slow]
-    ).start()
+    h = await Harness(tmp_path, [Call("bash", {"text": "sleep 100"}), Say("never")], tools=[slow]).start()
     h.bus.push_message("run")
     await wait_until(lambda: bool(h.bus.asks))
     h.bus.push_callback("allow:" + h.bus.asks[-1][1][0][1].split(":", 1)[1])
@@ -265,9 +259,7 @@ async def test_commands_and_safety(tmp_path: Path) -> None:
 async def test_queued_messages_run_in_order(tmp_path: Path) -> None:
     gate = asyncio.Event()
     slow = FakeTool("slow", block=gate)
-    h = await Harness(
-        tmp_path, [Call("slow", {"text": "1"}), Say("first"), Say("second")], tools=[slow]
-    ).start()
+    h = await Harness(tmp_path, [Call("slow", {"text": "1"}), Say("first"), Say("second")], tools=[slow]).start()
     h.bus.push_message("one")
     await wait_until(lambda: bool(h.bus.asks))
     h.bus.push_callback("allow:" + h.bus.asks[-1][1][0][1].split(":", 1)[1])
@@ -277,10 +269,7 @@ async def test_queued_messages_run_in_order(tmp_path: Path) -> None:
     assert "second" not in h.bus.texts() and h.runtimes[0].loop.turn == 1
     gate.set()
     await wait_until(lambda: "second" in h.bus.texts())
-    assert (
-        h.bus.texts().index("first") < h.bus.texts().index("second")
-        and h.runtimes[0].loop.turn == 2
-    )
+    assert h.bus.texts().index("first") < h.bus.texts().index("second") and h.runtimes[0].loop.turn == 2
     await h.stop()
 
 
