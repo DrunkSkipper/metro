@@ -27,6 +27,7 @@ from metro.provider import AnthropicProvider
 from metro.session import SessionMeta, SessionStore, load_session
 from metro.skills import SkillRegistry
 from metro.tools import ToolContext, ToolRegistry
+from metro.tools.agent import Agent
 from metro.tools.bash import Bash
 from metro.tools.files import builtin_tools
 from metro.tools.search import search_tools
@@ -98,7 +99,17 @@ def build_skills(cfg: Config, cwd: Path) -> SkillRegistry:
 
 def build_tools(cfg: Config, cwd: Path, ctx: ToolContext, skills: SkillRegistry) -> ToolRegistry:
     ctx.skills = skills
-    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), SkillTool(skills)])
+    return ToolRegistry(
+        [*builtin_tools(), *search_tools(), Bash(), SkillTool(skills), Agent(cfg.max_agents)]
+    )
+
+
+def attach_agent(tools: ToolRegistry, loop: AgentLoop) -> None:
+    """The Agent tool spawns its sub-agents from the loop it runs in (`tools.agent`): the loop
+    needs the tool, the tool needs the loop — bound here, once both exist."""
+    agent = tools.get("Agent")
+    assert isinstance(agent, Agent)
+    agent.attach(loop)
 
 
 def build_permissions(cfg: Config) -> PermissionPolicy:
@@ -188,6 +199,7 @@ def build_runtime(
         messages=messages,
         on_activity=on_activity,
     )
+    attach_agent(loop.tools, loop)
     return Runtime(
         cfg=cfg,
         cwd=cwd,

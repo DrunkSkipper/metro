@@ -698,3 +698,29 @@ One entry per work session. Format:
 - next: `summary`/`diff` on the result block means the Telegram frontend could show the diff
   box too; the one-shot printer writes markdown through `_write` now as well, which also
   routes it through a status bar when one is attached — check one-shot's output once
+
+## 2026-11-30 — the `Agent` tool: sub-agents, four at a time (Claude Code's turn)
+- did: asked what "running queries in parallel" should mean (turns of one conversation cannot
+  overlap — one transcript, strict pairing); the user picked sub-agents. `tools/agent.py`:
+  a fresh `AgentLoop` per call under the session prompt + `SUBAGENT_PROMPT`, read-only tools
+  only (no `Agent`, no bash, no writes), `NullSession`, the parent's provider/model/prices/
+  policy, `max_turns` 25; the last assistant message is the result, a capped one an error in
+  its own wording (`MAX_TURNS_REACHED` named in `loop.py` so the tool rewrites it without a
+  guess); `PermissionRequest` inside a sub-agent is answered `False`. `is_read_only = True`
+  on the tool → the loop schedules it beside its siblings with no change; `Config.max_agents`
+  (4, `--max-agents`) is the semaphore. `ToolOutput.usage` → `st.extra_usage`/`extra_cost` in
+  `_run_tools(calls, st)`; `preview_of` shows the Agent's description; `app.attach_agent`.
+  `tests/test_agent.py` (12): parallel start proven by gates, the read-only tool list, usage
+  totals (150/response → 600), the cap of 2 handing over in order, denial + step limit,
+  cancellation, nothing recorded, rendering; 280
+- learned: `asyncio.Semaphore` wakes waiters FIFO, so "more wait in launch order" is a property
+  of the primitive, not code; a recorded request must copy `messages` — the nested loop keeps
+  appending to the list it passed; `run_turn` absorbs cancellation, so a cancelled turn's
+  collector returns normally with `cancelled=True` rather than raising; the sub-agent's
+  *second* request has a tool-result user message with no text, which is how a test provider
+  tells "a later step" from "a new sub-agent"
+- broke: nothing; the first test file was written in one breath and had three confused tests
+  — rewritten whole before running
+- next: mid-turn prompt injection (a plain prompt typed during a turn joins the next
+  tool-results message; pending at the end → the next turn); show a sub-agent's progress
+  (its inner calls) in Ctrl-O; persist a sub-agent's transcript as a child session

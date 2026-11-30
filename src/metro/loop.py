@@ -91,8 +91,12 @@ class _TurnState:
     usage: Usage = field(default_factory=Usage)
     api_turns: int = 0
     stop: StopReason = StopReason.UNKNOWN
-    extra_usage: Usage = field(default_factory=Usage)  # compaction summaries
+    extra_usage: Usage = field(default_factory=Usage)  # not this loop's own requests:
+    # compaction summaries, sub-agents (the Agent tool's `ToolOutput.usage`)
     extra_cost: float = 0.0
+
+
+MAX_TURNS_REACHED = "max turns reached"  # the LoopError's opening words; tools.agent rewrites them
 
 
 def _result_preview(content: str, summary: str = "", width: int = 160) -> str:
@@ -175,7 +179,7 @@ class AgentLoop:
             cancelled = True
         except MaxTurnsReached:
             st.stop = StopReason.UNKNOWN
-            yield LoopError(f"max turns reached ({self.max_turns}); raise --max-turns")
+            yield LoopError(f"{MAX_TURNS_REACHED} ({self.max_turns}); raise --max-turns")
         except ProviderError as e:
             st.stop = StopReason.UNKNOWN
             yield LoopError(str(e))
@@ -288,7 +292,7 @@ class AgentLoop:
                 st.stop = stop
                 return
             consecutive_bad = 0
-            async for ev in self._run_tools(calls):
+            async for ev in self._run_tools(calls, st):
                 yield ev
             if self.compactor is not None and self.compactor.should_compact(self):
                 async for ev in self.compactor.compact(self):
@@ -351,7 +355,11 @@ class AgentLoop:
                 if activity:
                     self._activity(None)
 
-    async def _run_tools(self, calls: list[ToolCall]) -> AsyncIterator[UIEvent]:
+    async def _run_tools(
+        self, calls: list[ToolCall], st: _TurnState | None = None
+    ) -> AsyncIterator[UIEvent]:
+        """Run one step's calls. `st` collects what a tool spent on the model itself (a
+        sub-agent): those requests never pass through this loop, so their usage is added here."""
         tools = [self.tools.get(c.name) for c in calls]
         # permissions first, in model order: prompts appear in order and one `n` blocks nothing else
         decisions: list[Decision] = []
@@ -410,6 +418,9 @@ class AgentLoop:
             await one(i)
         for i in run:
             out, ms = finished[i]
+            if st is not None and out.usage is not None:
+                st.extra_usage = st.extra_usage + out.usage
+                st.extra_cost += out.usage.cost_usd(self.prices_for(self.model))
             results[i] = ToolResultBlock(
                 calls[i].id, out.content, out.is_error, out.summary, out.diff
             )

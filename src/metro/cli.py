@@ -47,6 +47,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-turns", type=int, help="stop after N API turns per user turn (default: no cap)"
     )
     p.add_argument(
+        "--max-agents", type=int, help="sub-agents running at a time (default: 4); more wait"
+    )
+    p.add_argument(
         "-p",
         "--permission-mode",
         choices=("auto", "ask", "yolo"),
@@ -80,6 +83,7 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         max_tokens=args.max_tokens or cfg.max_tokens,
         effort=args.effort or cfg.effort,
         max_turns=args.max_turns or cfg.max_turns,
+        max_agents=args.max_agents or cfg.max_agents,
         permission_mode=args.permission_mode or cfg.permission_mode,
         no_mcp=cfg.no_mcp or args.no_mcp,
         no_status=cfg.no_status or args.no_status,

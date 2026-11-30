@@ -164,6 +164,7 @@ class Config:
     effort: str | None = None  # overrides the provider's effort
     permission_mode: str = "auto"  # auto | ask | yolo
     max_turns: int | None = None  # None = no cap on API turns per user turn (Ctrl-C is the brake)
+    max_agents: int = 4  # sub-agents (the Agent tool) running at a time; more wait their turn
     no_mcp: bool = False
     no_status: bool = False
     prices: dict[str, Prices] = field(default_factory=dict)
@@ -240,6 +241,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "effort",
         "permission_mode",
         "max_turns",
+        "max_agents",
         "no_mcp",
         "no_status",
         "compact_at",

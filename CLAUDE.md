@@ -74,6 +74,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `Runtime`. `resume_runtime` reuses the session's frozen prompt and repairs the transcript tail.
   Permission asks reach the frontend as `PermissionRequest.future`; each frontend resolves it
   its own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a TTY).
+- **Sub-agents** (`tools/agent.py`): the `Agent` tool spawns a fresh `AgentLoop` (session prompt +
+  `SUBAGENT_PROMPT`, read-only tools only, `NullSession`, the parent's provider/prices/policy,
+  `max_turns` 25); the tool itself is `is_read_only`, so it runs beside its siblings, capped by
+  `Config.max_agents` (4) through a semaphore; a sub-agent cannot ask (an `Ask` is answered
+  `False`); its usage rides `ToolOutput.usage` into `st.extra_usage` — those requests never pass
+  through the parent's `_stream`. `app.attach_agent` binds tool and loop after both exist.
 - **The loop owns transcript validity.** `assert_pairing` runs before every API call; every
   `tool_use` gets exactly one `tool_result` in the immediately following user message — success,
   error, denial or Ctrl-C (`_close_open_tool_uses` in `finally`); a partial assistant message is

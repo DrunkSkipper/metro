@@ -28,6 +28,20 @@ def new_session_id(now: dt.datetime | None = None) -> str:
     return f"{now or dt.datetime.now():%Y%m%dT%H%M%S}-{secrets.token_hex(4)}"
 
 
+class NullSession:
+    """A session that records nothing: a sub-agent's loop (`tools.agent`). Its transcript lives
+    and dies with the call — the answer is the parent's tool result, nothing else is kept."""
+
+    id = "subagent"
+    path: Path | None = None
+
+    def append(self, type: str, **rec: Any) -> dict[str, Any]:
+        return {"type": type, **rec}
+
+    def append_message(self, message: Message) -> None:
+        return None
+
+
 class SessionStore:
     def __init__(self, path: Path, fh: TextIO | None = None) -> None:
         self.path = path

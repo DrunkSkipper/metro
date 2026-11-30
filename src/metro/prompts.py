@@ -85,6 +85,17 @@ Each memory file looks like:
   `write_file`/`update_file` — the memory directory never triggers permission prompts.
 """
 
+# appended to the session's prompt for a sub-agent (the Agent tool): a fresh conversation under
+# the same instructions whose last message is handed back verbatim as a tool result
+SUBAGENT_PROMPT = """\
+# Sub-agent
+
+You are a sub-agent started by another metro conversation for one task: the read-only tools
+only, no memory to write, and nothing of this conversation is kept beyond your final message,
+which is returned to the caller verbatim as a tool result. Make it the complete answer — the
+findings with `file_path:line_number` references, no preamble — and stop.
+"""
+
 # The model may change the harness it runs under (README: dogfood). The paths come from the
 # running package (`own_source_block`), never hard-coded: the editable install makes an edit
 # there live on the next start, which is the fact the model needs to report a change honestly.
