@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 import signal
 import time
 from pathlib import Path
@@ -51,6 +52,39 @@ async def test_independent_calls_have_no_shared_state(ctx: ToolContext) -> None:
 async def test_truncation(ctx: ToolContext) -> None:
     out = await Bash().run({"command": "python3 -c \"print('x' * 100000)\""}, ctx)
     assert out.truncated and "chars truncated" in out.content and len(out.content) < 31_000
+
+
+async def test_read_capped_keeps_the_head_and_the_tail() -> None:
+    """A firehose is drained to the end but only its head and tail stay in memory: the memory
+    and the post-processing on the event loop stay bounded whatever the script prints."""
+    from metro.tools.bash import MAX_CAPTURE, _read_capped
+
+    stream = asyncio.StreamReader()
+    data = bytes(range(256)) * (4 * MAX_CAPTURE // 256)  # 4 MiB, every byte known
+    stream.feed_data(data)
+    stream.feed_eof()
+    kept, dropped = await _read_capped(stream, MAX_CAPTURE)
+    assert dropped == len(data) - len(kept) and len(kept) == MAX_CAPTURE + MAX_CAPTURE // 2
+    assert kept.startswith(data[:1024]) and kept.endswith(data[-1024:])
+    stream = asyncio.StreamReader()
+    stream.feed_data(data[:1000])
+    stream.feed_eof()
+    assert await _read_capped(stream, MAX_CAPTURE) == (data[:1000], 0)  # under the cap: everything
+
+
+async def test_a_firehose_is_capped(ctx: ToolContext) -> None:
+    out = await Bash().run({"command": "seq 1 600000"}, ctx)  # ~4 MiB: past the head and the tail
+    assert out.truncated and "bytes of output not captured" in out.content
+    assert not out.is_error and len(out.content) < 31_000  # the model's copy is cut like any other
+    assert out.summary == "1\n2"  # the first two lines, as before the cap
+    assert out.content.startswith("1\n2\n3\n") and "599999\n600000\n[" in out.content  # head and tail
+
+
+async def test_stdin_is_closed(ctx: ToolContext) -> None:
+    """A script that reads stdin gets EOF, not the terminal: it cannot hang until the timeout
+    nor take the user's keys."""
+    out = await asyncio.wait_for(Bash().run({"command": "cat; echo done"}, ctx), 10)
+    assert re.fullmatch(r"done\n\[\d+\.\ds\]", out.content) and not out.is_error  # any elapsed
 
 
 async def test_timeout_kills_the_process_group(tmp_path: Path) -> None:
@@ -110,5 +144,6 @@ async def test_timeout_with_orphaned_background_child_does_not_hang(tmp_path: Pa
     )
     assert time.monotonic() - t0 < 6
     assert "timeout after 1s" in out.content
+    assert "started" in out.content  # what was read before the timeout outlives the kill
     await asyncio.sleep(0.3)
     assert not alive(int(marker.read_text().strip())), "orphan survived the group kill"

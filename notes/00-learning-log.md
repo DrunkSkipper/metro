@@ -866,6 +866,41 @@ One entry per work session. Format:
 - next: `updatedInput` (PreToolUse rewriting a call's arguments) is not honoured; a metro-native
   `[hooks.<event>]` table in config.toml; the Telegram frontend fires no SessionStart/End
 
+## 2026-12-01 — the result's two lines, the bash firehose (Claude Code's turn)
+- did: `summary_of` keeps the output's first two non-blank lines apart (`\n`, each cut to 160)
+  instead of gluing them with `⏎`; the Printer prints the `⎿` row, then the next line at the
+  time's column, the `· truncated` note on the last of them. bash: `_read_capped` drains each
+  stream to its end keeping the head (2 MiB) and the tail (1 MiB), the middle dropped and
+  counted (`[N bytes of output not captured]`, `truncated` set); the readers are tasks that
+  outlive the timeout (`asyncio.wait`, nothing cancelled), so what was read before the kill is
+  kept; stdin is `/dev/null`. Tests: 328
+- learned: "heavy scripts freeze the REPL" was output volume, not CPU — a probe (a heartbeat
+  during the tool) showed 6 ms worst latency under 16 spinners and 1.4 s under 600 MB of
+  output, metro at 3.1 GB: `communicate()` buffers everything (`limit=` is the StreamReader's
+  flow-control mark, not a cap), and `decode`/`rstrip`/`splitlines` then run on the loop thread;
+  `wait_for(communicate())` on timeout cancels the read and loses the output before the kill;
+  `start_new_session` drops the controlling tty but stdin is still inherited — a `cat` would
+  wait on the terminal and race prompt_toolkit for its keys; ASYNC109 wants `asyncio.timeout`
+  for a `timeout` parameter — a `seconds` one is honest when the wait must not cancel;
+  "the tool output is skewed" after the two-line summary was the ground under the rows
+  (`Printer._ground`, pads every row to the width): `_recolor` opens its write with `␛[NA␍`,
+  `wcswidth` is -1 for a row holding a control character and `_cwidth` clamps it to 0 — so a ●
+  line longer than the terminal got the full width in padding, wrapped under `_count`'s ledger,
+  and the next recolour landed a row short, over the result rows (a pty probe with a
+  wrapping call line and two sibling calls shows it; the fix strips the control characters
+  before the count, `test_a_grounded_recolor_pads_the_call_line_by_its_visible_width`); the
+  same clamp on a TAB — "diffs have blank lines between the lines, the selection shows doubles":
+  read_file's `N<TAB>line` rows were padded to the full width on top of their text (a blank row
+  under each), `diff_box` measured a tab-indented line as nothing (its row ran past the box),
+  and prompt_toolkit's `get_cwidth(tab)` is 0 while the terminal jumps to the stop (every
+  repaint of the viewer's row at the wrong column) — spaces for tabs at the three doors:
+  `safe_text`, `diff_rows`, the viewer's `_plain`; `summary_of` dedents its two lines (the first
+  was `strip()`ped, the second kept its number field). Found by driving the REPL in a real tmux
+  pane (`tmux new-session -d -x W -y H`, `capture-pane -p`) with a read_file call in the script
+- broke: `test_a_firehose_is_capped` first ran with `seq 1 400000` (2.7 MiB) — the tail's half
+  absorbs it, nothing is dropped under 3 MiB
+- next: `search.py`'s rg has the same unbounded `communicate()`; a `human_bytes` for the note
+
 ## 2026-12-01 — the theme as a whole scheme (metro's turn, beside Claude Code's)
 - did: `fg`/`bg`/`tool` as theme roles; `Printer(ground=True)` paints the text colour and the
   ground under every row (`_ground`: re-applied after every reset, padded to the width, closed
@@ -874,7 +909,9 @@ One entry per work session. Format:
   rule on styled windows; `Theme.markdown_styles()` as rich's rules in both renderers
   (`rich_theme`); 24-bit SGR when `COLORTERM` says so and prompt_toolkit at the matching depth
   (`ui_color_depth`); the viewer drops rich's OSC 8 before prompt_toolkit's lexer (links printed
-  `8;id=…;https://…` as text); the footer's auto mode yellow, the "safe calls pass" memo gone.
+  `8;id=…;https://…` as text); the footer's auto mode yellow, the "safe calls pass" memo gone
+  with its `(y/n/a)`; vim's mode in the footer in vim's own showmode words (`_SHOWMODE`:
+  `-- INSERT --`, `-- NORMAL --`, `-- REPLACE --` — insert was not shown before).
   Tests: 333, the pty ones now assert the ground on both surfaces
 - learned: prompt_toolkit writes no cell of an unstyled Window's empty area — a `""` base rule
   paints only the written cells, the right side of a row stays on the terminal's own background

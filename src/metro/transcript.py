@@ -176,7 +176,9 @@ def _marked(lines: Sequence[StyleAndTextTuples], marker: str, cls: str) -> list[
 
 
 def _plain(lines: Sequence[str], cls: str) -> list[StyleAndTextTuples]:
-    return [[(_class(cls), line)] for line in lines]
+    # spaces for tabs: prompt_toolkit counts a tab as nothing and the terminal jumps it to its
+    # stop, so every repaint of the row lands at the wrong column (read_file's `N<TAB>line`)
+    return [[(_class(cls), line.expandtabs(4))] for line in lines]
 
 
 def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTextTuples]:
@@ -185,7 +187,7 @@ def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTe
     REPL's, two cells in — every row painted to the width on its ground (a class per kind), the
     frame muted, nothing else dimmed."""
     head = _class(RESULT)
-    summary = r.summary or r.content.split("\n", 1)[0]  # a record from before the field existed
+    summary = r.summary or r.content.split("\n", 1)[0].expandtabs(4)  # a record from before the field existed
     out: list[StyleAndTextTuples] = [[(head, "⎿ "), (head, summary)]]
     # one column short of the width with its two-cell indent: the viewer's window wraps a row
     # that reaches its own edge, which put a blank row under every line of the box

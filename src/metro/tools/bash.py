@@ -11,13 +11,14 @@ import contextlib
 import os
 import signal
 import time
+from collections import deque
 from typing import Any
 
 from metro.tools import ToolContext, ToolOutput, schema, summary_of, truncate
 
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
-MAX_CAPTURE = 2 * 1024 * 1024
+MAX_CAPTURE = 2 * 1024 * 1024  # per stream, kept: the head whole, the tail at half — the middle is dropped
 MAX_OUTPUT_CHARS = 30_000
 GRACE = 2.0
 
@@ -61,17 +62,57 @@ def kill_group(
     task.add_done_callback(_ESCALATIONS.discard)
 
 
-async def kill_and_drain(proc: asyncio.subprocess.Process) -> tuple[bytes, bytes]:
-    """Kill the group and collect whatever output there is, within a bounded time."""
+async def _read_capped(stream: asyncio.StreamReader, cap: int) -> tuple[bytes, int]:
+    """Read a stream to its end keeping at most `cap` bytes — the head and the tail of it, the
+    middle dropped — so a firehose neither fills the memory nor blocks the child on a full pipe
+    (the stream is drained all the way); returns what was kept and the size of what was not."""
+    head = bytearray()
+    tail: deque[bytes] = deque()
+    tail_size = 0
+    total = 0
+    while chunk := await stream.read(65536):
+        total += len(chunk)
+        room = cap - len(head)
+        if room > 0:
+            head += chunk[:room]
+            chunk = chunk[room:]
+        if chunk:
+            tail.append(chunk)
+            tail_size += len(chunk)
+            while tail_size > cap // 2 and len(tail) > 1:
+                tail_size -= len(tail.popleft())
+    end = b"".join(tail)
+    end = end[len(end) - cap // 2 :] if len(end) > cap // 2 else end
+    return bytes(head) + end, total - len(head) - len(end)
+
+
+async def _settle(watchers: list[asyncio.Task], seconds: float) -> bool:
+    """True when the exit and both pipes closed within `seconds`. Nothing is cancelled: the
+    readers keep what they read for after the kill."""
+    done, _ = await asyncio.wait(watchers, timeout=seconds)
+    return len(done) == len(watchers)
+
+
+async def kill_and_drain(proc: asyncio.subprocess.Process, watchers: list[asyncio.Task]) -> bool:
+    """Kill the group and wait for the exit and the pipes within a bounded time: SIGTERM, then
+    SIGKILL past the grace. False for a group that will not die at all: the watchers are
+    cancelled then and their capture lost."""
     kill_group(proc, force=True)
-    try:
-        return await asyncio.wait_for(proc.communicate(), GRACE + 1)
-    except TimeoutError:
-        kill_group(proc, force=True, grace=0, kill_signal=signal.SIGKILL)
-        try:
-            return await asyncio.wait_for(proc.communicate(), 2)
-        except TimeoutError:
-            return b"", b"[output unavailable: the process group did not exit]"
+    if await _settle(watchers, GRACE + 1):
+        return True
+    kill_group(proc, force=True, grace=0, kill_signal=signal.SIGKILL)
+    if await _settle(watchers, 2):
+        return True
+    for w in watchers:
+        w.cancel()
+    return False
+
+
+def _outcome(reader: asyncio.Task) -> tuple[bytes, int]:
+    """A reader's capture — none for a group that would not die."""
+    if reader.done() and not reader.cancelled():
+        return reader.result()
+    return b"[output unavailable: the process group did not exit]", 0
 
 
 class Bash:
@@ -105,7 +146,6 @@ class Bash:
         timeout = min(timeout, MAX_TIMEOUT)
         shell = str(ctx.env.get("shell") or "/bin/zsh")
         start = time.monotonic()
-        timed_out = False
         try:
             proc = await asyncio.create_subprocess_exec(
                 shell,
@@ -113,32 +153,38 @@ class Bash:
                 command,
                 cwd=ctx.root,
                 env={**os.environ, "METRO": "1"},
+                stdin=asyncio.subprocess.DEVNULL,  # never the terminal: a reader gets EOF, not the user's keys
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
-                limit=MAX_CAPTURE,
             )
         except OSError as e:
             return ToolOutput(f"cannot start {shell}: {e}", True)
+        readers = [asyncio.create_task(_read_capped(s, MAX_CAPTURE)) for s in (proc.stdout, proc.stderr)]
+        watchers = [asyncio.create_task(proc.wait()), *readers]
+        timed_out, died = False, True  # `died`: the killed group is gone, its output whole
         try:
-            stdout, stderr = await asyncio.wait_for(proc.communicate(), timeout)
-        except TimeoutError:
-            timed_out = True
-            stdout, stderr = await kill_and_drain(proc)
+            if not await _settle(watchers, timeout):
+                timed_out = True
+                died = await kill_and_drain(proc, watchers)
         except asyncio.CancelledError:
             with contextlib.suppress(Exception, asyncio.CancelledError):
-                await asyncio.shield(kill_and_drain(proc))
+                await asyncio.shield(kill_and_drain(proc, watchers))
             raise
-        out = stdout.decode("utf-8", errors="replace")
-        err = stderr.decode("utf-8", errors="replace")
+        (out, dropped_out), (err, dropped_err) = [_outcome(t) for t in readers]
+        out = out.decode("utf-8", errors="replace")
+        err = err.decode("utf-8", errors="replace")
         text = out
         if err.strip():
             text += ("\n" if text and not text.endswith("\n") else "") + "[stderr]\n" + err
         text = text.rstrip("\n")
         summary = summary_of(text)  # the frontends' two lines, before the timing the model gets
         elapsed = time.monotonic() - start
+        dropped = dropped_out + dropped_err
+        if dropped:
+            text += f"\n[{dropped:,} bytes of output not captured]"
         if timed_out:
-            text += f"\n[timeout after {timeout}s — process group killed]"
+            text += f"\n[timeout after {timeout}s — process group {'killed' if died else 'did not exit, its output lost'}]"
         elif proc.returncode:
             text += f"\n[exit {proc.returncode}]"
         text += f"\n[{elapsed:.1f}s]"
@@ -147,7 +193,7 @@ class Bash:
         return ToolOutput(
             content,
             is_error=bool(timed_out or proc.returncode),
-            truncated=truncated,
+            truncated=truncated or dropped > 0 or not died,
             summary=summary,
         )
 

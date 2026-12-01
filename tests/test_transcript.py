@@ -82,6 +82,13 @@ def test_long_results_are_cut() -> None:
     assert "… (18 more lines)" in text
 
 
+def test_result_lines_have_spaces_for_tabs() -> None:
+    """read_file's `N<TAB>line`: prompt_toolkit counts a tab as nothing and the terminal jumps it to
+    its stop — every repaint of the row landed at the wrong column, the selection showed doubles."""
+    text = render_transcript([user_message(blocks=[ToolResultBlock("t", "     1\tcode\n     2\tmore")])])
+    assert "⎿      1  code" in text and "       2  more" in text and "\t" not in text
+
+
 def test_lines_carry_markers_as_classes_and_the_rest_plain_without_colour() -> None:
     lines = render_transcript_lines(_conversation())
     by_text = {fragment_list_to_text(line): line for line in lines}

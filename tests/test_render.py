@@ -39,8 +39,18 @@ def test_safe_text_strips_sequences_and_controls() -> None:
     assert safe_text("\x1b]0;title\x07ok") == "ok"
     assert safe_text("\x1b]0;title\x1b\\ok") == "ok"
     assert safe_text("a\x07b\rc\x1bd\u009be\x7ff") == "abcdef"
-    assert safe_text("a\tb\nc") == "a\tb\nc"
+    assert safe_text("a\tb\nc") == "a   b\nc"  # spaces for tabs: the width count and prompt_toolkit's
     assert safe_text("\x1b[") == "["  # an unterminated sequence loses only the ESC
+    assert safe_text("a\tb", tabs=False) == "a\tb"  # model text is rich's: tabs line-relative, its own
+
+
+async def test_streamed_deltas_keep_their_tabs_for_rich() -> None:
+    """A delta expanded on its own would count its tab from column 0 (`"ab"`, `"\\t"`, `"c"` → six
+    columns, not two): the deltas keep their tabs for rich, the rows get spaces (`safe_text`)."""
+    p = Printer(out=io.StringIO(), color=False)
+    for t in ("ab", "\t", "c\n\x1b[31m", "x"):
+        await p.handle(TextDelta(t))
+    assert p.live_text == "ab\tc\nx"  # the escape goes, the tab stays
 
 
 async def test_printer_keeps_own_ansi_strips_injected() -> None:
@@ -384,6 +394,20 @@ async def test_a_grounded_recolor_pads_the_call_line_by_its_visible_width(monkey
         assert row == f"● bash({preview})" + " " * pad
 
 
+async def test_a_grounded_result_row_with_a_tab_is_one_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """read_file's `N<TAB>line` preview: a tab measured as nothing (wcswidth is -1 for it) padded
+    the row to the full width on top of its text, and the terminal wrapped it — a blank row under
+    every such result, the row ledger off, the next recolour misplaced. Spaces for tabs."""
+    monkeypatch.setenv("COLUMNS", "80")
+    ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+    out = io.StringIO()
+    p = Printer(out=out, color=True, ground=True)
+    await p.handle(ToolCallStarted("1", "read_file", {}, "a.py"))
+    await p.handle(ToolCallFinished("1", "read_file", False, "1\tcode\n2\tmore", 1.0, False))
+    rows = [r for r in ansi.sub("", out.getvalue()).split("\n") if "code" in r or "more" in r]
+    assert [len(r) for r in rows] == [80, 80] and rows[0].startswith("  ⎿ 1   code") and rows[1].startswith("    2   more")
+
+
 async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -475,6 +499,11 @@ def test_diff_box_cuts_long_rows_to_the_width() -> None:
     assert [len(b) + len(m) + len(a) + pad + 4 for _, b, m, a, pad in rows[1:-1]] == [30, 30]
     assert rows[1] == ("-", "1 ", "-", " " + "x" * 21 + "…", 0)
     assert diff_box("", 30) == []
+    # a tab-indented file: spaces for tabs (`wcswidth` is -1 for a tab, which read as no width —
+    # the row ran past its box and wrapped), every row still exactly the width
+    rows = diff_box("@@ -1 +1 @@\n-\told\n+\tnew", 30)
+    assert rows[1] == ("-", "1 ", "-", "     old", 15) and rows[2] == ("+", "1 ", "+", "     new", 15)
+    assert [len(b) + len(m) + len(a) + pad + 4 for _, b, m, a, pad in rows[1:-1]] == [30, 30]
 
 
 async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.MonkeyPatch) -> None:

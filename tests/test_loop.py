@@ -386,6 +386,7 @@ def test_result_preview_is_the_tools_summary_or_its_first_lines() -> None:
     assert summary_of("[2.0s]") == "[2.0s]"
     assert summary_of("a\nb\nc") == "a\nb" and summary_of("") == "(empty)"
     assert summary_of("x" * 200) == "x" * 159 + "…"
+    assert summary_of("     1\tcode\n     2\tmore\n     3\tz") == "1  code\n2  more"  # dedented, no tabs
     assert _result_preview("ok\n[0.3s]", "ok") == "ok"  # declared
     assert _result_preview("a\nb\n[2.0s]") == "a\nb"  # not declared: the content's lines
 

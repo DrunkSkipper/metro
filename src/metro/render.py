@@ -70,13 +70,19 @@ _ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
 
-def safe_text(text: str) -> str:
-    """Strip terminal control sequences from untrusted text (model output, tool results).
+def safe_text(text: str, *, tabs: bool = True) -> str:
+    """Strip terminal control sequences from untrusted text (model output, tool results) and,
+    for a row (`tabs`), put spaces for tabs: the terminal jumps a tab to its stop while `_cwidth`
+    says nothing (wcswidth is -1 for a row holding one), so the padding, the row ledger and the
+    viewer's repaints all go wrong on it — read_file's `N<TAB>line` results, a tab-indented diff.
+    Model text is rich's, which spaces tabs line-relative: a streamed delta expanded on its own
+    would count from column 0.
 
     The REPL writes through `patch_stdout(raw=True)`: an ESC that reaches the stream is executed
     by the terminal, not displayed.
     """
-    return _CONTROL.sub("", _ANSI.sub("", text))
+    s = _CONTROL.sub("", _ANSI.sub("", text))
+    return s.expandtabs(4) if tabs else s
 
 
 _HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
@@ -106,7 +112,7 @@ def diff_rows(diff: str) -> list[DiffRow]:
         if gap:
             rows.append(("@", "", ""))
             gap = False
-        kind, text = ln[:1], ln[1:]
+        kind, text = ln[:1], ln[1:].expandtabs(4)  # a tab would measure as nothing in `diff_box`
         if kind == "-":
             rows.append(("-", str(old), text))
             old += 1
@@ -660,8 +666,8 @@ class Printer:
         """A dispatched prompt as a bold `> ` transcript line on the theme's prompt ground: the
         bar marks the running prompt, a multi-line one continues indented with every row on it.
         Padded to the terminal width only with colour — without it the blanks would trail. The
-        text is the user's buffer: control characters go (a tab would defeat the width count)."""
-        first, *rest = safe_text(text).expandtabs(4).split("\n")
+        text is the user's buffer: control characters and tabs go (`safe_text`)."""
+        first, *rest = safe_text(text).split("\n")
         code = self.theme.prompt_code
         width = _terminal_size()[0] if self.color and self.theme.prompt_bg else 0
         for line in [f"> {first}", *(f"  {r}" for r in rest)]:
@@ -728,10 +734,11 @@ class Printer:
 
     async def handle(self, ev: UIEvent) -> None:
         # model output and tool results are untrusted text: nothing in them may drive the terminal
+        rows = not isinstance(ev, (TextDelta, ThinkingDelta))  # the deltas are rich's, tabs included
         for f in fields(ev):
             v = getattr(ev, f.name)
             if type(v) is str:  # not StopReason & co., which subclass str
-                setattr(ev, f.name, safe_text(v))
+                setattr(ev, f.name, safe_text(v, tabs=rows))
         if isinstance(ev, ThinkingDelta):
             if self.show_thinking:
                 self._think.append(ev.text)

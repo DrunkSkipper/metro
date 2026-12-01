@@ -6,19 +6,28 @@ Risk classes drive permission defaults: read-only tools run without asking and m
 from __future__ import annotations
 
 import asyncio
+import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from itertools import islice
 from pathlib import Path
+from textwrap import dedent
 from typing import Any, Protocol, runtime_checkable
 
 from metro.types import ToolOutput, ToolSpec
 
+_LINE = re.compile(r"[^\n\r]*\S[^\n\r]*")  # a non-blank line
+
 
 def summary_of(content: str, width: int = 160) -> str:
-    """The first two non-blank lines of a tool's output for the frontends, one under the other and
-    each cut to `width` — what a tool leaves to the loop when it declares no `summary`."""
-    lines = [ln for ln in content.strip().splitlines() if ln.strip()][:2]
-    return "\n".join(ln if len(ln) <= width else ln[: width - 1] + "…" for ln in lines) if lines else "(empty)"
+    """The first two non-blank lines of a tool's output for the frontends, one under the other,
+    dedented and with spaces for tabs (read_file's `N<TAB>line`), each cut to `width` — what a
+    tool leaves to the loop when it declares no `summary`. Found by a scan that stops at the
+    second: a capture of a few MiB costs its first lines, not a split of the whole."""
+    lines = [m.group().expandtabs(4) for m in islice(_LINE.finditer(content), 2)]
+    if not lines:
+        return "(empty)"
+    return "\n".join(ln if len(ln) <= width else ln[: width - 1] + "…" for ln in dedent("\n".join(lines)).split("\n"))
 
 
 def truncate(text: str, limit: int) -> tuple[str, bool]:
