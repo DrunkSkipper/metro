@@ -36,6 +36,7 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
     assert y == len(rows) - 4 and rows[y - 1].startswith("─") and rows[y + 1].startswith("─")
     assert rows[y + 2].startswith("✻") and "effort high" in rows[y + 2]
     assert "yolo mode" in rows[y + 3] and "Shift+Tab" in rows[y + 3]  # hint row (fixture is yolo)
+    assert {screen.buffer[r][79].bg for r in (y, y + 3)} == {"272822"}  # the input and hint rows sit on the ground
     assert "done" in "\n".join(rows[: y - 1]) and "api turn" in "\n".join(rows[: y - 1])
     assert shots["startup"].display[y].startswith("›")  # noqa: RUF001 — at the bottom from the start
     # the two scripted bash calls finished: ● green for `echo ok`, red for `false`
@@ -44,9 +45,11 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
         for y, rows_cells in screen.buffer.items()
         if rows_cells and rows_cells[0].data == "●"
     ]
-    # pyte names the 256-colour entries: the theme's ok #a6e22e → 148, error #f92672 → 197
-    assert [fg for fg, _ in bullets] == ["afd700", "ff005f"]
+    # 24-bit in the pty (COLORTERM=truecolor): pyte names the cells by the theme's own hex
+    assert [fg for fg, _ in bullets] == ["a6e22e", "f92672"]  # ok, error
     assert bullets[0][1].endswith("(echo ok)") and bullets[1][1].endswith("(false)")
+    # every printed row sits on the theme's ground, padded to the width: the ● rows' last cells too
+    assert {screen.buffer[y][79].bg for y in screen.buffer if screen.buffer[y][0].data == "●"} == {"272822"}
 
 
 @pytest.mark.slow
@@ -187,13 +190,14 @@ def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
     top = shots["top"]
     assert rows(top)[0] == "" and rows(top)[1] == "> run the command"
     assert top.buffer[1][0].bold  # the prompt block is bold
+    assert top.buffer[0][79].bg == "272822" and top.buffer[0][0].fg == "f8f8f2"  # the theme's ground and text
     y = find(top, "✻ Plan first.")
-    assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == "5fd7ff"  # accent #66d9ef → 81
+    assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == "66d9ef"  # the accent, whole (24-bit)
     assert rows(top)[y + 2] == "   • check pytest" and rows(top)[y + 3] == "   • then run"
     assert top.buffer[y + 3][5].bold  # **then**
     call = find(top, "● bash(echo ok)")
     name = top.buffer[call][2]
-    assert name.data == "b" and name.fg in ("cyan", "00ffff", "5fd7ff") and name.bold  # as printed
+    assert name.data == "b" and name.fg == "a6e22e" and name.bold  # as printed: the tool colour, Monokai's functions
     assert top.buffer[find(top, "All good.")][4].bold  # **good**
     assert "x = 1" in rows(top)[find(top, "x = 1")] and "⎿ ok" in rows(top)
     assert sum("Plan first" in r for r in rows(top)) == 1  # no live copy next to the message's

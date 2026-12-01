@@ -1,14 +1,18 @@
 """Named colour themes, vim's colorschemes: the terminal UI's palette in one table.
 
 A `Theme` is hex colours by role plus the Pygments style for code blocks. The REPL's `Printer`
-takes SGR codes from it — each hex becomes the nearest xterm-256 entry, "" leaves the terminal's
-own colour — and the transcript viewer its prompt_toolkit style strings. `[ui] theme = "name"`
-selects one (`monokai` is the default, `terminal` the basic ANSI look); `[themes.<name>]` defines
-another or overrides one through `extends`. `/theme` lists them and switches for the session.
+takes SGR codes from it — each hex becomes 24-bit when `COLORTERM` says the terminal has it, else
+the nearest xterm-256 entry; "" leaves the terminal's own colour — and the transcript viewer its
+prompt_toolkit style strings. `fg` and `bg` are the text colour and the ground under everything
+metro prints; `markdown_styles()` dresses rich's markdown (the model's text, in both the REPL and
+the viewer) in the same roles. `[ui] theme = "name"` selects one (`monokai` is the default,
+`terminal` the basic ANSI look); `[themes.<name>]` defines another or overrides one through
+`extends`. `/theme` lists them and switches for the session.
 """
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass, fields, replace
 from functools import lru_cache
@@ -47,14 +51,38 @@ def xterm256(hex: str) -> int:
     return min(range(256), key=lambda i: sum((c - d) ** 2 for c, d in zip(_PALETTE[i], rgb, strict=True)))
 
 
+# `COLORTERM` promises 24-bit — the signal rich goes by too, so a code block's ground and the frame
+# around it round the same way. Read once, at import: the terminal under a running metro does not
+# change (the pty tests set it for their child, a unit test patches it).
+_TRUECOLOR = os.environ.get("COLORTERM", "").strip().lower() in ("truecolor", "24bit")
+
+
+def truecolor() -> bool:
+    """Whether the terminal was promised 24-bit colour at start; prompt_toolkit's apps are set to
+    the matching depth (`transcript.ui_color_depth`), rich detects the same variable itself."""
+    return _TRUECOLOR
+
+
+def _rgb(hex: str) -> tuple[int, int, int]:
+    return int(hex[1:3], 16), int(hex[3:5], 16), int(hex[5:7], 16)
+
+
 def fg(hex: str) -> str:
     """SGR for a theme colour as foreground; "" for the terminal's own."""
-    return f"\x1b[38;5;{xterm256(hex)}m" if hex else ""
+    if not hex:
+        return ""
+    if _TRUECOLOR:
+        return "\x1b[38;2;{};{};{}m".format(*_rgb(hex))
+    return f"\x1b[38;5;{xterm256(hex)}m"
 
 
 def bg(hex: str) -> str:
     """SGR for a theme colour as background; "" for the terminal's own."""
-    return f"\x1b[48;5;{xterm256(hex)}m" if hex else ""
+    if not hex:
+        return ""
+    if _TRUECOLOR:
+        return "\x1b[48;2;{};{};{}m".format(*_rgb(hex))
+    return f"\x1b[48;5;{xterm256(hex)}m"
 
 
 @dataclass(frozen=True)
@@ -62,15 +90,18 @@ class Theme:
     """One palette: every colour `#rrggbb`, "" = the terminal's own (no code, no rule)."""
 
     name: str
+    fg: str = ""  # the text colour
+    bg: str = ""  # the ground under everything metro prints; the REPL pads every row with it
     dim: str = ""  # notes, usage lines, frames — always with the dim attribute
-    accent: str = ""  # tool names and the thinking marker (bold)
+    accent: str = ""  # the thinking marker, headings and links in the model's text (bold)
+    tool: str = ""  # tool names (bold); "" = accent
     ok: str = ""  # a finished call's ●
     error: str = ""  # errors, a failed call, the yolo banner
     warn: str = ""  # warnings, the permission question (bold)
     user: str = ""  # the prompt's `> ` line (bold)
-    prompt_bg: str = ""  # the running prompt's ground, the bar
+    prompt_bg: str = ""  # the running prompt's ground, the bar, inline code's ground
     diff_frame: str = ""
-    diff_ctx_bg: str = ""
+    diff_ctx_bg: str = ""  # a code block's ground
     diff_remove_bg: str = ""
     diff_add_bg: str = ""
     diff_remove: str = ""  # a `-` row's marker
@@ -80,12 +111,26 @@ class Theme:
     # -- SGR codes for the Printer ----------------------------------------------------------
 
     @property
+    def base_code(self) -> str:
+        """The text colour and the ground as one SGR prefix; "" when the theme has neither."""
+        return fg(self.fg) + bg(self.bg)
+
+    @property
+    def base_style(self) -> str:
+        """The same as a prompt_toolkit / rich style string (`#f8f8f2 bg:#272822`), "" when neither."""
+        return " ".join(p for p in (self.fg, f"bg:{self.bg}" if self.bg else "") if p)
+
+    @property
     def dim_code(self) -> str:
         return "\x1b[2m" + fg(self.dim)
 
     @property
     def accent_code(self) -> str:
         return "\x1b[1m" + fg(self.accent)
+
+    @property
+    def tool_code(self) -> str:
+        return "\x1b[1m" + fg(self.tool or self.accent)
 
     @property
     def ok_code(self) -> str:
@@ -134,11 +179,44 @@ class Theme:
         """The permission question row."""
         return f"bold {self.warn}".rstrip()
 
+    # -- rich's markdown ---------------------------------------------------------------------
+
+    def markdown_styles(self) -> dict[str, str]:
+        """The theme as rich's `markdown.*` rules, so the model's text wears the palette wherever
+        rich draws it (the REPL's output and the transcript viewer) — rich's own are the ANSI
+        palette: magenta headings, cyan code and lists. Headings, links and bullets take `accent`,
+        rich's weight per level kept (h1 bold underlined, h2 underlined, h3 bold, h4 italic);
+        inline code is `ok` (a string, in Monokai) on the prompt's ground; a quote is `dim`, a
+        comment; an ordered list's numbers `warn`; table rules `dim`. Rich's syntax: a ground is
+        `on <colour>`, where prompt_toolkit says `bg:<colour>`."""
+        code = f"bold {self.ok} on {self.prompt_bg}".rstrip()
+        return {
+            "markdown.h1": f"bold underline {self.accent}".rstrip(),
+            "markdown.h2": f"underline {self.accent}".rstrip(),
+            "markdown.h3": f"bold {self.accent}".rstrip(),
+            "markdown.h4": f"italic {self.accent}".rstrip(),
+            "markdown.h6": self.dim,
+            "markdown.code": code if self.prompt_bg else f"bold {self.ok}".rstrip(),
+            "markdown.code_block": f"on {self.diff_ctx_bg}" if self.diff_ctx_bg else "",
+            "markdown.block_quote": self.dim,
+            "markdown.list": "",
+            "markdown.item.bullet": f"bold {self.dim}".rstrip(),
+            "markdown.item.number": self.warn,
+            "markdown.link": f"{self.accent} underline".strip(),
+            "markdown.link_url": f"{self.accent} underline".strip(),
+            "markdown.table.border": self.dim,
+            "markdown.table.header": "bold",
+            "markdown.kbd": f"bold {self.warn}".rstrip(),
+        }
+
 
 MONOKAI = Theme(
     "monokai",
+    fg="#f8f8f2",
+    bg="#272822",
     dim="#75715e",
     accent="#66d9ef",
+    tool="#a6e22e",  # the scheme's function names
     ok="#a6e22e",
     error="#f92672",
     warn="#fd971f",

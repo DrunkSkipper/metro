@@ -3,6 +3,8 @@ viewer's vim motions over a read-only buffer (`_Pager` with a fake view)."""
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 import pytest
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
@@ -123,11 +125,34 @@ def test_markdown_is_rendered_with_colours_when_asked() -> None:
     assert all(not t.endswith(" ") for t in texts)  # no code-block padding to the width
     plan, run = lines[3], lines[5]
     assert plan[0] == ("class:transcript.thinking", "✻ ")
-    assert any("magenta" in s or "underline" in s for s in _styles(plan[1:]))  # rich's h2
-    assert "bold" in _styles(run) and any("ansicyan" in s for s in _styles(run))  # **now**, `x = 1`
+    assert any("ansibrightcyan" in s and "underline" in s for s in _styles(plan[1:]))  # h2: the accent, underlined
+    assert "bold" in _styles(run) and any("ansibrightgreen bg:ansibrightblack" in s for s in _styles(run))  # `x = 1` in ok
     assert "italic" in _styles(lines[-1])  # *later*
     indented = next(line for line in lines if fragment_list_to_text(line).endswith("• a"))
     assert indented[0] == ("class:transcript.thinking", "  ")  # still the thinking block
+
+
+def test_markdown_rules_follow_the_theme() -> None:
+    """The theme dresses rich's markdown in the viewer as in the REPL (`Theme.markdown_styles`): a
+    theme's accent is the headings' and links' colour, its `ok` the inline code's; the base rule
+    carries the text colour and the ground, the tool class the theme's tool colour."""
+    theme = replace(MONOKAI, accent="#123456", tool="#654321", fg="#eeeeee", bg="#101010")
+    msgs = [
+        user_message("q"),
+        Message(
+            role=Role.ASSISTANT,
+            content=[TextBlock("## Plan\n\nSee [docs](https://x.y) and `x`.\n"), ToolUseBlock("t1", "bash", {})],
+        ),
+    ]
+    lines = render_transcript_lines(msgs, color="truecolor", theme=theme)
+    by_text = {fragment_list_to_text(line).strip(): line for line in lines}
+    assert _styles(by_text["Plan"]) == {"#123456 underline"}  # h2 underlined in the accent
+    assert any(s.startswith("#123456 underline") for s in _styles(by_text["See docs and x."]))
+    assert any(s.startswith("#a6e22e") for s in _styles(by_text["See docs and x."]))  # inline code in ok
+    assert by_text["● bash()"][1] == ("class:transcript.tool bold", "bash")
+    style = viewer_style(theme)
+    assert style["transcript.tool"] == "#654321" and style[""] == "#eeeeee bg:#101010"
+    assert viewer_style(MONOKAI)["transcript.tool"] == "#a6e22e" and MONOKAI.markdown_styles()["markdown.h3"] == "bold #66d9ef"
 
 
 def test_questions_to_the_user_are_bold_and_the_thinking_s_is_not() -> None:

@@ -4,11 +4,13 @@ The REPL's scrollback shows answers and tool lines only — thinking is a one-li
 are previews. This view renders the live message list (`AgentLoop.messages`): every prompt as a
 `>` line, the full thinking as a `✻` block, each call with its result, then the turn in
 progress. Model text and thinking are markdown, rendered by rich exactly as the REPL renders
-answers (colours and code theme included; thinking keeps its `✻` marker and an indent);
-prompts, calls and results are plain lines with a marker — a write tool's result is its diff,
-whole, numbered and coloured like the REPL's. Everything is built as prompt_toolkit
-fragment lines once: the viewer's buffer holds their text and its lexer hands the fragments back
-per line, so what is styled is exactly what is scrolled. `render_transcript` is their plain text.
+answers (colours and code theme included, in the theme's markdown rules; thinking keeps its `✻`
+marker and an indent); prompts, calls and results are plain lines with a marker — a write tool's
+result is its diff, whole, numbered and coloured like the REPL's. The theme's text colour and
+ground sit under the whole screen (`viewer_style`'s base rule). Everything is built as
+prompt_toolkit fragment lines once: the viewer's buffer holds their text and its lexer hands the
+fragments back per line, so what is styled is exactly what is scrolled. `render_transcript` is
+their plain text.
 
 The keys are vim's normal mode (`_Pager`): `j k h l`, `gg` / `G`, `0 ^ $`, `w b e`, `{ }` across
 the blank lines between blocks, all with a count (`5j`); the scrolling ones — `Ctrl-D/U`,
@@ -19,6 +21,7 @@ heights, so a wrapped line counts for what it takes on screen.
 from __future__ import annotations
 
 import io
+import re
 import shutil
 from collections.abc import Sequence
 from functools import lru_cache
@@ -43,8 +46,8 @@ from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import Style
 from rich.console import Console
 
-from metro.render import diff_box, model_markdown
-from metro.theme import Theme, default_theme
+from metro.render import diff_box, model_markdown, rich_theme
+from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
     Message,
     Role,
@@ -58,6 +61,8 @@ from metro.types import (
 MAX_RESULT_LINES = 12
 QUIT = " q / Ctrl-O closes "  # the footer's one row: the title, then this; the keys are not listed
 USER, THINK, TOOL, RESULT, ERROR = "user", "thinking", "tool", "result", "error"
+# an OSC sequence (BEL- or ST-terminated): rich's hyperlinks, dropped before prompt_toolkit's lexer
+_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # a write tool's diff (`diff_box`): the frame, the code block's ground, a `-` and a `+` row, and
 # their markers on the same ground
 DIFF_FRAME, DIFF_CTX, DIFF_REMOVE, DIFF_ADD = "diff.frame", "diff.ctx", "diff.remove", "diff.add"
@@ -69,9 +74,16 @@ _RICH_COLORS = {
 }
 
 
+def ui_color_depth() -> ColorDepth:
+    """The depth prompt_toolkit's apps render at — the REPL's prompt and the viewer: 24-bit when the
+    terminal was promised it (`theme.truecolor`), else prompt_toolkit's own 256, so a theme's hex
+    comes out whole wherever metro draws, the Printer's SGR included."""
+    return ColorDepth.DEPTH_24_BIT if truecolor() else ColorDepth.DEFAULT
+
+
 def rich_color_system() -> str | None:
-    """rich's name for the terminal's colour depth — the one the viewer's app renders with."""
-    return _RICH_COLORS.get(ColorDepth.default())
+    """rich's name for the colour depth the viewer's app renders with (`ui_color_depth`)."""
+    return _RICH_COLORS.get(ui_color_depth())
 
 
 def _class(cls: str) -> str:
@@ -79,12 +91,14 @@ def _class(cls: str) -> str:
 
 
 def viewer_style(theme: Theme) -> dict[str, str]:
-    """The viewer's prompt_toolkit rules from the theme: the block classes (the markers — the
-    blocks' own text carries rich's styles) and the diff rows, whose ground carries the colour."""
-    return {
+    """The viewer's prompt_toolkit rules from the theme: the base rule ("" — the theme's text colour
+    and ground under the whole screen, when it has either), the block classes (the markers — the
+    blocks' own text carries rich's styles, in the theme's markdown rules) and the diff rows, whose
+    ground carries the colour."""
+    style = {
         f"transcript.{USER}": f"bold {theme.user}".rstrip(),
         f"transcript.{THINK}": theme.accent,
-        f"transcript.{TOOL}": theme.accent,
+        f"transcript.{TOOL}": theme.tool or theme.accent,
         f"transcript.{RESULT}": "",
         f"transcript.{ERROR}": theme.error,
         f"transcript.{DIFF_FRAME}": theme.diff_frame,
@@ -95,6 +109,9 @@ def viewer_style(theme: Theme) -> dict[str, str]:
         f"transcript.{DIFF_ADD_MARK}": f"bold {theme.diff_add} bg:{theme.diff_add_bg}",
         "transcript.help": "reverse",
     }
+    if theme.base_style:
+        style[""] = theme.base_style
+    return style
 
 
 def _rstrip_plain(line: StyleAndTextTuples) -> StyleAndTextTuples:
@@ -109,20 +126,24 @@ def _rstrip_plain(line: StyleAndTextTuples) -> StyleAndTextTuples:
 
 
 @lru_cache(maxsize=512)
-def _markdown_lines(text: str, color: str | None, code_theme: str, width: int, questions: bool) -> tuple[StyleAndTextTuples, ...]:
-    """rich's rendering of `text` as fragment lines, cached per block: a long session reopens
-    its transcript instantly. No soft wrapping (the viewer wraps to its own width), no trailing
-    blank line (blocks are stacked directly). `questions`: model text, whose questions to the
-    user are bold — not the thinking."""
+def _markdown_lines(
+    text: str, color: str | None, code_theme: str, width: int, questions: bool, theme: Theme
+) -> tuple[StyleAndTextTuples, ...]:
+    """rich's rendering of `text` as fragment lines, cached per block (the theme is part of the key,
+    a frozen dataclass): a long session reopens its transcript instantly. No soft wrapping (the
+    viewer wraps to its own width), no trailing blank line (blocks are stacked directly), the
+    theme's markdown rules on rich's Console. `questions`: model text, whose questions to the user
+    are bold — not the thinking. rich's hyperlinks (OSC 8) are dropped first: prompt_toolkit's ANSI
+    lexer does not know them and would print their text (`8;id=…;https://…`) around the link."""
     buf = io.StringIO()
     # one column short of the width: rich pads code-block lines to the console width, and the
     # viewer's window wraps a line that reaches its own edge (a styled pad is kept, see below)
-    Console(file=buf, width=max(width - 1, 20), color_system=color, soft_wrap=True).print(
+    Console(file=buf, width=max(width - 1, 20), color_system=color, soft_wrap=True, theme=rich_theme(theme)).print(
         model_markdown(text, code_theme=code_theme, questions=questions),
         markup=False,
         highlight=False,
     )
-    lines = [_rstrip_plain(list(line)) for line in split_lines(to_formatted_text(ANSI(buf.getvalue())))]
+    lines = [_rstrip_plain(list(line)) for line in split_lines(to_formatted_text(ANSI(_OSC.sub("", buf.getvalue()))))]
     # trailing rows that are blank or only padding (a styled code block keeps its spaces) go
     while lines and not fragment_list_to_text(lines[-1]).strip():
         lines.pop()
@@ -136,11 +157,12 @@ def markdown_lines(
     code_theme: str = "ansi_dark",
     width: int | None = None,
     questions: bool = False,
+    theme: Theme | None = None,
 ) -> list[StyleAndTextTuples]:
     """Markdown as fragment lines — headings, emphasis, code blocks and colours as rich renders
-    them; `color=None` is structure without colour."""
+    them in the theme's markdown rules; `color=None` is structure without colour."""
     width = width or shutil.get_terminal_size().columns
-    return [list(line) for line in _markdown_lines(text, color, code_theme, width, questions)]
+    return [list(line) for line in _markdown_lines(text, color, code_theme, width, questions, theme or default_theme())]
 
 
 def _marked(lines: Sequence[StyleAndTextTuples], marker: str, cls: str) -> list[StyleAndTextTuples]:
@@ -195,9 +217,10 @@ def render_transcript_lines(
     live_text: str = "",
     color: str | None = None,
     code_theme: str = "ansi_dark",
+    theme: Theme | None = None,
 ) -> list[StyleAndTextTuples]:
     """The transcript as fragment lines; `live_*` is the turn in progress, `color` rich's colour
-    system for the markdown (None = structure without colour)."""
+    system for the markdown (None = structure without colour), `theme` the one its rules wear."""
     md = markdown_lines
     out: list[StyleAndTextTuples] = []
     for m in messages:
@@ -223,10 +246,10 @@ def render_transcript_lines(
             continue
         for b in m.content:
             if isinstance(b, ThinkingBlock) and b.thinking.strip():
-                out += _marked(md(b.thinking, color=color, code_theme=code_theme), "✻ ", THINK)
+                out += _marked(md(b.thinking, color=color, code_theme=code_theme, theme=theme), "✻ ", THINK)
                 out.append([("", "")])  # the thought entry stands alone
             elif isinstance(b, TextBlock) and b.text.strip():
-                out += md(b.text, color=color, code_theme=code_theme, questions=True)
+                out += md(b.text, color=color, code_theme=code_theme, questions=True, theme=theme)
             elif isinstance(b, ToolUseBlock):
                 head = _class(TOOL)
                 out.append(
@@ -237,9 +260,9 @@ def render_transcript_lines(
                     ]
                 )
     if live_thinking.strip():
-        out += _marked(md(live_thinking, color=color, code_theme=code_theme), "✻ ", THINK)
+        out += _marked(md(live_thinking, color=color, code_theme=code_theme, theme=theme), "✻ ", THINK)
     if live_text.strip():
-        out += md(live_text, color=color, code_theme=code_theme, questions=True)
+        out += md(live_text, color=color, code_theme=code_theme, questions=True, theme=theme)
     return out
 
 
@@ -250,6 +273,7 @@ def render_transcript(
     live_text: str = "",
     color: str | None = None,
     code_theme: str = "ansi_dark",
+    theme: Theme | None = None,
 ) -> str:
     """The transcript as plain text: what the fragment lines say, one line each."""
     lines = render_transcript_lines(
@@ -258,6 +282,7 @@ def render_transcript(
         live_text=live_text,
         color=color,
         code_theme=code_theme,
+        theme=theme,
     )
     return "\n".join(fragment_list_to_text(line) for line in lines)
 
@@ -521,12 +546,15 @@ async def show_transcript(lines: Sequence[StyleAndTextTuples], *, title: str = "
     keys are vim's normal mode (no help row — the footer is the title and the quit hint), counts
     included: the digits build `event.arg`,
     and a `0` is the line start unless a count is under way. The markers and the diff rows take
-    the theme's colours (`viewer_style`). Opens with the cursor after the last text, not after a
-    code block's background padding."""
+    the theme's colours, its text colour and ground the whole screen (`viewer_style`'s base rule,
+    on styled windows — prompt_toolkit writes no cell it was not asked for). Opens with
+    the cursor after the last text, not after a code block's background padding."""
     text = "\n".join(fragment_list_to_text(line) for line in lines)
     end = len(text) if text.endswith("\n") else len(text.rstrip())  # not after a code block's pad
     buffer = Buffer(document=Document(text, cursor_position=end), read_only=True)
-    window = Window(BufferControl(buffer=buffer, lexer=_LineLexer(lines), focusable=True), wrap_lines=True)
+    # the theme's ground under the whole screen: a Window with a style gets its whole area written
+    # (`class:transcript` carries no rule of its own; the base rule colours the cells)
+    window = Window(BufferControl(buffer=buffer, lexer=_LineLexer(lines), focusable=True), wrap_lines=True, style="class:transcript")
     pager = _Pager(buffer, _WindowView(window))
     kb = KeyBindings()
 
@@ -682,6 +710,7 @@ async def show_transcript(lines: Sequence[StyleAndTextTuples], *, title: str = "
                 Window(
                     FormattedTextControl([(_class(USER), title), ("class:transcript.help", QUIT)]),
                     height=1,
+                    style="class:transcript",
                 ),
             ]
         )
@@ -692,5 +721,6 @@ async def show_transcript(lines: Sequence[StyleAndTextTuples], *, title: str = "
         full_screen=True,
         mouse_support=True,
         style=Style.from_dict(viewer_style(theme or default_theme())),
+        color_depth=ui_color_depth(),
     )
     await app.run_async()

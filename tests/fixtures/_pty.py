@@ -125,7 +125,7 @@ class _Pty:
             stderr=slave,
             start_new_session=True,
             cwd=str(ROOT),
-            env={**os.environ, "TERM": "xterm-256color"},
+            env={**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"},  # the theme's hex comes out whole
         )
         os.close(slave)
         self.screen = pyte.Screen(width, height)

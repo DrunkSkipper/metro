@@ -51,6 +51,10 @@ explicitly; without that the suite spawned the user's real MCP servers.
   `retryable()`.
 - `fast_sleep` fixture makes `asyncio.sleep` instant and records the requested delays —
   `retry_call` resolves `sleep` per call for exactly this reason; never bind it as a default arg.
+- `fresh_rich_styles` (autouse) clears rich's style caches (`Style.parse`, `Style._add`,
+  `render.rich_theme`) around every test: rich memoises a style's ANSI codes at its first render
+  and shares `Style` objects by value, so one test's colour system would fix the next test's.
+  The pty fixture runs its child with `COLORTERM=truecolor`: the theme's hexes come out whole.
 - Provider wire tests replay recorded SSE through `httpx2.MockTransport`; MCP tests spawn
   `tests/fixtures/echo_mcp_server.py`.
 - `asyncio_mode = auto`: async test functions need no marker.
@@ -163,16 +167,29 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   bold (`render.model_markdown`: strong tokens added around rich's parsed inline tokens, so no
   `**` in the text clashes; thinking is rendered with `questions=False`; Telegram's
   `markdown_to_html` flattens inner `<b>` into one span).
-- **Themes** (`theme.py`, vim's colorschemes): a `Theme` is hex colours by role (`dim`,
-  `accent`, `ok`, `error`, `warn`, `user`, `prompt_bg`, `diff_frame`, `diff_*_bg`, `diff_remove`,
-  `diff_add`) plus `code_theme`; built in `monokai` (the default) and `terminal` (the basic-ANSI
-  look). The `Printer` takes SGR codes from it (each hex → the nearest xterm-256 entry,
-  `xterm256`), the viewer its prompt_toolkit rules (`transcript.viewer_style`), the toolbar keeps
-  its own `[status]`. `[ui] theme = "name"`, `[themes.<name>]` with `extends = "…"` define or
-  override one (roles are `#rrggbb` or `""`; a layer's `[markdown] code_theme` beats the theme's);
-  `/theme [name]` lists and switches for the session (`printer.theme`/`code_theme`; the next
-  Ctrl-O takes it). No colour literal outside `theme.py`: `_c(self.theme.X_code, …)` in the
-  Printer, `self.printer.theme.*` in the REPL.
+- **Themes** (`theme.py`, vim's colorschemes): a `Theme` is hex colours by role (`fg` the text
+  colour, `bg` the ground under everything metro prints, `dim`, `accent` the thinking marker and
+  the model's headings/links, `tool` the tool names ("" = accent), `ok`, `error`, `warn`, `user`,
+  `prompt_bg`, `diff_frame`, `diff_*_bg`, `diff_remove`, `diff_add`) plus `code_theme`; built in
+  `monokai` (the default — a whole scheme, `#f8f8f2` on `#272822`, functions green) and `terminal`
+  (the basic-ANSI look, no ground). The `Printer` takes SGR codes from it — 24-bit when
+  `COLORTERM` says so (`truecolor()`, read once at import; prompt_toolkit's apps get the matching
+  depth, `transcript.ui_color_depth`), else the nearest xterm-256 entry (`xterm256`) — and with
+  `ground=True` (the REPL and one-shot) puts `base_code` under every row (`_ground`): re-applied
+  after every reset inside the row (a coloured fragment's `␛[0m` would drop the ground for the
+  plain text after it), the row padded to the terminal width, closed with a reset; `_partial`
+  carries a write's row without a newline. The model's markdown wears the theme in both renderers:
+  `Theme.markdown_styles()` as rich's `markdown.*` rules (`render.rich_theme`, cached — rich's own
+  are the ANSI palette). The viewer: `transcript.viewer_style` (the base rule `""`, the block
+  classes, the diff grounds) on styled windows (`class:transcript` — prompt_toolkit writes no
+  cell of an unstyled Window's empty area). The prompt block: the base rule and the toolbar rule
+  of `toolbar_style(fg=, bg=)` (`Repl._ui_style`, reassigned on `/theme`), its Windows styled
+  (`painted`, `_BLOCK`); the toolbar keeps its `[status]` palette, on the theme's ground unless
+  `[status] bg` says otherwise. `[ui] theme = "name"`, `[themes.<name>]` with `extends = "…"`
+  define or override one (roles are `#rrggbb` or `""`; a layer's `[markdown] code_theme` beats the
+  theme's); `/theme [name]` lists and switches for the session (`printer.theme`/`code_theme`,
+  `app.style`; the next Ctrl-O takes it). No colour literal outside `theme.py`:
+  `_c(self.theme.X_code, …)` in the `Printer`, `self.printer.theme.*` in the REPL.
 - **Config** (`config.py`): defaults → `~/.config/metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
@@ -241,7 +258,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   swallows every other key, the other bindings carry `~slider`, the input cursor is hidden
   while open); `/effort [level]` sets directly. The footer row (`Repl._footer`,
   under the toolbar) shows
-  `vim normal mode` + the permission mode; Shift+Tab cycles it. Esc never denies a permission
+  `vim normal mode` + the permission mode — auto yellow, yolo bright red, ask dim; Shift+Tab
+  cycles it. Esc never denies a permission
   ask — it is vim's normal-mode key; y/n/a answer. Sub-agents in flight get a row *under* the
   footer (`_BottomPromptSession(agents_bar=…)`, a `ConditionalContainer` on
   `rt.agents.active` — out of the layout otherwise; `Repl._agents_bar`: glyph, number,

@@ -258,13 +258,17 @@ class StatusTheme:
                 theme.styles[key] = value
         return theme
 
-    def toolbar_style(self) -> BaseStyle:
-        """`class:bottom-toolbar` rule for `PromptSession(style=…)`: the theme's background on
-        the full-width toolbar row, or plain text (no `reverse`) when `bg` is empty."""
-        from prompt_toolkit.styles import Style
+    def toolbar_style(self, *, fg: str = "", bg: str = "") -> BaseStyle:
+        """`PromptSession(style=…)`: the toolbar's rule — the theme's background on the full-width
+        toolbar row (`bg`, else the colour theme's ground when that has one), or plain text (no
+        `reverse`) when neither — and, when the colour theme has a text colour or a ground, the
+        base rule (`""`) that puts them under everything prompt_toolkit draws: the input block,
+        the rules, the footer, the menus."""
+        from prompt_toolkit.styles import Style  # lazy: `metro --version` must not pay for prompt_toolkit
 
-        rule = f"bg:{self.bg} noreverse" if self.bg else "noreverse"
-        return Style.from_dict({"bottom-toolbar": rule})
+        rules = {"": " ".join(p for p in (fg, f"bg:{bg}" if bg else "") if p)} if fg or bg else {}
+        rules["bottom-toolbar"] = f"bg:{self.bg or bg} noreverse" if self.bg or bg else "noreverse"
+        return Style.from_dict(rules)
 
     def pt_style(self, name: str, *, bold: bool = False) -> str:
         """The override for `name` or its default; a segment's `bold` is added unless the override

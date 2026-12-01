@@ -865,3 +865,28 @@ One entry per work session. Format:
   last-block bug and the whole-group drop on one bad hook
 - next: `updatedInput` (PreToolUse rewriting a call's arguments) is not honoured; a metro-native
   `[hooks.<event>]` table in config.toml; the Telegram frontend fires no SessionStart/End
+
+## 2026-12-01 — the theme as a whole scheme (metro's turn, beside Claude Code's)
+- did: `fg`/`bg`/`tool` as theme roles; `Printer(ground=True)` paints the text colour and the
+  ground under every row (`_ground`: re-applied after every reset, padded to the width, closed
+  with a reset, `_partial` for a row without a newline); the prompt block gets them as the base
+  rule of `toolbar_style(fg=, bg=)` and styled windows (`painted`, `_BLOCK`); the viewer's base
+  rule on styled windows; `Theme.markdown_styles()` as rich's rules in both renderers
+  (`rich_theme`); 24-bit SGR when `COLORTERM` says so and prompt_toolkit at the matching depth
+  (`ui_color_depth`); the viewer drops rich's OSC 8 before prompt_toolkit's lexer (links printed
+  `8;id=…;https://…` as text); the footer's auto mode yellow, the "safe calls pass" memo gone.
+  Tests: 333, the pty ones now assert the ground on both surfaces
+- learned: prompt_toolkit writes no cell of an unstyled Window's empty area — a `""` base rule
+  paints only the written cells, the right side of a row stays on the terminal's own background
+  (`_apply_style` → `fill_area` runs for a Window with a style, any style; there is no
+  `Window(erase_bg=)`, that flag is a `write_to_screen` argument a non-transparent Float passes);
+  rich memoises a style's ANSI codes on the Style object at its first render and hands the same
+  objects out by value (`Style.parse`, and `Style._add` of the markdown stack combine), so the
+  first colour system to render a rule decides it for the whole process — the REPL's probe and
+  the viewer must agree, and the tests clear those caches per test; `to_formatted_text(ANSI(…))`
+  knows SGR but not OSC; the toolbar footer's `ansibrightred` literal stayed as it was
+- broke: `markdown_styles` first wrote `bg:#…`, rich's syntax is `on #…`; the first ground test
+  miscounted "dim after" as 10 columns and expected the recolour's white ● where the green one
+  is printed; the pty probe first saw `272822` only in column 0 — the empty-cell lesson above
+- next: the `[status]` toolbar keeps Claude Code's ANSI palette on the theme's ground — a
+  themed status palette would need its own roles; `TERMINAL` has no ground by design

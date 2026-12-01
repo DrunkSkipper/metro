@@ -19,11 +19,13 @@ import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, fields
+from functools import lru_cache
 from typing import Any, TextIO
 
 from markdown_it.token import Token
 from rich.console import Console
 from rich.markdown import Markdown
+from rich.theme import Theme as RichTheme
 
 from metro.status import StatusBar, human_tokens
 from metro.theme import Theme, default_theme
@@ -323,6 +325,14 @@ def model_markdown(text: str, *, code_theme: str = "ansi_dark", questions: bool 
     return md
 
 
+@lru_cache(maxsize=8)
+def rich_theme(theme: Theme) -> RichTheme:
+    """The theme as rich's `Theme` — its `markdown.*` rules (`Theme.markdown_styles`) over rich's
+    defaults — for the Console that draws the model's text, in the REPL and the viewer alike. Cached
+    per theme, a frozen dataclass: `/theme` swaps the Printer's and the next block takes the new one."""
+    return RichTheme(styles=theme.markdown_styles())
+
+
 def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
     """The last `max_rows` lines of `text` as plain prose (`plain_markdown`), at most `width`
     columns; a line cut above is marked with a leading `…`. The pane is the frontend's."""
@@ -382,6 +392,10 @@ class Printer:
     instead, rendered like the answer and marked `✻ ` (one-shot has no pane). Either way every
     write ends in a newline — under `patch_stdout` a partial line lands on the prompt's row and
     the next erase wipes that row.
+
+    The theme's colours run through everything: its roles as SGR codes, its markdown rules where
+    rich draws the model's text (`rich_theme`, in place of rich's ANSI defaults), and with
+    `ground=True` (the real frontends) its text colour and ground under every row (`_ground`).
     """
 
     def __init__(
@@ -396,6 +410,7 @@ class Printer:
         thinking: str = "collapsed",
         code_theme: str | None = None,
         theme: Theme | None = None,
+        ground: bool = False,
     ) -> None:
         self.out = out  # None = whatever sys.stdout is at call time (patch_stdout in the REPL)
         stream = out or sys.stdout
@@ -406,6 +421,8 @@ class Printer:
         self.status = status
         self.thinking_expanded = thinking == "expanded"
         self.theme = theme or default_theme()  # the colours; `/theme` swaps it
+        self.ground = ground  # the theme's text colour and ground under every row
+        self._partial = 0  # columns the last write left on the current row (no newline): its padding waits
         self.code_theme = code_theme or self.theme.code_theme  # code blocks follow the theme
         self._started = 0.0
         self._at_line_start = True
@@ -431,11 +448,35 @@ class Printer:
 
     def _emit(self, text: str) -> None:
         stream = self.out or sys.stdout
+        if self.ground and self.color and self.theme.base_code:
+            text = self._ground(text)
         if self.status is not None and self.status.enabled:
             self.status.print(text)
         else:
             stream.write(text)
         stream.flush()
+
+    def _ground(self, text: str) -> str:
+        """The theme's text colour and ground under every row: `base` opens the row and is
+        re-applied after every reset inside it — a coloured fragment's `␛[0m` would drop the ground
+        for the plain text after it — the row is padded to the terminal width and closed with a
+        reset, as the prompt bar is. A write's last row without a newline gets its base but no
+        padding: the next write continues it (`_partial` is the columns it left)."""
+        base = self.theme.base_code
+        width = _terminal_size()[0]
+        *rows, last = text.split("\n")
+        out = []
+        carried = self._partial
+        for row in rows:
+            row = row.replace(_RESET, _RESET + base)
+            # control characters go before the count: `wcswidth` is -1 for a row holding one
+            # (`_recolor` opens its write with `␛[NA␍`), which `_cwidth` clamps to 0 — the row
+            # would take the full width in padding and wrap under the cursor ledger (`_count`)
+            visible = _cwidth(_CONTROL.sub("", _ANSI.sub("", row)))
+            out.append(base + row + " " * max(width - carried - visible, 0) + _RESET)
+            carried = 0
+        self._partial = _cwidth(_CONTROL.sub("", _ANSI.sub("", last))) if last else 0
+        return "\n".join([*out, base + last.replace(_RESET, _RESET + base) if last else last])
 
     def _count(self, text: str) -> None:
         """Rows the write consumed: one per line, plus terminal wraps at the current width."""
@@ -521,8 +562,9 @@ class Printer:
         `_since` stay exact, so a ● recoloured later reprints a block that landed while it was
         open instead of erasing it, and a side answer needs no quiet moment to print in. Rich
         renders into a buffer with the terminal's own colour system and width — a probe Console
-        on the stream reads both (a buffer on its own would detect neither). `questions`: an
-        answer, whose questions to the user are set bold (`model_markdown`); the thinking is not."""
+        on the stream reads both (a buffer on its own would detect neither) — in the theme's
+        markdown rules (`rich_theme`). `questions`: an answer, whose questions to the user are set
+        bold (`model_markdown`); the thinking is not."""
         probe = Console(file=self.out or sys.stdout, color_system="auto" if self.color else None, soft_wrap=True)
         buf = io.StringIO()
         Console(
@@ -531,6 +573,7 @@ class Printer:
             color_system=probe.color_system,
             soft_wrap=True,
             legacy_windows=False,
+            theme=rich_theme(self.theme),
         ).print(
             model_markdown(text, code_theme=self.code_theme, questions=questions),
             markup=False,
@@ -628,8 +671,8 @@ class Printer:
     # -- finished calls: the ● in place ------------------------------------------------
 
     def _call_line(self, name: str, preview: str, bullet: str) -> str:
-        accent = self.theme.accent_code  # not dim: a call
-        return f"{self._c(bullet, '●')} {self._c(accent, name)}({preview})"  # Claude Code's shape
+        tool = self.theme.tool_code  # not dim: a call
+        return f"{self._c(bullet, '●')} {self._c(tool, name)}({preview})"  # Claude Code's shape
 
     def _diff_block(self, diff: str) -> None:
         """A write tool's diff under the `⎿` line: the box of `diff_box`, two cells in. The frame

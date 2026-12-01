@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -43,6 +43,27 @@ def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def fresh_rich_styles() -> Iterator[None]:
+    """rich memoises a style's ANSI codes on the style object at its first render, and its styles
+    travel process-wide through caches keyed by value (`Style.parse`, `Style._add` of the stack
+    combine, `render.rich_theme`) — so a test that rendered the theme's markdown under one colour
+    system would fix the codes for the next test's, whatever colour system that one asks for. Every
+    test starts with fresh styles."""
+    from rich.style import Style
+
+    from metro.render import rich_theme
+
+    def clear() -> None:
+        Style.parse.cache_clear()
+        Style._add.cache_clear()  # the stack combine's cache, keyed by value
+        rich_theme.cache_clear()
+
+    clear()
+    yield
+    clear()
 
 
 @pytest.fixture

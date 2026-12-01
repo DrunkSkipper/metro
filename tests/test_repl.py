@@ -121,7 +121,8 @@ async def test_repl_slash_skill_expansion(tmp_path: Path) -> None:
 async def test_repl_toolbar_follows_the_theme_and_no_status(tmp_path: Path) -> None:
     """The session's style replaces prompt_toolkit's default `reverse`: coloured text on the
     terminal bg by default, an optional theme bg on the toolbar row, segment overrides in the
-    fragments; `--no-status` drops the bar."""
+    fragments; `--no-status` drops the bar. The colour theme's text colour and ground go under the
+    whole prompt block (the base rule), the toolbar row included when `[status] bg` is unset."""
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     theme = StatusTheme(bg="#123456", styles={"green": "#0f0"})
     repl = ScriptedRepl(
@@ -137,7 +138,9 @@ async def test_repl_toolbar_follows_the_theme_and_no_status(tmp_path: Path) -> N
     assert attrs.bgcolor == "123456" and attrs.reverse is False
     plain = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
     attrs = plain.pt.app.style.get_attrs_for_style_str("class:bottom-toolbar")
-    assert attrs.bgcolor == "" and attrs.reverse is False
+    assert attrs.bgcolor == "272822" and attrs.reverse is False  # monokai's ground, [status] bg unset
+    attrs = plain.pt.app.style.get_attrs_for_style_str("")  # the base rule: text and ground under everything
+    assert attrs.color == "f8f8f2" and attrs.bgcolor == "272822"
     hidden = ScriptedRepl(
         replace(Config(), no_status=True),
         tmp_path,
@@ -716,7 +719,8 @@ async def test_accepted_inputs_are_echoed_as_bold_transcript_lines(tmp_path: Pat
     bar = repl.printer.theme.prompt_code  # bold on the theme's prompt ground, a bar of the width
     width = shutil.get_terminal_size().columns
     for prompt in ("> go", "  second line", "> /usage"):  # the prompt, and commands too
-        row = next(ln for ln in text.split("\n") if ln.startswith(bar + prompt))
+        # the theme's text colour and ground open the row (the REPL's Printer paints them), then the bar
+        row = next(ln for ln in text.split("\n") if ln.startswith(repl.printer.theme.base_code + bar + prompt))
         assert row.endswith("\x1b[0m") and len(re.sub(r"\x1b\[[0-9;]*m", "", row)) == width
     assert repl.pt.app.erase_when_done  # the input block is erased on accept; `> ` replaces it
 
@@ -1062,6 +1066,8 @@ async def test_footer_shows_vim_normal_mode_or_the_permission_mode(tmp_path: Pat
         app.vi_state.input_mode = InputMode.INSERT
         text = "".join(t for _, t in repl._footer())
         assert "auto mode" in text and "Shift+Tab" in text
+        assert "safe calls" not in text and "(y/n/a)" in text  # the memo is gone; the keys stay
+        assert any(style == "ansiyellow" for style, _ in repl._footer())  # auto: a classifier decides
         app.vi_state.input_mode = InputMode.NAVIGATION
         footer = "".join(text for _, text in repl._footer())
         assert "vim normal mode" in footer and "auto mode" in footer  # both, normal mode first

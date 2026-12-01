@@ -94,6 +94,7 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
         thinking="expanded",
         code_theme=cfg.code_theme,
         theme=cfg.theme,
+        ground=True,  # the theme's text colour and ground under every printed row
     )
     prompt = expand_slash_skill(rt, prompt)
     code = 0

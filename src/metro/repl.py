@@ -74,7 +74,7 @@ from metro.session import SessionError, find_session, format_usage, list_session
 from metro.status import StatusModel, render_toolbar
 from metro.theme import BUILT_INS
 from metro.tools.agent import SubAgent
-from metro.transcript import render_transcript_lines, rich_color_system, show_transcript
+from metro.transcript import render_transcript_lines, rich_color_system, show_transcript, ui_color_depth
 from metro.types import (
     LoopError,
     PermissionRequest,
@@ -147,6 +147,7 @@ COMMAND_HELP = {
     "btw": "ask a side question outside the session, nothing kept",
 }
 _GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
+_BLOCK = "class:metro-block"  # carries no rule: a Window with a style gets its whole area written
 
 
 def help_text() -> str:
@@ -198,6 +199,16 @@ class _AgentHistorySignal(Exception):
     """The prompt returned `_AGENT_HISTORY`: show the sub-agent's transcript, then re-prompt."""
 
     pass
+
+
+def painted(container: AnyContainer, style: str) -> None:
+    """Give a Window (through a ConditionalContainer) a style, so prompt_toolkit writes its whole
+    area: it writes no cell it was not asked for, and a Window with an empty `style` leaves the
+    right side of its row on the terminal's own background — `_apply_style` fills an area only for
+    a styled Window, and the base rule (`viewer_style`, `toolbar_style`) then colours the cells."""
+    window = container.content if isinstance(container, ConditionalContainer) else container
+    if isinstance(window, Window):
+        window.style = style
 
 
 class _BottomPromptSession[T](PromptSession[T]):
@@ -255,6 +266,11 @@ class _BottomPromptSession[T](PromptSession[T]):
         # its own as a row of the container instead (Repl._completion_menu).
         menus = (CompletionsMenu, MultiColumnCompletionsMenu)
         main.alternative_content.floats = [f for f in main.alternative_content.floats if not isinstance(f.content, menus)]
+        # the theme's ground under every row of the block: prompt_toolkit writes no cell it was not
+        # asked for, and a Window with an empty `style` leaves the right side of its row on the
+        # terminal's own background — the input row, the thinking and search rows
+        for container in (prompt_rows, *rest):
+            painted(container, _BLOCK)
         rows = [main, self._rule(), *outer.children[1:]]
         if self.footer is not None:
             rows.append(
@@ -325,6 +341,7 @@ class Repl:
             context_limit=pc.context_limit,
             code_theme=cfg.code_theme,
             theme=cfg.theme,
+            ground=True,  # the theme's text colour and ground under every printed row
         )
         self.pending: PermissionRequest | None = None
         self.turn_task: asyncio.Task | None = None
@@ -358,7 +375,8 @@ class Repl:
             )
         )
         # The toolbar Window carries `class:bottom-toolbar` (prompt_toolkit default: `reverse`):
-        # the theme's style drops reverse video and, when it has a bg, paints the whole row.
+        # the style drops reverse video, paints the toolbar row with the theme's ground and puts
+        # the colour theme's text colour and ground under the whole block (`_ui_style`).
         self.pt = _BottomPromptSession(
             self._prompt_message,  # callable: re-rendered on invalidate (the thinking line)
             multiline=True,
@@ -366,7 +384,8 @@ class Repl:
             key_bindings=self._bindings(),
             editing_mode=EditingMode.VI if cfg.editing_mode == "vi" else EditingMode.EMACS,
             bottom_toolbar=(None if cfg.no_status else lambda: render_toolbar(self.model, theme=self.theme)),
-            style=self.theme.toolbar_style(),
+            style=self._ui_style(),
+            color_depth=ui_color_depth(),  # the theme's hex comes out whole, as the Printer's
             rule_style=self.theme.pt_style("dim"),
             footer=self._footer,
             floats=[self._effort_float(), self._agents_float()],
@@ -550,6 +569,13 @@ class Repl:
 
     # -- plumbing -------------------------------------------------------------------------
 
+    def _ui_style(self) -> Any:
+        """prompt_toolkit's style for the prompt block: the `[status]` toolbar rule and, under
+        it, the colour theme's text colour and ground — the base rule of `toolbar_style`. `/theme`
+        assigns the result to `app.style`; the app reads its style per render, so the swap is live."""
+        t = self.printer.theme
+        return self.theme.toolbar_style(fg=t.fg, bg=t.bg)
+
     def _prompt_message(self) -> Any:
         """The prompt glyph, preceded by layout rows that must stay right above the input:
         a dim tail line of this turn's thinking (the full text is Ctrl-O away) and, while a
@@ -567,20 +593,22 @@ class Repl:
 
     def _footer(self) -> Any:
         """The hint row under the toolbar, Claude Code style: `vim normal mode` first while vim's
-        normal mode is active, then the permission mode with the keys that change it."""
+        normal mode is active, then the permission mode with the keys that change it: auto yellow
+        (a classifier decides), yolo bright red (nothing asks), ask dim."""
         dim = self.theme.pt_style("dim")
         app = self.pt.app
         normal = app.editing_mode == EditingMode.VI and app.vi_state.input_mode is InputMode.NAVIGATION
         mode = self.model.mode
         text = {
-            "auto": "⏵ auto mode · safe calls pass, the rest ask (y/n/a)",
+            "auto": "⏵ auto mode (y/n/a)",
             "ask": "⏵ ask mode · every risky call asks (y/n/a)",
             "yolo": "⏵ yolo mode · nothing asks",
         }.get(mode, f"⏵ {mode} mode")
+        colour = {"auto": self.theme.pt_style("yellow"), "yolo": "ansibrightred"}.get(mode, dim)
         return [
             ("", "  "),
             *([("bold", "vim normal mode"), (dim, " · ")] if normal else []),
-            ("ansibrightred" if mode == "yolo" else dim, text),
+            (colour, text),
             (dim, " · Shift+Tab cycles · Ctrl-O transcript · Ctrl-T effort · /help"),
         ]
 
@@ -715,7 +743,7 @@ class Repl:
     def _agents_bar_widget(self) -> AnyContainer:
         """One row under the hint row, only while sub-agents are in flight — a ConditionalContainer
         keeps it out of the layout otherwise, so the block is exactly as tall as its rows."""
-        row = Window(FormattedTextControl(self._agents_bar), height=1, dont_extend_height=True)
+        row = Window(FormattedTextControl(self._agents_bar), height=1, dont_extend_height=True, style=_BLOCK)
         return ConditionalContainer(row, filter=Condition(lambda: bool(self.rt.agents.active)))
 
     def _agents_bar(self) -> StyleAndTextTuples:
@@ -812,6 +840,7 @@ class Repl:
             rec.loop.messages,
             color=rich_color_system(),
             code_theme=self.printer.code_theme,
+            theme=self.printer.theme,
         )
         await show_transcript(
             lines,
@@ -986,6 +1015,7 @@ class Repl:
             live_text=self.printer.live_text,
             color=rich_color_system(),
             code_theme=self.printer.code_theme,  # `/theme` may have changed it since startup
+            theme=self.printer.theme,
         )
         await show_transcript(
             lines,
@@ -1278,6 +1308,7 @@ class Repl:
                 self.printer.theme = themes[name]
                 if following:  # code blocks follow the theme unless something set them apart
                     self.printer.code_theme = themes[name].code_theme
+                self.pt.app.style = self._ui_style()  # the text colour and the ground follow too
                 p.message(f"theme: {name} · code blocks: {self.printer.code_theme}")
         elif cmd.name == "model":
             if not cmd.args:

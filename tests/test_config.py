@@ -10,6 +10,7 @@ import pytest
 
 from metro.config import Config, ConfigError, apply_toml, load_config
 from metro.status import StatusTheme
+from metro.theme import MONOKAI, TERMINAL
 from metro.types import Prices
 
 
@@ -152,19 +153,37 @@ def test_theme_selection_and_user_themes() -> None:
     assert cfg.theme.name == "terminal" and cfg.code_theme == "ansi_dark"
     cfg = apply_toml(cfg, {"markdown": {"code_theme": "dracula"}, "ui": {"theme": "monokai"}})
     assert cfg.theme.name == "monokai" and cfg.code_theme == "dracula"  # the layer's own setting
-    mine = {"extends": "terminal", "prompt_bg": "#112233", "accent": ""}
+    mine = {"extends": "terminal", "prompt_bg": "#112233", "accent": "", "tool": "#123456", "bg": "#010203"}
     cfg = apply_toml(Config(), {"themes": {"mine": mine}, "ui": {"theme": "mine"}})
     assert cfg.theme.name == "mine" and cfg.theme.prompt_bg == "#112233" and cfg.theme.accent == ""
+    assert cfg.theme.tool == "#123456" and cfg.theme.bg == "#010203" and cfg.theme.fg == ""  # fg, bg, tool are roles
     assert cfg.theme.ok == "#00ff00" and cfg.theme.code_theme == "ansi_dark"  # inherited
     assert list(cfg.themes) == ["mine"]  # the built-ins are not repeated
     for bad, msg in (
         ({"ui": {"theme": "nope"}}, "unknown theme 'nope'"),
         ({"ui": {"colour": "x"}}, r"\[ui\] unknown keys: colour"),
         ({"themes": {"x": {"accent": "red"}}}, r"\[themes.x\] accent: expected #rrggbb"),
+        ({"themes": {"x": {"bg": "dark"}}}, r"\[themes.x\] bg: expected #rrggbb"),
         ({"themes": {"x": {"extends": "zzz"}}}, "extends unknown theme 'zzz'"),
     ):
         with pytest.raises(ConfigError, match=msg):
             apply_toml(Config(), bad)
+
+
+def test_theme_codes_are_24_bit_when_the_terminal_says_so(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`COLORTERM` promises 24-bit (read once, at import): the SGR codes carry the theme's own hex;
+    otherwise the nearest xterm-256 entry. `fg`/`bg`/`tool` are roles — `tool` empty means accent,
+    no text colour and no ground mean no base at all (`terminal`, the look before themes)."""
+    from metro import theme
+
+    monkeypatch.setattr(theme, "_TRUECOLOR", True)
+    assert theme.fg("#a6e22e") == "\x1b[38;2;166;226;46m" and theme.bg("#272822") == "\x1b[48;2;39;40;34m"
+    assert MONOKAI.base_code == "\x1b[38;2;248;248;242m\x1b[48;2;39;40;34m"
+    assert MONOKAI.base_style == "#f8f8f2 bg:#272822" and MONOKAI.tool_code == "\x1b[1m\x1b[38;2;166;226;46m"
+    monkeypatch.setattr(theme, "_TRUECOLOR", False)
+    assert theme.fg("#a6e22e") == "\x1b[38;5;148m" and theme.bg("#272822") == "\x1b[48;5;235m"
+    assert theme.fg("") == "" and TERMINAL.base_code == "" and TERMINAL.base_style == ""
+    assert TERMINAL.tool_code == TERMINAL.accent_code  # no tool colour: the accent
 
 
 def test_themes_and_code_theme_across_config_layers() -> None:

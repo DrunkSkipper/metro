@@ -38,9 +38,11 @@ copy; the `-e` keeps the self-modification block active, since `own_checkout` fi
 freezes it with PyInstaller (`metro.spec`, entry `src/metro/__main__.py`) into one `dist/metro` with the
 interpreter bundled — per OS/arch, self-editing off, the Telegram poller launched through
 `metro mcp telegram --poll` — and `make install` (or `sudo make install PREFIX=/usr/local`) copies it into
-place. Colours: `[ui] theme = "monokai"` (the default; `terminal` is the basic-ANSI look), `[themes.<name>]`
-with `extends = "…"` and any role (`accent`, `ok`, `error`, `warn`, `dim`, `prompt_bg`, `diff_*`,
-`code_theme`) defines or overrides one, `/theme` lists and switches for the session.
+place. Colours: `[ui] theme = "monokai"` (the default — a whole scheme: `#f8f8f2` text on the `#272822`
+ground, tool names in the function green, the model's markdown in the same palette; `terminal` is the
+basic-ANSI look with no ground), `[themes.<name>]` with `extends = "…"` and any role (`fg`, `bg`, `accent`,
+`tool`, `ok`, `error`, `warn`, `dim`, `prompt_bg`, `diff_*`, `code_theme`) defines or overrides one, `/theme`
+lists and switches for the session. 24-bit when `COLORTERM` says so, else the nearest xterm-256 entry.
 
 ```
 metro "prompt"                     one-shot in the cwd (piped stdin is appended to the prompt)
@@ -87,17 +89,20 @@ permission mode. Enter submits (trailing `\` continues the line, Alt+Enter /
 Ctrl-J insert a newline), Ctrl-D exits, Ctrl-C cancels the running turn (or exits on an empty
 prompt) and also clears a non-empty input line; permission asks are answered at the prompt with
 `y` / `n` / `a` (always, this session).
-Replies render as markdown (code blocks in the theme's Pygments style — `monokai` by default;
-`[markdown] code_theme` overrides: `ansi_dark` for the terminal's own palette, `ansi_light`, any
+Replies render as markdown in the theme's colours — headings, links and bullets in the accent, inline
+code in `ok` on the prompt ground, quotes dim, code blocks in the theme's Pygments style (`monokai` by
+default; `[markdown] code_theme` overrides: `ansi_dark` for the terminal's own palette, `ansi_light`, any
 style name); a line of the answer ending in `?` — the question to you — is bold (strong tokens added
 to rich's parsed markdown, so no `**` in the text clashes; Telegram gets one `<b>`). The model's
 thinking is a pane above the prompt, not output: one dim line with its latest text, which stays
 after the turn and is never printed. Tool call lines and their results are printed in the normal
-colour, the call as `● name(args)` — Claude Code's shape, the name in the accent colour, in the
+colour, the call as `● name(args)` — Claude Code's shape, the name in the theme's tool colour, in the
 Ctrl-O transcript too — its duration
 on its own dim line under the result and a blank line after the execution (after each `✻` thought
 entry too, in one-shot and the transcript); only notes like `⚡ auto-denied` or `· truncated`
-are dim; an auto-allowed call prints nothing. Accepted prompts become bold `> ` lines on the theme's prompt ground — a bar across the width,
+are dim; an auto-allowed call prints nothing. Everything metro prints sits on the theme's ground
+(`bg`, every row padded to the width) in its text colour (`fg`), the prompt block included; a theme
+with neither (`terminal`) leaves the terminal's own. Accepted prompts become bold `> ` lines on the theme's prompt ground — a bar across the width,
 marking the running prompt (the input block is erased on accept), so prompts stand out in the
 scrollback. Ctrl-O opens the
 full transcript on the alternate screen — every prompt, the complete thinking behind a cyan `✻`,
@@ -303,6 +308,7 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-11-30 | Tool calls print as `● name(args)` (Printer and viewer); the status bar's activity is `⏵ executing <tool>` and its tokens `↓ in · ↑ out`; the diff box paints only its inside (the side `│` are the frame's) and, in the viewer, is one column short of the width; the viewer's footer is one row (title and quit hint, no key list) | Claude Code's call shape; the bar is a glance — the arguments are on the call line; the ground on the side cells made the outline look broken against the plain top and bottom; a row that reaches the viewer window's edge wraps into a blank row under every line; the keys are in the README, a vim user does not read them off a footer |
 | 2026-11-30 | Ruff line length 140 (was 100); the working rules forbid editing through shell scripts (`sed -i`, `python - <<EOF` + `write_text`) — the file tools only; a project-level `code-review` skill (`.claude/skills/code-review`) for the standard pass of `review-full` | 100 wrapped the dataclass and f-string lines the theme and menu code is made of; the user: "this won't fly on built binary" — a frozen build has no source tree, and the file tools' read-before-write check and diff are the audit trail; the user-level skill dir is agent configuration the agent may not write |
 | 2026-11-30 | Hooks, Claude Code's: `hooks.py` reads the `hooks` tables of the same settings files (user, project, project-local; concatenated per event), runs the commands with Claude Code's JSON on stdin and reads Claude Code's exit codes (0 = context or a JSON decision, 2 = block; anything else = a dim notice), with `matcher`, `timeout`, `async`; the loop asks at UserPromptSubmit (refuse or context), PreToolUse (deny → the call's error result), PostToolUse (a block appended to the result), PermissionRequest + Notification, Stop and SubagentStop (`decision: block` sends the model on, five times a turn at most), PreCompact; the frontends fire SessionStart (context for the first turn) and SessionEnd; `--no-hooks`; sub-loops carry no hooks | the user's own `~/.claude/settings.json` already has the full set (iTerm status, caffeinate, a Telegram note and a beep on Stop) — "same setup as Claude Code" means they run under metro unchanged; a Stop hook's block must be bounded or a hook loops the model forever; a PreToolUse denial is answered like any error result so the transcript stays paired; `async` hooks are awaited at the session end, bounded by their timeouts |
+| 2026-12-01 | The theme is a whole scheme, applied in the REPL and the viewer alike: `fg` (text colour), `bg` (the ground under everything), `tool` (tool names; Monokai's function green) are roles next to the old ones; `Printer(ground=True)` (the REPL and one-shot) re-applies `base_code` after every reset inside a row, pads it to the terminal width and closes it with a reset (`_ground`); the prompt block takes the same as the base rule of `toolbar_style(fg=, bg=)` and gives its Windows a style (`painted`, `_BLOCK`), the toolbar its ground unless `[status] bg` says otherwise; `Theme.markdown_styles()` dresses rich's markdown in both renderers (`render.rich_theme`); the SGR codes are 24-bit when `COLORTERM` says so, prompt_toolkit's apps at the matching depth (`ui_color_depth`); the viewer drops rich's OSC 8 hyperlinks before prompt_toolkit's ANSI lexer. The footer's auto mode is yellow, without the "safe calls pass" memo | the user: "current color scheme is definitely not monokai … not only markdown, but the background, tool names colors and text color" — the roles coloured the chrome alone, rich's markdown wore its ANSI palette (magenta headings, cyan code), the text and ground were the terminal's own and the hexes rounded to xterm-256 on a 24-bit terminal; prompt_toolkit writes no cell of an unstyled Window's empty area (a `""` base rule paints only written cells), and rich memoises a style's ANSI codes at its first render while sharing Style objects by value (`Style.parse`, `Style._add`), so both renderers must agree on the colour system and the tests must clear those caches (`fresh_rich_styles`) |
 
 ## Hooks
 
