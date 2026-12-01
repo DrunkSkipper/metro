@@ -294,6 +294,23 @@ def test_the_ground_puts_the_theme_under_every_row(monkeypatch: pytest.MonkeyPat
     assert plain.getvalue() == "x\ny\n"
 
 
+def test_the_ground_covers_a_blank_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A row that shows nothing — the blank rows between an answer's paragraphs, the one after a
+    call — is the whole width of ground, not `base ␛[0m` alone: `width % width` is 0, so the modulo
+    that grounds a wrapped row's last screen row left every blank row to the terminal's background."""
+    monkeypatch.setenv("COLUMNS", "20")
+    base, reset = MONOKAI.base_code, "\x1b[0m"
+    out = io.StringIO()
+    p = Printer(out=out, color=True, ground=True)
+    p.block("one\n\ntwo")
+    p._line("")
+    rows_ = out.getvalue().split("\n")
+    assert rows_[0] == base + "one" + " " * 17 + reset
+    assert rows_[1] == base + " " * 20 + reset
+    assert rows_[2] == base + "two" + " " * 17 + reset
+    assert rows_[3] == base + " " * 20 + reset  # the blank that closes a call's result
+
+
 async def test_the_ground_survives_the_recolour(monkeypatch: pytest.MonkeyPatch) -> None:
     """A ● recoloured in place reprints its row through the same sink: the base precedes the cursor
     motion (so the erase fills with the ground), the row is whole again."""
@@ -503,8 +520,9 @@ async def test_clear_screen_scrolls_the_page_into_the_scrollback_and_restarts_th
     """The cursor to the bottom row, a newline per screen row (the page scrolls up whole, no blank
     padding, nothing dropped as `\x1b[2J` would), then home; the ledger and any open ● restart.
     With a ground the theme's background is current, so the scrolled-in rows take it (BCE). A
-    pipe is left alone; behind the viewer the page waits, and its replay pads nothing — a pad
-    after the cursor's move would erase the bottom row before it scrolled."""
+    pipe is left alone; behind the viewer the page waits, and its replay is as written — not through
+    the ground, though a blank row now pads: a pad after the cursor's move would erase the bottom
+    row before it scrolled."""
     monkeypatch.setattr("metro.render.terminal_size", lambda: (80, 4))
     out = _Tty()
     p = Printer(out=out, color=True)

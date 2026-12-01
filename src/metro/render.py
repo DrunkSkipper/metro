@@ -135,7 +135,7 @@ class Printer:
         # each call — a blank after every sibling result reads as "done" while others still run
         self._bullets: dict[str, _Bullet] = {}
         self._since: list[tuple[int, str]] = []  # (row where the write started, text)
-        self._held: list[str] | None = None  # the writes kept while another app owns the terminal
+        self._held: list[tuple[str, bool]] | None = None  # the writes kept while another app owns the terminal: (text, grounded)
 
     # -- helpers ---------------------------------------------------------------------
 
@@ -163,8 +163,9 @@ class Printer:
         lines = max(1, lines)
         base = self.theme.base_code if self.ground and self.color and self.theme.base_code else ""
         seq = f"\x1b[{lines};1H{base}" + "\n" * lines + (_RESET if base else "") + "\x1b[H"
-        if self._held is not None:  # replayed through `_ground`: every row here is zero columns wide, so it pads nothing
-            self._held.append(seq)
+        # replayed as written (`grounded=False`): a pad after the cursor's move would erase the bottom row
+        if self._held is not None:
+            self._held.append((seq, False))
         else:
             stream.write(seq)
             stream.flush()
@@ -181,15 +182,16 @@ class Printer:
 
     def resume(self) -> None:
         held, self._held = self._held, None
-        for text in held or []:
-            self._emit(text)
+        for text, grounded in held or []:
+            self._emit(text, grounded=grounded)
 
-    def _emit(self, text: str) -> None:
+    def _emit(self, text: str, *, grounded: bool = True) -> None:
+        """The one sink. `grounded=False` is for a write that must go out as written (`clear_screen`)."""
         if self._held is not None:
-            self._held.append(text)
+            self._held.append((text, grounded))
             return
         stream = self.out or sys.stdout
-        if self.ground and self.color and self.theme.base_code:
+        if grounded and self.ground and self.color and self.theme.base_code:
             text = self._ground(text)
         stream.write(text)
         stream.flush()
@@ -212,8 +214,10 @@ class Printer:
             # would take the full width in padding and wrap under the cursor ledger (`_count`)
             visible = cwidth(CONTROL.sub("", ANSI.sub("", row)))
             # a row past the width wraps, and its last screen row would end without the ground:
-            # padded to that row's edge (the modulo; a row exactly at the edge takes nothing)
-            out.append(base + row + " " * ((width - carried - visible) % width) + _RESET)
+            # padded to that row's edge (a row exactly at the edge takes nothing); a row that shows
+            # nothing is a blank row — the whole width of it (a bare `% width` left it unpainted)
+            used = carried + visible
+            out.append(base + row + " " * (width if not used else (width - used) % width) + _RESET)
             carried = 0
         self._partial = cwidth(CONTROL.sub("", ANSI.sub("", last))) if last else 0
         return "\n".join([*out, base + last.replace(_RESET, _RESET + base) if last else last])

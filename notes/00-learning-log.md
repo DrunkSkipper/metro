@@ -1070,3 +1070,21 @@ One entry per work session. Format:
   anchor on what follows the block, not on what it starts with.
 - next: a `/clear` for the screen (Ctrl-L is prompt_toolkit's own: a hard clear, the ledger
   not restarted — `clear_screen()` is the better primitive behind it).
+## 2026-12-01 — blank rows back on the ground (metro's turn)
+- did: the user saw rows without the theme's background between an answer's paragraphs.
+  `_ground`'s padding was `(width - carried - visible) % width`, which for a row that shows
+  nothing is `width % width` = 0 — `5c498bf` ("the ground on wrapped rows") swapped the old
+  `max(width - …, 0)` for the modulo, and with it every blank row became `base ␛[0m` alone,
+  zero cells painted: invisible on a row the block had just vacated (the old paint stayed), a
+  stripe of the terminal's own background on a scrolled-in one. A blank row is now the whole
+  width. The held `clear_screen` relied on that same coincidence ("every row here is zero
+  columns wide, so it pads nothing" — a pad after the cursor's move would erase the page's
+  last row before it scrolls): `_held` keeps `(text, grounded)` and the page break replays as
+  written. Tests: 355.
+- learned: a zero-width row is two different things — a blank row (must paint) and a cursor
+  move (must not) — and `clear_screen`'s replay had no way to say which; only the test's
+  docstring knew. The pty fixture cannot witness this one: pyte gives the row a write lands
+  on the block's paint before and after the fix alike — the unit test on the bytes is the
+  regression test here.
+- broke: nothing (one expression and a flag).
+- next: nothing pending from this.
