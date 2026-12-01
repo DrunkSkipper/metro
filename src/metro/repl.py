@@ -80,7 +80,7 @@ from metro.widgets import agents_menu, effort_slider
 _EXIT = object()
 _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
 _AGENT_HISTORY = object()  # Enter in the sub-agent menu: open that sub-agent's transcript
-_CTRL_D_AGAIN_S = 3.0  # Ctrl-D on an empty prompt warns once; the second press within this quits
+_QUIT_AGAIN_S = 3.0  # Ctrl-C or Ctrl-D on an empty prompt warns once; the second press within this quits
 COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
 
 
@@ -140,7 +140,7 @@ class Repl:
         self.in_shell = False  # a `! command` is running: the turn task is not the loop's yet
         self.btw_tasks: set[asyncio.Task[None]] = set()  # side questions beside a turn
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
-        self._ctrl_d_at = 0.0  # the first Ctrl-D on an empty prompt: a warning, not an exit
+        self._quit_at = 0.0  # the first quit key on an empty prompt: a warning, not an exit
         self.last_prompt: str | None = None
         self.exit_code = 0
         self.exiting = False
@@ -197,9 +197,9 @@ class Repl:
         assert isinstance(control, BufferControl)
         self._input_control = control
         control.show_cursor = Condition(lambda: self.effort_pick is None)
-        # any edit disarms the Ctrl-D warning: the exit takes two presses with nothing typed
-        # between them, also when what was typed was deleted again
-        self.pt.default_buffer.on_text_changed += self._disarm_ctrl_d
+        # any edit disarms the quit warning (Ctrl-C, Ctrl-D): the exit takes two presses with
+        # nothing typed between them, also when what was typed was deleted again
+        self.pt.default_buffer.on_text_changed += self._disarm_quit
 
     # -- bindings -----------------------------------------------------------------------
 
@@ -234,12 +234,7 @@ class Repl:
 
         @kb.add("c-c", filter=plain)
         def _ctrl_c(event: Any) -> None:
-            if self._running():
-                self._cancel()
-            elif event.app.current_buffer.text:
-                event.app.current_buffer.reset()
-            else:
-                event.app.exit(result=_EXIT)
+            self._ctrl_c(event.app.current_buffer, event.app)
 
         @kb.add("c-o", filter=plain)
         def _ctrl_o(event: Any) -> None:
@@ -679,22 +674,40 @@ class Repl:
         self.model.set_activity(text)
         self._invalidate()
 
-    def _disarm_ctrl_d(self, buffer: Any) -> None:
-        self._ctrl_d_at = 0.0
+    def _disarm_quit(self, buffer: Any) -> None:
+        self._quit_at = 0.0
 
-    def _ctrl_d(self, buffer: Any, app: Any) -> None:
-        """EOF on the prompt: a character when there is text, otherwise a warning first — the
-        second press within `_CTRL_D_AGAIN_S` quits; any edit disarms (`_disarm_ctrl_d`), so an
-        exit a slip of the finger started does not happen."""
-        if buffer.text.strip():
-            self._ctrl_d_at = 0.0
-            buffer.delete(1)
-        elif time.monotonic() - self._ctrl_d_at < _CTRL_D_AGAIN_S:
+    def _quit(self, app: Any, key: str) -> None:
+        """Ctrl-C or Ctrl-D on an empty prompt: a warning first — "press it again to quit" — and
+        the second press within `_QUIT_AGAIN_S` quits. A Ctrl-C that cleared the line and the one
+        after it are one gesture, not a decision to leave (the clearing press does not arm it);
+        any edit disarms (`_disarm_quit`), so an exit a slip of the finger started does not happen."""
+        now = time.monotonic()
+        if now - self._quit_at < _QUIT_AGAIN_S:
             app.exit(result=_EXIT)
         else:
-            self._ctrl_d_at = time.monotonic()
-            self.printer.note("press Ctrl-D again to quit")
+            self._quit_at = now
+            self.printer.note(self.printer.colorize(self.printer.theme.dim_code, f"press {key} again to quit"))
             app.invalidate()
+
+    def _ctrl_c(self, buffer: Any, app: Any) -> None:
+        """Ctrl-C: cancels what runs (the turn, a side question, the queue); with text on the line
+        it clears it — the usual "abort this input" — and only on an empty prompt does it ask
+        about leaving (`_quit`): never a silent exit."""
+        if self._running():
+            self._cancel()
+        elif buffer.text:
+            buffer.reset()
+        else:
+            self._quit(app, "Ctrl-C")
+
+    def _ctrl_d(self, buffer: Any, app: Any) -> None:
+        """EOF on the prompt: a character when there is text, else the quit guard (`_quit`)."""
+        if buffer.text.strip():
+            self._quit_at = 0.0
+            buffer.delete(1)
+        else:
+            self._quit(app, "Ctrl-D")
 
     def _running(self) -> bool:
         turn = self.turn_task is not None and not self.turn_task.done()
@@ -1078,6 +1091,9 @@ class Repl:
         loaded = len(self.rt.skills)
         if loaded:
             self.printer.note(f"{loaded} skill(s) loaded (/skills)")
+        loop = self.rt.loop
+        if loop.messages or loop.turn:  # `metro --resume`: a transcript came along — say which, the screen is fresh
+            self.printer.note(f"resumed session {self.rt.session.id} · {loop.turn} turns · {len(loop.messages)} messages")
 
     def _echo(self, text: str) -> None:
         """A dispatched input becomes a `> ` transcript line on the theme's prompt bar: an idle

@@ -232,7 +232,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `PromptSession(style=…)` drops prompt_toolkit's default `reverse` — default is plain coloured
   text, `bg` opts into a bar background; `--no-status` → `bottom_toolbar=None`. No ANSI cursor
   save/restore of our own (it corrupted terminals); Ctrl-C cancels a running turn, clears a
-  non-empty buffer, or exits on an empty prompt. The last line of a run says how to come back
+  non-empty buffer, and on an empty prompt warns like Ctrl-D — one quit guard (`_quit`,
+  `_QUIT_AGAIN_S`): the first press says "press it again to quit", the second within the window
+  quits, any edit disarms. A Ctrl-C that cleared the line does not arm it, so the double tap
+  that means "clear" never leaves the REPL. The last line of a run says how to come back
   (`metro --resume <id>`, `metro --resume` for the latest of this directory, `metro sessions`
   for all; `cli._run` resumes before the prompt or the one-shot — `--resume [ID]` is the one
   flag, the id before a one-shot prompt would be read as the id, so the prompt goes first).

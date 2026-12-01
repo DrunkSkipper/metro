@@ -1070,6 +1070,36 @@ One entry per work session. Format:
   anchor on what follows the block, not on what it starts with.
 - next: a `/clear` for the screen (Ctrl-L is prompt_toolkit's own: a hard clear, the ledger
   not restarted — `clear_screen()` is the better primitive behind it).
+
+## 2026-12-01 — the real terminal: today's changes validated in a tmux pane (Claude Code's turn)
+- did: drove the real REPL in a detached tmux pane (`send-keys` / `capture-pane`): the start's
+  frame (banner on top, the block at the bottom, the whole filler on the ground — read from the
+  bytes tmux draws to a client attached through a pty, rendered with pyte), the shell's two
+  lines in the scrollback above the banner, Esc → `-- NORMAL --` within 0.15 s, `/sessions`, a
+  real turn (`ok`, `1 api turn · 2.0s`), the exit line, `metro --resume`, `--no-clear`. One gap
+  found and fixed: `--resume` opened on the fresh page with only a banner, nothing saying what
+  was resumed — `_banner` prints `resumed session <id> · N turns · M messages` when the loop
+  came with a transcript. Tests: 354.
+- learned: `capture-pane -e` misreports the row after a line that filled the pane to its last
+  column (it emits `39;49` for cells tmux draws on the ground) — the ground truth is what tmux
+  sends a client: attach one through a pty (`script -q -F /dev/null tmux attach -t …`), record
+  the bytes, render them; tmux does not implement BCE at all (erased and scrolled-in cells get
+  the default background — the soft clear's grounding is for terminals that do, the filler rows
+  are explicit cells either way); a full-width line's LF is what makes the next line a
+  "wrapped continuation" in capture's eyes — 99 columns and it reports fine; `script` with its
+  stdin at EOF writes the EOF byte into its pty and tmux forwards it to the pane as Ctrl-D (a
+  warning line in the REPL, nothing worse); my own probes failed me four times — a space in a
+  file name, an unset shell variable, a `rstrip()` eating the spaces I was counting, a `next()`
+  matching the echoed command line instead of the output row — each time the tool was right and
+  the probe wrong. Also: an accidental prompt reached the model (a probe's `send-keys` landed in
+  a REPL pane after the probe's shell died) — one tiny request, but a probe should never share a
+  session with the thing under test.
+- broke: nothing in the code; the first whole-pane captures were misread from a 30-row pane
+  (the shell lines sat at rows 9-10 after the scroll, not where a 12-row pane puts them).
+- next: the exit line wraps past 100 columns (the wrap row is grounded, but the wording could
+  be shorter); `capture-pane` as a witness belongs in the learning log's traps section of
+  CLAUDE.md if it bites again.
+
 ## 2026-12-01 — blank rows back on the ground (metro's turn)
 - did: the user saw rows without the theme's background between an answer's paragraphs.
   `_ground`'s padding was `(width - carried - visible) % width`, which for a row that shows
@@ -1088,3 +1118,18 @@ One entry per work session. Format:
   regression test here.
 - broke: nothing (one expression and a flag).
 - next: nothing pending from this.
+
+## 2026-12-01 — Ctrl-C warns before it quits (Claude Code's turn)
+- did: one quit guard (`_quit`, `_QUIT_AGAIN_S`) behind Ctrl-C and Ctrl-D: on an empty prompt the
+  first press warns, the second within 3 s quits, any edit disarms, either key completes the
+  other's warning; Ctrl-C with text clears it (and cancels a running turn) and does not arm the
+  guard. The pty `run_ctrl_c` drives the real key path: clear → warn → quit. Tests: 357.
+- learned: the binding as written was right for one press — the double tap that means "clear"
+  was the exit: the first Ctrl-C cleared the line, the second landed on the empty prompt and
+  quit. `ScriptedRepl` overrides `_prompt()`, so no test ever touched a key binding; the
+  `test_ctrl_c_binding_cancels_a_running_turn` test called `_cancel()` directly ("what the c-c
+  binding does"). A key path needs a pty. tmux: `send-keys C-c` is the key; `run_ctrl_c` is the
+  recipe.
+- broke: nothing; the old code fails the new pty test with "the REPL exited before warned".
+- next: Ctrl-C during a `! command` / a side question keeps its 130 (unchanged); the quit
+  warning's wording is shared with Ctrl-D's — "press Ctrl-C again to quit".

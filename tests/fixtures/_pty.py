@@ -501,6 +501,28 @@ def run_ctrl_d(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> d
     return {"shots": t.shots, "code": code}
 
 
+def run_ctrl_c(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, Any]:
+    """Ctrl-C over the real key path: with text on the line it clears it and the prompt stays
+    (`cleared`); the press right after lands on the empty prompt and only warns (`warned`); the
+    next press quits with 0. A third press is not sent: the exit line is the proof."""
+    t = _Pty(width, height)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.raw("half a prompt")
+        t.wait("typed", "half a prompt", timeout=timeout)
+        t.key(b"\x03")
+        t.gone("cleared", "half a prompt", timeout=timeout)
+        t.wait("stays", "/help", timeout=timeout)  # the banner is still on screen: no exit
+        t.key(b"\x03")
+        t.wait("warned", "press Ctrl-C again to quit", timeout=timeout)
+        t.key(b"\x03")
+        code = t.close()
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "code": code}
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--child"]:
         return child(*argv[1:4], *(argv[4:5] or []))

@@ -1388,6 +1388,30 @@ async def test_ctrl_d_warns_first_and_quits_on_the_second_press(tmp_path: Path) 
     assert exits == [{"result": repl_mod._EXIT}]
 
 
+async def test_ctrl_c_clears_the_line_and_never_quits_without_a_warning(tmp_path: Path) -> None:
+    """Regression: Ctrl-C with text cleared it, and the Ctrl-C right after — one gesture, the
+    usual "clear" — landed on the empty prompt and quit metro without a word. Now the clearing
+    press does not arm the guard: the next press warns like Ctrl-D, the one after it quits, and
+    either quit key completes the other's warning."""
+    from types import SimpleNamespace
+
+    import metro.repl as repl_mod
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    exits: list[dict[str, Any]] = []
+    app = SimpleNamespace(exit=lambda **kw: exits.append(kw), invalidate=lambda: None)
+    buf = repl.pt.default_buffer
+    buf.insert_text("half a prompt")
+    repl._ctrl_c(buf, app)
+    assert buf.text == "" and not exits and "again" not in out.getvalue()  # cleared, nothing said
+    repl._ctrl_c(buf, app)
+    assert not exits and "press Ctrl-C again to quit" in out.getvalue()  # a warning, not an exit
+    repl._ctrl_d(SimpleNamespace(text="", delete=lambda n: None), app)  # the other quit key completes it
+    assert exits == [{"result": repl_mod._EXIT}]
+
+
 async def test_btw_beside_the_turn_leaves_the_toolbar_to_it(tmp_path: Path) -> None:
     """A side question beside a turn reports no activity: the toolbar keeps the running tool's
     `⏵ …` instead of flipping to `streaming…` for the side request and then to nothing."""
@@ -1771,3 +1795,26 @@ async def test_hooks_command_lists_them(tmp_path: Path) -> None:
     text = out.getvalue()
     assert "PreToolUse · bash: echo pre  [5s]" in text and "Stop: notify.sh  [async]" in text
     assert "! settings.json: PreToolUse: a hook without a command" in text
+
+
+async def test_a_resumed_start_says_so_and_a_fresh_one_does_not(tmp_path: Path) -> None:
+    """`metro --resume` opens on a fresh page with only a banner: the line under it names the
+    session, its turns and its messages; a fresh session prints no such line."""
+    from conftest import collect
+
+    from metro.app import resume_runtime
+    from metro.session import find_session
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("done")]))
+    await collect(rt.loop, "first")
+    await rt.aclose()
+    meta = find_session("latest", cwd=tmp_path)
+    resumed = resume_runtime(Config(), meta, provider=FakeProvider([]))
+    out = io.StringIO()
+    await ScriptedRepl(Config(), tmp_path, script=["/exit"], runtime=resumed, out=out, history=None).run()
+    n = len(resumed.loop.messages)  # the prompt and the answer
+    assert f"resumed session {meta.id} · 1 turns · {n} messages" in out.getvalue() and n == 2
+    fresh = io.StringIO()
+    rt2 = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    await ScriptedRepl(Config(), tmp_path, script=["/exit"], runtime=rt2, out=fresh, history=None).run()
+    assert "resumed session" not in fresh.getvalue()

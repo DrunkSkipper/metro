@@ -325,6 +325,20 @@ def test_btw_during_a_turn_goes_out_beside_it() -> None:
 
 
 @pytest.mark.slow
+def test_ctrl_c_clears_the_line_and_warns_before_it_quits() -> None:
+    """The real key path: Ctrl-C with text clears it (metro stays); the Ctrl-C right after, the
+    usual double tap, finds an empty prompt and must only warn; the third press quits with 0.
+    It used to quit on the second press without a word."""
+    r: dict[str, Any] = _fixture().run_ctrl_c(80, 10)
+    typed = "\n".join(r["shots"]["typed"].display)
+    assert "half a prompt" in typed and "/help" in typed
+    cleared = "\n".join(r["shots"]["cleared"].display)
+    assert "half a prompt" not in cleared and "/help" in cleared and "again" not in cleared
+    assert "press Ctrl-C again to quit" in "\n".join(r["shots"]["warned"].display)
+    assert r["code"] == 0
+
+
+@pytest.mark.slow
 def test_ctrl_d_warns_before_it_quits() -> None:
     """The real key path: one Ctrl-D on the empty prompt prints the warning and the prompt stays;
     the second press within the window exits with 0."""
