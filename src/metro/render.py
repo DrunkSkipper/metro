@@ -674,6 +674,35 @@ class Printer:
             pad = " " * max(width - _cwidth(line), 0)
             self._line(self._c(code, line + pad))
 
+    def shell_result(self, content: str, *, is_error: bool, duration_ms: float, truncated: bool) -> None:
+        """A direct command's output (`! command` in the REPL): a finished call's result rows, but
+        whole — every line of the run (`shell_body`: no timing line), not a preview. The tool's
+        notes stay (`[exit N]`, `[timeout …]`, `[N bytes of output not captured]`); a `\\r`-redrawn
+        progress line shows its last frame, as the terminal would have; the blank closes the block
+        as after a call."""
+        lines = [safe_text(line.rsplit("\r", 1)[-1]) for line in content.split("\n")]
+        while lines and not lines[0].strip():  # no output but the notes: the notes open the block
+            lines.pop(0)
+        while lines and not lines[-1].strip():
+            lines.pop()
+        self._result_rows(lines or ["(no output)"], is_error, truncated)
+        self._duration_row(duration_ms)
+        self._line("")
+
+    def _result_rows(self, lines: list[str], is_error: bool, truncated: bool) -> None:
+        """A result's rows: `⎿` (a red `✗` for an error) on the first, the rest at the time's
+        column, the truncation note on the last — a call's preview or a direct command's whole
+        output."""
+        lines = list(lines)
+        mark = self._c(self.theme.error_code, "✗") if is_error else "⎿"
+        lines[-1] += self._c(self.theme.dim_code, " · truncated") if truncated else ""
+        self._line(f"  {mark} {lines[0]}")  # like the call: only the notes are dim
+        for line in lines[1:]:
+            self._line(f"    {line}" if line else "")
+
+    def _duration_row(self, duration_ms: float) -> None:
+        self._line(self._c(self.theme.dim_code, f"    {duration_ms / 1000:.1f}s"))  # its own line, under
+
     # -- finished calls: the ● in place ------------------------------------------------
 
     def _call_line(self, name: str, preview: str, bullet: str) -> str:
@@ -790,14 +819,9 @@ class Printer:
                 self._line(self._c(self.theme.dim_code, f"  [denied] {ev.reason}"))
         elif isinstance(ev, ToolCallFinished):
             self._recolor(ev.id, ev.is_error)
-            mark = self._c(self.theme.error_code, "✗") if ev.is_error else "⎿"
-            lines = ev.preview.split("\n")  # a summary of two lines (`tools.summary_of`): two rows
-            lines[-1] += self._c(self.theme.dim_code, " · truncated") if ev.truncated else ""
-            self._line(f"  {mark} {lines[0]}")  # like the call: only the notes are dim
-            for line in lines[1:]:  # the rest under the first, at the time's column
-                self._line(f"    {line}" if line else "")
+            self._result_rows(ev.preview.split("\n"), ev.is_error, ev.truncated)  # a summary of two lines: two rows
             self._diff_block(ev.diff)  # the write tools: the change itself, under its summary
-            self._line(self._c(self.theme.dim_code, f"    {ev.duration_ms / 1000:.1f}s"))  # its own line, under
+            self._duration_row(ev.duration_ms)
             self._open_calls -= 1
             if self._open_calls <= 0:  # the last of its step: the execution stands alone, the next
                 self._open_calls = 0  # call or the answer starts fresh

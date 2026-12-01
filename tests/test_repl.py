@@ -19,7 +19,7 @@ from prompt_toolkit.layout import ConditionalContainer
 
 from metro.app import build_runtime
 from metro.config import Config
-from metro.repl import _GLYPH, Repl, parse_slash
+from metro.repl import _GLYPH, Repl, parse_shell, parse_slash, shell_body
 from metro.session import list_sessions, read_records
 from metro.status import StatusTheme
 from metro.theme import MONOKAI
@@ -45,6 +45,79 @@ def test_parse_slash() -> None:
     c = parse_slash("/retry\nmore")
     assert c is not None and c.args == "more"
     assert parse_slash("/compact") is not None
+
+
+def test_parse_shell() -> None:
+    assert parse_shell("hello") is None and parse_shell("/help") is None
+    assert parse_shell("!ls -la") == "ls -la"  # the space is optional
+    assert parse_shell("! echo hi") == "echo hi"
+    assert parse_shell("!") == "" and parse_shell("!   ") == ""  # usage
+
+
+def test_shell_body() -> None:
+    assert shell_body("a\nb\n[1.2s]") == "a\nb"  # the tool's timing line goes
+    assert shell_body("[1.2s]\n[0.3s]") == "[1.2s]"  # an output line of that shape stays
+    assert shell_body("") == ""
+
+
+async def test_repl_bang_runs_the_command_then_asks_the_model(tmp_path: Path) -> None:
+    """`! command`: the bash tool's run in the REPL's directory, the output in whole under the
+    echoed `> ! …` line, the tool's notes kept and its timing line replaced by the dim duration;
+    a failed command is a red `✗` block. Then the command and the output are the user's prompt —
+    a turn of its own, the model's answer after the block; `!` alone is usage, no run, no turn."""
+    fake = FakeProvider([Say("read it"), Say("read it"), Say("read it")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(
+        Config(),
+        tmp_path,
+        script=["! echo hi", "!false", "! printf 'a\\nb\\n'", "!", "!   "],
+        runtime=rt,
+        out=out,
+        history=None,
+    )
+    assert await repl.run() == 0
+    text = out.getvalue()
+    assert "> ! echo hi" in text and "⎿ hi\n" in text
+    assert "✗ [exit 1]" in text  # red mark, the tool's note
+    assert "⎿ a\n" in text and "    b\n" in text  # every line, the rest at the time's column
+    assert text.count("usage: ! <command>") == 2
+    assert re.search(r"⎿ hi\n    \d+\.\ds\n\n", text)  # the duration's own row, then the blank
+    assert text.index("⎿ hi") < text.index("read it") < text.index("✗ [exit 1]")  # the answer after the block
+    assert len(fake.requests) == 3 and rt.loop.turn == 3  # one turn per run, none for the usage
+    last = fake.requests[0]["messages"][-1].text
+    assert last.startswith("The user ran `! echo hi` in the shell themselves") and "do not run it again" in last
+    assert last.endswith("again.\n<shell-output>\nhi\n</shell-output>")  # the run without its timing line, marked
+    assert fake.requests[1]["messages"][-1].text.endswith("<shell-output>\n[exit 1]\n</shell-output>")
+
+
+async def test_bang_cancel_is_130_and_a_tool_fault_is_a_line(tmp_path: Path) -> None:
+    """Ctrl-C during a `! command` is the turn's 130 and leaves nothing running; a prompt typed
+    meanwhile is noted as joining the command's turn; a fault in the tool is the `✗` line a
+    turn's fault is — and no turn follows it."""
+    fake = FakeProvider([Say("never asked")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("! sleep 30")
+    async with asyncio.timeout(5):
+        while not repl.in_shell:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    assert repl._injection_note() == "joins the command's turn"
+    repl._cancel()
+    await repl._wait_idle()
+    assert repl.exit_code == 130 and not repl.in_shell and fake.requests == []
+
+    class Broken:
+        name = "bash"
+
+        async def run(self, args: dict[str, Any], ctx: Any) -> None:
+            raise RuntimeError("no shell today")
+
+    rt.loop.tools.add(Broken())  # type: ignore[arg-type]  # under bash's name
+    repl._start_turn("! echo hi")
+    await repl._wait_idle()
+    assert "✗ RuntimeError: no shell today" in out.getvalue() and fake.requests == []
 
 
 class ScriptedRepl(Repl):
@@ -458,6 +531,30 @@ async def test_queued_command_runs_as_a_command_not_a_prompt(tmp_path: Path) -> 
     assert "turns 1 · in" in text  # /usage ran between the two turns, as a command
     assert "first" in text and "second" in text and rt.loop.turn == 2
     assert len(fake.requests) == 3 and not repl.queue and repl.model.queued == 0  # 2 + 1
+
+
+async def test_bang_typed_during_a_turn_queues_then_runs_and_asks_the_model(tmp_path: Path) -> None:
+    """`! command` typed while a turn runs waits behind it like a command — never injected as a
+    prompt — is echoed when the drain runs it, runs in the shell, and its output is a turn."""
+    gate = asyncio.Event()
+    slow = FakeTool("slow", block=gate)
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("first"), Say("read it")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl._start_turn("one")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await repl._submit_during_turn("! echo late")  # Enter while the tool is blocked
+    gate.set()
+    await repl._wait_idle()
+    text = out.getvalue()
+    assert text.index("first") < text.index("> ! echo late") < text.index("⎿ late") < text.index("read it")
+    assert len(fake.requests) == 3 and rt.loop.turn == 2  # the call, the answer, the shell's turn
+    assert fake.requests[2]["messages"][-1].text.startswith("The user ran `! echo late` in the shell")
 
 
 async def test_queue_command_lists_and_clears(tmp_path: Path) -> None:

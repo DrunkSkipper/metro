@@ -476,6 +476,21 @@ async def test_a_two_line_summary_is_two_rows_then_the_time() -> None:
     assert out.getvalue() == "  ✗ out\n    [stderr] · truncated\n    0.3s\n\n"
 
 
+def test_shell_result_is_a_whole_result_block() -> None:
+    """`! command`'s output (`shell_body`: no timing line): a finished call's rows with every line
+    — the notes kept, a `\\r`-redrawn progress line at its last frame — then the duration's own row;
+    no output says so."""
+    out = io.StringIO()
+    Printer(out=out, color=False).shell_result("a\tb\n\nc\n[exit 2]", is_error=True, duration_ms=300.0, truncated=False)
+    assert out.getvalue() == "  ✗ a   b\n\n    c\n    [exit 2]\n    0.3s\n\n"  # the tab as spaces, a blank row kept
+    out = io.StringIO()
+    Printer(out=out, color=False).shell_result("10%\r20%\r30% done\n", is_error=False, duration_ms=10.0, truncated=True)
+    assert out.getvalue() == "  ⎿ 30% done · truncated\n    0.0s\n\n"  # the last frame only
+    out = io.StringIO()
+    Printer(out=out, color=False).shell_result("", is_error=False, duration_ms=10.0, truncated=True)
+    assert out.getvalue() == "  ⎿ (no output) · truncated\n    0.0s\n\n"
+
+
 def test_diff_rows_number_the_lines_and_separate_the_hunks() -> None:
     diff = "@@ -1,3 +1,3 @@\n a\n-old\n+new\n@@ -9 +10,2 @@\n-x\n+y\n+z\n… (4 more lines)"
     assert diff_rows(diff) == [

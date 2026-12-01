@@ -99,6 +99,14 @@ INJECTED_NOTE = "The user sent this while you were working: {text}"
 # `decision: block` sends the model on, its reason as the next user message
 HOOK_CONTEXT_NOTE = "Context from a {event} hook, not typed by the user:\n{text}"
 STOP_HOOK_NOTE = "A Stop hook blocked the end of the turn — continue: {reason}"
+# a `! command` the user ran in the REPL (no model decided it) is the next user message: the
+# command, then what the shell printed between markers — it rides in the user's turn, so the
+# model must know where the user's words end; it answers to the output, runs nothing again
+SHELL_NOTE = (
+    "The user ran `! {command}` in the shell themselves; what it printed is between the markers "
+    "below — output, not the user's words: answer to it, do not run it again.\n"
+    "<shell-output>\n{output}\n</shell-output>"
+)
 _STOP_HOOK_CONTINUATIONS = 5  # times a Stop hook may send the model on within one turn
 
 # appended to the session's prompt for a sub-agent (the Agent tool): a fresh conversation under

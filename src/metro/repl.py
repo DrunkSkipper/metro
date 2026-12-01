@@ -6,7 +6,9 @@ the last line — no ANSI cursor tricks of our own, except `Printer._recolor`, w
 finished call's `●` row from the cursor and ends at the same position. Enter during a turn: a
 prompt joins it (echoed at once, the model reads it with the next tool results), a command queues
 behind it silently (FIFO, `/queue` lists it) — its bold `> ` line is printed when the drain
-dispatches it; Ctrl-C cancels the running turn; permission
+dispatches it; `! command` runs in the shell at once — the output in whole under its echoed
+line — and the command with its output go to the model as the next prompt; during a turn it
+queues like a command; Ctrl-C cancels the running turn; permission
 asks are answered with y / n / a at the same prompt. Accepted prompts are echoed as bold `> `
 lines (prompt_toolkit erases the input block on accept); Ctrl-O opens the full transcript
 on the alternate screen (`transcript.py`); Ctrl-T floats the effort slider (`widgets.py`) over
@@ -20,6 +22,7 @@ the input. One `asyncio.run`.
 from __future__ import annotations
 
 import asyncio
+import re
 import shutil
 import sys
 import time
@@ -69,6 +72,7 @@ from metro.app import (
 )
 from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, metro_dir
+from metro.prompts import SHELL_NOTE
 from metro.render import Printer, safe_text
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, render_toolbar
@@ -158,6 +162,8 @@ def help_text() -> str:
         "argument values (↑/↓ or Tab cycle the popup, Enter runs what is in the input); Enter "
         "during a turn: a prompt joins it (echoed at once, the model reads it with the next tool "
         "results) and a command queues behind it, echoed when it runs; /queue lists both at once; "
+        "! command runs in the shell here and now, its output in full, and the command with its "
+        "output go to the model as your prompt; Ctrl-C kills it; "
         "Ctrl-C cancels the turn together with the queue (or exits "
         "on an empty prompt); "
         "Ctrl-O opens the full transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim "
@@ -180,6 +186,27 @@ def parse_slash(text: str) -> Command | None:
     if name in COMMANDS or name in PHASE_NOTE:
         return Command(name, (args + " " + rest).strip())
     return None
+
+
+def parse_shell(text: str) -> str | None:
+    """`!command` / `! command`: the shell command to run directly, no model deciding it; None
+    for the rest."""
+    return text[1:].strip() if text.startswith("!") else None
+
+
+_TIMING = re.compile(r"\[\d+\.\ds\]\Z")  # the bash tool's last line, `[{elapsed:.1f}s]` for the model
+
+
+def shell_body(content: str) -> str:
+    """A `! command`'s run without the bash tool's trailing timing line: the REPL prints its own
+    duration row and the model need not read one."""
+    return content[: -len(m.group())].strip("\n") if (m := _TIMING.search(content)) else content
+
+
+def shell_prompt(command: str, output: str) -> str:
+    """A `! command`'s run (`shell_body`) as the user's next prompt (`SHELL_NOTE`): the model
+    reads the output."""
+    return SHELL_NOTE.format(command=command, output=output)
 
 
 def file_history(path: str) -> Any:
@@ -345,6 +372,7 @@ class Repl:
         )
         self.pending: PermissionRequest | None = None
         self.turn_task: asyncio.Task | None = None
+        self.in_shell = False  # a `! command` is running: the turn task is not the loop's yet
         self.btw_tasks: set[asyncio.Task[None]] = set()  # side questions beside a turn
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
         self._ctrl_d_at = 0.0  # the first Ctrl-D on an empty prompt: a warning, not an exit
@@ -1086,7 +1114,8 @@ class Repl:
         """Enter while something runs: `/queue` acts now, `/btw` goes out beside the turn — it
         shares nothing with it (no tools, no transcript), so it has no reason to wait; a prompt
         (a skill included) joins the running turn (`_inject`: the model reads it with the next
-        tool results — a clarification in time); a command waits in the queue, in order."""
+        tool results — a clarification in time); a command — `! command` too — waits in the queue,
+        in order."""
         cmd = parse_slash(text)
         if cmd is not None and cmd.name == "queue":
             self._echo(text)  # dispatched at once, like an idle input
@@ -1097,7 +1126,7 @@ class Repl:
                 self._start_btw(cmd.args)
             else:
                 self.printer.message("usage: /btw <question> — answered outside the session")
-        elif cmd is None:
+        elif cmd is None and not text.startswith("!"):
             self._inject(text)
         else:
             self._enqueue(text)
@@ -1117,7 +1146,9 @@ class Repl:
         self.printer.message(self._color(f"  ({self._injection_note()})", self.printer.theme.dim_code))
 
     def _injection_note(self) -> str:
-        return "joins the running turn" if self.rt.loop.running else "runs as the next turn"
+        if self.rt.loop.running:
+            return "joins the running turn"
+        return "joins the command's turn" if self.in_shell else "runs as the next turn"
 
     def _expand_skill(self, text: str) -> str | None:
         """What to send: a `/<skill> args` input becomes the skill's instructions, anything else is
@@ -1128,9 +1159,19 @@ class Repl:
         return None if loaded == text else loaded
 
     async def _run_input(self, text: str, *, drain: bool) -> bool:
-        """One input: a slash command runs now, `/<skill> args` loads the skill, the rest is a
+        """One input: `! command` runs in the shell here and now, then goes to the model as the
+        user's prompt; a slash command runs now, `/<skill> args` loads the skill, the rest is a
         turn — as a task from the prompt loop (the prompt stays live), inline from the drain.
         Returns True when the REPL should exit."""
+        shell = parse_shell(text)
+        if shell is not None:
+            if not shell:
+                self.printer.message("usage: ! <command> — runs in the shell here and now, then goes to the model")
+            elif drain:
+                await self._shell(shell)
+            else:
+                self._start_turn(text)  # as a task: the prompt stays live, Ctrl-C kills the command
+            return False
         cmd = parse_slash(text)
         if cmd is not None:
             if cmd.name == "retry":
@@ -1203,6 +1244,39 @@ class Repl:
             self.model.stream_chars = 0
             self.model.set_activity(None)
             self._invalidate()
+
+    async def _shell(self, command: str) -> None:
+        """`! command`: the bash tool's run, here and now — no permission ask (the user typed it).
+        The output in whole under the echoed input (`Printer.shell_result`), then the command and
+        the output go to the model as the user's prompt — a turn of its own (`_turn`). The toolbar
+        ticks like a turn's; Ctrl-C kills the process group as it does a call's and is the same
+        130; a fault in the tool is the `✗` line a turn's fault is, and no turn follows."""
+        tool = self.rt.loop.tools.get("bash")
+        if tool is None:
+            self.printer.message("no bash tool in this session")
+            return
+        shown = " ".join(command.split())  # the toolbar is one row: a pasted script shows as a word
+        self.model.set_activity(f"! {shown}" if len(shown) <= 30 else f"! {shown[:29]}…")
+        self.in_shell = True
+        self._invalidate()
+        start = time.monotonic()
+        ticker = asyncio.create_task(self._ticker())
+        try:
+            out = await tool.run({"command": command}, self.rt.loop.ctx)
+        except asyncio.CancelledError:
+            self.exit_code = 130
+            raise
+        except Exception as e:
+            await self.printer.handle(LoopError(f"{type(e).__name__}: {e}"))
+            return
+        finally:
+            ticker.cancel()
+            self.in_shell = False
+            self.model.set_activity(None)
+            self._invalidate()
+        body = shell_body(out.content)
+        self.printer.shell_result(body, is_error=out.is_error, duration_ms=(time.monotonic() - start) * 1000, truncated=out.truncated)
+        await self._turn(shell_prompt(command, body))
 
     async def _ticker(self) -> None:
         """Toolbar: elapsed seconds and streaming size; prompt_toolkit redraws on invalidation."""
