@@ -47,7 +47,7 @@ from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import Style
 from rich.console import Console
 
-from metro.render import diff_box, model_markdown, rich_theme
+from metro.text import diff_box, model_markdown, rich_theme
 from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
     Message,

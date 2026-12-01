@@ -1,0 +1,137 @@
+"""The REPL's slash commands: the table (the names in `/help`'s order, each one's argument hint
+and one-line help), `/help` generated from it, and the input parsers — `/name args` for a
+command, `! command` for the shell and its run as the next prompt. Pure data and functions; the
+handlers are `Repl`'s (`repl.py._command`), keyed by the same names.
+
+A command without a description breaks the completion popup, so `COMMAND_HELP` must name every
+entry of `COMMANDS`, and every entry needs a handler in `repl._HANDLERS` (checked at import):
+add a command in both tables, and its handler there.
+"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+
+from metro.prompts import SHELL_NOTE
+
+COMMANDS = (
+    "help",
+    "mcp",
+    "exit",
+    "quit",
+    "clear",
+    "usage",
+    "skills",
+    "permissions",
+    "model",
+    "reload",
+    "retry",
+    "sessions",
+    "resume",
+    "compact",
+    "queue",
+    "effort",
+    "keys",
+    "theme",
+    "agents",
+    "btw",
+    "save",
+    "hooks",
+)
+
+
+ARG_HINTS = {
+    "compact": " [focus]",
+    "model": " <id>",
+    "resume": " [name|id]",
+    "save": " <name>",
+    "queue": " [clear]",
+    "effort": " [level]",
+    "keys": " [vi|emacs]",
+    "theme": " [name]",
+    "btw": " <question>",
+}
+
+
+# one line per command for the completion popup; a command without one fails at startup
+COMMAND_HELP = {
+    "help": "list the commands and keys",
+    "mcp": "MCP server status",
+    "exit": "leave the REPL",
+    "quit": "leave the REPL",
+    "clear": "start a new session",
+    "usage": "tokens, cost and context so far",
+    "skills": "list the loaded skills",
+    "permissions": "the permission mode and the session grants",
+    "model": "show or set the model id",
+    "reload": "reload instructions, memory index and skills",
+    "retry": "run the last prompt again",
+    "sessions": "recent sessions for this directory",
+    "resume": "resume a session (the latest by default)",
+    "compact": "summarise the transcript, optionally focusing on a topic",
+    "queue": "list the prompts joining the turn and the inputs queued behind it",
+    "effort": "show or set the effort level (Ctrl-T)",
+    "keys": "show or set vi / emacs keys",
+    "theme": "show or set the colour theme (for this session)",
+    "agents": "the running sub-agents: select one, see its history, pause or cancel it (Ctrl-A)",
+    "btw": "ask a side question outside the session, nothing kept",
+    "save": "save the context here under a name (/resume <name> goes back to it)",
+    "hooks": "the lifecycle hooks configured, per event",
+}
+
+
+def help_text() -> str:
+    """Built from COMMANDS so the help cannot drift from the dispatch again."""
+    names = " ".join(f"/{c}{ARG_HINTS.get(c, '')}" for c in COMMANDS)
+    return (
+        f"commands: {names}; /<skill-name> args loads a skill; Tab completes commands, skills and "
+        "argument values (↑/↓ or Tab cycle the popup, Enter runs what is in the input); Enter "
+        "during a turn: a prompt joins it (echoed at once, the model reads it with the next tool "
+        "results) and a command queues behind it, echoed when it runs; /queue lists both at once; "
+        "! command runs in the shell here and now, its output in full, and the command with its "
+        "output go to the model as your prompt; Ctrl-C kills it; /save <name> keeps the context "
+        "here and /resume <name> goes back to it (a session id resumes that session); "
+        "Ctrl-C cancels the turn together with the queue (or exits "
+        "on an empty prompt); "
+        "Ctrl-O opens the full transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim "
+        "keys by default (Esc → normal mode, j/k history; /keys emacs); Ctrl-D exits"
+    )
+
+
+@dataclass
+class Command:
+    name: str
+    args: str
+
+
+def parse_slash(text: str) -> Command | None:
+    """`/name args` for a known command; None otherwise (maybe a skill, maybe a typo)."""
+    if not text.startswith("/"):
+        return None
+    head, _, rest = text.partition("\n")
+    name, _, args = head[1:].strip().partition(" ")
+    if name in COMMANDS:
+        return Command(name, (args + " " + rest).strip())
+    return None
+
+
+def parse_shell(text: str) -> str | None:
+    """`!command` / `! command`: the shell command to run directly, no model deciding it; None
+    for the rest."""
+    return text[1:].strip() if text.startswith("!") else None
+
+
+_TIMING = re.compile(r"\[\d+\.\ds\]\Z")  # the bash tool's last line, `[{elapsed:.1f}s]` for the model
+
+
+def shell_body(content: str) -> str:
+    """A `! command`'s run without the bash tool's trailing timing line: the REPL prints its own
+    duration row and the model need not read one."""
+    return content[: -len(m.group())].strip("\n") if (m := _TIMING.search(content)) else content
+
+
+def shell_prompt(command: str, output: str) -> str:
+    """A `! command`'s run (`shell_body`) as the user's next prompt (`SHELL_NOTE`): the model
+    reads the output."""
+    return SHELL_NOTE.format(command=command, output=output)

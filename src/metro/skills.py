@@ -178,17 +178,17 @@ class SkillRegistry:
     def model_listing(self) -> list[tuple[str, str]]:
         return [(s.qualified_name, s.description) for s in self.all() if not s.disable_model_invocation]
 
-    def slash_targets(self) -> dict[str, Skill]:
-        targets: dict[str, Skill] = {}
-        for s in self.all():
-            if s.user_invocable:
-                targets.setdefault(s.qualified_name, s)
-        return targets
-
-    def load(self, name: str, args: str = "") -> str | None:
+    def for_user(self, name: str) -> Skill | None:
+        """What `/name args` may load: a `user-invocable` skill (the default)."""
         skill = self.get(name)
-        if skill is None:
-            return None
+        return skill if skill is not None and skill.user_invocable else None
+
+    def for_model(self, name: str) -> Skill | None:
+        """What the `Skill` tool may load for the model: one not marked `disable-model-invocation`."""
+        skill = self.get(name)
+        return skill if skill is not None and not skill.disable_model_invocation else None
+
+    def load(self, skill: Skill, args: str = "") -> str:
         text = f"Base directory for this skill: {skill.base_dir}\n\n{skill.body}"
         if "$ARGUMENTS" in text:
             text = text.replace("$ARGUMENTS", args)

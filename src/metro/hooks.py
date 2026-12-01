@@ -24,6 +24,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from metro.config import claude_dir
+
 EVENTS = (
     "PreToolUse",
     "PostToolUse",
@@ -140,7 +142,7 @@ class Hooks:
     def load(cls, cwd: Path, session_id: str, transcript_path: Path) -> Hooks:
         """The user's settings, then the project's shared and local ones, concatenated per event."""
         files = [
-            _claude_dir() / "settings.json",
+            claude_dir() / "settings.json",
             cwd / ".claude" / "settings.json",
             cwd / ".claude" / "settings.local.json",
         ]
@@ -317,8 +319,3 @@ def _kill_group(proc: asyncio.subprocess.Process) -> None:
         pass
     if proc.returncode is None:
         proc.kill()
-
-
-def _claude_dir() -> Path:
-    env = os.environ.get("CLAUDE_CONFIG_DIR")
-    return Path(env).expanduser() if env else Path.home() / ".claude"

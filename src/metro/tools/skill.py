@@ -7,6 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from metro.skills import SkillRegistry
 from metro.tools import ToolContext, ToolOutput, schema
 
 
@@ -29,16 +30,16 @@ class SkillTool:
         ["skill"],
     )
 
-    def __init__(self, registry: Any = None) -> None:
-        self.registry = registry
+    def __init__(self, registry: SkillRegistry | None = None) -> None:
+        self.registry = registry  # None = the context's (`ToolContext.skills`); `/reload` swaps it
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
-        registry = self.registry if self.registry is not None else ctx.skills
+        registry: SkillRegistry | None = self.registry if self.registry is not None else ctx.skills
         if registry is None:
             return ToolOutput("no skills are available in this session", True)
         name = str(args["skill"])
-        text = registry.load(name, str(args.get("args") or ""))
-        if text is None:
+        skill = registry.for_model(name)
+        if skill is None:  # unknown, or hidden from the model on purpose (`disable-model-invocation`)
             available = ", ".join(n for n, _ in registry.model_listing()) or "(none)"
             return ToolOutput(f"unknown skill: {name}. Available: {available}", True)
-        return ToolOutput(text)
+        return ToolOutput(registry.load(skill, str(args.get("args") or "")))

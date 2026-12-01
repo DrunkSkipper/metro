@@ -9,6 +9,7 @@ from pathlib import Path
 from prompt_toolkit.completion import CompleteEvent
 from prompt_toolkit.document import Document
 
+from metro.commands import COMMAND_HELP, COMMANDS
 from metro.completion import (
     CompletionMenuControl,
     SlashCompleter,
@@ -17,7 +18,7 @@ from metro.completion import (
     visible_window,
 )
 from metro.config import Config
-from metro.repl import COMMAND_HELP, COMMANDS, COMPLETION_ROWS
+from metro.repl import COMPLETION_ROWS
 from metro.status import StatusTheme
 
 EVENT = CompleteEvent(completion_requested=True)

@@ -196,7 +196,3 @@ class Bash:
             truncated=truncated or dropped > 0 or not died,
             summary=summary,
         )
-
-
-def bash_tool() -> Bash:
-    return Bash()

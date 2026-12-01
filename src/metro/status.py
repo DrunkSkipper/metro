@@ -1,8 +1,8 @@
-"""One StatusModel, three surfaces: the terminal bottom line (prompt toolbar + turn-time last
-line), the OSC terminal title, and the Telegram live status text. The terminal line has the
-palette of Claude Code's status line (`~/.claude/statusline-command.sh`, a robbyrussell
-conversion): bold green `✻`, cyan cwd, bold blue `git:(`, red `)`, bold yellow `✗`, bold cyan
-model, bold magenta effort, bold yellow context percentage.
+"""One StatusModel, two surfaces: the REPL's prompt toolbar (prompt_toolkit fragments) and the
+Telegram live status text. The toolbar has the palette of Claude Code's status line
+(`~/.claude/statusline-command.sh`, a robbyrussell conversion): bold green `✻`, cyan cwd, bold
+blue `git:(`, red `)`, bold yellow `✗`, bold cyan model, bold magenta effort, bold yellow context
+percentage.
 
 `StatusTheme` colours the toolbar: by default just coloured text on the terminal's own background
 (prompt_toolkit's own default is `reverse`, which is a glaring light strip on a dark terminal);
@@ -11,11 +11,8 @@ model, bold magenta effort, bold yellow context percentage.
 
 from __future__ import annotations
 
-import os
-import shutil
 import subprocess
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -25,20 +22,18 @@ if TYPE_CHECKING:
 
     from metro.loop import AgentLoop
 
-# Style name → (SGR colour parameter, prompt_toolkit style). The PT names are the plain ANSI
-# palette, so both renderers emit the same codes (`ansigreen bold` → `\x1b[0;32;1m`).
-_STYLES: dict[str, tuple[int | None, str]] = {
-    "green": (32, "ansigreen"),
-    "cyan": (36, "ansicyan"),
-    "blue": (34, "ansiblue"),
-    "yellow": (33, "ansiyellow"),
-    "red": (31, "ansired"),
-    "magenta": (35, "ansimagenta"),
-    "dim": (2, "dim"),
-    "bold": (1, "bold"),
-    "plain": (None, ""),
+# Style name → prompt_toolkit style. The names are the plain ANSI palette.
+_STYLES: dict[str, str] = {
+    "green": "ansigreen",
+    "cyan": "ansicyan",
+    "blue": "ansiblue",
+    "yellow": "ansiyellow",
+    "red": "ansired",
+    "magenta": "ansimagenta",
+    "dim": "dim",
+    "bold": "bold",
+    "plain": "",
 }
-_RESET = "\x1b[0m"
 
 
 def human_tokens(n: int) -> str:
@@ -136,15 +131,8 @@ class StatusModel:
 @dataclass(slots=True)
 class Seg:
     text: str
-    style: str = "dim"  # green | cyan | blue | yellow | red | magenta | dim | plain
+    style: str = "dim"  # green | cyan | blue | yellow | red | magenta | dim | bold | plain
     bold: bool = False  # on top of the style's colour; a theme override's own bold/nobold wins
-
-
-def _ansi(s: Seg) -> str:
-    """The SGR prefix of a segment: `\x1b[1;36m` for bold cyan, `\x1b[2m` for dim, "" for plain."""
-    code = _STYLES[s.style][0]
-    parts = (["1"] if s.bold else []) + ([str(code)] if code else [])
-    return f"\x1b[{';'.join(parts)}m" if parts else ""
 
 
 def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
@@ -199,31 +187,6 @@ def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
     return segs
 
 
-def _plain(segs: list[Seg]) -> str:
-    return "".join(s.text for s in segs)
-
-
-def render_line(m: StatusModel, width: int | None = None, *, color: bool = True, now: float | None = None) -> str:
-    """One ANSI line; truncated with … to `width` (ANSI-aware)."""
-    segs = segments(m, now)
-    if not color:
-        line = _plain(segs)
-        return line if width is None or len(line) <= width else line[: width - 1] + "…"
-    out: list[str] = []
-    visible = 0
-    for s in segs:
-        prefix = _ansi(s)
-        remaining = width - 1 - visible if width is not None else None
-        if remaining is not None and len(s.text) > remaining:
-            if remaining > 0:
-                out.append(f"{prefix}{s.text[:remaining]}{_RESET}")
-            out.append("…")
-            return "".join(out)
-        out.append(f"{prefix}{s.text}{_RESET}" if prefix else s.text)
-        visible += len(s.text)
-    return "".join(out)
-
-
 @dataclass
 class StatusTheme:
     """Toolbar colours: `bg` paints the whole row ("" = the terminal's own background, the
@@ -273,7 +236,7 @@ class StatusTheme:
     def pt_style(self, name: str, *, bold: bool = False) -> str:
         """The override for `name` or its default; a segment's `bold` is added unless the override
         already says `bold` / `nobold` itself."""
-        style = self.styles.get(name) or _STYLES[name][1]
+        style = self.styles.get(name) or _STYLES[name]
         if bold and not {"bold", "nobold"} & set(style.split()):
             style = f"{style} bold" if style else "bold"
         return style
@@ -287,18 +250,6 @@ def render_toolbar(m: StatusModel, now: float | None = None, *, theme: StatusThe
     baked in here: `theme.toolbar_style()` paints the whole Window, fragments only colour text."""
     theme = theme or DEFAULT_THEME
     return [(theme.pt_style(s.style, bold=s.bold), s.text) for s in segments(m, now)]
-
-
-def render_title(m: StatusModel, now: float | None = None) -> str:
-    activity = m.activity_text(now)
-    if not activity:
-        return f"metro — {m.cwd.name}"
-    parts = [activity]
-    if m.turn:
-        parts.append(f"turn {m.turn}")
-    if m.ctx_used:
-        parts.append(f"ctx {m.ctx_pct:.0f}%")
-    return f"metro {' · '.join(parts)}"
 
 
 def render_telegram(m: StatusModel, now: float | None = None) -> str:
@@ -315,109 +266,3 @@ def render_telegram(m: StatusModel, now: float | None = None) -> str:
     if m.cost_usd:
         parts.append(f"${m.cost_usd:.4f}")
     return " · ".join(parts)
-
-
-class StatusBar:
-    """Keeps the status line as the terminal's last line while a turn runs.
-
-    Scratch-row protocol: the line is written on the empty row that follows a completed output
-    line and wiped with `CR + erase-line` before any output continues there. No cursor motion,
-    no save/restore — those are not honoured by every terminal and corrupt the screen when they
-    are not. The line therefore only refreshes at line boundaries, never mid-line.
-    """
-
-    def __init__(
-        self,
-        model: StatusModel,
-        write: Callable[[str], Any],
-        *,
-        enabled: bool = True,
-        color: bool = True,
-        min_interval: float = 0.1,
-    ) -> None:
-        self.model = model
-        self._write = write
-        self.enabled = enabled
-        self.color = color
-        self.min_interval = min_interval
-        self._shown = False
-        self._suspended = False
-        self._text = False  # model text is streaming: stay out of the way
-        self._at_line_start = True
-        self._last_render = 0.0
-        self._last_line = ""
-
-    @property
-    def active(self) -> bool:
-        return self.enabled and self._shown
-
-    def suspend(self) -> None:
-        """Hide the line and stop updating while something else (a prompt) owns the terminal."""
-        self._suspended = True
-        self.clear()
-
-    def resume(self) -> None:
-        self._suspended = False
-        self._at_line_start = True
-        self.update(force=True)
-
-    def begin_text(self) -> None:
-        """Model text is arriving: hide the line and keep it hidden until the text stops."""
-        self._text = True
-        self.clear()
-
-    def end_text(self) -> None:
-        self._text = False
-
-    @property
-    def at_line_start(self) -> bool:
-        return self._at_line_start
-
-    def print(self, text: str) -> None:
-        """Write output; a shown status line is wiped first (the row becomes the output row)."""
-        if not self.enabled:
-            self._write(text)
-            return
-        self.clear()
-        self._write(text)
-        self._at_line_start = text.endswith("\n")
-
-    def update(self, *, force: bool = False, now: float | None = None) -> None:
-        if not self.enabled or self._suspended or self._text or not self._at_line_start:
-            return  # hidden: a prompt owns the terminal, text is streaming, or mid-line
-        now = now or time.monotonic()
-        if not force and now - self._last_render < self.min_interval:
-            return
-        width = shutil.get_terminal_size().columns - 1  # a full-width line would auto-wrap
-        line = render_line(self.model, width, color=self.color, now=now)
-        if self._shown and line == self._last_line:
-            return
-        self.clear()
-        self._write(line)
-        self._shown = True
-        self._last_line = line
-        self._last_render = now
-        self.set_title(now)
-
-    def clear(self) -> None:
-        if self._shown:
-            self._write("\r\x1b[2K")
-            self._shown = False
-            self._last_line = ""
-
-    def begin_turn(self) -> None:
-        self._at_line_start = True
-        self.update(force=True)
-
-    def end_turn(self) -> None:
-        self._text = False
-        self.clear()
-        self.model.set_activity(None)
-        self.set_title()
-
-    def set_title(self, now: float | None = None) -> None:
-        self._write(f"\x1b]2;{render_title(self.model, now)}\x07")
-
-
-def no_color() -> bool:
-    return bool(os.environ.get("NO_COLOR"))

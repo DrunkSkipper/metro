@@ -1,4 +1,4 @@
-"""render.safe_text, the Printer's untrusted-text rule and its thinking buffer."""
+"""The Printer: untrusted text, the thinking buffer, the ground, the ● recolour, result rows."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from dataclasses import replace
 
 import pytest
 
-from metro.render import Printer, diff_box, diff_rows, safe_text, thinking_lines
+from metro.render import Printer
 from metro.theme import MONOKAI
 from metro.types import (
     LoopError,
@@ -32,16 +32,6 @@ _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 def _sgr_params(text: str) -> set[int]:
     """SGR parameters used: 0 reset, 1 bold, 2 dim, 3 italic, 4 underline; 30+ are colours."""
     return {int(p) for seq in re.findall(r"\x1b\[([0-9;]*)m", text) for p in seq.split(";") if p}
-
-
-def test_safe_text_strips_sequences_and_controls() -> None:
-    assert safe_text("\x1b[31mred\x1b[0m") == "red"
-    assert safe_text("\x1b]0;title\x07ok") == "ok"
-    assert safe_text("\x1b]0;title\x1b\\ok") == "ok"
-    assert safe_text("a\x07b\rc\x1bd\u009be\x7ff") == "abcdef"
-    assert safe_text("a\tb\nc") == "a   b\nc"  # spaces for tabs: the width count and prompt_toolkit's
-    assert safe_text("\x1b[") == "["  # an unterminated sequence loses only the ESC
-    assert safe_text("a\tb", tabs=False) == "a\tb"  # model text is rich's: tabs line-relative, its own
 
 
 async def test_streamed_deltas_keep_their_tabs_for_rich() -> None:
@@ -82,31 +72,6 @@ async def test_thinking_collapsed_writes_nothing_but_keeps_the_turn_for_the_pane
     assert "First thought" not in out.getvalue()  # and never printed
     await p.handle(TurnStarted(2))
     assert p.thinking_all == ""  # the pane shows this turn's thinking only
-
-
-def test_thinking_lines_render_markdown_markers_as_structure() -> None:
-    text = "### Heading\n\n- item one with `code` and *emphasis*\n- item two\n\n```python\nx = 1\n```\n\ntail\n"
-    assert thinking_lines(text, 40, 10) == [
-        "Heading",
-        "",
-        "• item one with code and emphasis",
-        "• item two",
-        "",
-        "    x = 1",
-        "",
-        "tail",
-    ]
-    tail = thinking_lines(text, 40, 3)
-    assert tail[0].startswith("…") and tail[-1] == "tail"  # the last rows, marked as cut above
-    # 4 wide chars per 9-column row; 30 make 8 rows, the last 5 shown, the first marked as cut
-    assert thinking_lines("考" * 30, 9, 5) == [
-        "…考考考考",
-        "考考考考",
-        "考考考考",
-        "考考考考",
-        "考考",
-    ]
-    assert thinking_lines("", 40, 5) == [] and thinking_lines("x", 40, 0) == []
 
 
 async def test_thinking_expanded_writes_whole_paragraphs_only() -> None:
@@ -196,19 +161,6 @@ async def test_uncommitted_thinking_ends_when_the_calls_start() -> None:
     assert p.uncommitted_thinking == "" and p.thinking_all == "I will run ls"  # the pane keeps it
 
 
-async def test_ctrl_o_toggle_prints_what_arrived_in_the_other_mode() -> None:
-    out = io.StringIO()
-    p = Printer(out=out, color=True)
-    await p.handle(ThinkingDelta("hidden so far"))
-    p.set_thinking_expanded(True)
-    assert p.thinking_expanded and "hidden so far" in out.getvalue()
-    await p.handle(ThinkingDelta(" and streamed"))
-    p.set_thinking_expanded(False)
-    final = out.getvalue()
-    assert "and streamed" in final and not p.thinking_expanded
-    assert p.thinking_lines(200, 5) == []  # printed, not carried into the pane
-
-
 async def test_side_answer_is_counted_like_any_line() -> None:
     """A side answer beside a turn prints even while a ● is open: its rows go through `_write`
     (`_rows` exact, `_since` holds them), so the ●'s recolour reprints the block instead of
@@ -245,7 +197,7 @@ async def test_thinking_hidden_entirely_when_disabled() -> None:
 async def test_markdown_code_blocks_use_the_configured_theme(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    import metro.render as render_mod
+    import metro.text as text_mod
 
     seen: list[str] = []
 
@@ -254,7 +206,7 @@ async def test_markdown_code_blocks_use_the_configured_theme(
             seen.append(code_theme)
             self.parsed = []  # what model_markdown reads
 
-    monkeypatch.setattr(render_mod, "Markdown", Recorder)
+    monkeypatch.setattr(text_mod, "Markdown", Recorder)  # model_markdown lives in text
     p = Printer(out=io.StringIO(), color=True)
     p.code_theme = "dracula"
     await p.handle(TextDelta("```python\nx = 1\n```\n"))
@@ -489,36 +441,6 @@ def test_shell_result_is_a_whole_result_block() -> None:
     out = io.StringIO()
     Printer(out=out, color=False).shell_result("", is_error=False, duration_ms=10.0, truncated=True)
     assert out.getvalue() == "  ⎿ (no output) · truncated\n    0.0s\n\n"
-
-
-def test_diff_rows_number_the_lines_and_separate_the_hunks() -> None:
-    diff = "@@ -1,3 +1,3 @@\n a\n-old\n+new\n@@ -9 +10,2 @@\n-x\n+y\n+z\n… (4 more lines)"
-    assert diff_rows(diff) == [
-        (" ", " 1", "a"),  # the text after the marker
-        ("-", " 2", "old"),
-        ("+", " 2", "new"),
-        ("@", "", ""),
-        ("-", " 9", "x"),
-        ("+", "10", "y"),
-        ("+", "11", "z"),
-        ("…", "", "… (4 more lines)"),
-    ]
-    assert diff_rows("") == []
-
-
-def test_diff_box_cuts_long_rows_to_the_width() -> None:
-    """A row longer than the box is cut with `…`, never wrapped: every row is exactly `width`
-    columns, so the REPL counts one terminal line per row."""
-    rows = diff_box("@@ -1 +1 @@\n-" + "x" * 80 + "\n+" + "y" * 80, 30)
-    assert rows[0][0] == rows[-1][0] == "border" and len(rows[0][1]) == len(rows[-1][1]) == 30
-    assert [len(b) + len(m) + len(a) + pad + 4 for _, b, m, a, pad in rows[1:-1]] == [30, 30]
-    assert rows[1] == ("-", "1 ", "-", " " + "x" * 21 + "…", 0)
-    assert diff_box("", 30) == []
-    # a tab-indented file: spaces for tabs (`wcswidth` is -1 for a tab, which read as no width —
-    # the row ran past its box and wrapped), every row still exactly the width
-    rows = diff_box("@@ -1 +1 @@\n-\told\n+\tnew", 30)
-    assert rows[1] == ("-", "1 ", "-", "     old", 15) and rows[2] == ("+", "1 ", "+", "     new", 15)
-    assert [len(b) + len(m) + len(a) + pad + 4 for _, b, m, a, pad in rows[1:-1]] == [30, 30]
 
 
 async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.MonkeyPatch) -> None:

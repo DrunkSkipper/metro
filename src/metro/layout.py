@@ -1,0 +1,154 @@
+"""The REPL's prompt block: prompt_toolkit's prompt laid out at the screen's bottom, above the
+toolbar, with the `/` popup as a row of the block and the floats (the effort slider, the
+sub-agent menu) over its lower rows. Pure layout: `Repl` builds it, feeds it callables and
+binds its keys (`repl.py`).
+
+The block is built once per session by `BottomPromptSession`; the structure it relies on was
+verified against prompt_toolkit 3.0.53, and a restructured upstream layout fails loudly at
+construction, not silently at render.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from prompt_toolkit import PromptSession
+from prompt_toolkit.application import get_app
+from prompt_toolkit.filters import Condition, renderer_height_is_known, to_filter
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.key_binding.vi_state import InputMode
+from prompt_toolkit.layout import ConditionalContainer, Float, FloatContainer, HSplit, Layout, Window
+from prompt_toolkit.layout.containers import AnyContainer
+from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
+from prompt_toolkit.renderer import CPR_Support
+
+GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
+BLOCK = "class:metro-block"  # carries no rule: a Window with a style gets its whole area written
+# the prompt outline's vim mode, in vim's own showmode words; prompt_toolkit's multiple-cursor
+# insert and one-character replace are vim's insert and replace
+SHOWMODE = {
+    InputMode.INSERT: "-- INSERT --",
+    InputMode.INSERT_MULTIPLE: "-- INSERT --",
+    InputMode.NAVIGATION: "-- NORMAL --",
+    InputMode.REPLACE: "-- REPLACE --",
+    InputMode.REPLACE_SINGLE: "-- REPLACE --",
+}
+
+
+def painted(container: AnyContainer, style: str) -> None:
+    """Give a Window (through a ConditionalContainer) a style, so prompt_toolkit writes its whole
+    area: it writes no cell it was not asked for, and a Window with an empty `style` leaves the
+    right side of its row on the terminal's own background — `_apply_style` fills an area only for
+    a styled Window, and the base rule (`viewer_style`, `toolbar_style`) then colours the cells."""
+    window = container.content if isinstance(container, ConditionalContainer) else container
+    if isinstance(window, Window):
+        window.style = style
+
+
+class BottomPromptSession[T](PromptSession[T]):
+    """A prompt whose line sits just above the toolbar, at the bottom of the screen.
+
+    prompt_toolkit's layout gives the input Window every spare row, so the prompt lands at the top
+    of the layout with the toolbar far below. Here the input is capped at its own text height and
+    an empty filler Window above it takes the spare rows: output written through `patch_stdout`
+    (the renderer erases the layout from its top row and redraws it below the text) lands where
+    the filler was, and prompt + toolbar stay at the bottom. The rules are Windows filled with
+    `─`: the upper one sits inside the main input container, right above the input row, so the
+    thinking line above it stays outside the outline; the lower one separates input and toolbar
+    and carries vim's mode words at its left (`label`), as vim's showmode sits on its last line.
+    The `/` popup (`menu`) is a row of that container between the thinking row and the upper
+    rule, so it grows with the block and the output above gives way. The structure this relies
+    on was verified against prompt_toolkit 3.0.53; a restructured upstream layout fails loudly
+    here, at construction.
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        rule_style: str = "dim",
+        footer: Any = None,
+        floats: list[Float] | None = None,
+        menu: AnyContainer | None = None,
+        agents_bar: AnyContainer | None = None,
+        label: Any = None,
+        **kwargs: Any,
+    ) -> None:
+        self.rule_style = rule_style  # read by _create_layout, which PromptSession.__init__ runs
+        self.footer = footer  # formatted-text callable: the hint row under the toolbar
+        self.floats = list(floats or [])  # drawn over the input block, from its bottom row up
+        self.menu = menu  # the completion popup, a row of the block above the upper rule
+        self.agents_bar = agents_bar  # a row under the hint row, while sub-agents are in flight
+        self.label = label  # formatted-text callable: the words over the lower rule, at its left
+        super().__init__(*args, **kwargs)
+
+    def _rule(self, label: Any = None) -> Window:
+        """A row of `─`. With `label`, its text is written over the fill at the left and the fill
+        runs on to the right edge: prompt_toolkit paints the `char` area before the body, and the
+        label's own style comes last (`nodim` lifts the words off the rule's dim)."""
+        content = FormattedTextControl(label) if label is not None else None
+        return Window(content, char="─", style=self.rule_style, height=1, dont_extend_height=True)
+
+    def _create_layout(self) -> Layout:
+        layout = super()._create_layout()
+        layout.current_window.dont_extend_height = to_filter(True)
+        # Drawn only once the rows below the cursor are known: the CPR answer arrives one redraw
+        # late, and a prompt drawn at the cursor first would jump a frame later. A terminal that
+        # never answers is declared after CPR_TIMEOUT, and only then is the gate skipped.
+        cpr_dead = Condition(lambda: get_app().renderer.cpr_support == CPR_Support.NOT_SUPPORTED)
+        visible = renderer_height_is_known | cpr_dead
+        outer = layout.container  # HSplit: [main input, toolbars..., bottom toolbar]
+        main = outer.children[0]  # ConditionalContainer: the frame, or (default) the main input
+        rows = main.alternative_content.content  # HSplit: [rows above the input, input, search]
+        prompt_rows, *rest = rows.children
+        # the `/` popup, when there is one, is a row between the thinking row and the upper rule
+        main.alternative_content.content = HSplit([prompt_rows, *([self.menu] if self.menu is not None else []), self._rule(), *rest])
+        # prompt_toolkit's completion menus float at the cursor *inside* this container — two
+        # rows tall here, so they would show one clipped row over the upper rule. The REPL draws
+        # its own as a row of the container instead (Repl._completion_menu).
+        menus = (CompletionsMenu, MultiColumnCompletionsMenu)
+        main.alternative_content.floats = [f for f in main.alternative_content.floats if not isinstance(f.content, menus)]
+        # the theme's ground under every row of the block: prompt_toolkit writes no cell it was not
+        # asked for, and a Window with an empty `style` leaves the right side of its row on the
+        # terminal's own background — the input row, the thinking and search rows
+        for container in (prompt_rows, *rest):
+            painted(container, BLOCK)
+        rows = [main, self._rule(self.label), *outer.children[1:]]
+        if self.footer is not None:
+            rows.append(
+                Window(
+                    FormattedTextControl(self.footer, style="class:bottom-toolbar.text"),
+                    height=1,
+                    dont_extend_height=True,
+                )
+            )
+        if self.agents_bar is not None:
+            rows.append(self.agents_bar)  # under the hint row: the mode row, then the sub-agents
+        block = ConditionalContainer(HSplit(rows), visible)
+
+        def filler_rows() -> int:
+            """The filler's *preferred* height: the rows above the block. Live renders extend the
+            filler anyway, but the done-state render on Enter uses preferred heights — with a
+            preferred-0 filler it would redraw the block at the layout's top row, teleporting the
+            accepted line upwards and erasing the free space."""
+            app = get_app()
+            try:
+                above = app.renderer.rows_above_layout
+            except Exception:
+                return 0  # height unknown until the first CPR answer
+            size = app.output.get_size()
+            inner = block.preferred_height(size.columns, size.rows).preferred
+            return max(0, size.rows - above - inner)
+
+        # The floats live in the block's own FloatContainer, so `bottom=0` is "over the block's
+        # bottom rows" whatever its height. (Not the filler: a float cannot leave the layout
+        # region, and the filler is what is left of the screen once output has scrolled — often
+        # nothing. Over the block, nothing scrolls and no output is covered.)
+        block = FloatContainer(block, floats=self.floats)
+        return Layout(HSplit([Window(height=filler_rows), block]), layout.current_window)
+
+
+def file_history(path: str) -> Any:
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    return FileHistory(path)

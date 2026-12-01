@@ -8,7 +8,7 @@ word in the buffer with the highlighted completion (so Enter runs what is in the
 up past the first item restores the typed text, Backspace re-completes the shorter word.
 
 prompt_toolkit's own menu floats at the cursor *inside the input container* — two rows in the
-bottom-pinned layout — so it is dropped there (`repl._BottomPromptSession`) and
+bottom-pinned layout — so it is dropped there (`layout.BottomPromptSession`) and
 `completion_menu` draws the list as a row of the input block, between the thinking row and the
 upper rule, up to `COMPLETION_ROWS` tall: the block grows by the list's height, so the typed
 line, its cursor and the status rows stay put while the scrolled output above moves up for as

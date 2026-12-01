@@ -18,8 +18,10 @@ from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.layout import ConditionalContainer
 
 from metro.app import build_runtime, resume_runtime
+from metro.commands import parse_shell, parse_slash, shell_body
 from metro.config import Config
-from metro.repl import _GLYPH, Repl, parse_shell, parse_slash, shell_body
+from metro.layout import GLYPH
+from metro.repl import Repl
 from metro.session import find_session, list_sessions, read_records
 from metro.status import StatusTheme
 from metro.theme import MONOKAI
@@ -177,8 +179,11 @@ async def test_repl_slash_skill_expansion(tmp_path: Path) -> None:
     rt = build_runtime(Config(), tmp_path, provider=fake)
 
     class Reg:
-        def load(self, name: str, args: str) -> str | None:
-            return f"SKILL BODY {name} {args}" if name == "x" else None
+        def for_user(self, name: str) -> object:
+            return object() if name == "x" else None
+
+        def load(self, skill: object, args: str) -> str:
+            return f"SKILL BODY x {args}"
 
         def __len__(self) -> int:
             return 1
@@ -311,8 +316,12 @@ class FakeMCP:
 
 
 def test_help_lists_every_command() -> None:
-    from metro.repl import COMMANDS, help_text
+    """One table drives /help, the popup and the dispatch: every command has its help line (the
+    popup would break without one) and its handler (checked at import too)."""
+    from metro.commands import COMMAND_HELP, COMMANDS, help_text
+    from metro.repl import _HANDLERS
 
+    assert set(COMMAND_HELP) == set(COMMANDS) == set(_HANDLERS)
     text = help_text()
     for name in COMMANDS:
         assert f"/{name}" in text, name
@@ -772,7 +781,7 @@ async def test_pane_shows_the_running_turn_s_thinking_only(tmp_path: Path) -> No
     repl = ScriptedRepl(Config(), tmp_path, script=["go", "go"], runtime=rt, out=out, history=None)
     assert await repl.run() == 0
     assert "first plan" not in out.getvalue() and "second plan" not in out.getvalue()
-    assert repl._prompt_message() == _GLYPH and repl.printer.thinking_lines(80, 1) == []
+    assert repl._prompt_message() == GLYPH and repl.printer.thinking_lines(80, 1) == []
 
 
 async def test_allow_question_is_a_yellow_layout_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

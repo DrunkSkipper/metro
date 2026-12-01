@@ -22,9 +22,8 @@ from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
 from metro.config import Config, expand_path, metro_dir
 from metro.mcp_client import MCPManager, ServerSpec
 from metro.permissions import PermissionPolicy
-from metro.render import human_tokens
 from metro.session import SessionError, find_session, format_usage, list_sessions
-from metro.status import StatusModel, render_telegram
+from metro.status import StatusModel, human_tokens, render_telegram
 from metro.telegram_api import TelegramError, read_chat_id, resolve_token
 from metro.types import (
     LoopError,

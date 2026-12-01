@@ -12,6 +12,7 @@ from conftest import (
     Calls,
     FakeProvider,
     FakeTool,
+    Policy,
     Say,
     Stop,
     collect,
@@ -124,7 +125,7 @@ async def test_tool_exception_becomes_error_result(tmp_path: Path) -> None:
     assert next(e for e in events if isinstance(e, ToolCallFinished)).is_error
 
 
-class DenyAll:
+class DenyAll(Policy):
     def decide(self, call, tool, ctx):
         return Deny("policy says no")
 
@@ -145,7 +146,7 @@ async def test_denied_tool_never_runs(tmp_path: Path) -> None:
     assert decided and decided[0].allowed is False and decided[0].reason == "policy says no"
 
 
-class AskAlways:
+class AskAlways(Policy):
     def decide(self, call, tool, ctx):
         return Ask(f"{tool.name} preview")
 

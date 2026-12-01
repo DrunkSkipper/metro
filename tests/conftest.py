@@ -49,12 +49,12 @@ def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 def fresh_rich_styles() -> Iterator[None]:
     """rich memoises a style's ANSI codes on the style object at its first render, and its styles
     travel process-wide through caches keyed by value (`Style.parse`, `Style._add` of the stack
-    combine, `render.rich_theme`) — so a test that rendered the theme's markdown under one colour
+    combine, `text.rich_theme`) — so a test that rendered the theme's markdown under one colour
     system would fix the codes for the next test's, whatever colour system that one asks for. Every
     test starts with fresh styles."""
     from rich.style import Style
 
-    from metro.render import rich_theme
+    from metro.text import rich_theme
 
     def clear() -> None:
         Style.parse.cache_clear()
@@ -240,7 +240,20 @@ class FakeTool:
         return ToolOutput(self.output, summary=self.summary, diff=self.diff)
 
 
-class AllowAll:
+class Policy:
+    """What the loop reads of a permission policy (`permissions.PermissionPolicy` without the
+    rules): `decide`, the `decide_async` the loop calls, and the classifier slot `auto`."""
+
+    auto = None
+
+    def decide(self, call, tool, ctx):
+        raise NotImplementedError
+
+    async def decide_async(self, call, tool, ctx, request=""):
+        return self.decide(call, tool, ctx)
+
+
+class AllowAll(Policy):
     def decide(self, call, tool, ctx):
         from metro.types import Allow
 

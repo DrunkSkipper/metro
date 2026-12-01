@@ -12,7 +12,7 @@ from typing import Any
 
 import httpx2
 
-from metro.render import is_question
+from metro.text import is_question
 
 API = "https://api.telegram.org/bot{token}/{method}"
 MAX_PART = 3800

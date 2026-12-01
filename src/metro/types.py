@@ -156,6 +156,11 @@ class Usage:
     def total_input(self) -> int:
         return self.input_tokens + self.cache_read_input_tokens + self.cache_creation_input_tokens
 
+    @property
+    def next_context(self) -> int:
+        """What the prompt after this response carries: its whole input plus its output."""
+        return self.total_input + self.output_tokens
+
     def __add__(self, other: Usage) -> Usage:
         return Usage(
             input_tokens=self.input_tokens + other.input_tokens,
@@ -243,6 +248,22 @@ def user_message(text: str | None = None, *, blocks: list[Block] | None = None) 
     if blocks is None:
         blocks = [TextBlock(text or "")]
     return Message(role=Role.USER, content=blocks)
+
+
+SUMMARY_OPEN = "<summary>"
+
+
+def summary_message(text: str, *, id: str | None = None) -> Message:
+    """The compaction summary as the transcript's first user message (kept on a replay through
+    its `summary_id`); `is_summary` tells it apart from a turn of the user's own."""
+    m = user_message(f"{SUMMARY_OPEN}\n{text.strip()}\n</summary>")
+    if id is not None:
+        m.id = id
+    return m
+
+
+def is_summary(m: Message) -> bool:
+    return m.role is Role.USER and m.text.startswith(SUMMARY_OPEN)
 
 
 # --- tools ----------------------------------------------------------------------

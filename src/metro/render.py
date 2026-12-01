@@ -1,7 +1,8 @@
-"""Terminal rendering of UIEvents with plain ANSI (optionally routed through a StatusBar).
+"""Terminal rendering of UIEvents with plain ANSI: the `Printer`.
 
-Untrusted event text (model output, tool results) is sanitised here (`safe_text`), and every
-write ends in a newline: under `patch_stdout` a partial line is erased by the next redraw.
+Untrusted event text (model output, tool results) is sanitised on the way in (`text.safe_text`),
+and every write ends in a newline: under `patch_stdout` a partial line is erased by the next
+redraw.
 
 The one rewrite of an already-printed row is `Printer._recolor`: a finished call's `●` turns
 green (ok) or red (error) in place. It repaints from that row down with the same rows and ends
@@ -13,21 +14,17 @@ from __future__ import annotations
 import asyncio
 import io
 import os
-import re
 import shutil
 import sys
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, fields
-from functools import lru_cache
 from typing import Any, TextIO
 
-from markdown_it.token import Token
 from rich.console import Console
-from rich.markdown import Markdown
-from rich.theme import Theme as RichTheme
 
-from metro.status import StatusBar, human_tokens
+from metro.status import human_tokens
+from metro.text import ANSI, CONTROL, cwidth, diff_box, model_markdown, paragraph_end, rich_theme, safe_text, terminal_size, thinking_lines
 from metro.theme import Theme, default_theme
 from metro.types import (
     CompactionFinished,
@@ -49,311 +46,6 @@ from metro.types import (
 
 _RESET = "\x1b[0m"
 _BOLD = "\x1b[1m"  # an attribute, not a colour: the theme has no say in it
-
-__all__ = [
-    "Printer",
-    "diff_box",
-    "diff_rows",
-    "human_tokens",
-    "is_question",
-    "make_terminal_ask",
-    "model_markdown",
-    "plain_markdown",
-    "safe_text",
-    "thinking_lines",
-    "tty_ask",
-]
-
-# complete CSI / OSC sequences first (coloured tool output keeps its text, loses the colour),
-# then every remaining C0/C1 control character except newline and tab
-_ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
-_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
-
-
-def safe_text(text: str, *, tabs: bool = True) -> str:
-    """Strip terminal control sequences from untrusted text (model output, tool results) and,
-    for a row (`tabs`), put spaces for tabs: the terminal jumps a tab to its stop while `_cwidth`
-    says nothing (wcswidth is -1 for a row holding one), so the padding, the row ledger and the
-    viewer's repaints all go wrong on it — read_file's `N<TAB>line` results, a tab-indented diff.
-    Model text is rich's, which spaces tabs line-relative: a streamed delta expanded on its own
-    would count from column 0.
-
-    The REPL writes through `patch_stdout(raw=True)`: an ESC that reaches the stream is executed
-    by the terminal, not displayed.
-    """
-    s = _CONTROL.sub("", _ANSI.sub("", text))
-    return s.expandtabs(4) if tabs else s
-
-
-_HUNK = re.compile(r"^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@")
-
-DiffRow = tuple[str, str, str]  # (kind, line number, text): kind is " ", "+", "-", "@" or "…"
-
-
-def diff_rows(diff: str) -> list[DiffRow]:
-    """A unified diff of hunks (as the write tools return it) as rows for the REPL and the
-    transcript viewer: `-` and `+` lines with their file's line number, context with the new
-    file's, a `@` between hunks and `…` for the cut marker — Claude Code's layout, without the
-    `@@` headers. The number column is padded to the widest; the viewer styles by kind."""
-    rows: list[DiffRow] = []
-    old = new = 0
-    gap = False
-    for ln in diff.split("\n"):
-        m = _HUNK.match(ln)
-        if m:
-            old, new = int(m[1]), int(m[2])
-            gap = bool(rows)  # a row between hunks, never before the first
-            continue
-        if ln.startswith("…"):
-            rows.append(("…", "", ln))
-            continue
-        if not ln or ln[0] not in " +-":  # nothing else is a row (no `\ No newline` on 3.12)
-            continue
-        if gap:
-            rows.append(("@", "", ""))
-            gap = False
-        kind, text = ln[:1], ln[1:].expandtabs(4)  # a tab would measure as nothing in `diff_box`
-        if kind == "-":
-            rows.append(("-", str(old), text))
-            old += 1
-        elif kind == "+":
-            rows.append(("+", str(new), text))
-            new += 1
-        else:
-            rows.append((" ", str(new), text))
-            old, new = old + 1, new + 1
-    width = max((len(n) for _, n, _ in rows if n), default=0)
-    return [(k, n.rjust(width) if n else "", t) for k, n, t in rows]
-
-
-# a row of `diff_box`: kind (diff_rows', or "border"), then the body in three parts so a caller
-# can paint the marker on its own — `before` is the number column, `after` the text; `pad` is the
-# blank cells to the box's inner edge
-DiffBoxRow = tuple[str, str, str, str, int]
-
-
-def _cut(text: str, width: int) -> str:
-    """The first `width` display columns, `…` standing for what fell off; unchanged if it fits."""
-    if _cwidth(text) <= width:
-        return text
-    out = ""
-    for ch in text:
-        if _cwidth(out + ch) > width - 1:
-            break
-        out += ch
-    return out + "…"
-
-
-def diff_box(diff: str, width: int) -> list[DiffBoxRow]:
-    """A write tool's diff as a rounded box `width` columns wide — the REPL's and the viewer's
-    one layout, Claude Code's: every row painted to the full width on its ground, the text never
-    dimmed (the ground and the marker carry the colour). Rows never wrap: a long line is cut."""
-    rows = diff_rows(diff)
-    if not rows:
-        return []
-    width = max(width, 24)
-    inner = width - 4  # the frame, and a blank cell inside each side
-    top = "╭" + "─" * (width - 2) + "╮"
-    bottom = "╰" + "─" * (width - 2) + "╯"
-    out: list[DiffBoxRow] = [("border", top, "", "", 0)]
-    for kind, num, text in rows:
-        if kind in "@":
-            before, marker, after = "", "⋯", ""
-        elif kind == "…":
-            before, marker, after = "", "", text
-        else:
-            before, marker, after = num + " ", kind, " " + text
-        after = _cut(after, inner - _cwidth(before) - _cwidth(marker))
-        pad = inner - _cwidth(before) - _cwidth(marker) - _cwidth(after)
-        out.append((kind, before, marker, after, pad))
-    out.append(("border", bottom, "", "", 0))
-    return out
-
-
-def _paragraph_end(text: str) -> int:
-    """End of the last complete block — a blank line outside a code fence, or a fence that just
-    closed; -1 if none. Fences follow CommonMark: 3+ backticks or tildes indented at most three
-    spaces, closed by the same character and at least the same length. A single trailing newline
-    is a line break inside a paragraph, not a blank line."""
-    if not text:
-        return -1
-    cut, pos, fence = -1, 0, ""
-    lines = text.split("\n")
-    if text.endswith("\n"):
-        lines.pop()
-    for line in lines:
-        end = pos + len(line)
-        m = _FENCE.match(line)
-        info = m.group(2) if m else ""
-        if not fence:
-            if m and not (m.group(1)[0] == "`" and "`" in info):
-                fence = m.group(1)  # an info string with a backtick is inline code, not a fence
-            elif not line.strip():
-                cut = end + 1
-        elif m and m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence) and not info.strip():
-            fence = ""
-            cut = end + 1
-        pos = end + 1
-    return cut
-
-
-_FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})(.*)$")
-
-
-def _cwidth(text: str) -> int:
-    try:
-        from wcwidth import wcswidth  # a prompt_toolkit dependency
-    except ImportError:  # pragma: no cover - width falls back to character count
-        return len(text)
-    return max(0, wcswidth(text))
-
-
-def _terminal_size() -> tuple[int, int]:
-    s = shutil.get_terminal_size()
-    return s.columns, s.lines
-
-
-def _tail(text: str, width: int) -> str:
-    """The last `width` display columns of `text` (CJK and emoji count as two)."""
-    out: list[str] = []
-    used = 0
-    for ch in reversed(text):
-        w = _cwidth(ch)
-        if used + w > width:
-            break
-        out.append(ch)
-        used += w
-    return "".join(reversed(out))
-
-
-def _head(text: str, width: int) -> str:
-    """The first `width` display columns of `text`."""
-    out: list[str] = []
-    used = 0
-    for ch in text:
-        w = _cwidth(ch)
-        if used + w > width:
-            break
-        out.append(ch)
-        used += w
-    return "".join(out)
-
-
-def _wrap(line: str, width: int) -> list[str]:
-    """Word-wrap to `width` display columns; a word longer than a row is cut by columns."""
-    out: list[str] = []
-    cur = ""
-    for word in line.split(" "):
-        candidate = word if not cur else f"{cur} {word}"
-        if _cwidth(candidate) <= width:
-            cur = candidate
-            continue
-        if cur:
-            out.append(cur)
-        while _cwidth(word) > width:
-            head = _head(word, width)
-            out.append(head)
-            word = word[len(head) :].lstrip()
-        cur = word
-    if cur:
-        out.append(cur)
-    return out or [""]
-
-
-_MD_HEADING = re.compile(r"^ {0,3}#{1,6}\s+")
-_MD_BULLET = re.compile(r"^(\s*)[-*+]\s+")
-_MD_CODE = re.compile(r"`([^`]*)`")
-_MD_EMPH = re.compile(r"(\*\*|__|\*|_)(?=\S)(.+?)(?<=\S)\1")
-
-
-def plain_markdown(text: str, width: int | None = None) -> list[str]:
-    """Markdown reduced to plain lines: headings unmarked, `-` bullets become `• `, `code` and
-    *emphasis* lose their markers, fenced code keeps its lines indented; paragraphs wrapped to
-    `width` display columns (None = no wrap) and separated by a blank line."""
-    if not text.strip():
-        return []
-    lines: list[str] = []
-    fence = ""
-    for para in re.split(r"\n\s*\n", text):
-        out: list[str] = []
-        for line in para.split("\n"):
-            m = _FENCE.match(line)
-            if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
-                fence = "" if fence else m.group(1)
-                continue
-            if fence:
-                out.append("    " + line.rstrip())
-                continue
-            line = _MD_CODE.sub(r"\1", _MD_BULLET.sub(r"\1• ", _MD_HEADING.sub("", line)))
-            line = _MD_EMPH.sub(r"\2", line)
-            if line.strip():
-                out.extend(_wrap(line, width) if width else [line])
-        if out:
-            lines.extend(out)
-            lines.append("")
-    while lines and not lines[-1]:
-        lines.pop()
-    return lines
-
-
-# A prose line ending in a question mark (a closing quote or bracket may follow) is the model
-# asking the user something; such a line is set bold, so the question stands out in the answer.
-_QUESTION = re.compile(r"\?[\"'”’)\]]*$")  # noqa: RUF001 — the curly quotes are matched on purpose
-
-
-def is_question(line: str) -> bool:
-    """A line of model text that asks the user something (see `_QUESTION`)."""
-    return bool(_QUESTION.search(line.rstrip()))
-
-
-def model_markdown(text: str, *, code_theme: str = "ansi_dark", questions: bool = True) -> Markdown:
-    """rich's `Markdown` for a block of model text; with `questions`, every source line ending in
-    `?` is bold: strong tokens are added around that line's parsed inline tokens (`Markdown.parsed`
-    is markdown-it's list; a soft line break is rich's space), so no `**` in the text can clash
-    with it and an already bold one is not doubled; fenced code has no inline tokens. Thinking is
-    rendered with `questions=False`."""
-    md = Markdown(text, code_theme=code_theme)
-    if questions:
-        for tok in md.parsed:
-            if tok.type != "inline" or not tok.children:
-                continue
-            if not is_question(tok.content[tok.content.rfind("\n") + 1 :]):  # its last line
-                continue
-            start = 0
-            for i, child in enumerate(tok.children):
-                if child.type in ("softbreak", "hardbreak"):
-                    start = i + 1  # the last line's first token; what precedes it stays as it was
-            tok.children = [
-                Token("strong_open", "strong", 1),
-                *tok.children[start:],
-                Token("strong_close", "strong", -1),
-            ]
-    return md
-
-
-@lru_cache(maxsize=8)
-def rich_theme(theme: Theme, *, thinking: bool = False) -> RichTheme:
-    """The theme as rich's `Theme` — its `markdown.*` rules (`Theme.markdown_styles`) over rich's
-    defaults — for the Console that draws the model's text, in the REPL and the viewer alike. Cached
-    per theme, a frozen dataclass: `/theme` swaps the Printer's and the next block takes the new one.
-    `thinking`: the plain text in the theme's dim, the grey of the REPL's thinking pane."""
-    styles = theme.markdown_styles()
-    if thinking:
-        styles["markdown.paragraph"] = theme.dim  # inline code, links and headings keep their colours
-    return RichTheme(styles=styles)
-
-
-def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
-    """The last `max_rows` lines of `text` as plain prose (`plain_markdown`), at most `width`
-    columns; a line cut above is marked with a leading `…`. The pane is the frontend's."""
-    if max_rows <= 0 or width <= 0 or not text.strip():
-        return []
-    lines = plain_markdown(text[-max_rows * (width + 1) * 4 :], width)
-    if len(lines) > max_rows:  # cut above: say so at the start of the first shown line
-        lines = lines[-max_rows:]
-        first = lines[0]
-        lines[0] = "…" + (first if _cwidth(first) + 1 <= width else _tail(first, width - 1))
-    return lines
 
 
 def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = input) -> Any:
@@ -392,9 +84,6 @@ class _Bullet:
 class Printer:
     """Consumes UIEvents and prints them; permission asks go through `ask`.
 
-    When a `status` bar is attached, every write goes through it so the status line stays the
-    terminal's last line and output never interleaves with it.
-
     Thinking (`thinking="collapsed"`, the default) is buffered and never written: the frontend
     shows `thinking_lines()` in a pane of its own (one tail line, or more on Ctrl-O) and the
     turn's text stays available in `thinking_all` until the turn ends — collapsing really
@@ -416,7 +105,6 @@ class Printer:
         ask: Any = tty_ask,
         context_limit: int = 1_000_000,
         show_thinking: bool = True,
-        status: StatusBar | None = None,
         thinking: str = "collapsed",
         code_theme: str | None = None,
         theme: Theme | None = None,
@@ -428,7 +116,6 @@ class Printer:
         self.ask = ask
         self.context_limit = context_limit
         self.show_thinking = show_thinking
-        self.status = status
         self.thinking_expanded = thinking == "expanded"
         self.theme = theme or default_theme()  # the colours; `/theme` swaps it
         self.ground = ground  # the theme's text colour and ground under every row
@@ -476,10 +163,7 @@ class Printer:
         stream = self.out or sys.stdout
         if self.ground and self.color and self.theme.base_code:
             text = self._ground(text)
-        if self.status is not None and self.status.enabled:
-            self.status.print(text)
-        else:
-            stream.write(text)
+        stream.write(text)
         stream.flush()
 
     def _ground(self, text: str) -> str:
@@ -489,21 +173,21 @@ class Printer:
         reset, as the prompt bar is. A write's last row without a newline gets its base but no
         padding: the next write continues it (`_partial` is the columns it left)."""
         base = self.theme.base_code
-        width = _terminal_size()[0]
+        width = terminal_size()[0]
         *rows, last = text.split("\n")
         out = []
         carried = self._partial
         for row in rows:
             row = row.replace(_RESET, _RESET + base)
             # control characters go before the count: `wcswidth` is -1 for a row holding one
-            # (`_recolor` opens its write with `␛[NA␍`), which `_cwidth` clamps to 0 — the row
+            # (`_recolor` opens its write with `␛[NA␍`), which `cwidth` clamps to 0 — the row
             # would take the full width in padding and wrap under the cursor ledger (`_count`)
-            visible = _cwidth(_CONTROL.sub("", _ANSI.sub("", row)))
+            visible = cwidth(CONTROL.sub("", ANSI.sub("", row)))
             # a row past the width wraps, and its last screen row would end without the ground:
             # padded to that row's edge (the modulo; a row exactly at the edge takes nothing)
             out.append(base + row + " " * ((width - carried - visible) % width) + _RESET)
             carried = 0
-        self._partial = _cwidth(_CONTROL.sub("", _ANSI.sub("", last))) if last else 0
+        self._partial = cwidth(CONTROL.sub("", ANSI.sub("", last))) if last else 0
         return "\n".join([*out, base + last.replace(_RESET, _RESET + base) if last else last])
 
     def _count(self, text: str) -> None:
@@ -512,7 +196,7 @@ class Printer:
         parts = text.split("\n")
         if text.endswith("\n"):
             parts.pop()
-        rows = sum(max(1, -(-_cwidth(_ANSI.sub("", p)) // cols)) for p in parts)
+        rows = sum(max(1, -(-cwidth(ANSI.sub("", p)) // cols)) for p in parts)
         start = self._rows
         self._rows = start + rows
         if self._bullets:  # only what follows a pending ● may have to be reprinted
@@ -631,21 +315,13 @@ class Printer:
         columns (wide characters count twice, so no row ever wraps)."""
         return thinking_lines(self.thinking_all, width, max_rows)
 
-    def set_thinking_expanded(self, expanded: bool) -> None:
-        """Ctrl-O: text that arrived in the other mode is printed — expanding shows everything so
-        far, collapsing finishes the paragraph being streamed."""
-        if expanded:
-            self.thinking_expanded = True
-        self._flush_thinking(final=True)
-        self.thinking_expanded = expanded
-
     def _flush_thinking(self, *, final: bool = False) -> None:
         """Expanded: complete paragraphs leave the buffer as `✻ ` markdown (`_render_markdown`).
         Collapsed: a finished block moves to `thinking_all` for the frontend's pane (nothing is
         ever written)."""
         text = self.thinking_text
         if not final:
-            cut = _paragraph_end(text)
+            cut = paragraph_end(text)
             if cut < 0:
                 return
             text, rest = text[:cut], text[cut:]
@@ -669,9 +345,12 @@ class Printer:
     def colorize(self, code: str, text: str) -> str:
         return f"{code}{text}{_RESET}" if self.color else text
 
+    def note(self, text: str) -> None:
+        """A dim line outside any turn: metro's own notes (startup, a queued input, a cancellation)."""
+        self._line(self._c(self.theme.dim_code, text))
+
     def _newline(self) -> None:
-        at_start = self.status.at_line_start if self.status is not None and self.status.enabled else self._at_line_start
-        if not at_start:
+        if not self._at_line_start:
             self._write("\n")
         self._at_line_start = True
 
@@ -691,9 +370,9 @@ class Printer:
         text is the user's buffer: control characters and tabs go (`safe_text`)."""
         first, *rest = safe_text(text).split("\n")
         code = self.theme.prompt_code
-        width = _terminal_size()[0] if self.color and self.theme.prompt_bg else 0
+        width = terminal_size()[0] if self.color and self.theme.prompt_bg else 0
         for line in [f"> {first}", *(f"  {r}" for r in rest)]:
-            pad = " " * max(width - _cwidth(line), 0)
+            pad = " " * max(width - cwidth(line), 0)
             self._line(self._c(code, line + pad))
 
     def shell_result(self, content: str, *, is_error: bool, duration_ms: float, truncated: bool) -> None:
@@ -736,7 +415,7 @@ class Printer:
         is dim; every other row is one counted line (`_recolor`) painted to the box's width on
         its ground — `-` dark red, `+` dark green, context and the gap on the code block's — the
         marker bold in its colour, the text itself never dimmed."""
-        box = diff_box(diff, _terminal_size()[0] - 2)
+        box = diff_box(diff, terminal_size()[0] - 2)
         for kind, before, marker, after, pad in box:
             if kind == "border":
                 self._line("  " + self._c(self.theme.dim_code, before))
@@ -794,17 +473,9 @@ class Printer:
             if self.show_thinking:
                 self._think.append(ev.text)
                 if self.thinking_expanded:
-                    if self.status is not None and self.status.enabled:
-                        self.status.begin_text()
                     self._flush_thinking()
             return
         self._flush_thinking(final=True)  # anything else ends the thinking block
-        is_text = isinstance(ev, TextDelta)
-        if self.status is not None and self.status.enabled:
-            if is_text:
-                self.status.begin_text()  # the bar never flashes between the model's lines
-            else:
-                self.status.end_text()
         if isinstance(ev, TurnStarted):
             self._started = time.monotonic()
             self._think_done.clear()  # the pane shows this turn's thinking only
@@ -822,7 +493,7 @@ class Printer:
             # next TurnStep the block would otherwise ride in `uncommitted_thinking` as well
             self._think_open.clear()
             if self.color:
-                self._bullets[ev.id] = _Bullet(self._rows, ev.name, ev.preview, _terminal_size())
+                self._bullets[ev.id] = _Bullet(self._rows, ev.name, ev.preview, terminal_size())
             self._open_calls += 1
             self._line(self._call_line(ev.name, ev.preview, _BOLD))
         elif isinstance(ev, PermissionRequest):

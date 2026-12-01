@@ -14,14 +14,15 @@ import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from metro.hooks import HookOutcome, Hooks
+from metro.permissions import PermissionPolicy
 from metro.prompts import (
-    _STOP_HOOK_CONTINUATIONS,
     HOOK_CONTEXT_NOTE,
     INJECTED_NOTE,
     SIDE_QUESTION_PROMPT,
+    STOP_HOOK_CONTINUATIONS,
     STOP_HOOK_NOTE,
 )
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
@@ -63,6 +64,9 @@ from metro.types import (
     user_message,
 )
 
+if TYPE_CHECKING:
+    from metro.compact import Compaction
+
 MAX_STREAM_ATTEMPTS = 6
 MAX_RETRY_AFTER = 60.0
 
@@ -86,9 +90,15 @@ def assert_pairing(messages: Sequence[Message]) -> None:
 
 
 class Compactor(Protocol):
+    """What the loop needs of `compact.Compactor`: the trigger, the run, and what the last run
+    spent (the summary request is billed on `fast_model`, never through this loop's `_stream`)."""
+
+    fast_model: str | None
+    last: Compaction | None
+
     def should_compact(self, loop: AgentLoop) -> bool: ...
 
-    def compact(self, loop: AgentLoop) -> AsyncIterator[UIEvent]: ...
+    def compact(self, loop: AgentLoop, *, focus: str = "") -> AsyncIterator[UIEvent]: ...
 
 
 class MaxTurnsReached(Exception):
@@ -138,7 +148,7 @@ class AgentLoop:
         system: str,
         session: SessionSink,
         tools: ToolRegistry | None = None,
-        permissions: Any = None,  # PermissionPolicy (phase 2)
+        permissions: PermissionPolicy | None = None,  # None = no policy at all: everything runs
         compactor: Compactor | None = None,
         context: ToolContext | None = None,
         max_turns: int | None = None,  # None = no cap (the default): Ctrl-C is the brake
@@ -178,6 +188,17 @@ class AgentLoop:
         self.hook_context = ""  # what SessionStart's hooks printed: context for the first turn
 
     # -- plumbing -------------------------------------------------------------------
+
+    @property
+    def on_activity(self) -> Callable[[str | None], None] | None:
+        """The frontend's ear: told what the loop is doing (`streaming…`, `⏵ executing <tool>`,
+        `waiting for permission: …`, `auto-check: <tool>`) and None when it goes idle. A frontend
+        built around an existing loop (the REPL on a resumed runtime, Telegram) sets it."""
+        return self._on_activity
+
+    @on_activity.setter
+    def on_activity(self, fn: Callable[[str | None], None] | None) -> None:
+        self._on_activity = fn
 
     def _activity(self, text: str | None) -> None:
         if self._on_activity is not None:
@@ -227,7 +248,7 @@ class AgentLoop:
             return False
         self.messages[:] = list(saved)
         last = next((m for m in reversed(self.messages) if m.usage is not None), None)
-        self.context_used = last.usage.total_input + last.usage.output_tokens if last is not None else 0
+        self.context_used = last.usage.next_context if last is not None else 0
         self.session.append("restore", name=name)
         return True
 
@@ -263,7 +284,7 @@ class AgentLoop:
                 if self.compactor is not None and self.compactor.should_compact(self):
                     async for ev in self._compact(st):
                         yield ev
-                for attempt in range(_STOP_HOOK_CONTINUATIONS + 1):
+                for attempt in range(STOP_HOOK_CONTINUATIONS + 1):
                     async for ev in self._steps(st):
                         yield ev
                     # a Stop hook may send the model on (Claude Code's `decision: block`): its
@@ -275,7 +296,7 @@ class AgentLoop:
                         yield notice
                     if not outcome.blocked:
                         break
-                    if attempt == _STOP_HOOK_CONTINUATIONS:
+                    if attempt == STOP_HOOK_CONTINUATIONS:
                         yield LoopError(f"a Stop hook keeps blocking ({outcome.reason[:200]}): stopping")
                         break
                     self._append(user_message(STOP_HOOK_NOTE.format(reason=outcome.reason)))
@@ -339,7 +360,7 @@ class AgentLoop:
         usage = msg.usage if msg is not None and msg.usage is not None else Usage()
         stop = (msg.stop_reason if msg is not None else None) or StopReason.UNKNOWN
         cost = usage.cost_usd(self.prices_for(self.model))
-        yield TurnFinished(stop, usage, cost, 1, cancelled, usage.total_input + usage.output_tokens)
+        yield TurnFinished(stop, usage, cost, 1, cancelled, usage.next_context)
 
     async def _steps(self, st: _TurnState) -> AsyncIterator[UIEvent]:
         consecutive_bad = 0
@@ -360,7 +381,7 @@ class AgentLoop:
             self._append(msg)
             st.usage = st.usage + (msg.usage or Usage())
             if msg.usage is not None:
-                self.context_used = msg.usage.total_input + msg.usage.output_tokens
+                self.context_used = msg.usage.next_context
             stop = msg.stop_reason or StopReason.UNKNOWN
             calls = [ToolCall(b.id, b.name, b.input) for b in msg.tool_uses()]
             if stop is StopReason.MAX_TOKENS:
@@ -404,23 +425,19 @@ class AgentLoop:
 
     async def _compact(self, st: _TurnState) -> AsyncIterator[UIEvent]:
         """Summarize (the compactor's events), after the PreCompact hooks had their say."""
-        assert self.compactor is not None
+        compactor = self.compactor
+        assert compactor is not None
         if self.hooks is not None:
             outcome = await self.hooks.run("PreCompact", {"trigger": "auto", "custom_instructions": None})
             for notice in _hook_notices(outcome):
                 yield notice
-        async for ev in self.compactor.compact(self):
+        async for ev in compactor.compact(self):
             yield ev
-        self._account_compaction(st)
-
-    def _account_compaction(self, st: _TurnState) -> None:
-        """Summary requests are billed on the fast model; keep them in the turn's usage/cost."""
-        last = getattr(self.compactor, "last", None)
-        if last is None or last.usage is None:
-            return
-        st.extra_usage = st.extra_usage + last.usage
-        model = getattr(self.compactor, "fast_model", None) or self.fast_model
-        st.extra_cost += last.usage.cost_usd(self.prices_for(model))
+        # the summary request is billed on the fast model: kept with the turn's other outside spend
+        last = compactor.last
+        if last is not None:
+            st.extra_usage = st.extra_usage + last.usage
+            st.extra_cost += last.usage.cost_usd(self.prices_for(compactor.fast_model or self.fast_model))
 
     async def _stream(
         self,
@@ -453,7 +470,7 @@ class AgentLoop:
                 return
             except ProviderError as e:
                 err = wrap_stream_error(e, shown)
-                retry_after = getattr(e, "retry_after", None)
+                retry_after = err.retry_after
                 if not err.retryable or attempt >= MAX_STREAM_ATTEMPTS:
                     raise err from None
                 attempt += 1
@@ -469,9 +486,10 @@ class AgentLoop:
                 if activity:
                     self._activity(None)
 
-    async def _run_tools(self, calls: list[ToolCall], st: _TurnState | None = None) -> AsyncIterator[UIEvent]:
-        """Run one step's calls. `st` collects what a tool spent on the model itself (a
-        sub-agent): those requests never pass through this loop, so their usage is added here."""
+    async def _run_tools(self, calls: list[ToolCall], st: _TurnState) -> AsyncIterator[UIEvent]:
+        """Run one step's calls. `st` collects what the step spent on the model outside this loop
+        (the permission classifier, a sub-agent): those requests never pass through `_stream`, so
+        their usage is added here."""
         tools = [self.tools.get(c.name) for c in calls]
         # permissions first, in model order: prompts appear in order and one `n` blocks nothing else
         decisions: list[Decision] = []
@@ -500,7 +518,7 @@ class AgentLoop:
                     self._activity(None)
                 d = Allow("asked") if allowed else Deny("Permission denied by user")
             decisions.append(d)
-        self._account_auto(st=None)
+        self._account_auto(st)
         for call, d in zip(calls, decisions, strict=True):
             yield PermissionDecided(
                 call.id,
@@ -574,11 +592,10 @@ class AgentLoop:
             yield notice
         for i in sorted([*run, *blocked]):  # model order, the blocked ones answered like the rest
             out, ms = finished[i]
-            if st is not None and out.usage is not None:
+            if out.usage is not None:  # a sub-agent's spend, on this loop's model
                 st.extra_usage = st.extra_usage + out.usage
                 st.extra_cost += out.usage.cost_usd(self.prices_for(self.model))
-            if st is not None:
-                st.extra_api_turns += out.api_turns
+            st.extra_api_turns += out.api_turns
             results[i] = ToolResultBlock(calls[i].id, out.content, out.is_error, out.summary, out.diff)
             d = decisions[i]
             self.session.append(
@@ -608,9 +625,6 @@ class AgentLoop:
     async def _decide(self, call: ToolCall, tool: Tool) -> Decision:
         if self.permissions is None:
             return Allow("yolo")
-        decide_async = getattr(self.permissions, "decide_async", None)
-        if decide_async is None:
-            return self.permissions.decide(call, tool, self.ctx)
         request = next(
             (m.text for m in reversed(self.messages) if m.role is Role.USER and not m.tool_results()),
             "",
@@ -618,20 +632,21 @@ class AgentLoop:
         self._active_tools += 1
         self._activity(f"auto-check: {tool.name}")
         try:
-            return await decide_async(call, tool, self.ctx, request)
+            return await self.permissions.decide_async(call, tool, self.ctx, request)
         finally:
             self._active_tools -= 1
             if self._active_tools == 0:
                 self._activity(None)
 
-    def _account_auto(self, st: Any) -> None:
-        """Classifier calls are billed on their model; keep them in the turn's usage/cost."""
-        auto = getattr(self.permissions, "auto", None)
+    def _account_auto(self, st: _TurnState) -> None:
+        """Classifier calls are billed on their own model; kept with the turn's other outside
+        spend, so the usage line and the record count every request the turn made."""
+        auto = self.permissions.auto if self.permissions is not None else None
         if auto is None or not auto.turn_usage.total_input:
             return
         usage, auto.turn_usage = auto.turn_usage, Usage()
-        self.usage = self.usage + usage
-        self.cost_usd += usage.cost_usd(self.prices_for(auto.model))
+        st.extra_usage = st.extra_usage + usage
+        st.extra_cost += usage.cost_usd(self.prices_for(auto.model))
 
     async def _run_tool(self, tool: Tool, call: ToolCall) -> tuple[ToolOutput, float]:
         start = time.monotonic()

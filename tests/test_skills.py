@@ -92,17 +92,18 @@ def test_discovery_sources_precedence_and_plugins(tmp_path: Path) -> None:
         "ocr:review",
     ]
     assert reg.get("mr-description").argument_hint == "<project> <mr-iid>"
-    assert "nested" in reg.slash_targets()
+    assert reg.for_user("nested") is not None
+    assert reg.for_model("hidden") is None and reg.for_user("hidden") is not None  # slash only
 
 
 def test_load_substitutes_arguments_and_names_base_dir(tmp_path: Path) -> None:
     claude, cwd = make_world(tmp_path)
     reg = SkillRegistry.discover(cwd, claude)
-    text = reg.load("mr-description", "pt-ngfw 123")
+    text = reg.load(reg.for_user("mr-description"), "pt-ngfw 123")
     base = f"Base directory for this skill: {claude / 'skills' / 'mr-description'}\n\n"
     assert text.startswith(base + "# MR descriptions")
     assert "Use pt-ngfw 123 as the target." in text and text.rstrip().endswith("pt-ngfw 123")
-    assert reg.load("nope") is None
+    assert reg.for_user("nope") is None
 
 
 async def test_skill_tool(tmp_path: Path) -> None:
@@ -117,3 +118,15 @@ async def test_skill_tool(tmp_path: Path) -> None:
     assert "# Review" in out.content and "# Arguments\nx" in out.content
     out = await tool.run({"skill": "missing"}, ctx)
     assert out.is_error and "unknown skill: missing" in out.content and "mr-description" in out.content
+    out = await tool.run({"skill": "hidden"}, ctx)  # `disable-model-invocation`: the model cannot load it
+    assert out.is_error and "unknown skill: hidden" in out.content
+
+
+def test_user_invocable_false_is_not_a_slash_command(tmp_path: Path) -> None:
+    """`user-invocable: false` hides a skill from `/name` while the model may still load it."""
+    claude, cwd = make_world(tmp_path)
+    (claude / "skills" / "model-only").mkdir()
+    (claude / "skills" / "model-only" / "SKILL.md").write_text("---\nname: model-only\nuser-invocable: false\n---\n# Model only\n")
+    reg = SkillRegistry.discover(cwd, claude)
+    assert reg.for_user("model-only") is None and reg.for_model("model-only") is not None
+    assert [n for n, _ in reg.model_listing()].count("model-only") == 1

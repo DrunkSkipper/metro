@@ -7,6 +7,7 @@ the first user message; the full history stays in the transcript (`metro session
 
 from __future__ import annotations
 
+import dataclasses
 import json
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import dataclass, field
@@ -24,7 +25,8 @@ from metro.types import (
     UIEvent,
     Usage,
     block_to_dict,
-    new_id,
+    is_summary,
+    summary_message,
     user_message,
 )
 
@@ -94,7 +96,7 @@ class Compactor:
     def split_index(self, messages: Sequence[Message]) -> int | None:
         """Start of the k-th-from-last real user turn; None when there is too little to compact."""
         # an earlier summary is not a turn of its own, so repeated /compact does not re-summarize it
-        real = [i for i, m in enumerate(messages) if m.role is Role.USER and not m.tool_results() and not m.text.startswith("<summary>")]
+        real = [i for i, m in enumerate(messages) if m.role is Role.USER and not m.tool_results() and not is_summary(m)]
         if len(real) <= self.keep_turns:
             return None
         return real[-self.keep_turns]
@@ -107,8 +109,7 @@ class Compactor:
         before = loop.context_used
         dropped, kept = list(loop.messages[:split]), list(loop.messages[split:])
         summary_text, usage = await self._summarize(loop, dropped, focus)
-        summary = user_message(f"<summary>\n{summary_text.strip()}\n</summary>")
-        summary.id = new_id()
+        summary = summary_message(summary_text)
         loop.messages[:] = [summary, *kept]
         after = estimate_tokens(loop.messages)
         loop.context_used = after
@@ -122,18 +123,9 @@ class Compactor:
             usage=usage,
         )
         self.last = result
-        loop.session.append(
-            "compaction",
-            **{
-                "summary": result.summary,
-                "summary_id": result.summary_id,
-                "summarized_ids": result.summarized_ids,
-                "kept_ids": result.kept_ids,
-                "before": before,
-                "after": after,
-                "usage": usage.to_dict(),
-            },
-        )
+        record = dataclasses.asdict(result)
+        record["usage"] = usage.to_dict()
+        loop.session.append("compaction", **record)
         yield CompactionFinished(before, after)
 
     async def _summarize(self, loop, dropped: Sequence[Message], focus: str) -> tuple[str, Usage]:
@@ -150,9 +142,3 @@ class Compactor:
             )
         )
         return msg.text, msg.usage or Usage()
-
-
-def summary_from_record(rec: dict) -> Message:
-    m = user_message(f"<summary>\n{rec.get('summary', '')}\n</summary>")
-    m.id = str(rec.get("summary_id") or m.id)
-    return m

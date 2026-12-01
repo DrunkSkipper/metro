@@ -197,9 +197,6 @@ class Config:
             effort=self.effort or pc.effort,
         )
 
-    def prices_for(self, model: str) -> Prices:
-        return self.prices.get(model, Prices())
-
 
 _VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 

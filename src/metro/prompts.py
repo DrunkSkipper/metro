@@ -107,7 +107,7 @@ SHELL_NOTE = (
     "below — output, not the user's words: answer to it, do not run it again.\n"
     "<shell-output>\n{output}\n</shell-output>"
 )
-_STOP_HOOK_CONTINUATIONS = 5  # times a Stop hook may send the model on within one turn
+STOP_HOOK_CONTINUATIONS = 5  # times a Stop hook may send the model on within one turn
 
 # appended to the session's prompt for a sub-agent (the Agent tool): a fresh conversation under
 # the same instructions whose last message is handed back verbatim as a tool result

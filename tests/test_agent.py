@@ -291,7 +291,7 @@ async def test_an_agent_call_renders_like_any_call(tmp_path: Path) -> None:
     )
     rt = _runtime(tmp_path, fake)
     activities: list[str | None] = []
-    rt.loop._on_activity = activities.append
+    rt.loop.on_activity = activities.append
     out = io.StringIO()
     printer = Printer(out=out)
     async for ev in rt.loop.run_turn(OUTER):

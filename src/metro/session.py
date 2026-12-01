@@ -15,7 +15,7 @@ from typing import Any, Protocol, TextIO
 
 from metro import __version__
 from metro.config import metro_dir
-from metro.types import Message, Role, ToolResultBlock, user_message
+from metro.types import Message, Role, ToolResultBlock, summary_message, user_message
 
 
 def sessions_dir(root: Path | None = None) -> Path:
@@ -223,8 +223,7 @@ def replay(records: list[dict[str, Any]], saved: dict[str, list[Message]] | None
             messages.append(Message.from_dict(rec))
         elif kind == "compaction":
             kept = set(rec.get("kept_ids") or [])
-            summary = user_message(f"<summary>\n{rec.get('summary', '')}\n</summary>")
-            summary.id = str(rec.get("summary_id") or summary.id)
+            summary = summary_message(str(rec.get("summary", "")), id=str(rec.get("summary_id") or "") or None)
             messages = [summary, *[m for m in messages if m.id in kept]]
         elif kind == "checkpoint":
             saved[str(rec.get("name", ""))] = list(messages)

@@ -276,8 +276,8 @@ def resume_runtime(
     )
     # what the next prompt will carry, and the session totals so far, from the transcript
     last = next((m for m in reversed(messages) if m.usage is not None), None)
-    if last is not None and last.usage is not None:
-        rt.loop.context_used = last.usage.total_input + last.usage.output_tokens
+    if last is not None:
+        rt.loop.context_used = last.usage.next_context
     rt.loop.turn = meta.turns
     rt.loop.usage = Usage(
         input_tokens=max(0, meta.tokens_in - meta.cache_read),
@@ -294,7 +294,7 @@ def expand_slash_skill(runtime: Runtime, prompt: str) -> str:
         return prompt
     head, _, rest = prompt.partition("\n")
     name, _, args = head[1:].strip().partition(" ")
-    text = runtime.skills.load(name, args.strip())
-    if text is None:
+    skill = runtime.skills.for_user(name)
+    if skill is None:
         return prompt
-    return text + ("\n\n" + rest.strip() if rest.strip() else "")
+    return runtime.skills.load(skill, args.strip()) + ("\n\n" + rest.strip() if rest.strip() else "")

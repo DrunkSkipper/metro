@@ -14,6 +14,7 @@ import re
 from collections.abc import Iterable, Sequence
 from typing import Any
 
+from metro.auto_mode import AutoModeClassifier
 from metro.tools import Tool, ToolContext
 from metro.types import Allow, Ask, Decision, Deny, ToolCall, preview_of
 
@@ -194,7 +195,7 @@ class PermissionPolicy:
         self.deny_bash = list(deny_bash)
         self.trust = dict(trust or {})
         self.session_grants: set[str] = set()
-        self.auto: Any = None  # AutoModeClassifier, attached by build_runtime
+        self.auto: AutoModeClassifier | None = None  # attached by build_runtime; None = no classifier
 
     async def decide_async(self, call: ToolCall, tool: Tool, ctx: ToolContext, request: str = "") -> Decision:
         """Static rules first; in auto mode the remaining "ask" goes to the classifier."""

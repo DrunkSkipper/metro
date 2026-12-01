@@ -13,6 +13,7 @@ from metro.types import Message, ProviderEvent, ToolSpec
 
 class ProviderError(Exception):
     retryable = False
+    retry_after: str | None = None  # the server's Retry-After header, when it sent one
 
 
 class RetryableProviderError(ProviderError):

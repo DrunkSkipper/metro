@@ -52,7 +52,7 @@ explicitly; without that the suite spawned the user's real MCP servers.
 - `fast_sleep` fixture makes `asyncio.sleep` instant and records the requested delays —
   `retry_call` resolves `sleep` per call for exactly this reason; never bind it as a default arg.
 - `fresh_rich_styles` (autouse) clears rich's style caches (`Style.parse`, `Style._add`,
-  `render.rich_theme`) around every test: rich memoises a style's ANSI codes at its first render
+  `text.rich_theme`) around every test: rich memoises a style's ANSI codes at its first render
   and shares `Style` objects by value, so one test's colour system would fix the next test's.
   The pty fixture runs its child with `COLORTERM=truecolor`: the theme's hexes come out whole.
 - Provider wire tests replay recorded SSE through `httpx2.MockTransport`; MCP tests spawn
@@ -63,12 +63,22 @@ explicitly; without that the suite spawned the user's real MCP servers.
 
 ```
 cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
-        ├─ Repl (repl.py + render.py + status.py)                 │  UIEvents
+        ├─ Repl (repl.py + layout.py + commands.py                │  UIEvents
+        │            + render.py + status.py)                     │
         └─ verbs: doctor / sessions / mcp                         │
                  │                                                │
                  ▼                                                ▼
         app.build_runtime() ──► AgentLoop.run_turn() ──► frontend renders / resolves asks
 ```
+
+- **Module sizes say what goes where.** `repl.py` is the `Repl` (state, dispatch, the command
+  handlers `_cmd_*` behind `_HANDLERS`); `layout.py` is the prompt_toolkit prompt block
+  (`BottomPromptSession`, `painted`, `SHOWMODE`) and nothing else; `commands.py` is the slash
+  table (`COMMANDS`, `ARG_HINTS`, `COMMAND_HELP`, `help_text`) and the parsers (`parse_slash`,
+  `parse_shell`, `shell_body`); `text.py` is pure text geometry (sanitising, widths, wrapping,
+  the diff box rows, rich's markdown in the theme) with no terminal writes; `render.py` is the
+  `Printer` alone. `status.py` is the toolbar fragments and the Telegram status text (the old
+  scratch-row `StatusBar` is gone: no frontend attached it).
 
 - **`types.py` is the only shared vocabulary.** Loop, session, compaction and UI never import
   `anthropic`; the wire format lives in `provider/` alone (`block_to_dict` / `block_from_dict`,
@@ -78,6 +88,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   instructions/memory → *frozen* system prompt → tools → `PermissionPolicy` (with
   `AutoModeClassifier` attached as `.auto`) → `MCPManager` → `Compactor` → `AgentLoop` →
   `Runtime`. `resume_runtime` reuses the session's frozen prompt and repairs the transcript tail.
+  A frontend built around an existing loop gets the loop's activity through `AgentLoop.on_activity`
+  (a property; the REPL and Telegram both set it).
   Permission asks reach the frontend as `PermissionRequest.future`; each frontend resolves it
   its own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a TTY).
 - **Sub-agents** (`tools/agent.py`): the `Agent` tool spawns a fresh `AgentLoop` (session prompt +
@@ -109,7 +121,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   a command with substitution, backticks, redirection, a background job or a newline is never
   auto-allowed by a prefix. Double quotes do not suppress `$(...)` — only single quotes do.
   In `auto` mode only the "ask" bucket goes to the classifier model (`auto_mode.py`); static
-  rules always win.
+  rules always win. The loop takes a `PermissionPolicy` as it is (`decide_async`, `.auto`) — the
+  test fakes subclass `conftest.Policy`; what the classifier spends rides the turn's
+  `extra_usage` with compaction's and the sub-agents' (`TurnFinished` and the record count every
+  request the turn made).
 - **Cache-prefix stability is a design constraint.** The system prompt is composed once per
   session (no timestamps) and tools are sorted by name everywhere (`ToolRegistry.specs`,
   `to_sdk_tools`) because tools render before the system prompt. Don't introduce per-request
@@ -145,7 +160,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   error output, permission `"hook"` in the record, so the pairing holds), PostToolUse in `one(i)`
   (a block appended to the content as `[PostToolUse hook]`), PermissionRequest + Notification
   before a `PermissionRequest` is yielded, Stop after `_steps` ended with END_TURN (`block` →
-  `STOP_HOOK_NOTE` as the next user message, `_STOP_HOOK_CONTINUATIONS` = 5 per turn), PreCompact
+  `STOP_HOOK_NOTE` as the next user message, `STOP_HOOK_CONTINUATIONS` = 5 per turn), PreCompact
   in `_compact`; the Agent tool fires SubagentStop with the parent's hooks (sub-loops have
   `hooks=None`); the frontends call `rt.session_start()` (stdout → `loop.hook_context`, for the
   first turn only) and `rt.session_end()`. `--no-hooks` / `no_hooks` → `Runtime.hooks is None`.
@@ -159,12 +174,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   in the session record, never on the wire): a tool declares its one line, the loop and the
   frontends read it — no result is parsed by tool name. The call line is `● name(args)` in both
   (`Printer._call_line`, the viewer's tool row). The REPL prints the summary and the
-  diff as a box (`render.diff_box`: a rounded frame — top, bottom and the side `│` cells are the
+  diff as a box (`text.diff_box`: a rounded frame — top, bottom and the side `│` cells are the
   frame's, dim; the ground paints only the inside — `-`/`+` rows on the theme's red/green grounds;
   markdown goes through `_write` too, so `_rows` is exact) and the Ctrl-O viewer the same rows by
   class, its box one column short of the width (its window wraps a row that reaches the edge —
   a blank row under every line). A line of an answer ending in `?` is
-  bold (`render.model_markdown`: strong tokens added around rich's parsed inline tokens, so no
+  bold (`text.model_markdown`: strong tokens added around rich's parsed inline tokens, so no
   `**` in the text clashes; thinking is rendered with `questions=False`; Telegram's
   `markdown_to_html` flattens inner `<b>` into one span).
 - **Themes** (`theme.py`, vim's colorschemes): a `Theme` is hex colours by role (`fg` the text
@@ -179,7 +194,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   after every reset inside the row (a coloured fragment's `␛[0m` would drop the ground for the
   plain text after it), the row padded to the terminal width, closed with a reset; `_partial`
   carries a write's row without a newline. The model's markdown wears the theme in both renderers:
-  `Theme.markdown_styles()` as rich's `markdown.*` rules (`render.rich_theme`, cached — rich's own
+  `Theme.markdown_styles()` as rich's `markdown.*` rules (`text.rich_theme`, cached — rich's own
   are the ANSI palette). The viewer: `transcript.viewer_style` (the base rule `""`, the block
   classes, the diff grounds) on styled windows (`class:transcript` — prompt_toolkit writes no
   cell of an unstyled Window's empty area). The prompt block: the base rule and the toolbar rule
@@ -210,7 +225,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `metro mcp telegram --poll` when `sys.frozen` (a PyInstaller build, `metro.spec`, is its own
   interpreter and has no `-m`).
 - **REPL**: one live prompt_toolkit prompt with `patch_stdout`; the bottom toolbar *is* the
-  status line (`StatusModel` → toolbar / OSC title / Telegram text; a running call is
+  status line (`StatusModel` → toolbar / Telegram text; a running call is
   `⏵ executing <tool>` — `loop._run_tool` sets it, the arguments stay on the call line — and
   the totals read `↓ in · ↑ out`). Colours come from the
   `[status]` table (`StatusTheme`): a `Style` rule on `class:bottom-toolbar` passed to
@@ -247,7 +262,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   heights, so a wrapped line counts as its rows; the cursor keeps its line unless it would leave
   the window, and is moved *before* the scroll offset is set — the next render clamps the offset
   to what keeps the cursor's line whole and visible, which would otherwise undo the scroll.
-  The prompt sits at the screen bottom just above the toolbar (`_BottomPromptSession`: a filler
+  The prompt sits at the screen bottom just above the toolbar (`layout.BottomPromptSession`: a filler
   `Window` above, the input capped at its own height, `─` rules around the input row; the block
   is gated on `renderer_height_is_known` so it does not jump a frame after CPR).
   Vim keys by default (`Config.editing_mode`, `[repl] editing_mode`, `/keys vi|emacs`): in
@@ -258,12 +273,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   swallows every other key, the other bindings carry `~slider`, the input cursor is hidden
   while open); `/effort [level]` sets directly. The outline's lower rule carries vim's mode in
   vim's own showmode words (`Repl._showmode`, written over the `─` fill at the left as
-  `_BottomPromptSession(label=…)`: `─ -- INSERT -- ───…`, bold and `nodim` over the rule's style;
+  `BottomPromptSession(label=…)`: `─ -- INSERT -- ───…`, bold and `nodim` over the rule's style;
   `_SHOWMODE`; nothing under emacs — vim's last line, the one above the ruler), and the footer
   row (`Repl._footer`, under the toolbar) the permission mode — auto yellow, yolo bright red,
   ask dim; Shift+Tab cycles it. Esc never denies a permission
   ask — it is vim's normal-mode key; y/n/a answer. Sub-agents in flight get a row *under* the
-  footer (`_BottomPromptSession(agents_bar=…)`, a `ConditionalContainer` on
+  footer (`BottomPromptSession(agents_bar=…)`, a `ConditionalContainer` on
   `rt.agents.active` — out of the layout otherwise; `Repl._agents_bar`: glyph, number,
   description, state, steps, age, `Ctrl-A manage`) and a menu over the input block like the
   slider (`_agents_float`, `widgets.agents_menu`/`menu_box`; Ctrl-A — it shadows emacs'
@@ -282,11 +297,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `/btw <question>` is a side question outside the session (`AgentLoop.ask`: the session's prompt
   plus `SIDE_QUESTION_PROMPT`, no tools, no transcript, nothing recorded; it runs like `/compact`
   — a task from the idle prompt, inline from the drain — and renders and cancels like a turn).
-  `/help` is generated from the `COMMANDS` table in `repl.py` — add commands there, not in prose
-  (and in `COMMAND_HELP` next to it: a command without a description fails at startup).
+  `/help` is generated from the `COMMANDS` table in `commands.py` — add commands there, not in
+  prose: the name in `COMMANDS` (with its `ARG_HINTS` entry), its line in `COMMAND_HELP` (the popup
+  needs one) and its handler `Repl._cmd_<name>` in `repl._HANDLERS`; the import-time check and
+  `test_help_lists_every_command` fail on a name missing from either.
   Typing `/` completes (`completion.py`): `SlashCompleter` over the commands (alphabetically),
   the skills and the values `/effort` `/keys` `/theme` `/queue` `/resume` `/model` take; the list is a row
-  of the input block between the thinking row and the upper rule (`_BottomPromptSession(menu=…)`,
+  of the input block between the thinking row and the upper rule (`BottomPromptSession(menu=…)`,
   `COMPLETION_ROWS = 6`, a `ConditionalContainer` over a `dont_extend_height` Window), so the
   block grows by its height: the scrolled output above moves up while the list is open and blank
   rows stay there until the next output (the renderer never shrinks its region; a terminal cannot
@@ -321,8 +338,8 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
 - `str.replace("", x)` inserts `x` between every character (a reversed slice is `""`).
 - `patch_stdout()` defaults to `raw=False`, whose `Vt100_Output.write` turns every ESC into `?`.
   The REPL uses `raw=True` and strips control sequences from untrusted text in
-  `render.safe_text` — keep both halves. `Printer.message()` takes pre-styled text, so it is not
-  a sanitising sink.
+  `text.safe_text` — keep both halves. `Printer.message()` takes pre-styled text, so it is not
+  a sanitising sink (`Printer.note()` is a dim `message()`: the same).
 - Under `patch_stdout`, **never write a partial line**: the renderer redraws the prompt at the
   cursor but moves rows with `\r\n` (absolute column 0), so the next erase wipes the row the
   partial text landed on. Every `Printer` write ends in a newline; thinking is buffered.

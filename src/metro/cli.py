@@ -145,17 +145,15 @@ def main(argv: list[str] | None = None) -> int:
     except ConfigError as e:
         print(f"metro: {e}", file=sys.stderr)
         return 2
-    prompt = " ".join(args.prompt).strip() or None
-    if prompt is None:
-        if sys.stdin.isatty():
-            prompt = None  # REPL
-        else:
-            prompt = _piped_stdin().strip()
-            if not prompt:
-                print("metro: empty prompt", file=sys.stderr)
-                return 2
-    elif (extra := _piped_stdin().strip()) if prompt else False:
-        prompt = f"{prompt}\n\n{extra}"
+    prompt = " ".join(args.prompt).strip()
+    if not prompt and sys.stdin.isatty():
+        prompt = None  # nothing typed at a terminal: the REPL
+    elif not sys.stdin.isatty():  # piped stdin is the prompt, or appended to it
+        extra = _piped_stdin().strip()
+        prompt = f"{prompt}\n\n{extra}".strip() if prompt else extra
+        if not prompt:
+            print("metro: empty prompt", file=sys.stderr)
+            return 2
     try:
         return asyncio.run(_run(cfg, args, prompt))
     except KeyboardInterrupt:

@@ -972,3 +972,53 @@ One entry per work session. Format:
   (now to the next edge); `test_a_firehose…` and the `third`s
 - next: the viewer's own key to toggle follow; `/save` with no name (a turn number); the
   Telegram frontend gets neither `!` nor `/save`
+
+## 2026-12-01 — an architect's pass: dead paths, typed seams, repl.py and render.py split (Claude Code's turn)
+- did: read the whole tree as an architect, then streamlined it in four verified stages.
+  Removed what evolution had left behind: the scratch-row `StatusBar` with `render_line`,
+  `render_title` and the `Printer(status=…)` branches in five places (no frontend attached it —
+  the toolbar is the status line); `Printer.set_thinking_expanded` (the Ctrl-O toggle it served
+  became the viewer), `compact.summary_from_record`, `repl.PHASE_NOTE`, `bash_tool`,
+  `Config.prices_for`. Typed the seams the loop had duck-typed: `permissions: PermissionPolicy`
+  (the `getattr(…, "decide_async")` existed only for the test fakes — they subclass
+  `conftest.Policy` now), `PermissionPolicy.auto`, the `Compactor` protocol declares `last` and
+  `fast_model`, `ProviderError.retry_after`, `STOP_HOOK_CONTINUATIONS` public. One
+  `types.summary_message` for the `<summary>` message (was built in compact and session), one
+  `Usage.next_context` for the context arithmetic (was four copies). Split `repl.py` (1657 lines)
+  into `repl.py` + `layout.py` (`BottomPromptSession`, `painted`, `SHOWMODE`) + `commands.py`
+  (the slash table and parsers); `render.py` into `text.py` (pure geometry, no terminal writes)
+  and the `Printer`. The 22-branch `/command` chain is one `_cmd_<name>` per command behind
+  `_HANDLERS`, checked against `COMMANDS` at import; `/retry`, `/compact`, `/btw` are handlers
+  too, run through `_like_a_turn` (awaited in the drain, the turn task from the prompt), and
+  `_run_then_drain` owns the queue cleanup for both `_drain` and the turn-like commands.
+  `Printer.note()` for the sixteen `message(_color(…, dim_code))` pairs. Two fixes found on the
+  way: `telegram_ui` set `loop.on_activity`, an attribute the loop never read (it reads
+  `_on_activity`) — now a property both frontends set; the auto-mode classifier's spend went to
+  the live totals but not to the `turn_end` record, so a resumed session showed less than the
+  live one had — it rides `extra_usage` with compaction's and the sub-agents' now. And
+  `SkillRegistry.for_user`/`for_model` wire the two invocation flags that were parsed and never
+  read (`user-invocable: false` is not a slash command; the Skill tool refuses
+  `disable-model-invocation: true`). Tests: 344 (349 − the 6 that tested removed code, + the
+  invocation flags); CLAUDE.md and the README's diagram, Phase 3 and decisions log follow.
+- learned: a review that reads every line finds what a grep for "unused" cannot — the Telegram
+  assignment looked right for weeks because the REPL did the same thing correctly with the
+  private name; "kept but unattached" is how dead code defends itself (the README said so in
+  plain words); duck-typing in production code that only the test fakes need is the fake's
+  contract leaking into the loop — name the contract (`conftest.Policy`) and the `getattr` goes;
+  a scripted cut by "blank line then unindented" fails on module constants packed without blank
+  lines — anchor on the exact first lines instead; a rename `_terminal_size` → `terminal_size`
+  through `str.replace` also hit `shutil.get_terminal_size` — rename definitions, not
+  substrings, or lint immediately after (ruff found it in a second).
+- broke: the first `make check` after typing the loop: 19 failures, all the fakes without
+  `decide_async`; `test_resume_runtime_restores_totals_and_context` expected the record's
+  under-count (300 in / 10 out) — now 350 / 15 with the classifier's 50 / 5, which is the point;
+  the test that monkeypatched `render.Markdown` had to follow `model_markdown` to `metro.text`;
+  an extra `)` from a scripted deletion, and `STOP_HOOK_CONTINUATIONS` renamed at the import but
+  not at the two uses.
+- next: `Agent.run` (tools/agent.py, ~110 lines with the cancel accounting) and
+  `loop._run_tools` (~135) are the two long methods left — both linear and commented, worth a
+  split only with a regression test each; `Repl.__init__` (100 lines) could build its prompt
+  session in a method; `Config.apply_toml` is a 110-line chain of `replace(cfg, …)` that a
+  per-table parser would flatten; `TelegramAPI.get_me/delete_message/send_chat_action` have no
+  caller (kept as the client's surface); `prompts.git_branch` and `StatusModel.refresh_git` both
+  shell out to git for the branch.

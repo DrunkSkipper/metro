@@ -244,8 +244,10 @@ async def test_resume_runtime_restores_totals_and_context(tmp_path: Path) -> Non
     meta = find_session("latest", cwd=tmp_path)
     rt2 = resume_runtime(cfg, meta, provider=FakeProvider([Say("ok")]))
     assert rt2.loop.turn == 1
-    assert rt2.loop.usage.output_tokens == 10 and rt2.loop.usage.total_input == 300
-    assert rt2.loop.cost_usd == pytest.approx(200 / 1e6)  # uncached input only
+    # the auto-mode classifier's request rides with the turn (50 in / 5 out): the record, and so a
+    # resume, counts every request the turn made — as the live loop's totals did all along
+    assert rt2.loop.usage.output_tokens == 15 and rt2.loop.usage.total_input == 350
+    assert rt2.loop.cost_usd == pytest.approx(250 / 1e6)  # uncached input only, the classifier's included
     assert rt2.loop.context_used == 155  # the last response is what the next prompt carries
 
 

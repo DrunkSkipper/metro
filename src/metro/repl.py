@@ -1,4 +1,4 @@
-"""The REPL: one live prompt_toolkit prompt whose bottom toolbar is the status line.
+"""The REPL: one live prompt (`layout.BottomPromptSession`) whose bottom toolbar is the status line.
 
 The prompt stays up while a turn runs, at the bottom of the screen just above the toolbar. Turn
 output goes through `patch_stdout`, so text scrolls *above* the prompt and the toolbar is always
@@ -8,58 +8,39 @@ prompt joins it (echoed at once, the model reads it with the next tool results),
 behind it silently (FIFO, `/queue` lists it) — its bold `> ` line is printed when the drain
 dispatches it; `! command` runs in the shell at once — the output in whole under its echoed
 line — and the command with its output go to the model as the next prompt; during a turn it
-queues like a command; Ctrl-C cancels the running turn; permission
-asks are answered with y / n / a at the same prompt. Accepted prompts are echoed as bold `> `
-lines (prompt_toolkit erases the input block on accept); Ctrl-O opens the full transcript
-on the alternate screen (`transcript.py`); Ctrl-T floats the effort slider (`widgets.py`) over
-the input block — modal while open: h / l / arrows move, Enter sets, Esc cancels, every other
-key is swallowed. Typing `/` completes commands, skills and argument values: a list of up to
-`COMPLETION_ROWS` rows between the thinking row and the input's upper rule (`completion.py`),
-which pushes the scrolled output up while it is open; Tab / arrows pick, Enter runs what is in
-the input. One `asyncio.run`.
+queues like a command; Ctrl-C cancels the running turn; permission asks are answered with
+y / n / a at the same prompt. Accepted prompts are echoed as bold `> ` lines (prompt_toolkit
+erases the input block on accept); Ctrl-O opens the full transcript on the alternate screen
+(`transcript.py`); Ctrl-T floats the effort slider (`widgets.py`) over the input block — modal
+while open: h / l / arrows move, Enter sets, Esc cancels, every other key is swallowed. Typing
+`/` completes commands, skills and argument values (`commands.py`, `completion.py`): a list of up
+to `COMPLETION_ROWS` rows between the thinking row and the input's upper rule, which pushes the
+scrolled output up while it is open; Tab / arrows pick, Enter runs what is in the input. One
+`asyncio.run`.
 """
 
 from __future__ import annotations
 
 import asyncio
-import re
 import shutil
 import sys
 import time
 from collections import deque
-from dataclasses import dataclass, replace
+from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any, TextIO
 
-from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
 from prompt_toolkit.enums import EditingMode
-from prompt_toolkit.filters import (
-    Condition,
-    has_completions,
-    is_done,
-    renderer_height_is_known,
-    to_filter,
-    vi_navigation_mode,
-)
+from prompt_toolkit.filters import Condition, has_completions, is_done, vi_navigation_mode
 from prompt_toolkit.formatted_text import StyleAndTextTuples
-from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding import KeyBindings
-from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.layout import (
-    ConditionalContainer,
-    Float,
-    FloatContainer,
-    HSplit,
-    Layout,
-    Window,
-)
+from prompt_toolkit.layout import ConditionalContainer, Float, Window
 from prompt_toolkit.layout.containers import AnyContainer
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
-from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
 from prompt_toolkit.patch_stdout import patch_stdout
-from prompt_toolkit.renderer import CPR_Support
 
 from metro import __version__
 from metro.app import (
@@ -70,15 +51,19 @@ from metro.app import (
     expand_slash_skill,
     resume_runtime,
 )
+from metro.commands import ARG_HINTS, COMMAND_HELP, COMMANDS, Command, help_text, parse_shell, parse_slash, shell_body, shell_prompt
+from metro.compact import Compactor
 from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, metro_dir
 from metro.hooks import DEFAULT_TIMEOUT
-from metro.prompts import SHELL_NOTE
-from metro.render import Printer, safe_text
+from metro.layout import BLOCK, GLYPH, SHOWMODE, BottomPromptSession, file_history
+from metro.render import Printer
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, render_toolbar
+from metro.text import safe_text
 from metro.theme import BUILT_INS
 from metro.tools.agent import SubAgent
+from metro.tools.skill import SkillTool
 from metro.transcript import render_transcript_lines, rich_color_system, show_transcript, ui_color_depth
 from metro.types import (
     LoopError,
@@ -92,144 +77,11 @@ from metro.types import (
 )
 from metro.widgets import agents_menu, effort_slider
 
-COMMANDS = (
-    "help",
-    "mcp",
-    "exit",
-    "quit",
-    "clear",
-    "usage",
-    "skills",
-    "permissions",
-    "model",
-    "reload",
-    "retry",
-    "sessions",
-    "resume",
-    "compact",
-    "queue",
-    "effort",
-    "keys",
-    "theme",
-    "agents",
-    "btw",
-    "save",
-    "hooks",
-)
-PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
 _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
 _AGENT_HISTORY = object()  # Enter in the sub-agent menu: open that sub-agent's transcript
 _CTRL_D_AGAIN_S = 3.0  # Ctrl-D on an empty prompt warns once; the second press within this quits
-_ARG_HINTS = {
-    "compact": " [focus]",
-    "model": " <id>",
-    "resume": " [name|id]",
-    "save": " <name>",
-    "queue": " [clear]",
-    "effort": " [level]",
-    "keys": " [vi|emacs]",
-    "theme": " [name]",
-    "btw": " <question>",
-}
 COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
-# one line per command for the completion popup; a command without one fails at startup
-COMMAND_HELP = {
-    "help": "list the commands and keys",
-    "mcp": "MCP server status",
-    "exit": "leave the REPL",
-    "quit": "leave the REPL",
-    "clear": "start a new session",
-    "usage": "tokens, cost and context so far",
-    "skills": "list the loaded skills",
-    "permissions": "the permission mode and the session grants",
-    "model": "show or set the model id",
-    "reload": "reload instructions, memory index and skills",
-    "retry": "run the last prompt again",
-    "sessions": "recent sessions for this directory",
-    "resume": "resume a session (the latest by default)",
-    "compact": "summarise the transcript, optionally focusing on a topic",
-    "queue": "list the prompts joining the turn and the inputs queued behind it",
-    "effort": "show or set the effort level (Ctrl-T)",
-    "keys": "show or set vi / emacs keys",
-    "theme": "show or set the colour theme (for this session)",
-    "agents": "the running sub-agents: select one, see its history, pause or cancel it (Ctrl-A)",
-    "btw": "ask a side question outside the session, nothing kept",
-    "save": "save the context here under a name (/resume <name> goes back to it)",
-    "hooks": "the lifecycle hooks configured, per event",
-}
-_GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
-_BLOCK = "class:metro-block"  # carries no rule: a Window with a style gets its whole area written
-# the prompt outline's vim mode, in vim's own showmode words; prompt_toolkit's multiple-cursor
-# insert and one-character replace are vim's insert and replace
-_SHOWMODE = {
-    InputMode.INSERT: "-- INSERT --",
-    InputMode.INSERT_MULTIPLE: "-- INSERT --",
-    InputMode.NAVIGATION: "-- NORMAL --",
-    InputMode.REPLACE: "-- REPLACE --",
-    InputMode.REPLACE_SINGLE: "-- REPLACE --",
-}
-
-
-def help_text() -> str:
-    """Built from COMMANDS so the help cannot drift from the dispatch again."""
-    names = " ".join(f"/{c}{_ARG_HINTS.get(c, '')}" for c in COMMANDS)
-    return (
-        f"commands: {names}; /<skill-name> args loads a skill; Tab completes commands, skills and "
-        "argument values (↑/↓ or Tab cycle the popup, Enter runs what is in the input); Enter "
-        "during a turn: a prompt joins it (echoed at once, the model reads it with the next tool "
-        "results) and a command queues behind it, echoed when it runs; /queue lists both at once; "
-        "! command runs in the shell here and now, its output in full, and the command with its "
-        "output go to the model as your prompt; Ctrl-C kills it; /save <name> keeps the context "
-        "here and /resume <name> goes back to it (a session id resumes that session); "
-        "Ctrl-C cancels the turn together with the queue (or exits "
-        "on an empty prompt); "
-        "Ctrl-O opens the full transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim "
-        "keys by default (Esc → normal mode, j/k history; /keys emacs); Ctrl-D exits"
-    )
-
-
-@dataclass
-class Command:
-    name: str
-    args: str
-
-
-def parse_slash(text: str) -> Command | None:
-    """`/name args` for a known command; None otherwise (maybe a skill, maybe a typo)."""
-    if not text.startswith("/"):
-        return None
-    head, _, rest = text.partition("\n")
-    name, _, args = head[1:].strip().partition(" ")
-    if name in COMMANDS or name in PHASE_NOTE:
-        return Command(name, (args + " " + rest).strip())
-    return None
-
-
-def parse_shell(text: str) -> str | None:
-    """`!command` / `! command`: the shell command to run directly, no model deciding it; None
-    for the rest."""
-    return text[1:].strip() if text.startswith("!") else None
-
-
-_TIMING = re.compile(r"\[\d+\.\ds\]\Z")  # the bash tool's last line, `[{elapsed:.1f}s]` for the model
-
-
-def shell_body(content: str) -> str:
-    """A `! command`'s run without the bash tool's trailing timing line: the REPL prints its own
-    duration row and the model need not read one."""
-    return content[: -len(m.group())].strip("\n") if (m := _TIMING.search(content)) else content
-
-
-def shell_prompt(command: str, output: str) -> str:
-    """A `! command`'s run (`shell_body`) as the user's next prompt (`SHELL_NOTE`): the model
-    reads the output."""
-    return SHELL_NOTE.format(command=command, output=output)
-
-
-def file_history(path: str) -> Any:
-    Path(path).parent.mkdir(parents=True, exist_ok=True)
-    return FileHistory(path)
 
 
 class _ExitSignal(Exception):
@@ -246,118 +98,6 @@ class _AgentHistorySignal(Exception):
     pass
 
 
-def painted(container: AnyContainer, style: str) -> None:
-    """Give a Window (through a ConditionalContainer) a style, so prompt_toolkit writes its whole
-    area: it writes no cell it was not asked for, and a Window with an empty `style` leaves the
-    right side of its row on the terminal's own background — `_apply_style` fills an area only for
-    a styled Window, and the base rule (`viewer_style`, `toolbar_style`) then colours the cells."""
-    window = container.content if isinstance(container, ConditionalContainer) else container
-    if isinstance(window, Window):
-        window.style = style
-
-
-class _BottomPromptSession[T](PromptSession[T]):
-    """A prompt whose line sits just above the toolbar, at the bottom of the screen.
-
-    prompt_toolkit's layout gives the input Window every spare row, so the prompt lands at the top
-    of the layout with the toolbar far below. Here the input is capped at its own text height and
-    an empty filler Window above it takes the spare rows: output written through `patch_stdout`
-    (the renderer erases the layout from its top row and redraws it below the text) lands where
-    the filler was, and prompt + toolbar stay at the bottom. The rules are Windows filled with
-    `─`: the upper one sits inside the main input container, right above the input row, so the
-    thinking line above it stays outside the outline; the lower one separates input and toolbar
-    and carries vim's mode words at its left (`label`), as vim's showmode sits on its last line.
-    The `/` popup (`menu`) is a row of that container between the thinking row and the upper
-    rule, so it grows with the block and the output above gives way. The structure this relies
-    on was verified against prompt_toolkit 3.0.53; a restructured upstream layout fails loudly
-    here, at construction.
-    """
-
-    def __init__(
-        self,
-        *args: Any,
-        rule_style: str = "dim",
-        footer: Any = None,
-        floats: list[Float] | None = None,
-        menu: AnyContainer | None = None,
-        agents_bar: AnyContainer | None = None,
-        label: Any = None,
-        **kwargs: Any,
-    ) -> None:
-        self.rule_style = rule_style  # read by _create_layout, which PromptSession.__init__ runs
-        self.footer = footer  # formatted-text callable: the hint row under the toolbar
-        self.floats = list(floats or [])  # drawn over the input block, from its bottom row up
-        self.menu = menu  # the completion popup, a row of the block above the upper rule
-        self.agents_bar = agents_bar  # a row under the hint row, while sub-agents are in flight
-        self.label = label  # formatted-text callable: the words over the lower rule, at its left
-        super().__init__(*args, **kwargs)
-
-    def _rule(self, label: Any = None) -> Window:
-        """A row of `─`. With `label`, its text is written over the fill at the left and the fill
-        runs on to the right edge: prompt_toolkit paints the `char` area before the body, and the
-        label's own style comes last (`nodim` lifts the words off the rule's dim)."""
-        content = FormattedTextControl(label) if label is not None else None
-        return Window(content, char="─", style=self.rule_style, height=1, dont_extend_height=True)
-
-    def _create_layout(self) -> Layout:
-        layout = super()._create_layout()
-        layout.current_window.dont_extend_height = to_filter(True)
-        # Drawn only once the rows below the cursor are known: the CPR answer arrives one redraw
-        # late, and a prompt drawn at the cursor first would jump a frame later. A terminal that
-        # never answers is declared after CPR_TIMEOUT, and only then is the gate skipped.
-        cpr_dead = Condition(lambda: get_app().renderer.cpr_support == CPR_Support.NOT_SUPPORTED)
-        visible = renderer_height_is_known | cpr_dead
-        outer = layout.container  # HSplit: [main input, toolbars..., bottom toolbar]
-        main = outer.children[0]  # ConditionalContainer: the frame, or (default) the main input
-        rows = main.alternative_content.content  # HSplit: [rows above the input, input, search]
-        prompt_rows, *rest = rows.children
-        # the `/` popup, when there is one, is a row between the thinking row and the upper rule
-        main.alternative_content.content = HSplit([prompt_rows, *([self.menu] if self.menu is not None else []), self._rule(), *rest])
-        # prompt_toolkit's completion menus float at the cursor *inside* this container — two
-        # rows tall here, so they would show one clipped row over the upper rule. The REPL draws
-        # its own as a row of the container instead (Repl._completion_menu).
-        menus = (CompletionsMenu, MultiColumnCompletionsMenu)
-        main.alternative_content.floats = [f for f in main.alternative_content.floats if not isinstance(f.content, menus)]
-        # the theme's ground under every row of the block: prompt_toolkit writes no cell it was not
-        # asked for, and a Window with an empty `style` leaves the right side of its row on the
-        # terminal's own background — the input row, the thinking and search rows
-        for container in (prompt_rows, *rest):
-            painted(container, _BLOCK)
-        rows = [main, self._rule(self.label), *outer.children[1:]]
-        if self.footer is not None:
-            rows.append(
-                Window(
-                    FormattedTextControl(self.footer, style="class:bottom-toolbar.text"),
-                    height=1,
-                    dont_extend_height=True,
-                )
-            )
-        if self.agents_bar is not None:
-            rows.append(self.agents_bar)  # under the hint row: the mode row, then the sub-agents
-        block = ConditionalContainer(HSplit(rows), visible)
-
-        def filler_rows() -> int:
-            """The filler's *preferred* height: the rows above the block. Live renders extend the
-            filler anyway, but the done-state render on Enter uses preferred heights — with a
-            preferred-0 filler it would redraw the block at the layout's top row, teleporting the
-            accepted line upwards and erasing the free space."""
-            app = get_app()
-            try:
-                above = app.renderer.rows_above_layout
-            except Exception:
-                return 0  # height unknown until the first CPR answer
-            size = app.output.get_size()
-            inner = block.preferred_height(size.columns, size.rows).preferred
-            return max(0, size.rows - above - inner)
-
-        # The floats live in the block's own FloatContainer, so `bottom=0` is "over the block's
-        # bottom rows" whatever its height. (Not the filler: a float cannot leave the layout
-        # region, and the filler is what is left of the screen once output has scrolled — often
-        # nothing. Over the block, nothing scrolls and no output is covered.)
-        block = FloatContainer(block, floats=self.floats)
-        return Layout(HSplit([Window(height=filler_rows), block]), layout.current_window)
-
-
 class Repl:
     def __init__(
         self,
@@ -372,7 +112,7 @@ class Repl:
         self.cwd = cwd
         self.out = out
         self.rt = runtime or build_runtime(cfg, cwd, on_activity=self._on_activity)
-        self.rt.loop._on_activity = self._on_activity  # an injected runtime (tests) reports too
+        self.rt.loop.on_activity = self._on_activity  # an injected runtime (tests) reports too
         pc = cfg.active_provider()
         self.model = StatusModel(
             cwd=cwd,
@@ -419,7 +159,7 @@ class Repl:
             Sources(
                 # alphabetical like the skills: /help's order is not one a user can guess
                 commands={c: COMMAND_HELP[c] for c in sorted(COMMANDS)},
-                arg_hints=_ARG_HINTS,
+                arg_hints=ARG_HINTS,
                 skills=lambda: [(s.qualified_name, s.description) for s in self.rt.skills.all()],
                 sessions=self._session_choices,
                 models=self._model_choices,
@@ -430,7 +170,7 @@ class Repl:
         # The toolbar Window carries `class:bottom-toolbar` (prompt_toolkit default: `reverse`):
         # the style drops reverse video, paints the toolbar row with the theme's ground and puts
         # the colour theme's text colour and ground under the whole block (`_ui_style`).
-        self.pt = _BottomPromptSession(
+        self.pt = BottomPromptSession(
             self._prompt_message,  # callable: re-rendered on invalidate (the thinking line)
             multiline=True,
             history=history or file_history(str(metro_dir() / "history")),
@@ -642,8 +382,8 @@ class Repl:
             question = self.printer.theme.warn_style  # a prompt_toolkit style string, not ANSI
             rows.append((question, "  Allow? [y]es [n]o [a]lways (this session)\n"))
         if not rows:
-            return _GLYPH
-        return [*rows, ("", _GLYPH)]
+            return GLYPH
+        return [*rows, ("", GLYPH)]
 
     def _showmode(self) -> StyleAndTextTuples:
         """Vim's mode in vim's own showmode words, written over the lower rule of the outline at
@@ -651,7 +391,7 @@ class Repl:
         where the rule stays plain. The words are bold and not dim: the rule's style is the
         window's, the fragment's own comes last."""
         app = self.pt.app
-        words = _SHOWMODE.get(app.vi_state.input_mode) if app.editing_mode == EditingMode.VI else None
+        words = SHOWMODE.get(app.vi_state.input_mode) if app.editing_mode == EditingMode.VI else None
         if not words:
             return []
         return [("", "─ "), ("bold nodim", words), ("", " ")]
@@ -807,7 +547,7 @@ class Repl:
     def _agents_bar_widget(self) -> AnyContainer:
         """One row under the hint row, only while sub-agents are in flight — a ConditionalContainer
         keeps it out of the layout otherwise, so the block is exactly as tall as its rows."""
-        row = Window(FormattedTextControl(self._agents_bar), height=1, dont_extend_height=True, style=_BLOCK)
+        row = Window(FormattedTextControl(self._agents_bar), height=1, dont_extend_height=True, style=BLOCK)
         return ConditionalContainer(row, filter=Condition(lambda: bool(self.rt.agents.active)))
 
     def _agents_bar(self) -> StyleAndTextTuples:
@@ -936,9 +676,6 @@ class Repl:
         self.model.set_activity(text)
         self._invalidate()
 
-    def _color(self, text: str, code: str) -> str:
-        return self.printer.colorize(code, text)
-
     def _disarm_ctrl_d(self, buffer: Any) -> None:
         self._ctrl_d_at = 0.0
 
@@ -953,7 +690,7 @@ class Repl:
             app.exit(result=_EXIT)
         else:
             self._ctrl_d_at = time.monotonic()
-            self.printer.message(self._color("press Ctrl-D again to quit", self.printer.theme.dim_code))
+            self.printer.note("press Ctrl-D again to quit")
             app.invalidate()
 
     def _running(self) -> bool:
@@ -972,7 +709,7 @@ class Repl:
             self._injected_raw.clear()
             self.model.queued = 0
             note = f"cancelled ({dropped} queued dropped)" if dropped else "cancelled"
-            self.printer.message(self._color(note, self.printer.theme.dim_code))
+            self.printer.note(note)
 
     async def _wait_idle(self) -> None:
         tasks = [t for t in (self.turn_task, *self.btw_tasks) if t is not None]
@@ -1009,9 +746,9 @@ class Repl:
         self._banner()
         try:
             for note in await self.rt.connect_mcp():
-                self.printer.message(self._color(f"metro: {note}", self.printer.theme.dim_code))
+                self.printer.note(f"metro: {note}")
             for note in await self.rt.session_start():
-                self.printer.message(self._color(f"metro: {note}", self.printer.theme.dim_code))
+                self.printer.note(f"metro: {note}")
             self._refresh_mcp_status()
             while not self.exiting:
                 if self.serialize_prompts:
@@ -1055,7 +792,7 @@ class Repl:
         try:
             # raw=True: the proxy's default goes through Vt100_Output.write, which replaces every
             # ESC with '?', so the Printer's own ANSI printed as `?[2m…?[0m` (untrusted text is
-            # stripped in render.safe_text instead)
+            # stripped in text.safe_text instead)
             with patch_stdout(raw=True):
                 result = await self.pt.prompt_async(default=self._draft)
         except (EOFError, KeyboardInterrupt):
@@ -1110,18 +847,23 @@ class Repl:
         self.model.queued = len(self.queue)
         self._invalidate()
         if self.cfg.no_status:
-            self.printer.message(self._color(f"  (queued #{len(self.queue)})", self.printer.theme.dim_code))
+            self.printer.note(f"  (queued #{len(self.queue)})")
 
     async def _drain(self, text: str) -> None:
         """The first input, then everything queued meanwhile, in order. This task *is* the turn
         task, so Ctrl-C cancels whatever runs here and the queue is dropped with it."""
+        if await self._run_then_drain(self._run_input(text, drain=True)):
+            self.exiting = True
+
+    async def _run_then_drain[T](self, run: Awaitable[T]) -> T:
+        """`run`, then whatever was queued meanwhile (`_drain_rest`). The queue is dropped and its
+        counter cleared however `run` ends — even when it raised: a stale queue would run on the
+        next Enter, and the toolbar would keep showing "N queued" at an idle prompt."""
         try:
-            if await self._run_input(text, drain=True):
-                self.exiting = True
+            result = await run
             await self._drain_rest()
+            return result
         finally:
-            # even when an input raised: a stale queue would run on the next Enter, and the
-            # toolbar would keep showing "N queued" at an idle prompt
             self.queue.clear()
             self.model.queued = 0
             self._invalidate()
@@ -1171,7 +913,7 @@ class Repl:
             if cmd.args:
                 self._start_btw(cmd.args)
             else:
-                self.printer.message("usage: /btw <question> — answered outside the session")
+                await self._command(cmd)  # the usage line
         elif cmd is None and not text.startswith("!"):
             self._inject(text)
         else:
@@ -1189,7 +931,7 @@ class Repl:
         self._echo(raw)
         self.rt.loop.inject(text)
         self._injected_raw[text] = raw  # what /queue shows: the typed form, not a skill's body
-        self.printer.message(self._color(f"  ({self._injection_note()})", self.printer.theme.dim_code))
+        self.printer.note(f"  ({self._injection_note()})")
 
     def _injection_note(self) -> str:
         if self.rt.loop.running:
@@ -1220,34 +962,8 @@ class Repl:
             return False
         cmd = parse_slash(text)
         if cmd is not None:
-            if cmd.name == "retry":
-                if not self.last_prompt:
-                    self.printer.message("nothing to retry")
-                    return False
-                self.printer.message("retrying the last prompt")
-                text = self.last_prompt
-            elif cmd.name == "compact":
-                compactor = self.rt.loop.compactor
-                if compactor is None:
-                    self.printer.message("compaction is disabled (context limit 0)")
-                elif compactor.split_index(self.rt.loop.messages) is None:
-                    self.printer.message("nothing to compact yet")
-                elif drain:
-                    await self._compact(compactor, cmd.args)  # already inside the turn task
-                else:
-                    self.turn_task = asyncio.create_task(self._compact_then_drain(compactor, cmd.args))
-                return False
-            elif cmd.name == "btw":
-                if not cmd.args:
-                    self.printer.message("usage: /btw <question> — answered outside the session")
-                elif drain:
-                    await self._btw(cmd.args)  # already inside the turn task
-                else:
-                    self.turn_task = asyncio.create_task(self._btw_then_drain(cmd.args))
-                return False
-            else:
-                return await self._command(cmd)
-        elif text.startswith("/"):
+            return await self._command(cmd)
+        if text.startswith("/"):
             loaded = self._expand_skill(text)
             if loaded is None:
                 self.printer.message(f"unknown command or skill: {text.split()[0]} — /help")
@@ -1353,7 +1069,7 @@ class Repl:
             )
         loaded = len(self.rt.skills)
         if loaded:
-            self.printer.message(self._color(f"{loaded} skill(s) loaded (/skills)", self.printer.theme.dim_code))
+            self.printer.note(f"{loaded} skill(s) loaded (/skills)")
 
     def _echo(self, text: str) -> None:
         """A dispatched input becomes a `> ` transcript line on the theme's prompt bar: an idle
@@ -1364,166 +1080,222 @@ class Repl:
     # -- commands --------------------------------------------------------------------------
 
     async def _command(self, cmd: Command) -> bool:
-        p = self.printer
-        if cmd.name in ("exit", "quit"):
-            self.exiting = True
-            return True
-        if cmd.name == "help":
-            p.message(help_text())
-        elif cmd.name == "clear":
-            self.rt.session.append("session_end", reason="clear")
-            await self._rebuild(build_runtime(self.cfg, self.cwd, on_activity=self._on_activity))
-            p.message("started a new session")
-        elif cmd.name == "usage":
-            loop = self.rt.loop
-            p.message(
-                f"turns {loop.turn} · in {loop.usage.total_input} · out {loop.usage.output_tokens} "
-                f"· cache {loop.usage.cache_read_input_tokens}"
-                + (f" · ${loop.cost_usd:.4f}" if loop.cost_usd else "")
-                + f" · ctx {self.model.ctx_pct:.0f}% · session {self.rt.session.id}"
+        """Run a slash command's handler (`_HANDLERS`, one per name in `commands.COMMANDS`); True
+        when the REPL should exit."""
+        return await _HANDLERS[cmd.name](self, cmd.args)
+
+    async def _cmd_exit(self, args: str) -> bool:
+        self.exiting = True
+        return True
+
+    async def _cmd_help(self, args: str) -> bool:
+        self.printer.message(help_text())
+        return False
+
+    async def _cmd_clear(self, args: str) -> bool:
+        self.rt.session.append("session_end", reason="clear")
+        await self._rebuild(build_runtime(self.cfg, self.cwd, on_activity=self._on_activity))
+        self.printer.message("started a new session")
+        return False
+
+    async def _cmd_usage(self, args: str) -> bool:
+        loop = self.rt.loop
+        self.printer.message(
+            f"turns {loop.turn} · in {loop.usage.total_input} · out {loop.usage.output_tokens} "
+            f"· cache {loop.usage.cache_read_input_tokens}"
+            + (f" · ${loop.cost_usd:.4f}" if loop.cost_usd else "")
+            + f" · ctx {self.model.ctx_pct:.0f}% · session {self.rt.session.id}"
+        )
+        return False
+
+    async def _cmd_skills(self, args: str) -> bool:
+        for skill in self.rt.skills.all():
+            flag = "  (slash only)" if skill.disable_model_invocation else ""
+            self.printer.message(f"{skill.qualified_name} [{skill.source}] — {skill.description[:100]}{flag}")
+        if not len(self.rt.skills):
+            self.printer.message("no skills found")
+        return False
+
+    async def _cmd_permissions(self, args: str) -> bool:
+        policy = self.rt.loop.permissions
+        info = policy.describe() if policy is not None else {"mode": self.model.mode, "session_grants": []}
+        grants = ", ".join(info["session_grants"]) or "(none)"
+        auto = policy.auto if policy is not None else None
+        classifier = f" · classifier {auto.model}" if auto is not None and info["mode"] == "auto" else ""
+        self.printer.message(f"mode {info['mode']}{classifier} · session grants: {grants}")
+        return False
+
+    async def _cmd_effort(self, args: str) -> bool:
+        if not args:
+            self.printer.message(
+                f"effort: {self.model.effort} · {' / '.join(EFFORT_LEVELS)} (Ctrl-T opens the slider; applies from the next request)"
             )
-        elif cmd.name == "skills":
-            for skill in self.rt.skills.all():
-                flag = "  (slash only)" if skill.disable_model_invocation else ""
-                p.message(f"{skill.qualified_name} [{skill.source}] — {skill.description[:100]}{flag}")
-            if not len(self.rt.skills):
-                p.message("no skills found")
-        elif cmd.name == "permissions":
-            info = self.rt.loop.permissions.describe()
-            grants = ", ".join(info["session_grants"]) or "(none)"
-            auto = getattr(self.rt.loop.permissions, "auto", None)
-            classifier = f" · classifier {auto.model}" if auto is not None and info["mode"] == "auto" else ""
-            p.message(f"mode {info['mode']}{classifier} · session grants: {grants}")
-        elif cmd.name == "effort":
-            if not cmd.args:
-                p.message(
-                    f"effort: {self.model.effort} · {' / '.join(EFFORT_LEVELS)} (Ctrl-T opens the slider; applies from the next request)"
-                )
-            else:
-                self._set_effort(cmd.args.strip())
-                p.message(f"effort: {self.model.effort} (applies from the next request)")
-        elif cmd.name == "keys":
-            mode = cmd.args.strip() or self.cfg.editing_mode
-            if cmd.args.strip() and mode not in ("vi", "emacs"):
-                p.message("keys: vi or emacs")
-            else:
-                self._set_keys(mode)
-                p.message(f"keys: {mode}" + ("  (Esc → normal mode, j/k history, h/l…)" if mode == "vi" else ""))
-        elif cmd.name == "agents":
-            self._toggle_agents_menu()
-        elif cmd.name == "theme":
-            name = cmd.args.strip()
-            themes = {**BUILT_INS, **self.cfg.themes}
-            if not name:
-                current = self.printer.theme.name
-                p.message(
-                    "themes: "
-                    + "  ".join(f"{n}{' ●' if n == current else ''}" for n in themes)
-                    + "  — /theme <name> switches for this session; [ui] theme keeps it"
-                )
-            elif name not in themes:
-                p.message(f"theme: unknown {name!r} — {', '.join(themes)}")
-            else:
-                following = self.printer.code_theme == self.printer.theme.code_theme
-                self.printer.theme = themes[name]
-                if following:  # code blocks follow the theme unless something set them apart
-                    self.printer.code_theme = themes[name].code_theme
-                self.pt.app.style = self._ui_style()  # the text colour and the ground follow too
-                p.message(f"theme: {name} · code blocks: {self.printer.code_theme}")
-        elif cmd.name == "model":
-            if not cmd.args:
-                p.message(f"model: {self.rt.loop.model} (fast: {self.rt.loop.fast_model})")
-            else:
-                self.rt.loop.model = cmd.args
-                self.model.model = cmd.args
-                p.message(f"model set to {cmd.args} (the prompt cache resets on a model change)")
-        elif cmd.name == "reload":
-            skills = build_skills(self.cfg, self.cwd)
-            for tool in self.rt.loop.tools:
-                if tool.name == "Skill":
-                    tool.registry = skills  # type: ignore[attr-defined]
-            self.rt.skills = skills
-            self.rt.loop.system = compose_prompt(self.cfg, self.cwd, skills=skills)
-            p.message("reloaded instructions, memory index and skills (the prompt cache resets)")
-        elif cmd.name == "queue":
-            if cmd.args.strip() == "clear":
-                dropped = len(self.queue) + len(self.rt.loop.pending_injections)
-                self.queue.clear()
-                self.rt.loop.clear_injections()
-                self._injected_raw.clear()
-                self.model.queued = 0
-                p.message(self._color(f"queue cleared ({dropped} dropped)", self.printer.theme.dim_code))
-            else:
-                pending = self.rt.loop.pending_injections
-                for i, item in enumerate(pending, 1):
-                    shown = self._injected_raw.get(item, item)
-                    p.message(
-                        self._color(
-                            f"{i}. {shown[:60]}  ({self._injection_note()})",
-                            self.printer.theme.dim_code,
-                        )
-                    )
-                for i, item in enumerate(self.queue, 1 + len(pending)):
-                    p.message(f"{i}. {item}")
-                if not self.queue and not pending:
-                    p.message("queue is empty")
-        elif cmd.name == "mcp":
-            mcp = self.rt.mcp
-            if mcp is None:
-                p.message("MCP is disabled (--no-mcp)")
-            elif not mcp.connected:
-                p.message("MCP servers are not connected")
-            else:
-                for line in mcp.summary():
-                    p.message(safe_text(line))  # server names and exception text are external
-        elif cmd.name == "sessions":
-            metas = list_sessions(cwd=self.cwd, limit=10)
-            if not metas:
-                p.message("no sessions for this directory")
-            for m in metas:
-                p.message(
-                    f"{m.id} · {m.frontend} · {m.turns} turns · "
-                    + format_usage(m.tokens_in, m.tokens_out, m.cache_read, m.cost_usd)
-                    + (f" · {m.first_prompt}" if m.first_prompt else "")
-                )
-        elif cmd.name == "resume":
-            if cmd.args and self.rt.loop.resume_context(cmd.args):  # a saved context by name
-                n = len(self.rt.loop.messages)
-                self.model.ctx_used = self.rt.loop.context_used
-                self._invalidate()
-                p.message(f"resumed the context {cmd.args} ({n} messages)")
-            else:  # a session by id, the latest by default
-                try:
-                    meta = find_session(cmd.args or "latest", cwd=self.cwd if not cmd.args else None)
-                except SessionError as e:
-                    p.message(f"cannot resume: {e}")
-                    return False
-                await self._rebuild(resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity))
-                p.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
-        elif cmd.name == "save":
-            if not cmd.args:
-                p.message(f"usage: /save <name> — keeps the context here; /resume <name> goes back to it{self._saved_list()}")
-            else:
-                n = self.rt.loop.save_context(cmd.args)
-                p.message(f"saved the context {cmd.args} ({n} messages)")
-        elif cmd.name == "hooks":
-            hooks = self.rt.hooks
-            if hooks is None:
-                p.message("hooks are off (--no-hooks)")
-            elif not hooks.groups:
-                p.message("no hooks configured: the hooks tables of the Claude Code settings files")
-            else:
-                for event, groups in hooks.groups.items():
-                    for group in groups:
-                        for hook in group.hooks:
-                            notes = ["async"] if hook.async_ else []  # fire and forget
-                            notes += [f"{hook.timeout:g}s"] if hook.timeout != DEFAULT_TIMEOUT else []
-                            where = f"{event}{f' · {group.matcher}' if group.matcher else ''}"
-                            p.message(f"{where}: {hook.command}" + (f"  [{', '.join(notes)}]" if notes else ""))
-                for problem in hooks.problems:
-                    p.message(f"  ! {problem}")
         else:
-            p.message(f"/{cmd.name} arrives in phase {PHASE_NOTE[cmd.name]}")
+            self._set_effort(args.strip())
+            self.printer.message(f"effort: {self.model.effort} (applies from the next request)")
+        return False
+
+    async def _cmd_keys(self, args: str) -> bool:
+        mode = args.strip() or self.cfg.editing_mode
+        if args.strip() and mode not in ("vi", "emacs"):
+            self.printer.message("keys: vi or emacs")
+        else:
+            self._set_keys(mode)
+            self.printer.message(f"keys: {mode}" + ("  (Esc → normal mode, j/k history, h/l…)" if mode == "vi" else ""))
+        return False
+
+    async def _cmd_agents(self, args: str) -> bool:
+        self._toggle_agents_menu()
+        return False
+
+    async def _cmd_theme(self, args: str) -> bool:
+        name = args.strip()
+        themes = {**BUILT_INS, **self.cfg.themes}
+        if not name:
+            current = self.printer.theme.name
+            self.printer.message(
+                "themes: "
+                + "  ".join(f"{n}{' ●' if n == current else ''}" for n in themes)
+                + "  — /theme <name> switches for this session; [ui] theme keeps it"
+            )
+        elif name not in themes:
+            self.printer.message(f"theme: unknown {name!r} — {', '.join(themes)}")
+        else:
+            following = self.printer.code_theme == self.printer.theme.code_theme
+            self.printer.theme = themes[name]
+            if following:  # code blocks follow the theme unless something set them apart
+                self.printer.code_theme = themes[name].code_theme
+            self.pt.app.style = self._ui_style()  # the text colour and the ground follow too
+            self.printer.message(f"theme: {name} · code blocks: {self.printer.code_theme}")
+        return False
+
+    async def _cmd_model(self, args: str) -> bool:
+        if not args:
+            self.printer.message(f"model: {self.rt.loop.model} (fast: {self.rt.loop.fast_model})")
+        else:
+            self.rt.loop.model = args
+            self.model.model = args
+            self.printer.message(f"model set to {args} (the prompt cache resets on a model change)")
+        return False
+
+    async def _cmd_reload(self, args: str) -> bool:
+        skills = build_skills(self.cfg, self.cwd)
+        skill_tool = self.rt.loop.tools.get("Skill")
+        if isinstance(skill_tool, SkillTool):
+            skill_tool.registry = skills
+        self.rt.skills = skills
+        self.rt.loop.system = compose_prompt(self.cfg, self.cwd, skills=skills)
+        self.printer.message("reloaded instructions, memory index and skills (the prompt cache resets)")
+        return False
+
+    async def _cmd_queue(self, args: str) -> bool:
+        p = self.printer
+        if args.strip() == "clear":
+            dropped = len(self.queue) + len(self.rt.loop.pending_injections)
+            self.queue.clear()
+            self.rt.loop.clear_injections()
+            self._injected_raw.clear()
+            self.model.queued = 0
+            p.note(f"queue cleared ({dropped} dropped)")
+        else:
+            pending = self.rt.loop.pending_injections
+            for i, item in enumerate(pending, 1):
+                shown = self._injected_raw.get(item, item)
+                p.note(f"{i}. {shown[:60]}  ({self._injection_note()})")
+            for i, item in enumerate(self.queue, 1 + len(pending)):
+                p.message(f"{i}. {item}")
+            if not self.queue and not pending:
+                p.message("queue is empty")
+        return False
+
+    async def _cmd_mcp(self, args: str) -> bool:
+        mcp = self.rt.mcp
+        if mcp is None:
+            self.printer.message("MCP is disabled (--no-mcp)")
+        elif not mcp.connected:
+            self.printer.message("MCP servers are not connected")
+        else:
+            for line in mcp.summary():
+                self.printer.message(safe_text(line))  # server names and exception text are external
+        return False
+
+    async def _cmd_sessions(self, args: str) -> bool:
+        metas = list_sessions(cwd=self.cwd, limit=10)
+        if not metas:
+            self.printer.message("no sessions for this directory")
+        for m in metas:
+            self.printer.message(
+                f"{m.id} · {m.frontend} · {m.turns} turns · "
+                + format_usage(m.tokens_in, m.tokens_out, m.cache_read, m.cost_usd)
+                + (f" · {m.first_prompt}" if m.first_prompt else "")
+            )
+        return False
+
+    async def _cmd_resume(self, args: str) -> bool:
+        if args and self.rt.loop.resume_context(args):  # a saved context by name
+            n = len(self.rt.loop.messages)
+            self.model.ctx_used = self.rt.loop.context_used
+            self._invalidate()
+            self.printer.message(f"resumed the context {args} ({n} messages)")
+            return False
+        try:  # a session by id, the latest by default
+            meta = find_session(args or "latest", cwd=self.cwd if not args else None)
+        except SessionError as e:
+            self.printer.message(f"cannot resume: {e}")
+            return False
+        await self._rebuild(resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity))
+        self.printer.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
+        return False
+
+    async def _cmd_retry(self, args: str) -> bool:
+        if not self.last_prompt:
+            self.printer.message("nothing to retry")
+            return False
+        self.printer.message("retrying the last prompt")
+        await self._like_a_turn(lambda: self._turn(self.last_prompt))
+        return False
+
+    async def _cmd_compact(self, args: str) -> bool:
+        compactor = self.rt.loop.compactor
+        if compactor is None:
+            self.printer.message("compaction is disabled (context limit 0)")
+        elif compactor.split_index(self.rt.loop.messages) is None:
+            self.printer.message("nothing to compact yet")
+        else:
+            await self._like_a_turn(lambda: self._compact(compactor, args))
+        return False
+
+    async def _cmd_btw(self, args: str) -> bool:
+        if not args:
+            self.printer.message("usage: /btw <question> — answered outside the session")
+            return False
+        await self._like_a_turn(lambda: self._btw(args))
+        return False
+
+    async def _cmd_save(self, args: str) -> bool:
+        if not args:
+            self.printer.message(f"usage: /save <name> — keeps the context here; /resume <name> goes back to it{self._saved_list()}")
+        else:
+            n = self.rt.loop.save_context(args)
+            self.printer.message(f"saved the context {args} ({n} messages)")
+        return False
+
+    async def _cmd_hooks(self, args: str) -> bool:
+        hooks = self.rt.hooks
+        if hooks is None:
+            self.printer.message("hooks are off (--no-hooks)")
+        elif not hooks.groups:
+            self.printer.message("no hooks configured: the hooks tables of the Claude Code settings files")
+        else:
+            for event, groups in hooks.groups.items():
+                for group in groups:
+                    for hook in group.hooks:
+                        notes = ["async"] if hook.async_ else []  # fire and forget
+                        notes += [f"{hook.timeout:g}s"] if hook.timeout != DEFAULT_TIMEOUT else []
+                        where = f"{event}{f' · {group.matcher}' if group.matcher else ''}"
+                        self.printer.message(f"{where}: {hook.command}" + (f"  [{', '.join(notes)}]" if notes else ""))
+            for problem in hooks.problems:
+                self.printer.message(f"  ! {problem}")
         return False
 
     def _saved_list(self) -> str:
@@ -1539,13 +1311,18 @@ class Repl:
             rows.append(f"{name} ({len(saved)} messages{f', after {last.splitlines()[0][:40]!r}' if last else ''})")
         return " — saved here: " + "; ".join(rows)
 
-    async def _compact_then_drain(self, compactor: Any, focus: str) -> None:
-        await self._compact(compactor, focus)
-        await self._drain_rest()  # input typed during compaction waits behind it, in order
+    async def _like_a_turn(self, run: Callable[[], Awaitable[None]]) -> None:
+        """A command that runs like a turn (`/retry`, `/compact`, `/btw`): the drain awaits it
+        right there — that task *is* the turn task, so Ctrl-C reaches it — and from the prompt
+        loop it becomes the turn task, the prompt staying live; either way what was typed
+        meanwhile runs after it, in order (`_drain_rest`)."""
+        if self.turn_task is asyncio.current_task():
+            await run()
+        else:
+            self.turn_task = asyncio.create_task(self._then_drain(run))
 
-    async def _btw_then_drain(self, question: str) -> None:
-        await self._btw(question)
-        await self._drain_rest()  # input typed during the side question waits behind it, in order
+    async def _then_drain(self, run: Callable[[], Awaitable[None]]) -> None:
+        await self._run_then_drain(run())
 
     def _start_btw(self, question: str) -> None:
         """A side question typed during a turn (`_submit_during_turn`): its own task, beside it."""
@@ -1570,12 +1347,7 @@ class Repl:
             elif isinstance(ev, TurnFinished):
                 finished = ev
             elif isinstance(ev, RetryScheduled):  # a plain line, counted: safe beside an open ●
-                self.printer.message(
-                    self._color(
-                        f"  btw: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}",
-                        self.printer.theme.dim_code,
-                    )
-                )
+                self.printer.note(f"  btw: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}")
         if finished is not None:
             self.printer.side_answer("".join(parts), finished, time.monotonic() - started, error)
 
@@ -1594,7 +1366,7 @@ class Repl:
             self.model.set_activity(None)
             self._invalidate()
 
-    async def _compact(self, compactor: Any, focus: str) -> None:
+    async def _compact(self, compactor: Compactor, focus: str) -> None:
         """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task."""
         self.model.set_activity("compacting")
         self._invalidate()
@@ -1602,7 +1374,7 @@ class Repl:
             async for ev in compactor.compact(self.rt.loop, focus=focus):
                 await self.printer.handle(ev)
         except asyncio.CancelledError:
-            self.printer.message(self._color("compaction cancelled", self.printer.theme.dim_code))
+            self.printer.note("compaction cancelled")
         except Exception as e:
             self.printer.message(f"compaction failed: {e}")
         finally:
@@ -1637,7 +1409,7 @@ class Repl:
         self.model.turn = self.rt.loop.turn
         self.model.api_turn = 0
         for note in await self.rt.connect_mcp():
-            self.printer.message(self._color(f"metro: {note}", self.printer.theme.dim_code))
+            self.printer.note(f"metro: {note}")
         self._refresh_mcp_status()
 
 
@@ -1655,3 +1427,34 @@ def _agent_glyph(rec: SubAgent, theme: Any) -> tuple[str, str]:
     if rec.state == "paused":
         return "⏸", theme.warn
     return "⋯", theme.dim
+
+
+# every command's handler, by the name `commands.COMMANDS` lists: `/help`, the popup and the
+# dispatch read one table; a command added there without a handler here fails at import
+_HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
+    "help": Repl._cmd_help,
+    "mcp": Repl._cmd_mcp,
+    "exit": Repl._cmd_exit,
+    "quit": Repl._cmd_exit,
+    "clear": Repl._cmd_clear,
+    "usage": Repl._cmd_usage,
+    "skills": Repl._cmd_skills,
+    "permissions": Repl._cmd_permissions,
+    "model": Repl._cmd_model,
+    "reload": Repl._cmd_reload,
+    "retry": Repl._cmd_retry,
+    "sessions": Repl._cmd_sessions,
+    "resume": Repl._cmd_resume,
+    "compact": Repl._cmd_compact,
+    "queue": Repl._cmd_queue,
+    "effort": Repl._cmd_effort,
+    "keys": Repl._cmd_keys,
+    "theme": Repl._cmd_theme,
+    "agents": Repl._cmd_agents,
+    "btw": Repl._cmd_btw,
+    "save": Repl._cmd_save,
+    "hooks": Repl._cmd_hooks,
+}
+_unhandled = set(COMMANDS) - set(_HANDLERS)
+if _unhandled:
+    raise RuntimeError(f"commands without a handler: {', '.join(sorted(_unhandled))}")

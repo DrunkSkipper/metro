@@ -11,8 +11,8 @@ import asyncio
 import json
 import re
 from dataclasses import dataclass
-from typing import Any
 
+from metro.provider.base import Provider
 from metro.tools import Tool, ToolContext
 from metro.types import ToolCall, Usage, user_message
 
@@ -51,7 +51,7 @@ class Verdict:
 
 
 class AutoModeClassifier:
-    def __init__(self, provider: Any, model: str, *, timeout: float = 20.0) -> None:
+    def __init__(self, provider: Provider, model: str, *, timeout: float = 20.0) -> None:
         self.provider = provider
         self.model = model
         self.timeout = timeout
