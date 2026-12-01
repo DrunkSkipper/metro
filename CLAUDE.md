@@ -232,7 +232,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `PromptSession(style=…)` drops prompt_toolkit's default `reverse` — default is plain coloured
   text, `bg` opts into a bar background; `--no-status` → `bottom_toolbar=None`. No ANSI cursor
   save/restore of our own (it corrupted terminals); Ctrl-C cancels a running turn, clears a
-  non-empty buffer, or exits on an empty prompt.
+  non-empty buffer, or exits on an empty prompt. The last line of a run says how to come back
+  (`metro --resume <id>`, `metro --resume` for the latest of this directory, `metro sessions`
+  for all; `cli._run` resumes before the prompt or the one-shot — `--resume [ID]` is the one
+  flag, the id before a one-shot prompt would be read as the id, so the prompt goes first).
+  `/sessions` lists this directory's sessions (the id `/resume` takes), `/sessions all` every one.
   Thinking is buffered in `Printer` and never written in the REPL: the prompt `message` is a
   callable that prepends a dim tail line (`printer.thinking_lines`; the turn's text kept in
   `thinking_all` until `TurnFinished` clears it — the pane is the running turn's) and, while
@@ -263,9 +267,18 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the window, and is moved *before* the scroll offset is set — the next render clamps the offset
   to what keeps the cursor's line whole and visible, which would otherwise undo the scroll.
   The prompt sits at the screen bottom just above the toolbar (`layout.BottomPromptSession`: a filler
-  `Window` above, the input capped at its own height, `─` rules around the input row; the block
-  is gated on `renderer_height_is_known` so it does not jump a frame after CPR).
-  Vim keys by default (`Config.editing_mode`, `[repl] editing_mode`, `/keys vi|emacs`): in
+  `Window` above, painted like the block so the theme's ground covers the whole screen from the
+  first frame — the output that scrolls in takes its rows; the input capped at its own height,
+  `─` rules around the input row; the block is gated on `renderer_height_is_known` so it does not
+  jump a frame after CPR).
+  Vim keys by default (`Config.editing_mode`, `[repl] editing_mode`, `/keys vi|emacs`): **no
+  binding may start with Escape under vim** — prompt_toolkit holds a key back while it could
+  prefix a longer binding, until the next key or its 1 s `timeoutlen`, so Esc reached normal mode
+  a key late and the `-- NORMAL --` words with it (`escape, enter` → a newline is emacs-only).
+  Both of prompt_toolkit's timers are Vim's and set low on both apps (`layout.KEY_FLUSH_TIMEOUT`,
+  `KEY_PREFIX_TIMEOUT`): 0.1 s for a lone ESC in the input layer (`ttimeoutlen`; the default 0.5 s
+  made every Esc late even with no binding in the way), 0.3 s for a key that prefixes a longer
+  binding (`timeoutlen`); `test_pty` takes the words within 0.4 s, which neither default meets. In
   normal mode `j`/`k` walk history on a one-line buffer (`vi_navigation_mode & one_line`),
   multi-line buffers keep prompt_toolkit's line moves. Ctrl-T opens the effort slider
   (`Repl.effort_pick`; a modal full-width `Float` over the input block's bottom rows —

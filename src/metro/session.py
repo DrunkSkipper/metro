@@ -180,14 +180,17 @@ def scan_session(path: Path) -> SessionMeta | None:
 
 
 def list_sessions(root: Path | None = None, *, cwd: str | None = None, limit: int = 20) -> list[SessionMeta]:
+    """Newest first by the start time (to the millisecond: two sessions of one second would
+    otherwise order by the random half of their ids)."""
     metas = []
-    for path in sorted(sessions_dir(root).glob("*.jsonl"), reverse=True):
+    for path in sessions_dir(root).glob("*.jsonl"):
         meta = scan_session(path)
         if meta is None:
             continue
         if cwd is not None and meta.cwd != str(Path(cwd).resolve()):
             continue
         metas.append(meta)
+    metas.sort(key=lambda m: (m.started, m.id), reverse=True)
     return metas[:limit]
 
 

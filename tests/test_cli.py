@@ -28,6 +28,21 @@ def test_parser_flags() -> None:
     assert ns.prompt == ["hello"] and ns.model == "m" and ns.permission_mode == "yolo" and ns.no_mcp and ns.max_turns == 3
 
 
+def test_resume_is_the_one_flag_and_takes_an_id_or_nothing() -> None:
+    """`--resume` alone (or `latest`) resumes the newest session of this directory; with an id
+    (or a prefix) that one. The id goes as `--resume=<id>` or before a one-shot prompt — after
+    `metro --resume fix the bug` the id would be "fix". `--session` and `--continue` are gone."""
+    parse = build_parser().parse_args
+    assert parse(["--resume"]).resume == "latest" and parse(["--resume", "latest"]).resume == "latest"
+    assert parse(["--resume", "abc"]).resume == "abc" and parse(["--resume=abc"]).resume == "abc"
+    ns = parse(["fix", "the", "bug", "--resume"])  # the prompt first, the flag last
+    assert ns.prompt == ["fix", "the", "bug"] and ns.resume == "latest"
+    assert parse(["hi"]).resume is None
+    for gone in ("--session", "--continue"):
+        with pytest.raises(SystemExit):
+            parse([gone])
+
+
 def test_unknown_verb_and_future_verbs(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["sessions"]) == 0
     assert "no sessions" in capsys.readouterr().out

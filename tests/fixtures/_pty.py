@@ -389,6 +389,35 @@ def run_vim_keys(width: int = 80, height: int = 12, *, timeout: float = 60.0) ->
         raise
 
 
+def run_escape(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, Any]:
+    """Esc at an idle vim prompt (`escape`): normal mode at once — the words must be on screen
+    within 0.4 s, inside both of prompt_toolkit's default timers: the half second its input layer
+    holds a lone ESC (`ttimeoutlen`) and the one second a key that could prefix a longer binding
+    waits for the next (`timeoutlen`, what a binding that starts with Escape costs every Esc);
+    `i` is insert mode again (`insert`); Esc with text in the buffer (`normal_again`), then Enter:
+    vim's command line accepts, the turn runs (`turn`)."""
+    t = _Pty(width, height)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.key(b"\x1b")
+        t.wait("escape", "-- NORMAL --", timeout=0.4, settle=0.1)
+        t.key(b"i")
+        t.wait("insert", "-- INSERT --", timeout=timeout)
+        t.raw(PROMPT)
+        t.key(b"\x1b")
+        t.wait("normal_again", "-- NORMAL --", timeout=0.4, settle=0.1)
+        t.key(b"\r")
+        t.wait("turn", "api turn", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+        return {"shots": t.shots, "code": code}
+    except BaseException:
+        t.close()
+        raise
+
+
 def run_inject(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """A prompt typed during a turn, over the real prompt: echoed at once with "(joins the
     running turn)" while the call is still open (snapshot `joined`: the ● without a result, the

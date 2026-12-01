@@ -42,6 +42,11 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
     assert {screen.buffer[r][79].bg for r in (y, y + 3)} == {"272822"}  # the input and hint rows sit on the ground
     assert "done" in "\n".join(rows[: y - 1]) and "api turn" in "\n".join(rows[: y - 1])
     assert shots["startup"].display[y].startswith("›")  # noqa: RUF001 — at the bottom from the start
+    # the whole screen wears the theme's ground from the first frame — the banner rows, the empty
+    # rows above the block (the filler, painted like the block), the block — none left to the terminal
+    startup = shots["startup"]
+    edges = [startup.buffer.get(r, {}).get(79) for r in range(16)]
+    assert all(cell is not None and cell.bg == "272822" for cell in edges), [c and c.bg for c in edges]
     # the two scripted bash calls finished: ● green for `echo ok`, red for `false`
     bullets = [
         (rows_cells[0].fg, "".join(c.data for c in rows_cells.values()).strip())
@@ -53,6 +58,27 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
     assert bullets[0][1].endswith("(echo ok)") and bullets[1][1].endswith("(false)")
     # every printed row sits on the theme's ground, padded to the width: the ● rows' last cells too
     assert {screen.buffer[y][79].bg for y in screen.buffer if screen.buffer[y][0].data == "●"} == {"272822"}
+
+
+@pytest.mark.slow
+def test_esc_is_normal_mode_at_once_and_esc_enter_accepts() -> None:
+    """Regression: a binding that starts with Escape (`escape, enter` → a newline, meant for
+    emacs) made prompt_toolkit hold every Esc back until the next key or its one-second prefix
+    timeout — the `-- NORMAL --` words landed a key late, and Esc then Enter inserted a newline
+    instead of accepting the prompt. And prompt_toolkit's input layer holds a lone ESC for its
+    half-second `ttimeoutlen` before it is the Esc key at all. Both timers are Vim's and set low
+    (`layout.KEY_FLUSH_TIMEOUT`, `KEY_PREFIX_TIMEOUT`); the fixture takes `escape` inside 0.4 s,
+    which neither default meets."""
+    r: dict[str, Any] = _fixture().run_escape(80, 10)
+
+    def rule(shot: Any) -> str:
+        return next(row for row in shot.display if row.startswith("─ -- "))
+
+    assert rule(r["shots"]["escape"]).startswith("─ -- NORMAL -- ")
+    assert rule(r["shots"]["insert"]).startswith("─ -- INSERT -- ")
+    assert rule(r["shots"]["normal_again"]).startswith("─ -- NORMAL -- ")
+    assert "done" in "\n".join(r["shots"]["turn"].display)  # Enter in normal mode accepted the prompt
+    assert r["code"] == 0
 
 
 @pytest.mark.slow

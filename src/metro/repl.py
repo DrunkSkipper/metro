@@ -208,6 +208,7 @@ class Repl:
         slider = Condition(lambda: self.effort_pick is not None)  # the effort popup is open
         agents = Condition(lambda: self.agents_pick is not None)  # the sub-agent menu is open
         plain = ~slider & ~agents  # the bindings a modal popup must not let through
+        emacs = Condition(lambda: self.pt.app.editing_mode == EditingMode.EMACS)
 
         @kb.add("enter", filter=plain)
         def _enter(event: Any) -> None:
@@ -218,7 +219,11 @@ class Repl:
             else:
                 buf.validate_and_handle()
 
-        @kb.add("escape", "enter", filter=plain)
+        # Esc + Enter is Meta+Enter under emacs only. Under vim a binding that starts with Escape
+        # makes prompt_toolkit hold every Esc back as a possible prefix until the next key or its
+        # one-second `timeoutlen`: normal mode (the cursor step left, the `-- NORMAL --` words)
+        # would land a key late, and Esc then Enter would insert a newline instead of accepting.
+        @kb.add("escape", "enter", filter=plain & emacs)
         @kb.add("c-j", filter=plain)
         def _newline(event: Any) -> None:
             event.app.current_buffer.insert_text("\n")
@@ -338,8 +343,6 @@ class Repl:
         # is normal mode, where j / k and the arrows move in the list); Backspace inside a `/`
         # input re-completes the shorter word — prompt_toolkit itself just closes the list. Insert
         # mode only: vim's normal mode keeps its own Backspace (cursor left)
-        emacs = Condition(lambda: self.pt.app.editing_mode == EditingMode.EMACS)
-
         @kb.add("escape", filter=emacs & has_completions)
         def _cancel_completion(event: Any) -> None:
             event.app.current_buffer.cancel_completion()
@@ -784,6 +787,9 @@ class Repl:
             await self._wait_idle()
             await self.rt.session_end()
             await self.rt.aclose()
+            # the prompt block is gone: the last line says how to come back to this conversation
+            sid = self.rt.session.id
+            self.printer.note(f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions")
         return self.exit_code
 
     async def _prompt(self) -> str:
@@ -1220,14 +1226,23 @@ class Repl:
         return False
 
     async def _cmd_sessions(self, args: str) -> bool:
-        metas = list_sessions(cwd=self.cwd, limit=10)
+        """`/sessions`: the recent sessions of this directory; `/sessions all`: every one, each
+        with its directory. The id is what `/resume` and `metro --resume` take (a prefix will do)."""
+        args = args.strip()
+        if args and args != "all":
+            self.printer.message("usage: /sessions [all]")
+            return False
+        every = args == "all"
+        metas = list_sessions(cwd=None if every else self.cwd, limit=20)
         if not metas:
-            self.printer.message("no sessions for this directory")
+            self.printer.message("no sessions at all" if every else "no sessions for this directory")
+        home = str(Path.home())
         for m in metas:
+            where = f" · {m.cwd.replace(home, '~', 1) if m.cwd.startswith(home) else m.cwd}" if every else ""
             self.printer.message(
-                f"{m.id} · {m.frontend} · {m.turns} turns · "
+                f"{m.id}{where} · {m.frontend} · {m.turns} turns · "
                 + format_usage(m.tokens_in, m.tokens_out, m.cache_read, m.cost_usd)
-                + (f" · {m.first_prompt}" if m.first_prompt else "")
+                + (f" · {m.first_prompt[:60]}" if m.first_prompt else "")
             )
         return False
 

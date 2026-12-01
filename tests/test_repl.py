@@ -290,6 +290,58 @@ def test_exit_via_command(tmp_path: Path) -> None:
     assert parse_slash("/exit") is not None and parse_slash("/quit") is not None
 
 
+async def test_exit_line_says_how_to_resume_and_the_apps_wait_like_vim(tmp_path: Path) -> None:
+    """The last line of a REPL run names the session and the two ways back (`--resume <id>`,
+    `--session` for the latest here); the prompt's and the viewer's apps get Vim's short timers."""
+    from unittest import mock
+
+    from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=["/usage"], runtime=rt, out=out, history=None)
+    code = await repl.run()
+    text = out.getvalue()
+    last = text.rstrip().split("\n")[-1]
+    sid = rt.session.id
+    assert code == 0 and last == f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions"
+    assert "turns 0" in text  # the command ran before it
+    assert (repl.pt.app.timeoutlen, repl.pt.app.ttimeoutlen) == (KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT)
+    from prompt_toolkit.application import Application
+
+    from metro.transcript import show_transcript
+
+    seen: list[Application[None]] = []
+
+    async def run_async(app: Application[None]) -> None:  # the real app, built and not run
+        seen.append(app)
+
+    with mock.patch.object(Application, "run_async", run_async):
+        await show_transcript([], theme=None)
+    assert (seen[0].timeoutlen, seen[0].ttimeoutlen) == (KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT)
+
+
+async def test_sessions_lists_this_directory_and_all_of_them(tmp_path: Path) -> None:
+    """`/sessions`: this directory's sessions, the id `/resume` takes, the first prompt; `/sessions
+    all`: every directory's, each with its directory (`~` for home). A session started elsewhere
+    is not in the bare list."""
+    from metro.session import SessionStore
+
+    elsewhere = SessionStore.create(cwd=tmp_path / "elsewhere", model="fake", provider="fake", system_prompt="s")
+    elsewhere.append("turn_start", turn=1)
+    elsewhere.close()
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=["/sessions", "/sessions all", "/sessions x"], runtime=rt, out=out, history=None)
+    await repl.run()
+    rows = [ln for ln in out.getvalue().split("\n") if " turns · " in ln]
+    bare, every = rows[:1], rows[1:]  # this directory's one session; then both, newest first
+    assert bare[0].startswith(rt.session.id) and "terminal · 0 turns" in bare[0] and "elsewhere" not in bare[0]
+    assert [r.split(" · ")[0] for r in every] == [rt.session.id, elsewhere.id]  # created second, listed second
+    assert f" · {tmp_path} · " in every[0] and f" · {tmp_path / 'elsewhere'} · " in every[1]  # the directory after the id
+    assert "usage: /sessions [all]" in out.getvalue()
+
+
 _ = pytest
 
 

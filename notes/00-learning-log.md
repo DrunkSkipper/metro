@@ -1022,3 +1022,25 @@ One entry per work session. Format:
   per-table parser would flatten; `TelegramAPI.get_me/delete_message/send_chat_action` have no
   caller (kept as the client's surface); `prompts.git_branch` and `StatusModel.refresh_git` both
   shell out to git for the branch.
+
+## 2026-12-01 — Esc at once; the whole screen on the ground (Claude Code's turn)
+- did: `escape, enter` (Meta+Enter → a newline) is bound under emacs only now; the filler Window
+  above the prompt block wears the block's style. Two pty scenarios: `run_escape` (Esc → `--
+  NORMAL --` within 0.8 s, `i` → insert, Esc with text, Enter accepts the prompt) and the
+  startup screen of `run_repl` asserting every row's last cell on the ground. Tests: 345.
+- learned: prompt_toolkit's `KeyProcessor._is_prefix_of_longer_match` holds a key back while
+  some binding (whose filter passes) starts with it — until the next key or `app.timeoutlen`
+  (1.0 s); every handler call ends in `invalidate()`, so a redraw that lands a key late means
+  the key never reached a handler, not that nobody invalidated. Under vim that makes any
+  Escape-prefixed binding a trap; emacs' Meta sequences are the one place it is wanted.
+  `renderer.erase()` always climbs to the layout's top row (`_cursor_pos.y` counts from there,
+  filler included) and erases down — and `run_in_terminal` redraws in the same loop turn, so a
+  painted filler is erased and re-painted sub-millisecond on every patched write, no flash. The
+  pty run against the old code named the band exactly: `['272822' ×3, 'default', None, None, …]`
+  — the banner grounded, the row after it reset to default, the filler never written.
+- broke: the first whole-screen assertion indexed `startup.buffer[r][79]` and would have raised
+  KeyError on the unwritten rows instead of saying which — `.get` with the list of colours in
+  the message.
+- next: `Application.timeoutlen` (1 s) is still what a *wanted* prefix wait costs under vim
+  (`gg`, `zt`): Vim's `ttimeoutlen` of ~100 ms would feel snappier; `ttimeoutlen = 0.5` is
+  prompt_toolkit's other knob and untested here.

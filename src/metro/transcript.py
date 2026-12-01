@@ -47,6 +47,7 @@ from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import Style
 from rich.console import Console
 
+from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.text import diff_box, model_markdown, rich_theme
 from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
@@ -743,6 +744,7 @@ async def show_transcript(
         style=Style.from_dict(viewer_style(theme or default_theme())),
         color_depth=ui_color_depth(),
     )
+    app.timeoutlen, app.ttimeoutlen = KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT  # `gg`, `zt`: Vim's timers
 
     if refresh is not None:
 

@@ -49,12 +49,12 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("auto", "ask", "yolo"),
         help=("auto: a classifier model approves safe calls (default); ask: always prompt; yolo: never ask"),
     )
-    p.add_argument("--resume", metavar="ID", help="continue a session: id, id prefix or 'latest'")
     p.add_argument(
-        "--continue",
-        dest="continue_last",
-        action="store_true",
-        help="continue the latest session for this cwd",
+        "--resume",
+        metavar="ID",
+        nargs="?",
+        const="latest",
+        help="resume a session: id, id prefix or 'latest'; with no id, the latest for this directory",
     )
     p.add_argument("--no-mcp", action="store_true", help="do not start MCP servers")
     p.add_argument("--no-hooks", action="store_true", help="do not run the lifecycle hooks")
@@ -164,11 +164,14 @@ def main(argv: list[str] | None = None) -> int:
 
 
 async def _run(cfg: Config, args: argparse.Namespace, prompt: str | None) -> int:
-    """One-shot with a prompt, REPL without one (TTY); --resume/--continue continue a transcript."""
+    """One-shot with a prompt, REPL without one (TTY); --resume [ID] continues a transcript."""
     runtime = None
-    if args.resume or args.continue_last:
-        meta = find_session(args.resume or "latest", cwd=args.cwd if args.continue_last else None)
-        runtime = resume_runtime(cfg, meta, cwd=args.cwd if not args.continue_last else None)
+    if args.resume:
+        # no id, or `latest` by name: the newest session of this directory, resumed where it ran;
+        # an id resumes it here (`--cwd`), whatever directory it was started in
+        latest = args.resume == "latest"
+        meta = find_session(args.resume, cwd=args.cwd if latest else None)
+        runtime = resume_runtime(cfg, meta, cwd=None if latest else args.cwd)
     if prompt is None:
         from metro.repl import Repl
 

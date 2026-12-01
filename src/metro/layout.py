@@ -25,6 +25,14 @@ from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsM
 from prompt_toolkit.renderer import CPR_Support
 
 GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
+# prompt_toolkit's two timers, Vim's own (`ttimeoutlen` and `timeoutlen`), which its defaults keep
+# at 0.5 s and 1.0 s. The first: how long the input layer waits for more bytes after a lone ESC
+# before it decides it is the Esc key — a whole escape sequence arrives in one terminal write, so
+# 100 ms (the common vimrc value) costs nothing and makes Esc Esc instead of half-a-second-Esc.
+# The second: how long a key that could prefix a longer binding (`g`, `z`, `d`…) waits for the
+# next one before it is dropped. Set on both apps (`BottomPromptSession`, the viewer).
+KEY_FLUSH_TIMEOUT = 0.1
+KEY_PREFIX_TIMEOUT = 0.3
 BLOCK = "class:metro-block"  # carries no rule: a Window with a style gets its whole area written
 # the prompt outline's vim mode, in vim's own showmode words; prompt_toolkit's multiple-cursor
 # insert and one-character replace are vim's insert and replace
@@ -52,9 +60,10 @@ class BottomPromptSession[T](PromptSession[T]):
 
     prompt_toolkit's layout gives the input Window every spare row, so the prompt lands at the top
     of the layout with the toolbar far below. Here the input is capped at its own text height and
-    an empty filler Window above it takes the spare rows: output written through `patch_stdout`
-    (the renderer erases the layout from its top row and redraws it below the text) lands where
-    the filler was, and prompt + toolbar stay at the bottom. The rules are Windows filled with
+    a filler Window above it takes the spare rows — on the theme's ground, like the block, so the
+    whole screen wears the theme from the first frame: output written through `patch_stdout` (the
+    renderer erases the layout from its top row and redraws it below the text) lands where the
+    filler was, and prompt + toolbar stay at the bottom. The rules are Windows filled with
     `─`: the upper one sits inside the main input container, right above the input row, so the
     thinking line above it stays outside the outline; the lower one separates input and toolbar
     and carries vim's mode words at its left (`label`), as vim's showmode sits on its last line.
@@ -82,6 +91,7 @@ class BottomPromptSession[T](PromptSession[T]):
         self.agents_bar = agents_bar  # a row under the hint row, while sub-agents are in flight
         self.label = label  # formatted-text callable: the words over the lower rule, at its left
         super().__init__(*args, **kwargs)
+        self.app.timeoutlen, self.app.ttimeoutlen = KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT
 
     def _rule(self, label: Any = None) -> Window:
         """A row of `─`. With `label`, its text is written over the fill at the left and the fill
@@ -146,7 +156,12 @@ class BottomPromptSession[T](PromptSession[T]):
         # region, and the filler is what is left of the screen once output has scrolled — often
         # nothing. Over the block, nothing scrolls and no output is covered.)
         block = FloatContainer(block, floats=self.floats)
-        return Layout(HSplit([Window(height=filler_rows), block]), layout.current_window)
+        # The filler wears the block's style too, so the theme's ground covers the whole screen
+        # from the first frame: an unstyled Window leaves its rows on the terminal's own
+        # background, which showed as a plain band between the banner and the block until enough
+        # output had scrolled in. Every erase of the layout (each patched write, each accepted
+        # prompt) is followed by its redraw in the same loop turn, so the painted rows do not flash.
+        return Layout(HSplit([Window(height=filler_rows, style=BLOCK), block]), layout.current_window)
 
 
 def file_history(path: str) -> Any:
