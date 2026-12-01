@@ -144,6 +144,34 @@ class Printer:
         if self.color:
             self._count(text)
 
+    def clear_screen(self) -> None:
+        """A fresh page, nothing lost: the cursor to the bottom row and one newline per screen
+        row scroll the page as it is into the scrollback (no blank padding, unlike a hard
+        `\x1b[2J`, which drops it), then home. With a ground the scrolled-in rows take it at once
+        (the theme's background is current, and terminals fill scrolled-in rows with it): the
+        screen is the theme's before prompt_toolkit's first frame — the MCP servers and the
+        SessionStart hooks are awaited in between. The row ledger restarts and no open ● is
+        recoloured — its row went with the page. A terminal only: a pipe keeps its bytes. The
+        REPL's start; behind the viewer (`suspend`) it waits like any write."""
+        stream = self.out or sys.stdout
+        if not stream.isatty():
+            return
+        try:  # the terminal itself, as prompt_toolkit's layout asks — not a stale $LINES
+            lines = os.get_terminal_size(stream.fileno()).lines
+        except (OSError, ValueError):  # no fd to ask (a test's stand-in): the size as shutil sees it
+            lines = terminal_size()[1]
+        lines = max(1, lines)
+        base = self.theme.base_code if self.ground and self.color and self.theme.base_code else ""
+        seq = f"\x1b[{lines};1H{base}" + "\n" * lines + (_RESET if base else "") + "\x1b[H"
+        if self._held is not None:  # replayed through `_ground`: every row here is zero columns wide, so it pads nothing
+            self._held.append(seq)
+        else:
+            stream.write(seq)
+            stream.flush()
+        self.close_calls()
+        self._rows = self._partial = 0
+        self._at_line_start = True
+
     def suspend(self) -> None:
         """Keep every write for later, in order: the transcript viewer owns the terminal (its app
         on the alternate screen), and a row written now would land on it. The row ledger still

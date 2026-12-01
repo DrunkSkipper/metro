@@ -109,7 +109,7 @@ def dump(screen: pyte.Screen, label: str) -> str:
 
 
 class _Pty:
-    def __init__(self, width: int, height: int, *, mode: str = "") -> None:
+    def __init__(self, width: int, height: int, *, mode: str = "", history: int = 0) -> None:
         self.mode = mode
         self.tmp = Path(tempfile.mkdtemp(prefix="metro-pty-"))
         (self.tmp / "work").mkdir()
@@ -132,7 +132,8 @@ class _Pty:
             env={**os.environ, "TERM": "xterm-256color", "COLORTERM": "truecolor"},  # the theme's hex comes out whole
         )
         os.close(slave)
-        self.screen = pyte.Screen(width, height)
+        # `history`: a HistoryScreen keeps the rows that scroll off the top, as a terminal's scrollback does
+        self.screen = pyte.HistoryScreen(width, height, history=history) if history else pyte.Screen(width, height)
         self.stream = pyte.Stream(self.screen)
         self._decode = codecs.getincrementaldecoder("utf-8")("replace").decode
         self.shots: dict[str, pyte.Screen] = {}
@@ -230,6 +231,25 @@ def run_repl(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> tup
         t.close()
         raise
     return t.screen, t.shots
+
+
+def run_fresh_page(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, Any]:
+    """The page as the shell left it — a prompt row shown on the screen before metro writes a byte
+    — must be in the scrollback after the start, not erased: the rows that scrolled off the top
+    (`scrolled`), read off a HistoryScreen. A hard `\x1b[2J` would leave it empty."""
+    t = _Pty(width, height, history=100)
+    try:
+        t.stream.feed("$ ls\r\n")  # what the terminal showed before metro; never the child's stdin
+        t.wait("startup", "/help", timeout=timeout)
+        scrolled = ["".join(c.data for _, c in sorted(row.items())) for row in t.screen.history.top]
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+        return {"scrolled": scrolled, "code": code, "shots": t.shots}
+    except BaseException:
+        t.close()
+        raise
 
 
 def run_slider(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:

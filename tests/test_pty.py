@@ -82,6 +82,16 @@ def test_esc_is_normal_mode_at_once_and_esc_enter_accepts() -> None:
 
 
 @pytest.mark.slow
+def test_the_shell_page_scrolls_into_the_scrollback_at_start() -> None:
+    """The start's clear is soft: the page the shell left (a prompt row on the screen before metro
+    wrote anything) is in the scrollback afterwards — the terminal's own reaction to the bytes,
+    on a HistoryScreen. A `\x1b[2J` in its place would erase the page and leave the history empty."""
+    r: dict[str, Any] = _fixture().run_fresh_page(80, 10)
+    assert any("$ ls" in row for row in r["scrolled"]), r["scrolled"]
+    assert "/help" in "\n".join(r["shots"]["startup"].display) and r["code"] == 0
+
+
+@pytest.mark.slow
 def test_ctrl_t_effort_slider_is_a_popup_over_the_input_block() -> None:
     """The real key path: Ctrl-T floats the box over the input block's bottom rows (input, lower
     rule, toolbar, hint row — blank flanks, nothing else moves), → moves the knob, Esc closes it

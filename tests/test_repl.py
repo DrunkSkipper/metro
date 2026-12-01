@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import AllowAll, Call, FakeProvider, FakeTool, Say
+from conftest import AllowAll, Call, FakeProvider, FakeTool, Say, Tty
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.layout import ConditionalContainer
@@ -340,6 +340,23 @@ async def test_sessions_lists_this_directory_and_all_of_them(tmp_path: Path) -> 
     assert [r.split(" · ")[0] for r in every] == [rt.session.id, elsewhere.id]  # created second, listed second
     assert f" · {tmp_path} · " in every[0] and f" · {tmp_path / 'elsewhere'} · " in every[1]  # the directory after the id
     assert "usage: /sessions [all]" in out.getvalue()
+
+
+async def test_the_repl_starts_on_a_fresh_page_unless_told_not_to(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The REPL's first bytes clear the terminal (the shell's page into the scrollback); a
+    non-terminal output stream is never cleared; `[repl] clear_screen = false` / `--no-clear` keep it."""
+
+    monkeypatch.setattr("metro.render.terminal_size", lambda: (80, 3))
+    opener = "\x1b[3;1H"  # the cursor to the bottom row; the grounded newlines are the render test's to spell out
+    for cfg, cleared in ((Config(), True), (replace(Config(), clear_screen=False), False)):
+        rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+        out = Tty()
+        await ScriptedRepl(cfg, tmp_path, script=["/exit"], runtime=rt, out=out, history=None).run()
+        assert out.getvalue().startswith(opener) is cleared
+    pipe = io.StringIO()  # a terminal only: with clearing on, a pipe still keeps its bytes
+    rt_pipe = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    await ScriptedRepl(Config(), tmp_path, script=["/exit"], runtime=rt_pipe, out=pipe, history=None).run()
+    assert not pipe.getvalue().startswith(opener) and pipe.getvalue().startswith("metro ")
 
 
 _ = pytest

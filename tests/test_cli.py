@@ -10,7 +10,7 @@ from conftest import FakeProvider, Say
 
 from metro import __version__
 from metro.app import build_runtime
-from metro.cli import build_parser, main, run_oneshot
+from metro.cli import apply_overrides, build_parser, main, run_oneshot
 from metro.config import Config
 from metro.provider import ProviderError
 from metro.render import Printer
@@ -116,10 +116,12 @@ def test_max_agents_zero_is_a_value_not_unset() -> None:
     """`--max-agents 0` turns sub-agents off; it must not read as "not given" and fall back to 4."""
     from dataclasses import replace
 
-    from metro.cli import apply_overrides
-    from metro.config import Config
-
     ns = build_parser().parse_args(["hi", "--max-agents", "0"])
     assert apply_overrides(Config(), ns).max_agents == 0
     assert apply_overrides(Config(), build_parser().parse_args(["hi"])).max_agents == 4
     assert apply_overrides(replace(Config(), max_agents=2), build_parser().parse_args(["hi"])).max_agents == 2
+
+
+def test_no_clear_keeps_the_shell_page() -> None:
+    assert apply_overrides(Config(), build_parser().parse_args(["hi"])).clear_screen
+    assert not apply_overrides(Config(), build_parser().parse_args(["--no-clear"])).clear_screen

@@ -59,6 +59,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-mcp", action="store_true", help="do not start MCP servers")
     p.add_argument("--no-hooks", action="store_true", help="do not run the lifecycle hooks")
     p.add_argument("--no-status", action="store_true", help="hide the status line")
+    p.add_argument("--no-clear", action="store_true", help="REPL: do not clear the screen at start")
     p.add_argument("--config", type=Path, help="extra config file (default: ~/.config/metro/config.toml)")
     p.add_argument("--version", action="version", version=f"metro {__version__}")
     return p
@@ -78,6 +79,7 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         no_mcp=cfg.no_mcp or args.no_mcp,
         no_hooks=cfg.no_hooks or args.no_hooks,
         no_status=cfg.no_status or args.no_status,
+        clear_screen=cfg.clear_screen and not args.no_clear,
     )
 
 

@@ -1044,3 +1044,29 @@ One entry per work session. Format:
 - next: `Application.timeoutlen` (1 s) is still what a *wanted* prefix wait costs under vim
   (`gg`, `zt`): Vim's `ttimeoutlen` of ~100 ms would feel snappier; `ttimeoutlen = 0.5` is
   prompt_toolkit's other knob and untested here.
+
+## 2026-12-01 — the REPL starts on a fresh page (Claude Code's turn)
+- did: `Printer.clear_screen()` at the top of `Repl.run()`: `\x1b[{lines};1H`, a newline per
+  screen row, `\x1b[H` — the page scrolls into the scrollback whole; the ledger (`_rows`,
+  `_partial`) and the open ●s restart; a TTY only. `Config.clear_screen` (`[repl]
+  clear_screen`), `--no-clear`. Tests: 353 (the bytes off the fixture's pty confirmed: the
+  first thing `run()` writes, after prompt_toolkit's `\x1b[?12l\x1b[?25h`). The review
+  (standard + OCR) then tightened it: the height from `os.get_terminal_size(fd)` as
+  prompt_toolkit's layout asks, the theme's background current during the scroll so the
+  scrolled-in rows take it at once, `[repl]` a table with known keys like its siblings, one
+  `conftest.Tty`, and a witness for the headline — a pyte `HistoryScreen` shows the shell's
+  row in the scrollback after the start; a `\x1b[2J` leaves the history empty.
+- learned: `\x1b[2J` erases the visible page without moving it to the scrollback (iTerm2 has
+  an option, xterm and tmux do not) — the soft clear scrolls instead, and from the bottom row
+  exactly one screen goes up, no blank padding (from anywhere else `lines` newlines leave
+  `lines-1-r` rows of the old page at the top). A pty translates `\n` to `\r\n` (ONLCR), so
+  the expected bytes in a raw check are `\r\n`. A scrolled-in row takes the current background
+  (BCE) — the way to ground bare newlines without a space that could erase the row before it
+  scrolls. `shutil.get_terminal_size()` trusts `$LINES` first and the ioctl second; prompt_toolkit
+  asks the ioctl. A witness needs a screen with memory: `pyte.HistoryScreen` keeps the rows that
+  scroll off the top, and a seed row fed to the stream (not to the master — that would be the
+  child's stdin) is the shell's page; on a hard clear the history is `[]`.
+- broke: an insertion anchored on the first two lines of a test swallowed the rest of it —
+  anchor on what follows the block, not on what it starts with.
+- next: a `/clear` for the screen (Ctrl-L is prompt_toolkit's own: a hard clear, the ledger
+  not restarted — `clear_screen()` is the better primitive behind it).

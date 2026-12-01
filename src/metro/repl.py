@@ -746,6 +746,8 @@ class Repl:
     # -- lifecycle ------------------------------------------------------------------------
 
     async def run(self) -> int:
+        if self.cfg.clear_screen:  # the shell's page into the scrollback: the screen is metro's from here
+            self.printer.clear_screen()
         self._banner()
         try:
             for note in await self.rt.connect_mcp():

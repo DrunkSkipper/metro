@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
@@ -238,6 +239,13 @@ class FakeTool:
         if self.error is not None:
             raise self.error
         return ToolOutput(self.output, summary=self.summary, diff=self.diff)
+
+
+class Tty(io.StringIO):
+    """A StringIO that claims to be a terminal: what the Printer writes bytes to when it must."""
+
+    def isatty(self) -> bool:
+        return True
 
 
 class Policy:

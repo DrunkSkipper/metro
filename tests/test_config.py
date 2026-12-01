@@ -221,3 +221,14 @@ def test_editing_mode_is_vim_by_default_and_configurable() -> None:
     assert apply_toml(Config(), {"repl": {"editing_mode": "emacs"}}).editing_mode == "emacs"
     with pytest.raises(ConfigError, match="editing_mode must be vi or emacs"):
         apply_toml(Config(), {"repl": {"editing_mode": "wordstar"}})
+
+
+def test_clear_screen_by_default_and_configurable() -> None:
+    assert Config().clear_screen
+    assert apply_toml(Config(), {"repl": {"clear_screen": False}}).clear_screen is False
+    with pytest.raises(ConfigError, match="clear_screen must be true or false"):
+        apply_toml(Config(), {"repl": {"clear_screen": "no"}})
+    with pytest.raises(ConfigError, match=r"\[repl\] must be a table"):
+        apply_toml(Config(), {"repl": "vi"})
+    with pytest.raises(ConfigError, match=r"\[repl\] unknown keys: no_clear"):
+        apply_toml(Config(), {"repl": {"no_clear": True}})  # a typo'd key is an error, not a silent no-op

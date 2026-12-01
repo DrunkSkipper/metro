@@ -237,6 +237,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   for all; `cli._run` resumes before the prompt or the one-shot — `--resume [ID]` is the one
   flag, the id before a one-shot prompt would be read as the id, so the prompt goes first).
   `/sessions` lists this directory's sessions (the id `/resume` takes), `/sessions all` every one.
+  The run opens with `Printer.clear_screen()` (`[repl] clear_screen`, `--no-clear`): a *soft*
+  clear — the cursor to the bottom row, a newline per screen row, home — so the shell's page
+  scrolls into the scrollback instead of being dropped as `\x1b[2J` would; the ledger restarts.
+  Not the alternate screen: the conversation must keep landing in the terminal's scrollback.
   Thinking is buffered in `Printer` and never written in the REPL: the prompt `message` is a
   callable that prepends a dim tail line (`printer.thinking_lines`; the turn's text kept in
   `thinking_all` until `TurnFinished` clears it — the pane is the running turn's) and, while

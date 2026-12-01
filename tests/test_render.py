@@ -495,3 +495,38 @@ async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.M
         "  ⎿ Updated a.py (+1 -1)\n  ╭" + "─" * 56 + "╮\n  │ 1 - a" + " " * 49 + " │\n"
         "  │ 1 + b" + " " * 49 + " │\n  ╰" + "─" * 56 + "╯\n    0.0s\n\n"
     )
+
+
+async def test_clear_screen_scrolls_the_page_into_the_scrollback_and_restarts_the_ledger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cursor to the bottom row, a newline per screen row (the page scrolls up whole, no blank
+    padding, nothing dropped as `\x1b[2J` would), then home; the ledger and any open ● restart.
+    With a ground the theme's background is current, so the scrolled-in rows take it (BCE). A
+    pipe is left alone; behind the viewer the page waits, and its replay pads nothing — a pad
+    after the cursor's move would erase the bottom row before it scrolled."""
+    monkeypatch.setattr("metro.render.terminal_size", lambda: (80, 4))
+    out = _Tty()
+    p = Printer(out=out, color=True)
+    await p.handle(TurnStarted(1))
+    await p.handle(ToolCallStarted("1", "bash", {}, "ls"))  # an open ● on the ledger
+    assert p.calls_in_flight and p._rows == 1
+    p.clear_screen()
+    assert out.getvalue().endswith("\x1b[4;1H" + "\n" * 4 + "\x1b[H")
+    assert p._rows == 0 and not p.calls_in_flight
+    grounded = Printer(out=_Tty(), color=True, ground=True, theme=MONOKAI)
+    grounded.clear_screen()
+    assert grounded.out.getvalue() == "\x1b[4;1H" + MONOKAI.base_code + "\n" * 4 + "\x1b[0m\x1b[H"
+    pipe = io.StringIO()
+    Printer(out=pipe, color=False).clear_screen()
+    assert pipe.getvalue() == ""
+    held = Printer(out=_Tty(), color=True, ground=True, theme=MONOKAI)
+    held.suspend()  # the viewer owns the terminal: the page waits behind it
+    held.clear_screen()
+    held.message("after")
+    assert held.out.getvalue() == ""
+    held.resume()
+    text = held.out.getvalue()
+    head = text[: text.index("\n")]
+    assert "\x1b[4;1H" in head and " " not in head
+    assert text.count("\n") == 5 and "after" in text

@@ -183,6 +183,7 @@ class Config:
     themes: dict[str, Theme] = field(default_factory=dict)  # user themes, for `/theme`
     code_theme: str = "monokai"  # markdown code blocks: the theme's unless [markdown] sets one
     editing_mode: str = "vi"  # REPL keys: vi (Esc → normal mode, j/k history) or emacs
+    clear_screen: bool = True  # REPL: the shell's page into the scrollback at start, the screen metro's
     config_paths: list[Path] = field(default_factory=list)
 
     def active_provider(self) -> ProviderConfig:
@@ -322,10 +323,18 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
             code_theme=(cfg.code_theme if "markdown" in data or theme == cfg.theme else theme.code_theme),
         )
     if "repl" in data:
-        mode = (data["repl"] or {}).get("editing_mode", cfg.editing_mode)
+        repl = data["repl"] or {}
+        if not isinstance(repl, dict):
+            raise ConfigError("[repl] must be a table")
+        if unknown := set(repl) - {"editing_mode", "clear_screen"}:
+            raise ConfigError(f"[repl] unknown keys: {', '.join(sorted(unknown))}")
+        mode = repl.get("editing_mode", cfg.editing_mode)
         if mode not in ("vi", "emacs"):
             raise ConfigError("[repl] editing_mode must be vi or emacs")
-        cfg = replace(cfg, editing_mode=str(mode))
+        clear = repl.get("clear_screen", cfg.clear_screen)
+        if not isinstance(clear, bool):
+            raise ConfigError("[repl] clear_screen must be true or false")
+        cfg = replace(cfg, editing_mode=str(mode), clear_screen=clear)
     if "status" in data:
         section = data["status"] or {}
         if not isinstance(section, dict):
