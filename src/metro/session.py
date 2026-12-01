@@ -210,9 +210,13 @@ class SessionError(Exception):
     pass
 
 
-def replay(records: list[dict[str, Any]]) -> list[Message]:
-    """Rebuild the message list: messages in order, compaction records applied."""
+def replay(records: list[dict[str, Any]], saved: dict[str, list[Message]] | None = None) -> list[Message]:
+    """Rebuild the message list: messages in order, compaction records applied, a `restore` record
+    going back to its `checkpoint` — the list as it was when saved, whatever came between (a
+    compaction included, since the checkpoint was taken before it). `saved`, when given, receives
+    the checkpoint lists by name, for `/resume <name>` on the live loop."""
     messages: list[Message] = []
+    saved = {} if saved is None else saved
     for rec in records:
         kind = rec.get("type")
         if kind == "message":
@@ -222,6 +226,10 @@ def replay(records: list[dict[str, Any]]) -> list[Message]:
             summary = user_message(f"<summary>\n{rec.get('summary', '')}\n</summary>")
             summary.id = str(rec.get("summary_id") or summary.id)
             messages = [summary, *[m for m in messages if m.id in kept]]
+        elif kind == "checkpoint":
+            saved[str(rec.get("name", ""))] = list(messages)
+        elif kind == "restore":
+            messages = list(saved.get(str(rec.get("name", "")), messages))
     return messages
 
 
@@ -234,8 +242,8 @@ def repair_tail(messages: list[Message], reason: str = INTERRUPTED) -> list[Mess
     return out
 
 
-def load_session(meta: SessionMeta) -> list[Message]:
-    return repair_tail(replay(read_records(meta.path)))
+def load_session(meta: SessionMeta, saved: dict[str, list[Message]] | None = None) -> list[Message]:
+    return repair_tail(replay(read_records(meta.path), saved))
 
 
 def format_usage(tokens_in: int, tokens_out: int, cache_read: int, cost_usd: float) -> str:

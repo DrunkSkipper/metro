@@ -114,7 +114,9 @@ def test_lines_carry_markers_as_classes_and_the_rest_plain_without_colour() -> N
 
 def test_markdown_is_rendered_with_colours_when_asked() -> None:
     """Headings, emphasis, inline code and code blocks come out styled by rich; the thinking
-    block keeps only its `✻ ` marker and indent in the thinking class, the text is in colour."""
+    block keeps its `✻ ` marker and indent in the thinking class and its plain text in the theme's
+    dim — the grey of the REPL's thinking pane, bold included — while its code and headings keep
+    their colours; the model's text is not dimmed."""
     msgs = [
         user_message("q"),
         Message(
@@ -133,8 +135,9 @@ def test_markdown_is_rendered_with_colours_when_asked() -> None:
     plan, run = lines[3], lines[5]
     assert plan[0] == ("class:transcript.thinking", "✻ ")
     assert any("ansibrightcyan" in s and "underline" in s for s in _styles(plan[1:]))  # h2: the accent, underlined
-    assert "bold" in _styles(run) and any("ansibrightgreen bg:ansibrightblack" in s for s in _styles(run))  # `x = 1` in ok
-    assert "italic" in _styles(lines[-1])  # *later*
+    assert "ansibrightblack" in _styles(run) and "ansibrightblack bold" in _styles(run)  # the dim, bold in it too
+    assert any("ansibrightgreen bg:ansibrightblack" in s for s in _styles(run))  # `x = 1` in ok, on its ground
+    assert "italic" in _styles(lines[-1]) and "ansibrightblack" not in _styles(lines[-1])  # *later*: not dimmed
     indented = next(line for line in lines if fragment_list_to_text(line).endswith("• a"))
     assert indented[0] == ("class:transcript.thinking", "  ")  # still the thinking block
 
@@ -176,7 +179,7 @@ def test_questions_to_the_user_are_bold_and_the_thinking_s_is_not() -> None:
     style = viewer_style(MONOKAI)
     assert style["transcript.thinking"] == "#66d9ef" and style["transcript.user"] == "bold"
     assert style["transcript.diff.add-mark"] == "bold #a6e22e bg:#005f00"
-    assert style["transcript.diff.ctx"] == "bg:#272822" and style["transcript.help"] == "reverse"
+    assert style["transcript.diff.ctx"] == "bg:#2f302a"  # a few tones off the ground and style["transcript.help"] == "reverse"
 
 
 def test_thinking_and_text_are_rendered_not_raw_markdown() -> None:

@@ -476,3 +476,17 @@ async def test_cancelling_clears_the_injections_with_the_turn(tmp_path: Path) ->
     await run
     assert loop.pending_injections == []
     assert all(not isinstance(b, TextBlock) for b in loop.messages[2].content)
+
+
+async def test_save_and_resume_a_context(tmp_path: Path) -> None:
+    """`save_context` keeps the list as it is and writes a `checkpoint` record; `resume_context`
+    puts it back with a `restore` record — the conversation only, the tree untouched."""
+    loop = make_loop(FakeProvider([Say("first"), Say("second")]), tmp_path)
+    await collect(loop, "one")
+    assert loop.save_context("a") == 2 and [m.text for m in loop.checkpoints["a"]] == ["one", "first"]
+    await collect(loop, "two")
+    assert [m.text for m in loop.messages] == ["one", "first", "two", "second"]
+    assert loop.resume_context("a") and loop.resume_context("nope") is False
+    assert [m.text for m in loop.messages] == ["one", "first"]  # the second exchange is behind it
+    kinds = [r["type"] for r in read_records(loop.session.path)]
+    assert kinds.count("checkpoint") == 1 and kinds[-1] == "restore"

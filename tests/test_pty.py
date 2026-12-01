@@ -296,3 +296,18 @@ def test_ctrl_d_warns_before_it_quits() -> None:
     warned = [row.rstrip() for row in r["shots"]["warned"].display]
     assert "press Ctrl-D again to quit" in warned and "›" in warned  # noqa: RUF001 — the prompt stays
     assert r["code"] == 0
+
+
+@pytest.mark.slow
+def test_ctrl_o_while_a_turn_runs_shows_it_live_and_keeps_the_repl_clean() -> None:
+    """Ctrl-O during a turn: the viewer opens on the call in flight, the answer appears in it
+    live when the turn ends, and the rows the REPL wrote meanwhile reach the screen only after
+    q — the answer once, nothing of the viewer left on the prompt's screen."""
+    shots = _fixture().run_live_transcript(80, 16)
+    opened = "\n".join(shots["open"].display)
+    assert "sleep 4" in opened and "late" not in opened  # the call in flight, no answer yet
+    live = "\n".join(shots["live"].display)
+    assert "late" in live and "closes" in live  # refreshed inside the viewer, its footer still there
+    closed = "\n".join(shots["closed"].display)
+    assert closed.count("late") == 1 and "closes" not in closed  # the answer once, no viewer remnant
+    assert "⎿" in closed  # the result the REPL held while the viewer was open

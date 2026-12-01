@@ -20,10 +20,11 @@ heights, so a wrapped line counts for what it takes on screen.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import lru_cache
 from typing import Any, Protocol
 
@@ -127,18 +128,19 @@ def _rstrip_plain(line: StyleAndTextTuples) -> StyleAndTextTuples:
 
 @lru_cache(maxsize=512)
 def _markdown_lines(
-    text: str, color: str | None, code_theme: str, width: int, questions: bool, theme: Theme
+    text: str, color: str | None, code_theme: str, width: int, questions: bool, theme: Theme, thinking: bool
 ) -> tuple[StyleAndTextTuples, ...]:
     """rich's rendering of `text` as fragment lines, cached per block (the theme is part of the key,
     a frozen dataclass): a long session reopens its transcript instantly. No soft wrapping (the
     viewer wraps to its own width), no trailing blank line (blocks are stacked directly), the
     theme's markdown rules on rich's Console. `questions`: model text, whose questions to the user
-    are bold — not the thinking. rich's hyperlinks (OSC 8) are dropped first: prompt_toolkit's ANSI
-    lexer does not know them and would print their text (`8;id=…;https://…`) around the link."""
+    are bold; `thinking`: its plain text in the theme's dim, as the REPL's thinking pane is.
+    rich's hyperlinks (OSC 8) are dropped first: prompt_toolkit's ANSI lexer does not know them and
+    would print their text (`8;id=…;https://…`) around the link."""
     buf = io.StringIO()
     # one column short of the width: rich pads code-block lines to the console width, and the
     # viewer's window wraps a line that reaches its own edge (a styled pad is kept, see below)
-    Console(file=buf, width=max(width - 1, 20), color_system=color, soft_wrap=True, theme=rich_theme(theme)).print(
+    Console(file=buf, width=max(width - 1, 20), color_system=color, soft_wrap=True, theme=rich_theme(theme, thinking=thinking)).print(
         model_markdown(text, code_theme=code_theme, questions=questions),
         markup=False,
         highlight=False,
@@ -158,11 +160,13 @@ def markdown_lines(
     width: int | None = None,
     questions: bool = False,
     theme: Theme | None = None,
+    thinking: bool = False,
 ) -> list[StyleAndTextTuples]:
     """Markdown as fragment lines — headings, emphasis, code blocks and colours as rich renders
-    them in the theme's markdown rules; `color=None` is structure without colour."""
+    them in the theme's markdown rules; `color=None` is structure without colour, `thinking` the
+    block's text in the theme's dim."""
     width = width or shutil.get_terminal_size().columns
-    return [list(line) for line in _markdown_lines(text, color, code_theme, width, questions, theme or default_theme())]
+    return [list(line) for line in _markdown_lines(text, color, code_theme, width, questions, theme or default_theme(), thinking)]
 
 
 def _marked(lines: Sequence[StyleAndTextTuples], marker: str, cls: str) -> list[StyleAndTextTuples]:
@@ -248,7 +252,7 @@ def render_transcript_lines(
             continue
         for b in m.content:
             if isinstance(b, ThinkingBlock) and b.thinking.strip():
-                out += _marked(md(b.thinking, color=color, code_theme=code_theme, theme=theme), "✻ ", THINK)
+                out += _marked(md(b.thinking, color=color, code_theme=code_theme, theme=theme, thinking=True), "✻ ", THINK)
                 out.append([("", "")])  # the thought entry stands alone
             elif isinstance(b, TextBlock) and b.text.strip():
                 out += md(b.text, color=color, code_theme=code_theme, questions=True, theme=theme)
@@ -262,7 +266,7 @@ def render_transcript_lines(
                     ]
                 )
     if live_thinking.strip():
-        out += _marked(md(live_thinking, color=color, code_theme=code_theme, theme=theme), "✻ ", THINK)
+        out += _marked(md(live_thinking, color=color, code_theme=code_theme, theme=theme, thinking=True), "✻ ", THINK)
     if live_text.strip():
         out += md(live_text, color=color, code_theme=code_theme, questions=True, theme=theme)
     return out
@@ -543,20 +547,34 @@ class _Pager:
         return y
 
 
-async def show_transcript(lines: Sequence[StyleAndTextTuples], *, title: str = "transcript", theme: Theme | None = None) -> None:
+async def show_transcript(
+    lines: Sequence[StyleAndTextTuples],
+    *,
+    title: str = "transcript",
+    theme: Theme | None = None,
+    refresh: Callable[[], Sequence[StyleAndTextTuples]] | None = None,
+) -> None:
     """Full-screen, alternate buffer; closes on q / Esc / Ctrl-O / Ctrl-C. Opens at the end; the
     keys are vim's normal mode (no help row — the footer is the title and the quit hint), counts
     included: the digits build `event.arg`,
     and a `0` is the line start unless a count is under way. The markers and the diff rows take
     the theme's colours, its text colour and ground the whole screen (`viewer_style`'s base rule,
     on styled windows — prompt_toolkit writes no cell it was not asked for). Opens with
-    the cursor after the last text, not after a code block's background padding."""
+    the cursor after the last text, not after a code block's background padding.
+
+    `refresh`: the lines as they are now, for a turn running behind the viewer — polled while
+    the viewer is open, new rows appearing live; the view follows the end while the cursor is
+    there and nothing was scrolled, and stays where the user moved it otherwise."""
+
+    def end_of(text: str) -> int:
+        return len(text) if text.endswith("\n") else len(text.rstrip())  # not after a code block's pad
+
     text = "\n".join(fragment_list_to_text(line) for line in lines)
-    end = len(text) if text.endswith("\n") else len(text.rstrip())  # not after a code block's pad
-    buffer = Buffer(document=Document(text, cursor_position=end), read_only=True)
+    buffer = Buffer(document=Document(text, cursor_position=end_of(text)), read_only=True)
+    lexer = _LineLexer(lines)
     # the theme's ground under the whole screen: a Window with a style gets its whole area written
     # (`class:transcript` carries no rule of its own; the base rule colours the cells)
-    window = Window(BufferControl(buffer=buffer, lexer=_LineLexer(lines), focusable=True), wrap_lines=True, style="class:transcript")
+    window = Window(BufferControl(buffer=buffer, lexer=lexer, focusable=True), wrap_lines=True, style="class:transcript")
     pager = _Pager(buffer, _WindowView(window))
     kb = KeyBindings()
 
@@ -725,4 +743,30 @@ async def show_transcript(lines: Sequence[StyleAndTextTuples], *, title: str = "
         style=Style.from_dict(viewer_style(theme or default_theme())),
         color_depth=ui_color_depth(),
     )
-    await app.run_async()
+
+    if refresh is not None:
+
+        async def follow() -> None:
+            while True:
+                await asyncio.sleep(0.4)
+                new = list(refresh())
+                if new == list(lexer.lines):
+                    continue
+                old = buffer.document.text
+                following = buffer.cursor_position >= end_of(old) and not window.vertical_scroll
+                lexer.lines = new
+                text = "\n".join(fragment_list_to_text(line) for line in new)
+                # the cursor follows the end unless the user moved it, and otherwise stays where
+                # it was (the view with it); the buffer is read-only: bypassed for the swap
+                buffer.set_document(
+                    Document(text, cursor_position=end_of(text) if following else min(buffer.cursor_position, len(text))),
+                    bypass_readonly=True,
+                )
+                app.invalidate()
+
+        ticker = asyncio.create_task(follow())
+    try:
+        await app.run_async()
+    finally:
+        if refresh is not None:
+            ticker.cancel()

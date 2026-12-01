@@ -72,6 +72,7 @@ from metro.app import (
 )
 from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, metro_dir
+from metro.hooks import DEFAULT_TIMEOUT
 from metro.prompts import SHELL_NOTE
 from metro.render import Printer, safe_text
 from metro.session import SessionError, find_session, format_usage, list_sessions
@@ -83,6 +84,8 @@ from metro.types import (
     LoopError,
     PermissionRequest,
     RetryScheduled,
+    Role,
+    TextBlock,
     TextDelta,
     TurnFinished,
     TurnStep,
@@ -110,6 +113,8 @@ COMMANDS = (
     "theme",
     "agents",
     "btw",
+    "save",
+    "hooks",
 )
 PHASE_NOTE: dict[str, int] = {}
 _EXIT = object()
@@ -119,7 +124,8 @@ _CTRL_D_AGAIN_S = 3.0  # Ctrl-D on an empty prompt warns once; the second press 
 _ARG_HINTS = {
     "compact": " [focus]",
     "model": " <id>",
-    "resume": " [id]",
+    "resume": " [name|id]",
+    "save": " <name>",
     "queue": " [clear]",
     "effort": " [level]",
     "keys": " [vi|emacs]",
@@ -149,6 +155,8 @@ COMMAND_HELP = {
     "theme": "show or set the colour theme (for this session)",
     "agents": "the running sub-agents: select one, see its history, pause or cancel it (Ctrl-A)",
     "btw": "ask a side question outside the session, nothing kept",
+    "save": "save the context here under a name (/resume <name> goes back to it)",
+    "hooks": "the lifecycle hooks configured, per event",
 }
 _GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
 _BLOCK = "class:metro-block"  # carries no rule: a Window with a style gets its whole area written
@@ -172,7 +180,8 @@ def help_text() -> str:
         "during a turn: a prompt joins it (echoed at once, the model reads it with the next tool "
         "results) and a command queues behind it, echoed when it runs; /queue lists both at once; "
         "! command runs in the shell here and now, its output in full, and the command with its "
-        "output go to the model as your prompt; Ctrl-C kills it; "
+        "output go to the model as your prompt; Ctrl-C kills it; /save <name> keeps the context "
+        "here and /resume <name> goes back to it (a session id resumes that session); "
         "Ctrl-C cancels the turn together with the queue (or exits "
         "on an empty prompt); "
         "Ctrl-O opens the full transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim "
@@ -719,13 +728,15 @@ class Repl:
         return Condition(check)
 
     def _session_choices(self) -> list[tuple[str, str]]:
-        """`/resume` values: `latest` and the recent sessions of this directory. The scan reads
-        whole transcripts, so it runs in a thread once per prompt (`_load_sessions`), never on
-        the keystroke: until it lands the list is empty (the hint still offers `latest`)."""
+        """`/resume` values: the contexts saved in this session, then `latest` and the recent
+        sessions of this directory. The scan reads whole transcripts, so it runs in a thread once
+        per prompt (`_load_sessions`), never on the keystroke: until it lands the list is empty
+        (the hint still offers `latest`)."""
         if self._sessions is None:
             self._sessions = []
             self._load_sessions()
-        return self._sessions
+        saved = [(name, f"saved context · {len(m)} messages") for name, m in self.rt.loop.checkpoints.items()]
+        return [*saved, *self._sessions]
 
     def _load_sessions(self) -> None:
         """Scan the sessions off the loop's thread; the result lands in `_sessions` for the next
@@ -1061,20 +1072,30 @@ class Repl:
         return str(result)
 
     async def _show_transcript(self) -> None:
-        """Ctrl-O: everything so far — prompts, full thinking, calls with results, the live turn."""
-        lines = render_transcript_lines(
-            self.rt.loop.messages,
-            live_thinking=self.printer.uncommitted_thinking,
-            live_text=self.printer.live_text,
-            color=rich_color_system(),
-            code_theme=self.printer.code_theme,  # `/theme` may have changed it since startup
-            theme=self.printer.theme,
-        )
-        await show_transcript(
-            lines,
-            title=f" transcript · session {self.rt.session.id[:8]} ",
-            theme=self.printer.theme,
-        )
+        """Ctrl-O: everything so far — prompts, full thinking, calls with results, the live turn,
+        refreshed while the viewer is open. The Printer's writes wait behind it (`suspend`): the
+        viewer owns the terminal, and a row written now would land on it."""
+
+        def lines_now() -> list[StyleAndTextTuples]:
+            return render_transcript_lines(
+                self.rt.loop.messages,
+                live_thinking=self.printer.uncommitted_thinking,
+                live_text=self.printer.live_text,
+                color=rich_color_system(),
+                code_theme=self.printer.code_theme,  # `/theme` may have changed it since startup
+                theme=self.printer.theme,
+            )
+
+        self.printer.suspend()
+        try:
+            await show_transcript(
+                lines_now(),
+                title=f" transcript · session {self.rt.session.id[:8]} ",
+                theme=self.printer.theme,
+                refresh=lines_now,
+            )
+        finally:
+            self.printer.resume()
 
     def _start_turn(self, text: str) -> None:
         self.turn_task = asyncio.create_task(self._drain(text))
@@ -1466,16 +1487,57 @@ class Repl:
                     + (f" · {m.first_prompt}" if m.first_prompt else "")
                 )
         elif cmd.name == "resume":
-            try:
-                meta = find_session(cmd.args or "latest", cwd=self.cwd if not cmd.args else None)
-            except SessionError as e:
-                p.message(f"cannot resume: {e}")
-                return False
-            await self._rebuild(resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity))
-            p.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
+            if cmd.args and self.rt.loop.resume_context(cmd.args):  # a saved context by name
+                n = len(self.rt.loop.messages)
+                self.model.ctx_used = self.rt.loop.context_used
+                self._invalidate()
+                p.message(f"resumed the context {cmd.args} ({n} messages)")
+            else:  # a session by id, the latest by default
+                try:
+                    meta = find_session(cmd.args or "latest", cwd=self.cwd if not cmd.args else None)
+                except SessionError as e:
+                    p.message(f"cannot resume: {e}")
+                    return False
+                await self._rebuild(resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity))
+                p.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
+        elif cmd.name == "save":
+            if not cmd.args:
+                p.message(f"usage: /save <name> — keeps the context here; /resume <name> goes back to it{self._saved_list()}")
+            else:
+                n = self.rt.loop.save_context(cmd.args)
+                p.message(f"saved the context {cmd.args} ({n} messages)")
+        elif cmd.name == "hooks":
+            hooks = self.rt.hooks
+            if hooks is None:
+                p.message("hooks are off (--no-hooks)")
+            elif not hooks.groups:
+                p.message("no hooks configured: the hooks tables of the Claude Code settings files")
+            else:
+                for event, groups in hooks.groups.items():
+                    for group in groups:
+                        for hook in group.hooks:
+                            notes = ["async"] if hook.async_ else []  # fire and forget
+                            notes += [f"{hook.timeout:g}s"] if hook.timeout != DEFAULT_TIMEOUT else []
+                            where = f"{event}{f' · {group.matcher}' if group.matcher else ''}"
+                            p.message(f"{where}: {hook.command}" + (f"  [{', '.join(notes)}]" if notes else ""))
+                for problem in hooks.problems:
+                    p.message(f"  ! {problem}")
         else:
             p.message(f"/{cmd.name} arrives in phase {PHASE_NOTE[cmd.name]}")
         return False
+
+    def _saved_list(self) -> str:
+        """The saved contexts for /save's usage line: name, size, and the last prompt before it."""
+        if not self.rt.loop.checkpoints:
+            return ""
+        rows = []
+        for name, saved in self.rt.loop.checkpoints.items():
+            last = next(
+                (b.text for m in reversed(saved) if m.role is Role.USER for b in m.content if isinstance(b, TextBlock) and b.text.strip()),
+                "",
+            )
+            rows.append(f"{name} ({len(saved)} messages{f', after {last.splitlines()[0][:40]!r}' if last else ''})")
+        return " — saved here: " + "; ".join(rows)
 
     async def _compact_then_drain(self, compactor: Any, focus: str) -> None:
         await self._compact(compactor, focus)

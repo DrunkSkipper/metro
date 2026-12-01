@@ -943,3 +943,32 @@ One entry per work session. Format:
 - broke: the first rule test picked the words' fragment by `t.strip()` and caught the `─ ` lead
 - next: the effort slider's float covers the lower rule, so the words are hidden while it is
   open — fine for a modal, but a label in the upper rule would stay
+
+## 2026-12-01 — `! command`, `/save` + `/resume <name>`, `/hooks`, a live viewer (Claude Code's turn)
+- did: `!cmd` / `! cmd` runs the bash tool at once (no ask, as the turn task: the toolbar ticks,
+  Ctrl-C is 130, a tool fault the `✗` line) and the output in whole as a finished call's rows
+  (`_result_rows`, `_duration_row` shared), then the command and the run (`shell_body`, without the
+  tool's timing line) are the user's prompt (`SHELL_NOTE`: the output between `<shell-output>`
+  markers — it rides in the user's turn); queued behind a running turn like a slash command.
+  `/save <name>` a `checkpoint` record in the transcript, `/resume <name>` back to it — a
+  `restore` record, so a resumed session lands there too, across a compaction; `/hooks` the
+  configured hooks per event. The viewer refreshes live (`refresh` polled at 0.4 s, the view
+  following the end unless moved) while the Printer holds its writes (`suspend`/`resume`); the
+  thinking in the theme's dim (`rich_theme(thinking=True)`); the diff's neutral ground a few
+  tones off the page; a wrapped row's last screen row gets the ground too. Tests: 349
+- learned: a review is worth it on the first cut — the streamed deltas were `expandtabs`ed one by
+  one (a `"\t"` delta counted from column 0), the shell output went to the model unmarked at
+  user trust, `\r` progress frames made one giant row, no ticker, no error net, 130 missing;
+  `Buffer.set_document` has no `skip_render` and a read-only buffer needs `bypass_readonly=True`
+  — the live task died on the `TypeError` silently ("never retrieved" only at GC); the pyte
+  harness stalls on a prompt_toolkit app that keeps rendering (the child blocks in
+  `flush_stdout` until the slow emulator drains) — a tmux pane is the real check
+  (`capture-pane -p`, `send-keys`); `wait` with a settle of 0.4 s never settles while the toolbar
+  ticks — `settle=0.05` to catch a line mid-turn; `wcswidth` is -1 for a tab as well (the
+  read_file `N<TAB>line` rows: blank rows, a ledger off, doubles in the viewer's selection);
+  `text[1:]` of a row that wrapped left the continuation without its ground
+- broke: `test_markdown_is_rendered_with_colours_when_asked` expected a bare `bold` in the
+  thinking (now the dim with it); the grounded recolour test expected no padding past the width
+  (now to the next edge); `test_a_firehose…` and the `third`s
+- next: the viewer's own key to toggle follow; `/save` with no name (a turn number); the
+  Telegram frontend gets neither `!` nor `/save`

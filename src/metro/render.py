@@ -332,11 +332,15 @@ def model_markdown(text: str, *, code_theme: str = "ansi_dark", questions: bool 
 
 
 @lru_cache(maxsize=8)
-def rich_theme(theme: Theme) -> RichTheme:
+def rich_theme(theme: Theme, *, thinking: bool = False) -> RichTheme:
     """The theme as rich's `Theme` — its `markdown.*` rules (`Theme.markdown_styles`) over rich's
     defaults — for the Console that draws the model's text, in the REPL and the viewer alike. Cached
-    per theme, a frozen dataclass: `/theme` swaps the Printer's and the next block takes the new one."""
-    return RichTheme(styles=theme.markdown_styles())
+    per theme, a frozen dataclass: `/theme` swaps the Printer's and the next block takes the new one.
+    `thinking`: the plain text in the theme's dim, the grey of the REPL's thinking pane."""
+    styles = theme.markdown_styles()
+    if thinking:
+        styles["markdown.paragraph"] = theme.dim  # inline code, links and headings keep their colours
+    return RichTheme(styles=styles)
 
 
 def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
@@ -444,6 +448,7 @@ class Printer:
         # each call — a blank after every sibling result reads as "done" while others still run
         self._bullets: dict[str, _Bullet] = {}
         self._since: list[tuple[int, str]] = []  # (row where the write started, text)
+        self._held: list[str] | None = None  # the writes kept while another app owns the terminal
 
     # -- helpers ---------------------------------------------------------------------
 
@@ -452,7 +457,22 @@ class Printer:
         if self.color:
             self._count(text)
 
+    def suspend(self) -> None:
+        """Keep every write for later, in order: the transcript viewer owns the terminal (its app
+        on the alternate screen), and a row written now would land on it. The row ledger still
+        counts (`_count`), and the replay on `resume` moves the cursor just as the writes would
+        have — a ● recolour in the held stream lands where it would have."""
+        self._held = []
+
+    def resume(self) -> None:
+        held, self._held = self._held, None
+        for text in held or []:
+            self._emit(text)
+
     def _emit(self, text: str) -> None:
+        if self._held is not None:
+            self._held.append(text)
+            return
         stream = self.out or sys.stdout
         if self.ground and self.color and self.theme.base_code:
             text = self._ground(text)
@@ -479,7 +499,9 @@ class Printer:
             # (`_recolor` opens its write with `␛[NA␍`), which `_cwidth` clamps to 0 — the row
             # would take the full width in padding and wrap under the cursor ledger (`_count`)
             visible = _cwidth(_CONTROL.sub("", _ANSI.sub("", row)))
-            out.append(base + row + " " * max(width - carried - visible, 0) + _RESET)
+            # a row past the width wraps, and its last screen row would end without the ground:
+            # padded to that row's edge (the modulo; a row exactly at the edge takes nothing)
+            out.append(base + row + " " * ((width - carried - visible) % width) + _RESET)
             carried = 0
         self._partial = _cwidth(_CONTROL.sub("", _ANSI.sub("", last))) if last else 0
         return "\n".join([*out, base + last.replace(_RESET, _RESET + base) if last else last])

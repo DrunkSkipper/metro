@@ -17,10 +17,10 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.layout import ConditionalContainer
 
-from metro.app import build_runtime
+from metro.app import build_runtime, resume_runtime
 from metro.config import Config
 from metro.repl import _GLYPH, Repl, parse_shell, parse_slash, shell_body
-from metro.session import list_sessions, read_records
+from metro.session import find_session, list_sessions, read_records
 from metro.status import StatusTheme
 from metro.theme import MONOKAI
 from metro.types import (
@@ -693,12 +693,16 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, mon
 
         shown: list[str] = []
 
-        async def fake_viewer(lines: object, *, title: str = "", theme: object = None) -> None:
+        async def fake_viewer(lines: object, *, title: str = "", theme: object = None, refresh: object = None) -> None:
             shown.append("\n".join(fragment_list_to_text(line) for line in lines))  # type: ignore[arg-type]
+            shown.append("\n".join(fragment_list_to_text(line) for line in refresh()))  # type: ignore[operator]
+            repl.printer.message("written behind the viewer")  # held while the viewer is open
 
         monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
         await repl._show_transcript()
         assert "✻ first part" in shown[0] and "second part" in shown[0]  # the live thinking
+        assert shown[1] == shown[0]  # the refresh hands the lines as they are, for the live view
+        assert out.getvalue() == "written behind the viewer\n"  # released after the viewer, never on it
 
         seen: dict[str, object] = {}
 
@@ -719,7 +723,7 @@ async def test_run_loop_shows_the_transcript_then_reprompts(tmp_path: Path, monk
 
     shown: list[str] = []
 
-    async def fake_viewer(text: str, *, title: str = "", theme: object = None) -> None:
+    async def fake_viewer(text: str, *, title: str = "", theme: object = None, refresh: object = None) -> None:
         shown.append(text)
 
     monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
@@ -1629,3 +1633,63 @@ async def test_the_injection_note_names_the_next_turn_when_no_turn_runs(tmp_path
     await repl._wait_idle()
     assert rt.loop.turn == 1 and not rt.loop.pending_injections
     assert fake.requests[1]["messages"][-1].text == "later"
+
+
+async def test_repl_save_and_resume_a_context(tmp_path: Path) -> None:
+    """/save <name> keeps the context here; /resume <name> puts it back — the model's next turn
+    carries the restored list only; a bare /save lists what is saved; a name that is neither a
+    context nor a session is said so; a later resume of the session lands on the restored list."""
+    fake = FakeProvider([Say("first"), Say("second"), Say("third")])
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(
+        cfg,
+        tmp_path,
+        script=["one", "/save a", "two", "/resume a", "three", "/save", "/resume nope"],
+        runtime=rt,
+        out=out,
+        history=None,
+    )
+    assert await repl.run() == 0
+    text = out.getvalue()
+    assert "saved the context a (2 messages)" in text and "resumed the context a (2 messages)" in text
+    assert [m.text for m in fake.requests[2]["messages"]] == ["one", "first", "three"]  # "two" is behind
+    assert "saved here: a (2 messages, after 'one')" in text
+    assert "cannot resume: " in text
+    assert repl._session_choices()[0] == ("a", "saved context · 2 messages")  # offered first
+    rt2 = resume_runtime(cfg, find_session(rt.session.id), cwd=tmp_path)
+    assert [m.text for m in rt2.loop.messages] == ["one", "first", "three", "third"]  # the restored list, then the turn
+    assert set(rt2.loop.checkpoints) == {"a"}
+    await rt2.aclose()
+
+
+async def test_hooks_command_lists_them(tmp_path: Path) -> None:
+    """/hooks: the configured hooks per event with their matcher, a non-default timeout and the
+    async ones marked, the loading problems after; off with --no-hooks, a line when there are none."""
+    from metro.hooks import Hook, HookGroup, Hooks
+
+    cfg = replace(Config(), no_hooks=True)  # the user's settings are not the test's
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=["/hooks"], runtime=rt, out=out, history=None)
+    await repl.run()
+    assert "hooks are off (--no-hooks)" in out.getvalue()
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    rt.hooks = Hooks(  # type: ignore[assignment]
+        {
+            "PreToolUse": (HookGroup("bash", (Hook("echo pre", timeout=5),)),),
+            "Stop": (HookGroup(None, (Hook("notify.sh", async_=True),)),),
+        },
+        cwd=tmp_path,
+        session_id="s",
+        transcript_path=tmp_path / "t.jsonl",
+    )
+    rt.hooks.problems.append("settings.json: PreToolUse: a hook without a command")
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=["/hooks"], runtime=rt, out=out, history=None)
+    await repl.run()
+    text = out.getvalue()
+    assert "PreToolUse · bash: echo pre  [5s]" in text and "Stop: notify.sh  [async]" in text
+    assert "! settings.json: PreToolUse: a hook without a command" in text

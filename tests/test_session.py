@@ -247,3 +247,45 @@ async def test_resume_runtime_restores_totals_and_context(tmp_path: Path) -> Non
     assert rt2.loop.usage.output_tokens == 10 and rt2.loop.usage.total_input == 300
     assert rt2.loop.cost_usd == pytest.approx(200 / 1e6)  # uncached input only
     assert rt2.loop.context_used == 155  # the last response is what the next prompt carries
+
+
+def test_replay_keeps_saved_contexts_and_restores_them() -> None:
+    """A `checkpoint` record holds the list as it was; a `restore` goes back to it across whatever
+    came between, a compaction included; `saved` receives the lists by name for /resume <name>."""
+
+    def msg(i: str, role: str, text: str) -> dict:
+        return {"type": "message", "id": i, "role": role, "content": [{"type": "text", "text": text}]}
+
+    records = [
+        msg("u1", "user", "one"),
+        msg("a1", "assistant", "first"),
+        {"type": "checkpoint", "name": "a"},
+        msg("u2", "user", "two"),
+        msg("a2", "assistant", "second"),
+        {"type": "compaction", "summary": "S", "summary_id": "s", "summarized_ids": ["u1", "a1"], "kept_ids": ["u2", "a2"]},
+        msg("u3", "user", "three"),
+        {"type": "restore", "name": "a"},
+        msg("u4", "user", "four"),
+        {"type": "restore", "name": "never"},  # unknown: nothing changes
+    ]
+    saved: dict = {}
+    assert [m.id for m in replay(records, saved)] == ["u1", "a1", "u4"]  # before the compaction
+    assert [m.id for m in saved["a"]] == ["u1", "a1"]
+    assert [m.id for m in replay(records)] == ["u1", "a1", "u4"]  # no dict given: the same list
+
+
+async def test_resume_runtime_keeps_the_saved_contexts(tmp_path: Path) -> None:
+    """A resumed session has its checkpoints (for /resume <name>) and lands where its last
+    `restore` put it."""
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("first"), Say("second")]))
+    await collect(rt.loop, "one")
+    rt.loop.save_context("a")
+    await collect(rt.loop, "two")
+    assert rt.loop.resume_context("a")
+    await rt.aclose()
+    meta = find_session(rt.session.id)
+    rt2 = resume_runtime(Config(), meta, cwd=tmp_path)
+    assert [m.text for m in rt2.loop.messages] == ["one", "first"]
+    assert [m.text for m in rt2.loop.checkpoints["a"]] == ["one", "first"]
+    assert rt2.loop.resume_context("a") and not rt2.loop.resume_context("b")
+    await rt2.aclose()

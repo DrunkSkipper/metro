@@ -33,7 +33,7 @@ from metro.tools.bash import Bash
 from metro.tools.files import builtin_tools
 from metro.tools.search import search_tools
 from metro.tools.skill import SkillTool
-from metro.types import Usage
+from metro.types import Message, Usage
 
 
 @dataclass
@@ -178,6 +178,7 @@ def build_runtime(
     system_prompt: str | None = None,
     provider: AnthropicProvider | None = None,
     on_activity: Callable[[str | None], None] | None = None,
+    checkpoints: dict[str, list[Message]] | None = None,
 ) -> Runtime:
     cwd = cwd.resolve()
     pc = cfg.active_provider()
@@ -226,6 +227,7 @@ def build_runtime(
         messages=messages,
         on_activity=on_activity,
         hooks=hooks,
+        checkpoints=checkpoints,
     )
     attach_agent(loop.tools, loop)
     return Runtime(
@@ -256,7 +258,8 @@ def resume_runtime(
 ) -> Runtime:
     """Continue an existing transcript: same file (append), same frozen prompt, repaired tail."""
     cwd = (cwd or Path(meta.cwd)).resolve()
-    messages = load_session(meta)
+    saved: dict[str, list[Message]] = {}  # the transcript's checkpoints, for /resume <name>
+    messages = load_session(meta, saved)
     system_prompt = None if reload_prompt else meta.system_prompt
     session = SessionStore(meta.path)
     session.append("session_resume", metro_version=__version__)
@@ -269,6 +272,7 @@ def resume_runtime(
         system_prompt=system_prompt,
         provider=provider,
         on_activity=on_activity,
+        checkpoints=saved,
     )
     # what the next prompt will carry, and the session totals so far, from the transcript
     last = next((m for m in reversed(messages) if m.usage is not None), None)

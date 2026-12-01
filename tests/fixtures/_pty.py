@@ -83,6 +83,10 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
         ]
     if mode == "inject":
         script = [c.Call("bash", {"command": "sleep 4"}), c.Say("first with the addition")]
+    if mode == "live":
+        # Ctrl-O while the call runs: the viewer must show the answer as it lands, and the rows
+        # the REPL writes meanwhile must wait for it
+        script = [c.Call("bash", {"command": "sleep 4"}), c.Say("the **late** answer")]
     if mode == "btw":
         # requests in order: the turn's first call (slow), the side question sent beside it, the
         # turn's second call, the turn's answer
@@ -331,6 +335,25 @@ def run_transcript(width: int = 80, height: int = 18, *, timeout: float = 60.0) 
         _open_viewer(t, timeout)
         t.raw("gg")
         t.wait("top", "> run the command", timeout=timeout)
+        return _leave_viewer(t, timeout)
+    except BaseException:
+        t.close()
+        raise
+
+
+def run_live_transcript(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """Ctrl-O while a turn runs: the viewer opens on the call in flight (`open`), the answer appears
+    in it as the turn ends (`live`), and the rows the REPL wrote meanwhile reach the screen only
+    after q (`closed`)."""
+    t = _Pty(width, height, mode="live")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("run the command")
+        t.wait("call", "sleep 4", timeout=timeout, settle=0.05)  # the ● line; the toolbar keeps ticking
+        t.key(b"\x0f")  # Ctrl-O
+        t.wait("open", "closes", timeout=timeout)
+        t.wait("live", "late", timeout=timeout)
+        assert "closes" in "\n".join(t.screen.display)  # still the viewer, refreshed
         return _leave_viewer(t, timeout)
     except BaseException:
         t.close()

@@ -384,7 +384,7 @@ async def test_a_grounded_recolor_pads_the_call_line_by_its_visible_width(monkey
     padding and wraps under the row ledger (`_count`), and the next recolour lands short."""
     monkeypatch.setenv("COLUMNS", "80")
     ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-    for preview, pad in (("x" * 150, 0), ("true", 68)):  # a line past the width; one of 12 cells
+    for preview, pad in (("x" * 150, 2), ("true", 68)):  # a line past the width, to its last row's edge; one of 12 cells
         out = io.StringIO()
         p = Printer(out=out, color=True, ground=True)
         await p.handle(ToolCallStarted("1", "bash", {}, preview))

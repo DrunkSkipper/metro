@@ -149,6 +149,7 @@ class AgentLoop:
         on_activity: Callable[[str | None], None] | None = None,
         resume_gate: asyncio.Event | None = None,  # a sub-agent's pause: awaited before each step
         hooks: Hooks | None = None,  # lifecycle hooks; None for a sub-loop (SubagentStop is the parent's)
+        checkpoints: dict[str, list[Message]] | None = None,  # saved contexts, replayed from a transcript
     ) -> None:
         self.provider = provider
         self.model = model
@@ -159,6 +160,7 @@ class AgentLoop:
         self.permissions = permissions
         self.compactor = compactor
         self.ctx = context or ToolContext(root=Path.cwd())
+        self.checkpoints = dict(checkpoints or {})  # name -> the message list when saved
         self.max_turns = max_turns or None
         self.max_tokens = max_tokens
         self.prices = prices or {}
@@ -204,6 +206,30 @@ class AgentLoop:
 
     def clear_injections(self) -> None:
         self._injected.clear()
+
+    # -- saved contexts: /save <name>, /resume <name> -------------------------------------------
+
+    def save_context(self, name: str) -> int:
+        """A named checkpoint of the context — the message list as it is now, a `checkpoint`
+        record so a later resume of the session has it too. Returns its size."""
+        self.checkpoints[name] = list(self.messages)
+        self.session.append("checkpoint", name=name, messages=len(self.messages))
+        return len(self.messages)
+
+    def resume_context(self, name: str) -> bool:
+        """Back to a saved context: the message list as it was, the context usage as a resumed
+        session reads it (the last response's), a `restore` record so a later resume lands here
+        too — whatever came after the checkpoint is behind, a compaction included. The files on
+        disk are whatever they are: this is the conversation, not the tree. False when no such
+        context exists."""
+        saved = self.checkpoints.get(name)
+        if saved is None:
+            return False
+        self.messages[:] = list(saved)
+        last = next((m for m in reversed(self.messages) if m.usage is not None), None)
+        self.context_used = last.usage.total_input + last.usage.output_tokens if last is not None else 0
+        self.session.append("restore", name=name)
+        return True
 
     def prices_for(self, model: str) -> Prices:
         return self.prices.get(model, Prices())
