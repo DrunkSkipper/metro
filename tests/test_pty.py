@@ -34,8 +34,11 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
     # the block is the last five rows: rule / input / rule / toolbar / hint row; output above
     y = next(i for i, r in enumerate(rows) if r.startswith("›"))  # noqa: RUF001
     assert y == len(rows) - 4 and rows[y - 1].startswith("─") and rows[y + 1].startswith("─")
+    # the lower rule carries vim's mode in vim's own words over its fill, bold; the hint row under
+    # the toolbar does not (the fixture prompts in vi insert mode)
+    assert rows[y + 1] == "─ -- INSERT -- " + "─" * 65 and screen.buffer[y + 1][2].bold
     assert rows[y + 2].startswith("✻") and "effort high" in rows[y + 2]
-    assert "yolo mode" in rows[y + 3] and "Shift+Tab" in rows[y + 3]  # hint row (fixture is yolo)
+    assert "yolo mode" in rows[y + 3] and "Shift+Tab" in rows[y + 3] and "INSERT" not in rows[y + 3]
     assert {screen.buffer[r][79].bg for r in (y, y + 3)} == {"272822"}  # the input and hint rows sit on the ground
     assert "done" in "\n".join(rows[: y - 1]) and "api turn" in "\n".join(rows[: y - 1])
     assert shots["startup"].display[y].startswith("›")  # noqa: RUF001 — at the bottom from the start

@@ -582,6 +582,7 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
 ) -> None:
     """Filler rows on top; then rule / input / rule / toolbar — the prompt sits at the bottom."""
     from prompt_toolkit.layout import ConditionalContainer, FloatContainer, HSplit, Window
+    from prompt_toolkit.layout.controls import FormattedTextControl
 
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
@@ -603,6 +604,8 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         assert isinstance(rows[1], ConditionalContainer) and rows[1] is repl.pt.menu
         assert isinstance(rows[2], Window) and rows[2].char == "─"  # hugs the input row
         assert isinstance(lower_rule, Window) and lower_rule.char == "─"
+        # the lower rule carries vim's mode words over its fill: the control is the Repl's callable
+        assert isinstance(lower_rule.content, FormattedTextControl) and lower_rule.content.text == repl._showmode
         dim = repl.theme.pt_style("dim")
         assert rows[2].style == lower_rule.style == dim and toolbars
         # prompt_toolkit's own completion menus (at the cursor, two rows of room here) are gone;
@@ -1151,7 +1154,8 @@ async def test_vim_keys_by_default_j_k_walk_history_and_keys_command(tmp_path: P
         await rt.aclose()
 
 
-async def test_footer_shows_vim_normal_mode_or_the_permission_mode(tmp_path: Path) -> None:
+async def test_lower_rule_carries_vim_s_mode_in_vim_s_words(tmp_path: Path) -> None:
+    """The outline's lower rule: `─ -- INSERT -- ───…`, bold on the rule; nothing under emacs."""
     from prompt_toolkit.enums import EditingMode
     from prompt_toolkit.key_binding.vi_state import InputMode
 
@@ -1160,18 +1164,39 @@ async def test_footer_shows_vim_normal_mode_or_the_permission_mode(tmp_path: Pat
         repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
         app = repl.pt.app
         app.editing_mode = EditingMode.VI
+
+        def rule() -> str:
+            return "".join(t for _, t in repl._showmode())
+
         app.vi_state.input_mode = InputMode.INSERT
-        text = "".join(t for _, t in repl._footer())
-        assert "auto mode" in text and "Shift+Tab" in text
-        assert "safe calls" not in text and "(y/n/a)" in text  # the memo is gone; the keys stay
-        assert any(style == "ansiyellow" for style, _ in repl._footer())  # auto: a classifier decides
+        assert rule() == "─ -- INSERT -- "  # a rule char, the words at the input text's column
+        assert repl._showmode()[1] == ("bold nodim", "-- INSERT --")  # off the rule's dim
         app.vi_state.input_mode = InputMode.NAVIGATION
-        footer = "".join(text for _, text in repl._footer())
-        assert "vim normal mode" in footer and "auto mode" in footer  # both, normal mode first
-        app.vi_state.input_mode = InputMode.INSERT
+        assert rule() == "─ -- NORMAL -- "
+        app.vi_state.input_mode = InputMode.REPLACE
+        assert rule() == "─ -- REPLACE -- "
+        app.editing_mode = EditingMode.EMACS
+        assert rule() == ""  # no vim mode under emacs: the plain rule, the fill alone
+    finally:
+        await rt.aclose()
+
+
+async def test_footer_shows_the_permission_mode_and_its_keys(tmp_path: Path) -> None:
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    try:
+        repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
+
+        def footer() -> str:
+            return "".join(t for _, t in repl._footer())
+
+        assert footer().startswith("  ⏵ auto mode · ")  # vim's mode is in the outline, not here
+        assert "safe calls" not in footer() and "(y/n/a)" not in footer()  # the memo gone, keys and all
+        assert "Shift+Tab" in footer()
+        assert any(style == "ansiyellow" for style, _ in repl._footer())  # auto: a classifier decides
         repl._cycle_permission_mode()  # Shift+Tab: auto → ask → yolo → auto
         assert repl.model.mode == "ask" and repl.cfg.permission_mode == "ask"
         assert rt.loop.permissions is not None and rt.loop.permissions.mode == "ask"
+        assert footer().startswith("  ⏵ ask mode · every risky call asks (y/n/a) · ")
         repl._cycle_permission_mode()
         assert repl.model.mode == "yolo" and any(style == "ansibrightred" for style, _ in repl._footer())
         repl._cycle_permission_mode()

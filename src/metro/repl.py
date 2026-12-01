@@ -152,6 +152,15 @@ COMMAND_HELP = {
 }
 _GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
 _BLOCK = "class:metro-block"  # carries no rule: a Window with a style gets its whole area written
+# the prompt outline's vim mode, in vim's own showmode words; prompt_toolkit's multiple-cursor
+# insert and one-character replace are vim's insert and replace
+_SHOWMODE = {
+    InputMode.INSERT: "-- INSERT --",
+    InputMode.INSERT_MULTIPLE: "-- INSERT --",
+    InputMode.NAVIGATION: "-- NORMAL --",
+    InputMode.REPLACE: "-- REPLACE --",
+    InputMode.REPLACE_SINGLE: "-- REPLACE --",
+}
 
 
 def help_text() -> str:
@@ -247,7 +256,8 @@ class _BottomPromptSession[T](PromptSession[T]):
     (the renderer erases the layout from its top row and redraws it below the text) lands where
     the filler was, and prompt + toolbar stay at the bottom. The rules are Windows filled with
     `─`: the upper one sits inside the main input container, right above the input row, so the
-    thinking line above it stays outside the outline; the lower one separates input and toolbar.
+    thinking line above it stays outside the outline; the lower one separates input and toolbar
+    and carries vim's mode words at its left (`label`), as vim's showmode sits on its last line.
     The `/` popup (`menu`) is a row of that container between the thinking row and the upper
     rule, so it grows with the block and the output above gives way. The structure this relies
     on was verified against prompt_toolkit 3.0.53; a restructured upstream layout fails loudly
@@ -262,6 +272,7 @@ class _BottomPromptSession[T](PromptSession[T]):
         floats: list[Float] | None = None,
         menu: AnyContainer | None = None,
         agents_bar: AnyContainer | None = None,
+        label: Any = None,
         **kwargs: Any,
     ) -> None:
         self.rule_style = rule_style  # read by _create_layout, which PromptSession.__init__ runs
@@ -269,10 +280,15 @@ class _BottomPromptSession[T](PromptSession[T]):
         self.floats = list(floats or [])  # drawn over the input block, from its bottom row up
         self.menu = menu  # the completion popup, a row of the block above the upper rule
         self.agents_bar = agents_bar  # a row under the hint row, while sub-agents are in flight
+        self.label = label  # formatted-text callable: the words over the lower rule, at its left
         super().__init__(*args, **kwargs)
 
-    def _rule(self) -> Window:
-        return Window(char="─", style=self.rule_style, height=1, dont_extend_height=True)
+    def _rule(self, label: Any = None) -> Window:
+        """A row of `─`. With `label`, its text is written over the fill at the left and the fill
+        runs on to the right edge: prompt_toolkit paints the `char` area before the body, and the
+        label's own style comes last (`nodim` lifts the words off the rule's dim)."""
+        content = FormattedTextControl(label) if label is not None else None
+        return Window(content, char="─", style=self.rule_style, height=1, dont_extend_height=True)
 
     def _create_layout(self) -> Layout:
         layout = super()._create_layout()
@@ -298,7 +314,7 @@ class _BottomPromptSession[T](PromptSession[T]):
         # terminal's own background — the input row, the thinking and search rows
         for container in (prompt_rows, *rest):
             painted(container, _BLOCK)
-        rows = [main, self._rule(), *outer.children[1:]]
+        rows = [main, self._rule(self.label), *outer.children[1:]]
         if self.footer is not None:
             rows.append(
                 Window(
@@ -416,6 +432,7 @@ class Repl:
             color_depth=ui_color_depth(),  # the theme's hex comes out whole, as the Printer's
             rule_style=self.theme.pt_style("dim"),
             footer=self._footer,
+            label=self._showmode,
             floats=[self._effort_float(), self._agents_float()],
             menu=self._completion_menu(),
             agents_bar=self._agents_bar_widget(),
@@ -619,23 +636,31 @@ class Repl:
             return _GLYPH
         return [*rows, ("", _GLYPH)]
 
-    def _footer(self) -> Any:
-        """The hint row under the toolbar, Claude Code style: `vim normal mode` first while vim's
-        normal mode is active, then the permission mode with the keys that change it: auto yellow
-        (a classifier decides), yolo bright red (nothing asks), ask dim."""
-        dim = self.theme.pt_style("dim")
+    def _showmode(self) -> StyleAndTextTuples:
+        """Vim's mode in vim's own showmode words, written over the lower rule of the outline at
+        its left — vim puts them on its last line, the one above the ruler; nothing under emacs,
+        where the rule stays plain. The words are bold and not dim: the rule's style is the
+        window's, the fragment's own comes last."""
         app = self.pt.app
-        normal = app.editing_mode == EditingMode.VI and app.vi_state.input_mode is InputMode.NAVIGATION
+        words = _SHOWMODE.get(app.vi_state.input_mode) if app.editing_mode == EditingMode.VI else None
+        if not words:
+            return []
+        return [("", "─ "), ("bold nodim", words), ("", " ")]
+
+    def _footer(self) -> Any:
+        """The hint row under the toolbar, Claude Code style: the permission mode with the keys
+        that change it — auto yellow (a classifier decides), yolo bright red (nothing asks), ask
+        dim. Vim's mode is not here: it sits in the outline (`_showmode`)."""
+        dim = self.theme.pt_style("dim")
         mode = self.model.mode
         text = {
-            "auto": "⏵ auto mode (y/n/a)",
+            "auto": "⏵ auto mode",
             "ask": "⏵ ask mode · every risky call asks (y/n/a)",
             "yolo": "⏵ yolo mode · nothing asks",
         }.get(mode, f"⏵ {mode} mode")
         colour = {"auto": self.theme.pt_style("yellow"), "yolo": "ansibrightred"}.get(mode, dim)
         return [
             ("", "  "),
-            *([("bold", "vim normal mode"), (dim, " · ")] if normal else []),
             (colour, text),
             (dim, " · Shift+Tab cycles · Ctrl-O transcript · Ctrl-T effort · /help"),
         ]

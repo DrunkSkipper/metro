@@ -927,3 +927,19 @@ One entry per work session. Format:
   is printed; the pty probe first saw `272822` only in column 0 — the empty-cell lesson above
 - next: the `[status]` toolbar keeps Claude Code's ANSI palette on the theme's ground — a
   themed status palette would need its own roles; `TERMINAL` has no ground by design
+
+## 2026-12-01 — vim's mode words in the prompt outline (metro's turn)
+- did: the footer's `-- INSERT --` / `-- NORMAL --` / `-- REPLACE --` moved into the outline's
+  lower rule — `Repl._showmode` as `_BottomPromptSession(label=…)`: `─ -- INSERT -- ───…`, the
+  words bold and `nodim` over the rule's style, nothing under emacs; the hint row keeps the
+  permission mode alone (`⏵ auto mode`, the `(y/n/a)` memo gone with the "safe calls pass" one).
+  Tests: 343
+- learned: `Window(char=…)` paints its whole area with the char *before* the body is copied
+  (`_fill_bg`), so a label over a rule needs no width arithmetic — a `FormattedTextControl` with
+  the words at the left, the fill runs on to the edge, and an empty text leaves the plain rule;
+  `_apply_style` → `fill_area(after=False)` prepends the Window's style to every cell, so a
+  fragment's own style comes last and `nodim` is the way off an inherited `dim` (a bound method
+  is a new object per attribute access — `is` fails in a test, `==` holds)
+- broke: the first rule test picked the words' fragment by `t.strip()` and caught the `─ ` lead
+- next: the effort slider's float covers the lower rule, so the words are hidden while it is
+  open — fine for a modal, but a label in the upper rule would stay

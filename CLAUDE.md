@@ -256,10 +256,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`Repl.effort_pick`; a modal full-width `Float` over the input block's bottom rows —
   `widgets.effort_slider`: h/l/arrows move the pick, Enter sets, Esc cancels, `Keys.Any`
   swallows every other key, the other bindings carry `~slider`, the input cursor is hidden
-  while open); `/effort [level]` sets directly. The footer row (`Repl._footer`,
-  under the toolbar) shows
-  `vim normal mode` + the permission mode — auto yellow, yolo bright red, ask dim; Shift+Tab
-  cycles it. Esc never denies a permission
+  while open); `/effort [level]` sets directly. The outline's lower rule carries vim's mode in
+  vim's own showmode words (`Repl._showmode`, written over the `─` fill at the left as
+  `_BottomPromptSession(label=…)`: `─ -- INSERT -- ───…`, bold and `nodim` over the rule's style;
+  `_SHOWMODE`; nothing under emacs — vim's last line, the one above the ruler), and the footer
+  row (`Repl._footer`, under the toolbar) the permission mode — auto yellow, yolo bright red,
+  ask dim; Shift+Tab cycles it. Esc never denies a permission
   ask — it is vim's normal-mode key; y/n/a answer. Sub-agents in flight get a row *under* the
   footer (`_BottomPromptSession(agents_bar=…)`, a `ConditionalContainer` on
   `rt.agents.active` — out of the layout otherwise; `Repl._agents_bar`: glyph, number,
