@@ -19,7 +19,7 @@ from prompt_toolkit.layout import ConditionalContainer
 
 from metro.app import build_runtime, resume_runtime
 from metro.commands import parse_shell, parse_slash, shell_body
-from metro.config import Config
+from metro.config import Config, load_config
 from metro.layout import GLYPH
 from metro.repl import Repl
 from metro.session import find_session, list_sessions, read_records
@@ -928,6 +928,37 @@ async def test_theme_command_lists_and_switches_for_the_session(tmp_path: Path) 
     repl.printer.code_theme = "dracula"  # set apart from the theme: a switch leaves it alone
     await repl._command(parse_slash("/theme monokai"))  # type: ignore[arg-type]
     assert repl.printer.theme.name == "monokai" and repl.printer.code_theme == "dracula"
+
+
+async def test_theme_file_is_read_again_on_switch(tmp_path: Path) -> None:
+    """`/theme <name>` of a theme that came from a file reads the file again, so an edit applies
+    without a restart; a broken file says so and the session keeps its colours; the listing names
+    the directory."""
+    d = tmp_path / "themes"
+    d.mkdir()
+    (d / "base.toml").write_text('extends = "terminal"\nwarn = "#abcdef"\n')
+    (d / "mine.toml").write_text('extends = "terminal"\naccent = "#112233"\n')
+    (tmp_path / "config.toml").write_text("")
+    cfg = load_config([tmp_path / "config.toml"])
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=["/theme mine", "/theme", ""], runtime=rt, out=out, history=None)
+    assert await repl.run() == 0
+    assert repl.printer.theme.name == "mine" and repl.printer.theme.accent == "#112233"
+    assert repl.printer.code_theme == "ansi_dark"  # the theme's own, followed
+    text = out.getvalue()
+    assert "themes: monokai  terminal  base  mine ●" in text and f"a <name>.toml in {d}/ defines one" in text
+    assert f"theme: mine · code blocks: ansi_dark · read again from {d / 'mine.toml'}" in text
+    (d / "mine.toml").write_text('extends = "base"\naccent = "#445566"\n')  # edited elsewhere: another file's theme now
+    await repl._command(parse_slash("/theme mine"))  # type: ignore[arg-type]
+    assert repl.printer.theme.accent == "#445566" and repl.printer.theme.warn == "#abcdef"  # base's
+    assert repl.cfg.themes["mine"].accent == "#445566"  # the list knows the new one too
+    (d / "mine.toml").unlink()
+    await repl._command(parse_slash("/theme mine"))  # type: ignore[arg-type]
+    assert repl.printer.theme.accent == "#445566" and f"{d / 'mine.toml'}:" in repl.out.getvalue()  # type: ignore[union-attr]
+    (d / "mine.toml").write_text('accent = "red"\n')
+    await repl._command(parse_slash("/theme mine"))  # type: ignore[arg-type]
+    assert repl.printer.theme.accent == "#445566" and "accent: expected #rrggbb" in repl.out.getvalue()  # type: ignore[union-attr]
 
 
 # --- sub-agents: the bar under the hint row, the menu, the history detour ------------------------------

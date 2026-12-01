@@ -7,15 +7,19 @@ prompt_toolkit style strings. `fg` and `bg` are the text colour and the ground u
 metro prints; `markdown_styles()` dresses rich's markdown (the model's text, in both the REPL and
 the viewer) in the same roles. `[ui] theme = "name"` selects one (`monokai` is the default,
 `terminal` the basic ANSI look); `[themes.<name>]` defines another or overrides one through
-`extends`. `/theme` lists them and switches for the session.
+`extends` — or a file of its own does, `<name>.toml` in the `themes/` directory next to the config
+file (`themes_from_dir`: the same table, its stem the name). `/theme` lists them, switches for the
+session and reads a theme file again.
 """
 
 from __future__ import annotations
 
 import os
 import re
+import tomllib
 from dataclasses import dataclass, fields, replace
 from functools import lru_cache
+from pathlib import Path
 from typing import Any
 
 _HEX = re.compile(r"^#[0-9a-fA-F]{6}\Z")  # fullmatch: `$` would take a trailing newline
@@ -257,26 +261,28 @@ def _roles() -> tuple[str, ...]:
     return tuple(f.name for f in fields(Theme) if f.name != "name")
 
 
-def theme_from_toml(name: str, data: Any, known: dict[str, Theme]) -> Theme:
+def theme_from_toml(name: str, data: Any, known: dict[str, Theme], where: str | None = None) -> Theme:
     """`[themes.<name>]`: `extends = "name"` takes that theme as the base (a built-in or one
     defined before it; the theme of the same name if it overrides one), every other key is a
     role. ValueError on anything else, on a colour that is not `#rrggbb` or "", on an unknown
-    Pygments style — surfaced as ConfigError by the loader."""
+    Pygments style — surfaced as ConfigError by the loader. `where` leads those messages (the
+    table by default; a theme file passes its path)."""
+    where = where or f"[themes.{name}]"
     if not isinstance(data, dict):
-        raise ValueError(f"[themes.{name}] must be a table")
+        raise ValueError(f"{where} must be a table")
     extends = data.get("extends", name if name in known else None)
     if extends is not None and (not isinstance(extends, str) or extends not in known):
-        raise ValueError(f"[themes.{name}] extends unknown theme {extends!r}")
+        raise ValueError(f"{where} extends unknown theme {extends!r}")
     base = known[extends] if extends is not None else MONOKAI
     unknown = set(data) - {"extends", *_roles()}
     if unknown:
-        raise ValueError(f"[themes.{name}] unknown keys: {', '.join(sorted(unknown))}")
+        raise ValueError(f"{where} unknown keys: {', '.join(map(repr, sorted(unknown)))}")  # repr: a key is file text
     values: dict[str, str] = {}
     for key, value in data.items():
         if key == "extends":
             continue
         if not isinstance(value, str):
-            raise ValueError(f"[themes.{name}] {key} must be a string")
+            raise ValueError(f"{where} {key!r} must be a string")
         if key == "code_theme":
             if value not in ("ansi_dark", "ansi_light"):
                 from pygments.styles import get_style_by_name
@@ -285,12 +291,12 @@ def theme_from_toml(name: str, data: Any, known: dict[str, Theme]) -> Theme:
                 try:
                     get_style_by_name(value)
                 except ClassNotFound as e:  # a ValueError pygments raises for an unknown style
-                    raise ValueError(f"[themes.{name}] code_theme {value!r}: {e}") from e
+                    raise ValueError(f"{where} code_theme {value!r}: {e}") from e
             values[key] = value
         else:
             value = value.lower()
             if value and not _HEX.match(value):
-                raise ValueError(f'[themes.{name}] {key}: expected #rrggbb or ""')
+                raise ValueError(f'{where} {key}: expected #rrggbb or ""')
             values[key] = value
     return replace(base, name=name, **values)
 
@@ -307,3 +313,58 @@ def resolve_theme(name: str, user: dict[str, Any], known: dict[str, Theme] | Non
     if name not in themes:
         raise ValueError(f"unknown theme {name!r}: {', '.join(themes)}")
     return themes[name], defined
+
+
+# -- theme files -------------------------------------------------------------------
+
+
+def _read(path: Path) -> Any:
+    try:
+        return tomllib.loads(path.read_text())
+    except (OSError, ValueError) as e:  # TOMLDecodeError and UnicodeDecodeError are ValueErrors
+        raise ValueError(f"{path}: {e}") from e
+
+
+def theme_from_file(path: Path, known: dict[str, Theme]) -> Theme:
+    """A theme file: the whole document is the theme's table — `extends` and the roles, as in
+    `[themes.<name>]` — and its stem its name (`nord.toml` is `nord`). `known` are the other user
+    themes (the built-ins are always there). ValueError on a file that is not TOML or not a theme,
+    its path leading the message."""
+    return theme_from_toml(path.stem, _read(path), {**BUILT_INS, **known}, where=f"{path}:")
+
+
+def themes_from_dir(d: Path, known: dict[str, Theme]) -> dict[str, Theme]:
+    """Every `*.toml` in `d` as a theme (`theme_from_file`); a missing directory is none, an
+    unreadable one a ValueError. `extends` may name a built-in, an earlier layer's theme (`known`,
+    which a file of the same name overrides) or another file's, whatever the file order — a cycle
+    is a ValueError, as is a bad file; a file may extend the theme of its own name (the built-in
+    or an earlier layer's). The names map to `d / <name>.toml`, which is how the loader tells a
+    file's theme from a table's."""
+    try:
+        names = sorted(os.listdir(d))
+    except FileNotFoundError:
+        return {}
+    except OSError as e:  # pathlib's glob swallows this; a theme silently not there is worse
+        raise ValueError(f"{d}: {e.strerror or e}") from e
+    files = [d / n for n in names if n.endswith(".toml") and not n.startswith(".") and (d / n).is_file()]
+    tables = {p.stem: (p, _read(p)) for p in files}
+    themes: dict[str, Theme] = {}
+    loading: list[str] = []  # the files being resolved, outermost first: a cycle names them
+
+    def load(name: str) -> Theme:
+        if name in themes:
+            return themes[name]
+        path, data = tables[name]
+        extends = data.get("extends") if isinstance(data, dict) else None
+        if isinstance(extends, str) and extends != name and extends in tables and extends not in themes:
+            if extends in loading:
+                raise ValueError(f"{path}: extends cycle {' -> '.join([*loading, name, extends])}")
+            loading.append(name)
+            load(extends)
+            loading.pop()
+        themes[name] = theme_from_toml(name, data, {**BUILT_INS, **known, **themes}, where=f"{path}:")
+        return themes[name]
+
+    for name in tables:
+        load(name)
+    return themes

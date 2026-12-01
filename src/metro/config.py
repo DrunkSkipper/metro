@@ -1,7 +1,8 @@
 """Configuration: defaults <- ~/.config/metro/config.toml <- --config <file> <- CLI overrides.
 
 ${VAR} references in string values are expanded from the environment, so secrets never
-live in the file.
+live in the file. Each config file's `themes/` directory holds theme files (`<name>.toml`),
+read before the file's own `[themes.*]` tables.
 """
 
 from __future__ import annotations
@@ -16,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from metro.status import StatusTheme
-from metro.theme import Theme, default_theme, resolve_theme
+from metro.theme import Theme, default_theme, resolve_theme, themes_from_dir
 from metro.types import Prices
 
 
@@ -181,6 +182,8 @@ class Config:
     status: StatusTheme = field(default_factory=StatusTheme)  # REPL toolbar colours
     theme: Theme = field(default_factory=default_theme)  # the colours ([ui] theme, [themes.*])
     themes: dict[str, Theme] = field(default_factory=dict)  # user themes, for `/theme`
+    themes_dir: Path = field(default_factory=lambda: default_config_path().parent / "themes")  # <name>.toml files, next to the config file
+    theme_files: dict[str, Path] = field(default_factory=dict)  # the themes that came from a file: `/theme` reads one again
     code_theme: str = "monokai"  # markdown code blocks: the theme's unless [markdown] sets one
     editing_mode: str = "vi"  # REPL keys: vi (Esc → normal mode, j/k history) or emacs
     clear_screen: bool = True  # REPL: the shell's page into the scrollback at start, the screen metro's
@@ -319,6 +322,8 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
             cfg,
             theme=theme,
             themes=themes,
+            # a table of the same name overrides the file's theme: no file to read again
+            theme_files={n: p for n, p in cfg.theme_files.items() if n not in user},
             # a changed theme brings its code-block style along, unless the layer sets one
             code_theme=(cfg.code_theme if "markdown" in data or theme == cfg.theme else theme.code_theme),
         )
@@ -359,9 +364,25 @@ def load_config(paths: Sequence[str | Path] = ()) -> Config:
     cfg = Config()
     files = [expand_path(p) for p in paths] if paths else [default_config_path()]
     for f in files:
+        if not f.is_file() and paths:
+            raise ConfigError(f"config file not found: {f}")
+        # the theme files come first, so the config's own [themes.*] may extend and override them;
+        # read even without a config file — a theme needs no config
+        themes_dir = f.parent / "themes"
+        try:
+            found = themes_from_dir(themes_dir, cfg.themes)
+        except ValueError as e:
+            raise ConfigError(str(e)) from e
+        cfg = replace(
+            cfg,
+            themes_dir=themes_dir,
+            themes={**cfg.themes, **found},
+            theme_files={**cfg.theme_files, **{name: themes_dir / f"{name}.toml" for name in found}},
+        )
+        if cfg.theme.name in found:  # a file named like the active theme overrides it, as a table would
+            theme = found[cfg.theme.name]
+            cfg = replace(cfg, theme=theme, code_theme=(cfg.code_theme if theme == cfg.theme else theme.code_theme))
         if not f.is_file():
-            if paths:
-                raise ConfigError(f"config file not found: {f}")
             continue
         try:
             data = tomllib.loads(f.read_text())

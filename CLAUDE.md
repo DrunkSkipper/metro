@@ -202,7 +202,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`painted`, `_BLOCK`); the toolbar keeps its `[status]` palette, on the theme's ground unless
   `[status] bg` says otherwise. `[ui] theme = "name"`, `[themes.<name>]` with `extends = "…"`
   define or override one (roles are `#rrggbb` or `""`; a layer's `[markdown] code_theme` beats the
-  theme's); `/theme [name]` lists and switches for the session (`printer.theme`/`code_theme`,
+  theme's) — or a theme file does: `<name>.toml` in `themes/` next to each config file
+  (`themes_from_dir`, read before that file's tables; the stem the name, `extends` across files in
+  any order, a bad file a `ConfigError` naming it), its path kept in `Config.theme_files` so
+  `/theme <name>` reads it again;
+  `/theme [name]` lists and switches for the session (`printer.theme`/`code_theme`,
   `app.style`; the next Ctrl-O takes it). No colour literal outside `theme.py`:
   `_c(self.theme.X_code, …)` in the `Printer`, `self.printer.theme.*` in the REPL.
 - **Config** (`config.py`): defaults → `~/.config/metro/config.toml` → `--config FILE` → CLI

@@ -1133,3 +1133,26 @@ One entry per work session. Format:
 - broke: nothing; the old code fails the new pty test with "the REPL exited before warned".
 - next: Ctrl-C during a `! command` / a side question keeps its 130 (unchanged); the quit
   warning's wording is shared with Ctrl-D's — "press Ctrl-C again to quit".
+
+## 2026-12-01 — theme files (metro's turn)
+- did: the user: "make themes customizable through theme file". Every `<name>.toml` in `themes/`
+  next to a config file is a theme (`theme.themes_from_dir`): the whole document is the
+  `[themes.<name>]` table and the stem the name; `extends` is resolved across the directory in
+  any order (a cycle names its chain); `load_config` reads the directory before the file's own
+  `[themes.*]` (which may extend and override them) and even when the config file is absent;
+  `Config.theme_files` keeps the paths and `/theme <name>` reads one again, so tuning a theme
+  costs no restart. Tests: 360.
+- learned: the first draft of the tests was wrong twice on semantics I had just designed — a
+  same-named `[themes.x]` table *builds on* the file's theme (the implicit `extends` is the name
+  when it is known) and an earlier layer's theme is not re-resolved when a later layer overrides
+  its base; the assertions written before the code would have caught both. The review's standard
+  pass caught what the suite had no reason to pin: a file named like the *active* theme
+  (`monokai.toml`, the most natural tweak) was listed but never applied — only `[ui]`/`[themes]`
+  tables re-resolved the active one — and an explicit `extends` of a file's own stem read as a
+  cycle. Two `update_file` calls went out without `path` and the tool dropped them — a
+  multi-edit message needs every path, and the diff after it is what shows the one that went
+  missing.
+- broke: one edit (a comment's dash count) went through a `python - <<EOF` script against the
+  working rules; the file tools only, a cosmetic fix included — the next one is `update_file`
+  with the exact text, dashes counted first.
+- next: `/theme <path>` to try a theme file without installing it — not asked for, proposed.

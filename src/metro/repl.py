@@ -61,7 +61,7 @@ from metro.render import Printer
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, render_toolbar
 from metro.text import safe_text
-from metro.theme import BUILT_INS
+from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
 from metro.tools.skill import SkillTool
 from metro.transcript import render_transcript_lines, rich_color_system, show_transcript, ui_color_depth
@@ -1175,22 +1175,38 @@ class Repl:
     async def _cmd_theme(self, args: str) -> bool:
         name = args.strip()
         themes = {**BUILT_INS, **self.cfg.themes}
+
+        def say(text: str) -> None:  # theme names, paths and error text come from files: untrusted
+            self.printer.message(safe_text(text))
+
         if not name:
             current = self.printer.theme.name
-            self.printer.message(
+            say(
                 "themes: "
                 + "  ".join(f"{n}{' ●' if n == current else ''}" for n in themes)
-                + "  — /theme <name> switches for this session; [ui] theme keeps it"
+                + "  — /theme <name> switches for this session (a file's theme is read again); [ui] theme keeps it;"
+                f" a <name>.toml in {self.cfg.themes_dir}/ defines one"
             )
+            return False
+        path = self.cfg.theme_files.get(name)  # from a file: read again, an edit needs no restart
+        if path is not None:
+            try:
+                others = {n: t for n, t in self.cfg.themes.items() if n != name}
+                themes[name] = theme_from_file(path, others)
+            except ValueError as e:
+                say(f"theme: {e}")  # the file is broken: the session keeps its colours
+                return False
+            self.cfg.themes[name] = themes[name]
         elif name not in themes:
-            self.printer.message(f"theme: unknown {name!r} — {', '.join(themes)}")
-        else:
-            following = self.printer.code_theme == self.printer.theme.code_theme
-            self.printer.theme = themes[name]
-            if following:  # code blocks follow the theme unless something set them apart
-                self.printer.code_theme = themes[name].code_theme
-            self.pt.app.style = self._ui_style()  # the text colour and the ground follow too
-            self.printer.message(f"theme: {name} · code blocks: {self.printer.code_theme}")
+            say(f"theme: unknown {name!r} — {', '.join(themes)}")
+            return False
+        following = self.printer.code_theme == self.printer.theme.code_theme
+        self.printer.theme = themes[name]
+        if following:  # code blocks follow the theme unless something set them apart
+            self.printer.code_theme = themes[name].code_theme
+        self.pt.app.style = self._ui_style()  # the text colour and the ground follow too
+        again = f" · read again from {path}" if path is not None else ""
+        say(f"theme: {name} · code blocks: {self.printer.code_theme}{again}")
         return False
 
     async def _cmd_model(self, args: str) -> bool:

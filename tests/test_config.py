@@ -202,6 +202,83 @@ def test_themes_and_code_theme_across_config_layers() -> None:
     assert over.themes["terminal"].prompt_bg == "#000000" and over.theme.name == "other"
 
 
+def test_theme_files_next_to_the_config(tmp_path: Path) -> None:
+    """Every `<name>.toml` in `themes/` next to a config file is a theme — its stem the name, the
+    file the `[themes.<name>]` table — and `extends` reaches the built-ins and the other files
+    whatever their order; the config's own `[themes.*]` extend them, a same-named one builds on
+    the file's theme; a later layer's files win, its earlier themes stay as resolved."""
+    d = tmp_path / "themes"
+    d.mkdir()
+    (d / "nord.toml").write_text('extends = "terminal"\naccent = "#88C0D0"\ncode_theme = "dracula"\n')
+    (d / "aard.toml").write_text('extends = "zulu"\nbg = "#000000"\n')  # alphabetically first, extends a later file
+    (d / "zulu.toml").write_text('extends = "monokai"\nfg = "#eeeeee"\n')
+    (d / "monokai.toml").write_text('bg = "#111111"\n')  # overrides the built-in: the rest of it kept
+    (d / "adir.toml").mkdir()  # a directory is not a theme file
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[themes.tweak]\nextends = "nord"\nwarn = "#ff0000"\n\n[ui]\ntheme = "aard"\n')
+    c = load_config([cfg])
+    assert c.themes_dir == d and c.theme.name == "aard" and c.code_theme == "monokai"
+    assert set(c.themes) == {"nord", "aard", "zulu", "monokai", "tweak"}
+    assert c.theme_files == {n: d / f"{n}.toml" for n in ("nord", "aard", "zulu", "monokai")}
+    nord = c.themes["nord"]  # the hex is lowercased like a table's
+    assert nord.accent == "#88c0d0" and nord.code_theme == "dracula" and nord.prompt_bg == TERMINAL.prompt_bg
+    aard = c.themes["aard"]  # zulu's fg on top of monokai, the ground its own
+    assert aard.bg == "#000000" and aard.fg == "#eeeeee" and aard.accent == MONOKAI.accent
+    assert c.themes["monokai"].bg == "#111111" and c.themes["monokai"].fg == MONOKAI.fg
+    tweak = c.themes["tweak"]  # the table extends the file's theme
+    assert tweak.warn == "#ff0000" and tweak.accent == "#88c0d0" and tweak.prompt_bg == TERMINAL.prompt_bg
+    later = apply_toml(c, {"themes": {"nord": {"warn": "#00ff00"}}})  # same name: on top of the file's, no file to read again
+    assert later.themes["nord"].warn == "#00ff00" and later.themes["nord"].accent == "#88c0d0"
+    assert set(later.theme_files) == {"aard", "zulu", "monokai"}
+    other = tmp_path / "other"
+    (other / "themes").mkdir(parents=True)
+    (other / "themes" / "zulu.toml").write_text('fg = "#ffffff"\n')
+    (other / "c.toml").write_text("")
+    both = load_config([cfg, other / "c.toml"])
+    assert both.themes_dir == other / "themes" and both.theme_files["zulu"] == other / "themes" / "zulu.toml"
+    assert both.themes["zulu"].fg == "#ffffff" and both.themes["aard"].fg == "#eeeeee"  # aard was resolved on the first layer's zulu
+
+
+def test_theme_files_without_a_config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default `themes/` directory is read even with no config.toml, and a missing one is no
+    themes; a bad theme file is a ConfigError naming the file — like a bad `[themes.*]` table —
+    and so is a cycle of `extends`."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    d = tmp_path / "metro" / "themes"
+    assert Config().themes_dir == d and load_config().themes == {}
+    d.mkdir(parents=True)
+    (d / "mine.toml").write_text('extends = "terminal"\naccent = "#abcdef"\n')
+    (d / ".hidden.toml").write_text('accent = "red"\n')  # not read
+    c = load_config()
+    assert list(c.themes) == ["mine"] and c.themes["mine"].accent == "#abcdef"
+    assert c.theme.name == "monokai" and c.code_theme == "monokai"  # a file adds a theme, it does not pick one
+    assert c.theme_files == {"mine": d / "mine.toml"} and c.config_paths == []
+    # a file named like the active theme overrides it — as a [themes.monokai] table would — and may
+    # say so with an `extends` of its own name (the built-in's rest kept); the config's [markdown] wins
+    (d / "monokai.toml").write_text('extends = "monokai"\nbg = "#111111"\ncode_theme = "dracula"\n')
+    c = load_config()
+    assert c.theme.name == "monokai" and c.theme.bg == "#111111" and c.theme.fg == MONOKAI.fg
+    assert c.code_theme == "dracula" and c.theme_files["monokai"] == d / "monokai.toml"
+    (tmp_path / "metro" / "config.toml").write_text('[markdown]\ncode_theme = "ansi_light"\n')
+    c = load_config()
+    assert c.theme.bg == "#111111" and c.code_theme == "ansi_light" and c.config_paths == [tmp_path / "metro" / "config.toml"]
+    (tmp_path / "metro" / "config.toml").unlink()
+    (d / "monokai.toml").unlink()
+    for text, msg in (
+        ('accent = "red"\n', r"mine\.toml: accent: expected #rrggbb"),
+        ('name = "x"\n', "mine.toml: unknown keys: 'name'"),  # repr: a key is file text
+        ("accent = [\n", "mine.toml: "),  # not TOML
+        (b'accent = "\xff\xfe"\n', "mine.toml: "),  # not UTF-8
+    ):
+        (d / "mine.toml").write_bytes(text if isinstance(text, bytes) else text.encode())
+        with pytest.raises(ConfigError, match=msg):
+            load_config()
+    (d / "mine.toml").write_text('extends = "loop"\n')
+    (d / "loop.toml").write_text('extends = "mine"\n')
+    with pytest.raises(ConfigError, match="extends cycle loop -> mine -> loop"):  # the sorted order starts at loop
+        load_config()
+
+
 def test_effort_per_provider_with_flag_override_and_validation() -> None:
     from metro.config import EFFORT_LEVELS
 
