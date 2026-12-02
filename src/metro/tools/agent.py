@@ -19,6 +19,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
+from metro.config import DEFAULT_MAX_TURNS
 from metro.loop import MAX_TURNS_REACHED, AgentLoop
 from metro.prompts import SUBAGENT_PROMPT
 from metro.session import NullSession
@@ -32,20 +33,18 @@ from metro.types import (
     Usage,
 )
 
-DEFAULT_MAX_TURNS = 25  # steps a sub-agent may take before it must answer; the parent's brake
 MAX_RESULT_CHARS = 30_000
 CANCELLED = "[sub-agent cancelled by the user]"  # its call's result: the parent goes on
 
 
-def _clamp_max_turns(value: Any) -> int:
-    """The model's `max_turns` within `1..DEFAULT_MAX_TURNS`: the sub-agent must get at least one
-    step, and no prompt talks it past the default — the parent's brake is not the model's to
-    lift."""
+def _clamp_max_turns(value: Any, cap: int = DEFAULT_MAX_TURNS) -> int:
+    """The model's `max_turns` within `1..cap`: the sub-agent must get at least one step, and no
+    prompt talks it past the cap — the user's brake is not the model's to lift."""
     try:
         n = int(value)
     except (TypeError, ValueError):
-        return DEFAULT_MAX_TURNS
-    return max(1, min(n, DEFAULT_MAX_TURNS))
+        return cap
+    return max(1, min(n, cap))
 
 
 def _final_text(loop: AgentLoop) -> str:
@@ -149,14 +148,15 @@ class Agent:
     is_read_only = True  # it only reads — its tools are the read-only ones — so it runs beside its
     # siblings, and the permission class lets it through like a read
 
-    def __init__(self, max_agents: int = 4, registry: AgentRegistry | None = None) -> None:
+    def __init__(self, max_agents: int = 4, registry: AgentRegistry | None = None, max_turns_cap: int = DEFAULT_MAX_TURNS) -> None:
         if max_agents < 1:  # "no sub-agents" is `max_agents = 0`, and then the tool is not built
             raise ValueError(f"max_agents must be at least 1, got {max_agents}")
         self.max_agents = max_agents
+        self.max_turns_cap = max(1, max_turns_cap)  # `Config.max_agent_turns`: the model's `max_turns` ceiling
         self._registry = registry  # where the control menu finds the sub-agents; None = none kept
         self.description = (
             "Run a sub-agent on a task of its own: a fresh conversation with the read-only tools "
-            "(Read, list_dir, glob, grep, Skill) under the same instructions, for at most "
+            "(Read, list_dir, glob, Grep, Skill) under the same instructions, for at most "
             "`max_turns` steps, whose final message is this call's result. Use it for research "
             "that would flood this conversation — a survey of the code, a question answered from "
             "many files. Launch several in one response to run them in parallel: "
@@ -174,7 +174,9 @@ class Agent:
                 },
                 "max_turns": {
                     "type": "integer",
-                    "description": (f"steps it may take before it must answer (default {DEFAULT_MAX_TURNS}, at most {DEFAULT_MAX_TURNS})"),
+                    "description": (
+                        f"steps it may take before it must answer (default {self.max_turns_cap}, at most {self.max_turns_cap})"
+                    ),
                 },
             },
             ["description", "prompt"],
@@ -209,7 +211,7 @@ class Agent:
         if parent is None:  # pragma: no cover - build_runtime attaches before any turn
             return ToolOutput("Agent tool is not attached to a loop", True)
         prompt = str(args["prompt"])
-        max_turns = _clamp_max_turns(args.get("max_turns"))
+        max_turns = _clamp_max_turns(args.get("max_turns"), self.max_turns_cap)
         rec = self._registry.add(str(args.get("description", "")), prompt) if self._registry is not None else None
         try:
             async with self._sem:  # max_agents at a time; the rest wait here, in launch order
@@ -287,11 +289,13 @@ class Agent:
                 api_turns=api_turns,
             )
         if error is not None:
-            note = (
-                f"stopped after {max_turns} steps without finishing; ask again with a higher max_turns or a narrower prompt"
-                if error.startswith(MAX_TURNS_REACHED)
-                else error
-            )
+            if error.startswith(MAX_TURNS_REACHED):
+                # at the cap there is no "higher max_turns" to ask for: the cap is `max_agent_turns`
+                at_cap = f" (it ran at the cap, {max_turns}: `max_agent_turns` in the config lifts it)"
+                hint = at_cap if max_turns >= self.max_turns_cap else " or a higher max_turns"
+                note = f"stopped after {max_turns} steps without finishing; ask again with a narrower prompt{hint}"
+            else:
+                note = error
             body = (answer + "\n\n" if answer else "") + f"[{note}]"
             return ToolOutput(body, is_error=True, summary=summary_of(body), usage=usage, api_turns=api_turns)
         if not answer:

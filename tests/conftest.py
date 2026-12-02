@@ -1,4 +1,4 @@
-"""Shared fixtures: isolated metro/claude dirs, a loop factory, a fake tool."""
+"""Shared fixtures: an isolated metro home (and Claude's registry), a loop factory, a fake tool."""
 
 from __future__ import annotations
 
@@ -37,7 +37,8 @@ from metro.types import (
 
 @pytest.fixture(autouse=True)
 def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    """Keep tests off the real ~/.metro and ~/.claude."""
+    """Keep tests off the real ~/.metro — the sessions, and the setup it now holds too (CLAUDE.md,
+    settings.json, mcp.json, skills, plugins, memory) — and off Claude Code's session registry."""
     monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
     monkeypatch.delenv("ZAI_API_KEY", raising=False)

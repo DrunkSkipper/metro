@@ -19,7 +19,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from metro import __version__
-from metro.config import claude_dir
+from metro.config import claude_dir, metro_dir
 from metro.telegram_api import (
     TelegramAPI,
     TelegramError,
@@ -51,8 +51,8 @@ _ident: tuple[str | None, str | None] | None = None
 
 
 def session_identity() -> tuple[str | None, str | None]:
-    """(sessionId, name) of an owning Claude Code process, from its session registry.
-
+    """(sessionId, name) of an owning Claude Code process, from its session registry
+    (`~/.claude/sessions/<pid>.json` — Claude Code's own state, the one thing metro reads there).
     Ported from the old server so pushes from Claude Code sessions keep their `**name**` stamp.
     """
     global _ident
@@ -109,7 +109,7 @@ class TelegramState:
         self.chat_id = chat_id
         self.allowed = {str(c) for c in allowed_chats if str(c).strip()}
         # off by default: a bot is reachable by anyone who finds it, so the first stranger must not
-        # become the trusted chat; the shared ~/.claude/telegram_chat_id covers the usual case
+        # become the trusted chat; the shared ~/.metro/telegram_chat_id covers the usual case
         self.learn_first_chat = learn_first_chat
         self.offset: int | None = None
 
@@ -162,7 +162,7 @@ def build_server(
         if not chat_id:
             raise ToolError(
                 "error: no Telegram chat known yet — message the bot once from Telegram so it can "
-                "learn the chat id (~/.claude/telegram_chat_id)"
+                "learn the chat id (~/.metro/telegram_chat_id)"
             )
         parts = split_parts(text, combined_header(header))
         sent, errors = 0, []
@@ -280,8 +280,8 @@ def build_server(
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="metro mcp telegram")
     p.add_argument("--poll", action="store_true", help="also expose poll_telegram/answer_callback")
-    p.add_argument("--chat-id", help="explicit chat id (default: ~/.claude/telegram_chat_id)")
-    p.add_argument("--chat-id-file", help="chat-id file (default: ~/.claude/telegram_chat_id)")
+    p.add_argument("--chat-id", help="explicit chat id (default: ~/.metro/telegram_chat_id)")
+    p.add_argument("--chat-id-file", help="chat-id file (default: ~/.metro/telegram_chat_id)")
     p.add_argument("--allow", action="append", default=[], help="allowed chat id (repeatable)")
     p.add_argument(
         "--learn",
@@ -294,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
     except TelegramError as e:
         print(f"metro mcp telegram: {e}", file=sys.stderr)
         return 2
-    chat_file = Path(args.chat_id_file) if args.chat_id_file else claude_dir() / "telegram_chat_id"
+    chat_file = Path(args.chat_id_file) if args.chat_id_file else metro_dir() / "telegram_chat_id"
     mcp, _ = build_server(
         api=api,
         poll=args.poll,

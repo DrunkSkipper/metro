@@ -1,7 +1,7 @@
-"""File tools: Read, write_file, Update, list_dir.
+"""File tools: Read, Write, Update, list_dir.
 
 Writes are confined to the write roots (cwd + the memory dir + /tmp + metro's own checkout); reads are
-unrestricted. write_file and Update answer with a one-line summary and a unified diff of
+unrestricted. Write and Update answer with a one-line summary and a unified diff of
 the change: the model checks where its edit landed, the REPL shows the summary line, Ctrl-O the
 diff — the output carries both apart (`summary`, `diff`) for the frontends.
 """
@@ -106,7 +106,7 @@ class ReadFile:
 
 
 class WriteFile:
-    name = "write_file"
+    name = "Write"
     is_read_only = False
     description = (
         "Write a whole file (creating parent directories as needed), replacing its content if it "
@@ -198,7 +198,7 @@ async def _writable(path_arg: str, ctx: ToolContext, verb: str, *, must_exist: b
     if info.exists and info.is_dir:
         raise _Refused(f"{target} is a directory")
     if must_exist and not info.exists:
-        raise _Refused(f"File does not exist: {target} (write_file creates it)")
+        raise _Refused(f"File does not exist: {target} (Write creates it)")
     if must_exist and not info.is_file:
         raise _Refused(f"{target} is not a regular file")
     if info.exists and target not in ctx.read_files:

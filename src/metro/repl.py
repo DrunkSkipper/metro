@@ -52,11 +52,11 @@ from metro.app import (
     resume_runtime,
 )
 from metro.commands import ARG_HINTS, COMMAND_HELP, COMMANDS, Command, help_text, parse_shell, parse_slash, shell_body, shell_prompt
-from metro.compact import Compactor
+from metro.compact import Compaction, Compactor
 from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, metro_dir
 from metro.hooks import DEFAULT_TIMEOUT
-from metro.layout import BLOCK, GLYPH, SHOWMODE, BottomPromptSession, file_history
+from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, file_history
 from metro.render import Printer, always_choice
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
@@ -248,9 +248,10 @@ class Repl:
         def _ctrl_t(event: Any) -> None:
             self._toggle_effort_slider()
 
-        # the sub-agent menu, a popup over the input: Ctrl-A (or /agents) opens it; j / k move
-        # the pick, Enter opens that sub-agent's transcript, p pauses or resumes it, x cancels
-        # it, Esc and Ctrl-C close it. Everything else is swallowed below.
+        # the sub-agent menu, a popup over the input: Ctrl-A, /agents or ↓ on the empty prompt opens
+        # it; j / k move the pick (off the top: closed), Enter opens that sub-agent's transcript,
+        # p pauses or resumes it, x cancels it, Esc and Ctrl-C close it. Everything else is
+        # swallowed below.
         @kb.add("c-a", filter=~slider)
         def _ctrl_a(event: Any) -> None:
             self._toggle_agents_menu()
@@ -264,6 +265,16 @@ class Repl:
         @kb.add("up", filter=agents)
         def _agents_up(event: Any) -> None:
             self._agents_move(-1)
+
+        # ↓ on an empty prompt while sub-agents are in flight opens the menu on the first of them;
+        # ↑ (or k) on the top one closes it again (`_agents_move`) — the cursor is back in the
+        # prompt. With nothing in flight or something typed, ↓ keeps prompt_toolkit's own meaning.
+        empty_prompt = Condition(lambda: not self.pt.default_buffer.text)
+        in_flight = Condition(lambda: bool(self.rt.agents.active))
+
+        @kb.add("down", filter=plain & empty_prompt & in_flight)
+        def _agents_from_prompt(event: Any) -> None:
+            self._toggle_agents_menu()
 
         @kb.add("enter", filter=agents)
         def _agents_enter(event: Any) -> None:
@@ -364,24 +375,27 @@ class Repl:
 
     def _ui_style(self) -> Any:
         """prompt_toolkit's style for the prompt block: the `[status]` toolbar rule and, under
-        it, the colour theme's text colour and ground — the base rule of `toolbar_style`. `/theme`
+        it, the colour theme's text colour and ground — the base rule of `toolbar_style` — plus
+        the input row's `!` shell class (`layout.SHELL`) in the theme's `shell` colour. `/theme`
         assigns the result to `app.style`; the app reads its style per render, so the swap is live."""
         t = self.printer.theme
-        return self.theme.toolbar_style(fg=t.fg, bg=t.bg)
+        # a style dict's keys are bare class names; the style strings say `class:<name>`
+        return self.theme.toolbar_style(fg=t.fg, bg=t.bg, rules={SHELL.removeprefix("class:"): t.shell} if t.shell else None)
 
     def _prompt_message(self) -> Any:
         """The prompt glyph, preceded by layout rows that must stay right above the input: what
-        the turn is doing (`… streaming… 12s`, `⏵ executing Bash 3s`) with the turn's token count
-        (`↓ in · ↑ out`: its requests' input as the API reports it or, until it does, the context
-        the prompt carried; its output so far — the finished steps counted, the streaming one
-        estimated from its chars; a count not known yet is left out), then a dim tail line of
-        this turn's thinking (the full text is Ctrl-O away) and, while a permission ask is
-        pending, the question itself — never a printed line, so it cannot be pushed around by
-        anything that scrolls."""
+        the turn is doing (`… thinking… 12s`, `⏵ executing Bash 3s`) with the current step's
+        token count (`↓ in · ↑ out`: this API turn's — never a running sum — its *uncached* input
+        as the API reports it or, until it does, the context the prompt carried less the cached
+        prefix; its output as the API counts it once the message is done, until then estimated
+        from its chars; a count not known yet is left out), then a dim tail line of this turn's
+        thinking (the full text is Ctrl-O away) and, while a permission ask is pending, the
+        question itself — never a printed line, so it cannot be pushed around by anything that
+        scrolls."""
         rows: list[tuple[str, str]] = []
         width = shutil.get_terminal_size().columns - 2
         mark, activity = split_activity(self.model.activity_text())
-        tokens_in, tokens_out = self.model.turn_counts(self.rt.loop.streamed_chars)
+        tokens_in, tokens_out = self.model.step_counts(self.rt.loop.streamed_chars)
         # a count the API has not reported yet (Z.ai's message_start, a first request's context) is
         # left out, not shown as 0
         tokens = " · ".join(f"{arrow} {human_tokens(n)}" for arrow, n in zip(("↓", "↑"), (tokens_in, tokens_out), strict=True) if n)
@@ -578,7 +592,7 @@ class Repl:
                 (style, f"{glyph} {rec.id} {rec.description[:40]}".rstrip()),
                 (t.dim, f"  {rec.state} · {rec.steps} steps · {_age(rec.started)}"),
             ]
-        out.append((t.dim, "   Ctrl-A manage"))
+        out.append((t.dim, "   ↓ or Ctrl-A manage"))
         return out
 
     def _agents_float(self) -> Float:
@@ -589,21 +603,23 @@ class Repl:
         return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
 
     def _agents_menu_rows(self) -> list[StyleAndTextTuples]:
+        """One sub-agent per row, each cut to the box's inner width (the terminal's, less the
+        frame) so no row wraps or clips: the glyph, number and description, then the state, the
+        steps and the age — the description gives way first."""
         t = self.printer.theme
+        inner = shutil.get_terminal_size().columns - 4
         rows: list[StyleAndTextTuples] = []
         for i, rec in enumerate(self.rt.agents.active):
             glyph, style = _agent_glyph(rec, t)
             mark = "reverse" if i == self.agents_pick else style
-            rows.append(
-                [
-                    (mark, f" {glyph} {rec.id}  {rec.description[:56]}".ljust(66)),
-                    (mark, f" {rec.state} · {rec.steps} steps · {_age(rec.started)} "),
-                ]
-            )
+            tail = f" {rec.state} · {rec.steps} steps · {_age(rec.started)} "
+            head = cut(f" {glyph} {rec.id}  {rec.description}", max(inner - len(tail), 12))
+            rows.append([(mark, head.ljust(max(inner - len(tail), len(head)))), (mark, tail)])
         return rows
 
     def _toggle_agents_menu(self) -> None:
-        """Ctrl-A / `/agents`: open the menu on the first sub-agent in flight, or close it."""
+        """Ctrl-A, `/agents` or ↓ on the empty prompt: open the menu on the first sub-agent in
+        flight, or close it."""
         if self.agents_pick is not None:
             self.agents_pick = None
         elif self.rt.agents.active:
@@ -620,10 +636,15 @@ class Repl:
         return active[self.agents_pick]
 
     def _agents_move(self, delta: int) -> None:
-        """j / k: move the pick, clamped to the ends."""
-        if self.agents_pick is not None:
+        """j / k: move the pick, clamped to the ends — and off the top: ↑ (k) on the first sub-agent
+        closes the menu, the cursor back in the prompt, the way ↓ on the empty prompt opened it."""
+        if self.agents_pick is None:
+            return
+        if delta < 0 and self.agents_pick == 0:
+            self.agents_pick = None
+        else:
             self.agents_pick = max(0, min(len(self.rt.agents.active) - 1, self.agents_pick + delta))
-            self._invalidate()
+        self._invalidate()
 
     def _agents_pause(self) -> None:
         """p: a running one is paused (no step starts until resumed), a paused one resumes."""
@@ -1021,7 +1042,7 @@ class Repl:
         loop = self.rt.loop
         self.model.turn = loop.turn + 1
         self.model.api_turn = 0
-        self.model.set_activity("streaming…")
+        self.model.set_activity("thinking…")
         self._invalidate()
         ticker = asyncio.create_task(self._ticker())
         try:
@@ -1031,6 +1052,8 @@ class Repl:
                     self.model.step_started(ev.context_used)
                 elif isinstance(ev, StepUsage):
                     self.model.step_usage(ev.usage, done=ev.done, chars=loop.streamed_chars)
+                elif isinstance(ev, Compaction):
+                    self.model.cached = 0  # a new prefix: nothing of it is in the cache yet, the next stand-in is the whole context
                 elif isinstance(ev, TurnFinished):
                     u = ev.usage
                     self.model.ctx_used = ev.context_used
@@ -1310,6 +1333,7 @@ class Repl:
         if args and self.rt.loop.resume_context(args):  # a saved context by name
             n = len(self.rt.loop.messages)
             self.model.ctx_used = self.rt.loop.context_used
+            self.model.cached = self.rt.loop.last_cached_input  # the restored branch's, not the abandoned one's
             self._invalidate()
             self.printer.message(f"resumed the context {args} ({n} messages)")
             return False
@@ -1360,7 +1384,7 @@ class Repl:
         if hooks is None:
             self.printer.message("hooks are off (--no-hooks)")
         elif not hooks.groups:
-            self.printer.message("no hooks configured: the hooks tables of the Claude Code settings files")
+            self.printer.message("no hooks configured: no `hooks` table in ~/.metro/settings.json or the project's .metro/ or .claude/")
         else:
             for event, groups in hooks.groups.items():
                 for group in groups:
@@ -1482,6 +1506,7 @@ class Repl:
         self.model.ctx_used = self.rt.loop.context_used
         self.model.turn = self.rt.loop.turn
         self.model.api_turn = 0
+        self.model.cached = self.rt.loop.last_cached_input  # the new transcript's cached prefix, not the old one's
         for note in await self.rt.connect_mcp():
             self.printer.note(f"metro: {note}")
         self._refresh_mcp_status()

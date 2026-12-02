@@ -131,9 +131,9 @@ class DenyAll(Policy):
 
 
 async def test_denied_tool_never_runs(tmp_path: Path) -> None:
-    tool = FakeTool("write_file")
+    tool = FakeTool("Write")
     loop = make_loop(
-        FakeProvider([Call("write_file", {"text": "x"}), Say("ok")]),
+        FakeProvider([Call("Write", {"text": "x"}), Say("ok")]),
         tmp_path,
         tools=[tool],
         permissions=DenyAll(),

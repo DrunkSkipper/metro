@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
+from metro.compact import Compaction
 from metro.config import Config, expand_path, metro_dir
 from metro.mcp_client import MCPManager, ServerSpec
 from metro.permissions import PermissionPolicy
@@ -436,7 +437,7 @@ class TelegramFrontend:
         loop = rt.loop
         model.turn = loop.turn + 1
         model.api_turn = 0
-        model.set_activity("streaming…")
+        model.set_activity("thinking…")
         status_id = await self._swallow(lambda: self.bus.post_status("⏳ " + render_telegram(model)))
         ticker = asyncio.create_task(self._ticker(state, status_id))
         pieces: list[str] = []
@@ -448,6 +449,8 @@ class TelegramFrontend:
                     model.step_started(ev.context_used)
                 elif isinstance(ev, StepUsage):
                     model.step_usage(ev.usage, done=ev.done, chars=loop.streamed_chars)
+                elif isinstance(ev, Compaction):
+                    model.cached = 0  # a new prefix: nothing of it is in the cache yet
                 elif isinstance(ev, TextDelta):
                     pieces.append(ev.text)
                 elif isinstance(ev, PermissionRequest):
@@ -572,7 +575,8 @@ async def run_telegram(cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus
             file=sys.stderr,
         )
         return 2
-    chat_file = expand_path(str(tg.get("chat_id_file") or "~/.claude/telegram_chat_id"))
+    # the default follows METRO_DIR, the same path `metro mcp telegram` falls back to
+    chat_file = expand_path(str(tg.get("chat_id_file") or metro_dir() / "telegram_chat_id"))
     allowed = {str(c) for c in [*tg.get("allowed_chats", []), *allow] if str(c).strip()}
     if chat_file.exists():
         learned = read_chat_id(chat_file)

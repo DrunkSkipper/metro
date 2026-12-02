@@ -125,7 +125,8 @@ class ToolContext:
         return p if p.is_absolute() else (self.root / p)
 
     def resolve_write(self, arg: str) -> tuple[Path | None, str | None]:
-        """Confine writes to the write roots (cwd, the memory dir, /tmp and metro's own checkout)."""
+        """Confine writes to the write roots (cwd, the memory dir, /tmp, metro's own config entries
+        under its home and its own checkout — `app.project_roots`)."""
         p = Path(arg).expanduser()
         if not p.is_absolute():
             p = self.root / p

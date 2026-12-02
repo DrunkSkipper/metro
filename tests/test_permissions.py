@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from metro.config import DEFAULT_PERMISSIONS
@@ -83,11 +84,11 @@ def test_session_grants(tmp_path: Path) -> None:
     assert isinstance(p.decide(call("Bash", command="python3 -m pytest -q -x && curl x"), bash, ctx), Ask)  # `curl` uncovered
     assert isinstance(p.decide(call("Bash", command="python3 script.py > out"), bash, ctx), Ask)  # redirection: never by a prefix
     assert p.decide(c, bash, ctx).source == "session"  # the exact one still is, constructs or not
-    w = call("write_file", path="x.txt", content="1")
+    w = call("Write", path="x.txt", content="1")
     assert isinstance(p.decide(w, write, ctx), Ask)
     assert p.always_hint(w) == ""  # a tool is granted by name: nothing to spell out
     p.grant(w)
-    assert p.decide(call("write_file", path="y.txt", content="1"), write, ctx).source == "session"
+    assert p.decide(call("Write", path="y.txt", content="1"), write, ctx).source == "session"
 
 
 def test_always_prefix_and_the_question_s_wording() -> None:
@@ -105,19 +106,19 @@ def test_always_prefix_and_the_question_s_wording() -> None:
     p = policy()
     rm = call("Bash", command="rm tests/x.py && git status")
     assert always_choice(p, rm) == "[a]lways rm… this session"
-    assert always_choice(p, call("write_file", path="x", content="1")) == "[a]lways this session"
+    assert always_choice(p, call("Write", path="x", content="1")) == "[a]lways this session"
     assert always_choice(None, rm) == "[a]lways this session"
 
 
 def test_allow_paths_for_memory_dir(tmp_path: Path) -> None:
     p = policy()
-    mem = tmp_path / "claude" / "projects" / "p" / "memory"
+    mem = tmp_path / "home" / "projects" / "p" / "memory"
     mem.mkdir(parents=True)
     ctx = ToolContext(root=tmp_path, write_roots=[tmp_path, mem])
     p.allow_paths = [str(mem) + "/*"]
-    w = call("write_file", path=str(mem / "note.md"), content="x")
+    w = call("Write", path=str(mem / "note.md"), content="x")
     assert p.decide(w, write, ctx).source == "rule"
-    assert isinstance(p.decide(call("write_file", path="local.md", content="x"), write, ctx), Ask)
+    assert isinstance(p.decide(call("Write", path="local.md", content="x"), write, ctx), Ask)
 
 
 def test_allow_paths_patterns_resolve_their_prefix(tmp_path: Path) -> None:
@@ -145,9 +146,38 @@ def test_tmp_is_a_write_root_and_never_asks(tmp_path: Path) -> None:
     assert target is not None and err is None and target == scratch.resolve()
     assert ctx.resolve_write("/etc/passwd")[0] is None
     p = policy()
-    assert p.decide(call("write_file", path=str(scratch), content="x"), write, ctx).source == "rule"
-    assert p.decide(call("write_file", path=str(target), content="x"), write, ctx).source == "rule"
-    assert isinstance(p.decide(call("write_file", path="local.md", content="x"), write, ctx), Ask)
+    assert p.decide(call("Write", path=str(scratch), content="x"), write, ctx).source == "rule"
+    assert p.decide(call("Write", path=str(target), content="x"), write, ctx).source == "rule"
+    assert isinstance(p.decide(call("Write", path="local.md", content="x"), write, ctx), Ask)
+
+
+def test_metro_config_and_sources_never_ask(tmp_path: Path) -> None:
+    """metro's own config under its home and its own sources under the checkout are write roots and
+    in `allow_paths`: a session changes them from any directory without the ask — a static allow
+    the auto-mode classifier never sees. The sessions, the history and the logs under the same home
+    are not roots at all (the transcript is the audit log); `.git/` in the checkout is a root (the
+    whole checkout is) but asks."""
+    from metro.app import build_context, build_permissions
+    from metro.config import Config
+    from metro.prompts import own_checkout
+
+    ctx = build_context(Config(), tmp_path / "work")  # a cwd outside the home (METRO_DIR sits under tmp_path here)
+    p = build_permissions(Config())
+    home = Path(os.environ["METRO_DIR"])
+    for rel in ("settings.json", "mcp.json", "CLAUDE.md", "skills/review/SKILL.md", "hooks/x.sh", "plugins/cache/a/b.md"):
+        assert p.decide(call("Write", path=str(home / rel), content="x"), write, ctx).source == "rule"
+        assert ctx.resolve_write(str(home / rel))[0] == (home / rel).resolve()
+    for rel in ("sessions/abc.jsonl", "history", "logs/mcp-x.log", "settings.json.bak"):
+        target, err = ctx.resolve_write(str(home / rel))
+        assert target is None and "escapes" in err  # not a root: the tool refuses it outright
+        assert isinstance(p.decide(call("Write", path=str(home / rel), content="x"), write, ctx), Ask)
+    own = own_checkout()
+    assert own is not None
+    assert p.decide(call("Write", path=str(own / "src/metro/config.py"), content="x"), write, ctx).source == "rule"
+    from_own = build_context(Config(), own)  # metro run from its own checkout: relative paths land there
+    assert p.decide(call("Write", path="src/metro/config.py", content="x"), write, from_own).source == "rule"
+    for rel in (".git/config", ".venv/bin/python", "uv.lock", "dist/metro"):
+        assert isinstance(p.decide(call("Write", path=str(own / rel), content="x"), write, ctx), Ask)
 
 
 def test_mcp_trust_levels() -> None:

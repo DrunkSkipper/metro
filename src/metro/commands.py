@@ -75,7 +75,7 @@ COMMAND_HELP = {
     "effort": "show or set the effort level (Ctrl-T)",
     "keys": "show or set vi / emacs keys",
     "theme": "show or set the colour theme (for this session)",
-    "agents": "the running sub-agents: select one, see its history, pause or cancel it (Ctrl-A)",
+    "agents": "the running sub-agents: select one, see its history, pause or cancel it (Ctrl-A, or ↓ on an empty prompt)",
     "btw": "ask a side question outside the session, nothing kept",
     "save": "save the context here under a name (/resume <name> goes back to it)",
     "hooks": "the lifecycle hooks configured, per event",

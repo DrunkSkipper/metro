@@ -361,3 +361,56 @@ def test_ctrl_o_while_a_turn_runs_shows_it_live_and_keeps_the_repl_clean() -> No
     closed = "\n".join(shots["closed"].display)
     assert closed.count("late") == 1 and "closes" not in closed  # the answer once, no viewer remnant
     assert "⎿" in closed  # the result the REPL held while the viewer was open
+
+
+@pytest.mark.slow
+def test_the_shell_input_line_is_pink() -> None:
+    """The real key path: the input row is the theme's text colour for a prompt and turns the
+    theme's `shell` pink from the glyph to the last typed char the moment the line is a `!`
+    shell command — the dispatch's own test — on the theme's ground throughout; Ctrl-C clears
+    the line and the colour with it."""
+
+    def input_cells(shot: Any) -> dict[int, Any]:
+        """The cells of the input row — the one that starts with the glyph."""
+        y = next(i for i, r in enumerate(shot.display) if r.startswith("›"))  # noqa: RUF001
+        return shot.buffer[y]
+
+    shots = _fixture().run_shell_pink(60, 10)
+    plain = input_cells(shots["plain"])
+    assert "".join(c.data for c in plain.values()).startswith("› echo hi")  # noqa: RUF001 — the prompt glyph
+    assert {plain[i].fg for i in range(9)} == {"f8f8f2"}  # the theme's text colour
+    shell = input_cells(shots["shell"])
+    assert "".join(c.data for c in shell.values()).startswith("› !echo hi")  # noqa: RUF001 — the prompt glyph
+    assert {shell[i].fg for i in range(10)} == {"f92672"}  # Monokai's pink: glyph, space, every char
+    assert {cells[i].bg for cells in (plain, shell) for i in range(60)} == {"272822"}  # the ground stays
+    cleared = input_cells(shots["cleared"])
+    assert "".join(c.data for c in cleared.values()).strip() == "›"  # noqa: RUF001 — the prompt glyph
+    assert cleared[0].fg == "f8f8f2"  # the colour went with the line
+
+
+@pytest.mark.slow
+def test_down_opens_the_agents_menu_and_up_on_the_top_row_closes_it() -> None:
+    """The real key path while a sub-agent is in flight: ↓ on the empty prompt opens its menu — one
+    row per sub-agent in a box as wide as the terminal, the picked row in reverse video; ↑ on
+    that top row closes it and the prompt is back; ↓ again and x cancels the sub-agent, the bar
+    goes with it and the turn ends."""
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    shots = _fixture().run_agents_keys(80, 12)
+    flight = rows(shots["flight"])
+    y = next(i for i, r in enumerate(flight) if "manage" in r)  # the bar, under the hint row
+    assert "▸ 1 hold the line" in flight[y] and "↓ or Ctrl-A manage" in flight[y] and "sub-agents ·" not in "\n".join(flight)
+    opened = rows(shots["open"])
+    frame = [i for i, r in enumerate(opened) if r[:1] in "╭│╰"]
+    assert len(frame) == 3 and opened[frame[0]].startswith("╭─ sub-agents · 1 in flight")  # one sub-agent, one row
+    body = shots["open"].buffer[frame[1]]
+    assert "".join(c.data for c in body.values()).startswith("│  ▸ 1  hold the line  ")  # the frame's space, then the row
+    assert {c.reverse for i, c in body.items() if 2 <= i <= 22} == {True}  # the picked row in reverse video (the frame's own space is not)
+    assert shots["open"].buffer[frame[1]][79].data == "│" and shots["open"].buffer[frame[0]][79].data == "╮"  # fits: no wrap
+    closed = rows(shots["closed"])
+    assert not any(r[:1] in "╭│╰" for r in closed) and any(r.startswith("›") for r in closed)  # noqa: RUF001 — the prompt glyph
+    assert "hold the line" in "\n".join(closed)  # the bar is still there: the sub-agent is still in flight
+    done = "\n".join(rows(shots["done"]))
+    assert "turn done" in done and "Ctrl-A manage" not in done and "[sub-agent cancelled by the user]" in done

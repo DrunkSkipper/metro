@@ -10,6 +10,7 @@ construction, not silently at render.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,7 @@ GLYPH = "› "  # noqa: RUF001 — the prompt glyph is intentional
 KEY_FLUSH_TIMEOUT = 0.1
 KEY_PREFIX_TIMEOUT = 0.3
 BLOCK = "class:metro-block"  # carries no rule: a Window with a style gets its whole area written
+SHELL = "class:metro-shell"  # the input row while it is a `!` command: the theme's `shell` colour (`Repl._ui_style`)
 # the prompt outline's vim mode, in vim's own showmode words; prompt_toolkit's multiple-cursor
 # insert and one-character replace are vim's insert and replace
 SHOWMODE = {
@@ -45,11 +47,12 @@ SHOWMODE = {
 }
 
 
-def painted(container: AnyContainer, style: str) -> None:
+def painted(container: AnyContainer, style: str | Callable[[], str]) -> None:
     """Give a Window (through a ConditionalContainer) a style, so prompt_toolkit writes its whole
     area: it writes no cell it was not asked for, and a Window with an empty `style` leaves the
     right side of its row on the terminal's own background — `_apply_style` fills an area only for
-    a styled Window, and the base rule (`viewer_style`, `toolbar_style`) then colours the cells."""
+    a styled Window, and the base rule (`viewer_style`, `toolbar_style`) then colours the cells.
+    A callable style is read per render."""
     window = container.content if isinstance(container, ConditionalContainer) else container
     if isinstance(window, Window):
         window.style = style
@@ -100,6 +103,13 @@ class BottomPromptSession[T](PromptSession[T]):
         content = FormattedTextControl(label) if label is not None else None
         return Window(content, char="─", style=self.rule_style, height=1, dont_extend_height=True)
 
+    def input_style(self) -> str:
+        """The input row's style, read per render: the block's, plus the theme's `shell` class while
+        the buffer starts with `!` — the dispatch's own test (`Repl._run_input`: the text starts
+        with `!`, the bare `!` that prints the usage line included), so the line is pink for
+        everything Enter would hand to the shell."""
+        return f"{BLOCK} {SHELL}" if self.default_buffer.text.startswith("!") else BLOCK
+
     def _create_layout(self) -> Layout:
         layout = super()._create_layout()
         layout.current_window.dont_extend_height = to_filter(True)
@@ -122,8 +132,9 @@ class BottomPromptSession[T](PromptSession[T]):
         # the theme's ground under every row of the block: prompt_toolkit writes no cell it was not
         # asked for, and a Window with an empty `style` leaves the right side of its row on the
         # terminal's own background — the input row, the thinking and search rows
-        for container in (prompt_rows, *rest):
+        for container in (prompt_rows, *rest[1:]):
             painted(container, BLOCK)
+        painted(rest[0], self.input_style)  # the input row: the block's ground, pink while it is a `!` shell command
         rows = [main, self._rule(self.label), *outer.children[1:]]
         if self.footer is not None:
             rows.append(

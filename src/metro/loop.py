@@ -202,8 +202,17 @@ class AgentLoop:
         return self._turn_st.chars if self._turn_st is not None else 0
 
     @property
+    def last_cached_input(self) -> int:
+        """What the last request found in (or wrote to) the cache — its total input less its
+        uncached input — from the last message that carries a usage: what a frontend resumes its
+        cached-prefix estimate from (`StatusModel.resume_from`), so `↓` can stand in for a request's
+        uncached part before the API reports it. 0 when nothing was requested yet."""
+        last = next((m for m in reversed(self.messages) if m.usage is not None), None)
+        return last.usage.total_input - last.usage.input_tokens if last is not None else 0
+
+    @property
     def on_activity(self) -> Callable[[str | None], None] | None:
-        """The frontend's ear: told what the loop is doing (`streaming…`, `⏵ executing <tool>`,
+        """The frontend's ear: told what the loop is doing (`thinking…`, `⏵ executing <tool>`,
         `waiting for permission: …`, `auto-check: <tool>`) and None when it goes idle. A frontend
         built around an existing loop (the REPL on a resumed runtime, Telegram) sets it."""
         return self._on_activity
@@ -468,7 +477,7 @@ class AgentLoop:
             shown = False
             try:
                 if activity:
-                    self._activity("streaming…")
+                    self._activity("thinking…")
                 async for ev in self.provider.stream(
                     model=self.model,
                     system=self.system if system is None else system,

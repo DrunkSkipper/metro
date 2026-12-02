@@ -62,10 +62,10 @@ class StatusModel:
     tokens_out: int = 0
     cache_read: int = 0
     cost_usd: float = 0.0
-    step_in: int = 0  # the running turn's streaming step: its input — the context it carried, then the API's count
-    streaming: bool = False  # a step's response is under way: its output is the estimate below
-    turn_in: int = 0  # the running turn's finished steps: their inputs
-    turn_out: int = 0  # … and outputs
+    step_in: int = 0  # the current step (API turn): its uncached input — estimated until the API reports it
+    step_out: int = 0  # … and its output once its message is done; while that streams, the estimate
+    streaming: bool = False  # a step's response is under way: its output is the estimate from its chars
+    cached: int = 0  # what the previous request found in the cache: the stand-in takes it off the context
     chars_per_token: float = 4.0  # the streaming step's output is estimated from its chars; re-measured per step
     turn: int = 0
     api_turn: int = 0
@@ -90,37 +90,43 @@ class StatusModel:
         return f"{self.activity}{elapsed}"
 
     def step_started(self, expected_input: int = 0) -> None:
-        """The step's request is on its way (`TurnStep`): until the API reports the input, the
-        context the prompt carried stands in for it."""
+        """The next step's request is on its way (`TurnStep`): until the API reports the input, the
+        context the prompt carried less what the previous request found in the cache stands in for
+        its uncached part (nothing when neither is known); its output starts at nothing."""
         self.streaming = True
-        self.step_in = expected_input
+        self.step_in = max(expected_input - self.cached, 0)
+        self.step_out = 0
 
     def step_usage(self, usage: Usage, *, done: bool, chars: int = 0) -> None:
-        """The API's count for the step (`StepUsage`): its input once it reports one (Z.ai's
-        message_start carries zeros — the stand-in stays), its output when the message is done —
-        and then its chars per output token (a short sample is noise) measure the next step's
+        """The API's count for the step (`StepUsage`): its uncached input (`input_tokens` — the
+        cached tokens are a re-read, not this request's) once it reports one (Z.ai's message_start
+        carries zeros — the stand-in stays), and what it found in the cache, for the next stand-in;
+        its output when the message is done — the step's final count, shown through its tool calls
+        — and then its chars per output token (a short sample is noise) measure the next step's
         live estimate."""
+        if usage.input_tokens or usage.cache_read_input_tokens or usage.cache_creation_input_tokens:
+            self.step_in = usage.input_tokens
+            self.cached = usage.cache_read_input_tokens + usage.cache_creation_input_tokens
         if done:
             self.streaming = False
-            self.turn_in += usage.total_input
-            self.turn_out += usage.output_tokens
-            self.step_in = 0
+            self.step_out = usage.output_tokens
             if usage.output_tokens >= 32 and chars:
                 self.chars_per_token = chars / usage.output_tokens
-        elif usage.total_input:
-            self.step_in = usage.total_input
 
     def end_turn(self) -> None:
-        """The running turn's counts are the running turn's: gone with it (a side question or a
-        compaction runs beside or without a turn and must not show the last one's)."""
+        """The step's counts are the running turn's: gone with it (a side question or a
+        compaction runs beside or without a turn and must not show the last one's). The cached
+        prefix's measure stays, like the chars-per-token one: the next request builds on it."""
         self.streaming = False
-        self.step_in = self.turn_in = self.turn_out = 0
+        self.step_in = self.step_out = 0
 
-    def turn_counts(self, chars: int) -> tuple[int, int]:
-        """(in, out) of the running turn so far: the inputs as reported, the finished steps'
-        output plus — while a step streams — its estimate from `chars` (`AgentLoop.streamed_chars`)."""
-        estimate = int(chars / self.chars_per_token) if self.streaming else 0
-        return self.turn_in + self.step_in, self.turn_out + estimate
+    def step_counts(self, chars: int) -> tuple[int, int]:
+        """(in, out) of the current step — the API turn the toolbar numbers, never a running sum:
+        its uncached input as the API reports it (until then the context it carried less the cached
+        prefix), its output as the API counts it once the message is done and, until then, the
+        estimate from `chars` (`AgentLoop.streamed_chars`)."""
+        out = int(chars / self.chars_per_token) if self.streaming else self.step_out
+        return self.step_in, out
 
     @property
     def ctx_pct(self) -> float:
@@ -128,14 +134,17 @@ class StatusModel:
 
     def resume_from(self, loop: AgentLoop) -> None:
         """Take over what a resumed transcript already carries — the context the next prompt
-        will carry, the session totals, the turn count — so the bar is complete before the
-        first turn ends. A fresh loop holds zeros: a no-op."""
+        will carry, the session totals, the turn count, and what the last request found in the
+        cache — so the bar is complete before the first turn ends. A fresh loop holds zeros: a
+        no-op. The cached count is the transcript's: after a restart the provider's cache may have
+        gone cold, so the first stand-in is optimistic until the API reports."""
         self.ctx_used = loop.context_used
         self.tokens_in = loop.usage.total_input
         self.tokens_out = loop.usage.output_tokens
         self.cache_read = loop.usage.cache_read_input_tokens
         self.cost_usd = loop.cost_usd
         self.turn = loop.turn
+        self.cached = loop.last_cached_input
 
     def refresh_git(self) -> None:
         """Called once per prompt (two git calls), never on a tick."""
@@ -175,7 +184,7 @@ class Seg:
 
 def split_activity(text: str) -> tuple[str, str]:
     """The activity's mark and its text: `⏵` is the loop's own, for an executing tool (the call
-    line has the arguments); every other — streaming, a permission wait, an auto-check, a
+    line has the arguments); every other — thinking, a permission wait, an auto-check, a
     compaction — is `…`. ('', '') when idle."""
     if not text:
         return "", ""
@@ -200,8 +209,8 @@ def segments(m: StatusModel) -> list[Seg]:
         segs += [Seg(" ", "dim"), Seg(m.model, "cyan", bold=True)]
     if m.effort:
         segs += [Seg(" ", "dim"), Seg(f"effort {m.effort}", "magenta", bold=True)]
-    # what the turn is doing (`… streaming…`, `⏵ executing Bash`) is not here: it is the prompt
-    # block's row above the thinking line, with the turn's token count (`Repl._prompt_message`)
+    # what the turn is doing (`… thinking…`, `⏵ executing Bash`) is not here: it is the prompt
+    # block's row above the thinking line, with the current step's token count (`Repl._prompt_message`)
     if m.turn and m.activity:
         segs += [Seg(" ", "dim"), Seg(f"turn {m.turn}", "dim"), Seg(f" · {m.api_turn}", "dim")]
     if m.queued:
@@ -213,7 +222,7 @@ def segments(m: StatusModel) -> list[Seg]:
         if pct >= 80:
             segs.append(Seg(f" ({human_tokens(m.ctx_used)}/{human_tokens(m.ctx_limit)})", "dim"))
     # the session's token totals are not here: `/usage` has them, and while a turn runs the
-    # prompt block's row above the thinking line counts that turn (`Repl._prompt_message`)
+    # prompt block's row above the thinking line counts its current step (`Repl._prompt_message`)
     if m.cost_usd:
         segs += [Seg(" ", "dim"), Seg(f"${m.cost_usd:.4f}", "dim")]
     segs += [Seg(" ", "dim"), Seg(m.mode, "red" if m.mode == "yolo" else "dim")]
@@ -259,17 +268,19 @@ class StatusTheme:
                 theme.styles[key] = value
         return theme
 
-    def toolbar_style(self, *, fg: str = "", bg: str = "") -> BaseStyle:
+    def toolbar_style(self, *, fg: str = "", bg: str = "", rules: dict[str, str] | None = None) -> BaseStyle:
         """`PromptSession(style=…)`: the toolbar's rule — the theme's background on the full-width
         toolbar row (`bg`, else the colour theme's ground when that has one), or plain text (no
         `reverse`) when neither — and, when the colour theme has a text colour or a ground, the
         base rule (`""`) that puts them under everything prompt_toolkit draws: the input block,
-        the rules, the footer, the menus."""
+        the rules, the footer, the menus. `rules` are the caller's own class rules, merged in last
+        — so they must not name the reserved keys (`""`, `bottom-toolbar`)."""
         from prompt_toolkit.styles import Style  # lazy: `metro --version` must not pay for prompt_toolkit
 
-        rules = {"": " ".join(p for p in (fg, f"bg:{bg}" if bg else "") if p)} if fg or bg else {}
-        rules["bottom-toolbar"] = f"bg:{self.bg or bg} noreverse" if self.bg or bg else "noreverse"
-        return Style.from_dict(rules)
+        merged = {"": " ".join(p for p in (fg, f"bg:{bg}" if bg else "") if p)} if fg or bg else {}
+        merged["bottom-toolbar"] = f"bg:{self.bg or bg} noreverse" if self.bg or bg else "noreverse"
+        merged.update(rules or {})
+        return Style.from_dict(merged)
 
     def pt_style(self, name: str, *, bold: bool = False) -> str:
         """The override for `name` or its default; a segment's `bold` is added unless the override
@@ -292,7 +303,7 @@ def render_toolbar(m: StatusModel, *, theme: StatusTheme | None = None) -> list[
 
 def render_telegram(m: StatusModel, now: float | None = None, *, chars: int = 0) -> str:
     """The live status text; `chars` is the running step's (`AgentLoop.streamed_chars`), for the
-    turn's output estimate — the same count the REPL's prompt block shows."""
+    step's output estimate — the same count the REPL's prompt block shows."""
     parts = [m.model] if m.model else []
     if m.turn:
         parts.append(f"turn {m.turn}")
@@ -301,7 +312,7 @@ def render_telegram(m: StatusModel, now: float | None = None, *, chars: int = 0)
         parts.append(activity)
     if m.ctx_used:
         parts.append(f"ctx {m.ctx_pct:.0f}%")
-    tokens_in, tokens_out = m.turn_counts(chars)
+    tokens_in, tokens_out = m.step_counts(chars)
     # a count the API has not reported yet (Z.ai's message_start, a first request's context) is
     # left out, not shown as 0
     counts = [f"{word} {human_tokens(n)}" for word, n in zip(("in", "out"), (tokens_in, tokens_out), strict=True) if n]

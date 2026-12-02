@@ -5,10 +5,11 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## What this is
 
 metro is a from-scratch LLM agent harness: a Claude-Code-style terminal coding agent (`metro`
-one-shot / REPL) that can also be driven headlessly from Telegram. It deliberately reuses Claude
-Code's own setup — the same CLAUDE.md hierarchy, memory dir, skills and MCP config — so **this
-file is loaded by metro itself** (`src/metro/instructions.py`; `@path` imports are inlined one
-level deep). Keep it useful for both tools.
+one-shot / REPL) that can also be driven headlessly from Telegram. It has its own home, `~/.metro`
+(`METRO_DIR`), in Claude Code's layout — the same file names and formats, metro's own copies — and
+in a project it reads `<cwd>/.metro/` first and then Claude Code's `<cwd>/.claude/`, so **this file
+is loaded by both tools** (`src/metro/instructions.py`; `@path` imports are inlined one level deep).
+Keep it useful for both.
 
 ## Commands
 
@@ -32,10 +33,9 @@ make run P="prompt" | make repl | make doctor | make telegram
 error shapes). Run it after any SDK or provider-endpoint change; its findings are what the
 `[providers.*]` flags in `config.py` are based on.
 
-Tests need no keys or network: `tests/conftest.py` (autouse) points `METRO_DIR` and
-`CLAUDE_CONFIG_DIR` at a tmp dir and strips the key env vars. Note `CLAUDE_CONFIG_DIR` isolates
-`~/.claude` but **not** `~/.claude.json` — `mcp_client.load_server_specs` checks the env var
-explicitly; without that the suite spawned the user's real MCP servers.
+Tests need no keys or network: `tests/conftest.py` (autouse) points `METRO_DIR` — the sessions and
+the whole user-level setup — at a tmp dir, `CLAUDE_CONFIG_DIR` (Claude Code's session registry,
+the one thing metro still reads under `~/.claude`) at another, and strips the key env vars.
 
 ## Test harness (`tests/conftest.py`)
 
@@ -84,6 +84,17 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `anthropic`; the wire format lives in `provider/` alone (`block_to_dict` / `block_from_dict`,
   `RawBlock` carries unknown blocks through untouched). A second adapter is planned — keep it
   that way.
+- **metro's home is `~/.metro`** (`config.metro_dir`, `METRO_DIR`), in Claude Code's layout: the
+  sessions and logs, and the user-level setup — `CLAUDE.md`, `settings.json` (the `hooks` tables,
+  `enabledPlugins`, and `env` as the API key's last resort), `mcp.json` (user-scope `mcpServers` +
+  `projects/<cwd>.mcpServers`, the shape `.claude.json` has), `skills/`, `plugins/installed_plugins.json`
+  + `plugins/cache/`, `projects/<slug>/memory/`, `telegram_chat_id`. Nothing under `~/.claude` is
+  read for setup (the one exception: Claude Code's `sessions/<pid>.json` registry, which
+  `telegram_mcp.session_identity` reads to stamp pushes from Claude Code sessions). In a project
+  `config.project_dirs` is `[<cwd>/.metro, <cwd>/.claude]` — metro's own first, Claude Code's as the
+  fallback a repo's skills/rules/settings keep working through: a later source wins a skills clash,
+  hooks concatenate in that order, `CLAUDE.md` candidates per ancestor are the plain file, then
+  each dir's. metro's own `config.toml` stays at `~/.config/metro/` (XDG).
 - **`app.py` is the wiring** every frontend goes through: config → provider → skills →
   instructions/memory → *frozen* system prompt → tools → `PermissionPolicy` (with
   `AutoModeClassifier` attached as `.auto`) → `MCPManager` → `Compactor` → `AgentLoop` →
@@ -94,7 +105,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   its own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a TTY).
 - **Sub-agents** (`tools/agent.py`): the `Agent` tool spawns a fresh `AgentLoop` (session prompt +
   `SUBAGENT_PROMPT`, read-only tools only, `NullSession`, the parent's provider/prices/policy,
-  `max_turns` 25); the tool itself is `is_read_only`, so it runs beside its siblings, capped by
+  `max_turns` = the model's ask clamped to `1..max_turns_cap`, the cap `Config.max_agent_turns`
+  — `--max-agent-turns`, default `config.DEFAULT_MAX_TURNS` 60); the tool itself is `is_read_only`, so it runs beside its siblings, capped by
   `Config.max_agents` (4) through a semaphore; a sub-agent cannot ask (an `Ask` is answered
   `False`); its usage rides `ToolOutput.usage` into `st.extra_usage` — those requests never pass
   through the parent's `_stream`. `app.attach_agent` binds tool and loop after both exist. Every
@@ -130,9 +142,17 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   and the classifier's own "ask" carries its reason to the question (`Ask.reason` → a dim
   `auto-check: …` under the call line); static rules always win. The write roots
   (`app.project_roots`: cwd, the memory dir, `/tmp`, the
-  configured `[tools] write_roots`, metro's own checkout) confine the write tools; `allow_paths`
-  (default: the memory dir and `/tmp/*`) lets a write through without the ask — a pattern's
-  literal prefix is resolved (`/tmp/*` is `/private/tmp/*` on macOS) because the targets are.
+  configured `[tools] write_roots`, metro's own config entries under its home
+  (`config.METRO_CONFIG` → `metro_config_paths()`: `CLAUDE.md`, `settings.json`, `mcp.json`,
+  `skills/`, `hooks/`, `plugins/`, `certs/` — not the sessions, history or logs: the transcript is
+  the audit log), and metro's own checkout) confine the write tools; `allow_paths`
+  (default, built per Config by `config.default_permissions`: the memory dir —
+  `<METRO_DIR>/projects/*/memory/*` — those config entries, the checkout's sources
+  (`config.OWN_SOURCE`: `src/`, `tests/`, `notes/`, `CLAUDE.md`, `README.md`, `Makefile`,
+  `pyproject.toml`, `metro.spec` — not `.git/`, `.venv/`, `uv.lock`) and `/tmp/*`) lets a write
+  through without the ask — a static allow the classifier never sees; a pattern's
+  literal prefix is resolved (`/tmp/*` is `/private/tmp/*` on macOS) because the targets are. Bash
+  has no path rules (its prefixes are words), so a deletion under `~/.metro` still asks.
   The loop takes a `PermissionPolicy` as it is (`decide_async`, `.auto`) — the
   test fakes subclass `conftest.Policy`; what the classifier spends rides the turn's
   `extra_usage` with compaction's and the sub-agents' (`TurnFinished` and the record count every
@@ -159,10 +179,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   close the exit stack from another task; tools become
   `mcp__<server>__<tool>` with `$ref`-stripped schemas; server stderr →
   `~/.metro/logs/mcp-<name>.log`. Server specs: metro's `[mcp.servers.*]` wins by name over
-  Claude Code's `~/.claude.json` (user + `projects/<cwd>` local scope) and `<cwd>/.mcp.json`;
+  `~/.metro/mcp.json` (user + `projects/<cwd>` local scope) and `<cwd>/.mcp.json`;
   stdio transport only.
-- **Hooks** (`hooks.py`) are Claude Code's, from the same settings files (`~/.claude/settings.json`,
-  `<cwd>/.claude/settings.json`, `.claude/settings.local.json`; `Hooks.load`, concatenated per
+- **Hooks** (`hooks.py`) are Claude Code's format, from metro's own settings files
+  (`~/.metro/settings.json`, then `<cwd>/.metro/settings.json`, `<cwd>/.claude/settings.json`,
+  `.metro/settings.local.json`, `.claude/settings.local.json`; `Hooks.load`, concatenated per
   event; malformed entries → `problems`, said at startup). `Hooks.run(event, data, tool_name=)`
   fires the matching commands (`matcher`, `async`) with Claude Code's JSON + newline on stdin,
   bounded by `timeout`, in the hook's own process group, and returns a `HookOutcome`: all hooks
@@ -180,12 +201,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `hooks=None`); the frontends call `rt.session_start()` (stdout → `loop.hook_context`, for the
   first turn only) and `rt.session_end()`. `--no-hooks` / `no_hooks` → `Runtime.hooks is None`.
 - **Prompts** (`prompts.py`): the environment block names ripgrep when `rg` is installed, and
-  the Bash/grep tool descriptions point at `rg` / the `grep` tool instead of shell `grep` —
-  keep that nudge. The tools are `Read`, `write_file`, `Update`, `list_dir`, `glob`, `grep`,
+  the Bash/Grep tool descriptions point at `rg` / the `Grep` tool instead of shell `grep` —
+  keep that nudge. The tools are `Read`, `Write`, `Update`, `list_dir`, `glob`, `Grep`,
   `Bash`, `Skill`, `Agent` (Claude Code's casing, so its hook matchers apply; the config's
   permission lists use the same names). Tools: Bash and `rg` are subprocesses (own process group,
   cancellable); file tools do their I/O through `asyncio.to_thread` so the status line never
-  stalls. `write_file`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`)
+  stalls. `Write`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`)
   and then a unified diff (`_changed`, worked out in a thread, cut at `MAX_DIFF_LINES`); the
   output carries both apart as well (`ToolOutput.summary`/`.diff`, kept on the result block and
   in the session record, never on the wire): a tool declares its one line, the loop and the
@@ -204,7 +225,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **Themes** (`theme.py`, vim's colorschemes): a `Theme` is hex colours by role (`fg` the text
   colour, `bg` the ground under everything metro prints, `dim`, `accent` the thinking marker and
   the model's headings/links, `tool` the tool names ("" = accent), `ok`, `error`, `warn`, `user`,
-  `prompt_bg`, `diff_frame`, `diff_*_bg`, `diff_remove`, `diff_add`) plus `code_theme`; built in
+  `shell` (the input line while it is a `!` command; Monokai's pink, the palette's magenta in
+  `terminal`), `prompt_bg`, `diff_frame`, `diff_*_bg`, `diff_remove`, `diff_add`) plus `code_theme`; built in
   `monokai` (the default — a whole scheme, `#f8f8f2` on `#272822`, functions green) and `terminal`
   (the basic-ANSI look, no ground). The `Printer` takes SGR codes from it — 24-bit when
   `COLORTERM` says so (`truecolor()`, read once at import; prompt_toolkit's apps get the matching
@@ -217,8 +239,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   are the ANSI palette). The viewer: `transcript.viewer_style` (the base rule `""`, the block
   classes, the diff grounds) on styled windows (`class:transcript` — prompt_toolkit writes no
   cell of an unstyled Window's empty area). The prompt block: the base rule and the toolbar rule
-  of `toolbar_style(fg=, bg=)` (`Repl._ui_style`, reassigned on `/theme`), its Windows styled
-  (`painted`, `_BLOCK`); the toolbar keeps its `[status]` palette, on the theme's ground unless
+  of `toolbar_style(fg=, bg=, rules=)` (`Repl._ui_style`, reassigned on `/theme`; `rules` carries
+  `layout.SHELL` in the theme's `shell` colour), its Windows styled (`painted`, `BLOCK`); the input
+  Window's style is the callable `BottomPromptSession.input_style`, read per render — `BLOCK` plus
+  `SHELL` while the buffer starts with `!` (the dispatch's own test), so a shell command is pink as
+  you type it. The toolbar keeps its `[status]` palette, on the theme's ground unless
   `[status] bg` says otherwise. `[ui] theme = "name"`, `[themes.<name>]` with `extends = "…"`
   define or override one (roles are `#rrggbb` or `""`; a layer's `[markdown] code_theme` beats the
   theme's) — or a theme file does: `<name>.toml` in `themes/` next to each config file
@@ -231,7 +256,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **Config** (`config.py`): defaults → `~/.config/metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
-  `~/.claude/settings.json`. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
+  `~/.metro/settings.json`'s `env`. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
   endpoint (bearer auth, `thinking={"type": "adaptive", …}` — without it reasoning leaks into
   the text channel; `cache_control=False` — accepted but never reports cache reads). `[status]`
   is the toolbar `StatusTheme`; `[markdown] code_theme` (the theme's `monokai` unless set;
@@ -253,13 +278,17 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **REPL**: one live prompt_toolkit prompt with `patch_stdout`; the bottom toolbar *is* the
   status line (`StatusModel` → toolbar / Telegram text; the turn's progress `turn N · api` while
   something runs, the context %, the cost, the mode). What the turn is *doing* and its tokens are
-  the prompt block's first row, above the thinking line (`Repl._prompt_message`): `… streaming… 12s`
+  the prompt block's first row, above the thinking line (`Repl._prompt_message`): `… thinking… 12s`
   or `⏵ executing bash 3s` (`loop._run_tool` sets the activity; the arguments stay on the call
-  line), then `↓ in · ↑ out` — the running turn's count, not the session's: each request's input
-  as the API reports it (`StepUsage` at `message_start`; Z.ai reports zeros there, so the context
-  the prompt carried stands in — `TurnStep.context_used`), the finished steps' output and the
-  streaming step's estimate from its chars (`AgentLoop.streamed_chars`, chars per token
-  re-measured on each finished step). The session's totals are `/usage`'s. Colours come from the
+  line), then `↓ in · ↑ out` — the *current step's* count (`StatusModel.step_counts`; the API
+  turn the toolbar's `· N` numbers, never a running sum): its **uncached** input, `Usage.input_tokens`
+  (a cache read is a re-read, not this request's), as the API reports it (`StepUsage` at
+  `message_start`; Z.ai reports zeros there, so a stand-in holds until `message_done` — the context
+  the prompt carried less `model.cached`, what the previous request found in the cache, seeded by
+  `resume_from` from `loop.last_cached_input` and kept by each step's usage), its output as the API
+  counts it once the message is done (shown through the step's tool calls) and until then its
+  estimate from its chars (`AgentLoop.streamed_chars`, chars per token re-measured on each finished
+  step). The session's totals are `/usage`'s. Colours come from the
   `[status]` table (`StatusTheme`): a `Style` rule on `class:bottom-toolbar` passed to
   `PromptSession(style=…)` drops prompt_toolkit's default `reverse` — default is plain coloured
   text, `bg` opts into a bar background; `--no-status` → `bottom_toolbar=None`. No ANSI cursor
@@ -332,9 +361,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   ask — it is vim's normal-mode key; y/n/a answer. Sub-agents in flight get a row *under* the
   footer (`BottomPromptSession(agents_bar=…)`, a `ConditionalContainer` on
   `rt.agents.active` — out of the layout otherwise; `Repl._agents_bar`: glyph, number,
-  description, state, steps, age, `Ctrl-A manage`) and a menu over the input block like the
+  description, state, steps, age, `↓ or Ctrl-A manage`) and a menu over the input block like the
   slider (`_agents_float`, `widgets.agents_menu`/`menu_box`; Ctrl-A — it shadows emacs'
-  beginning-of-line — or `/agents`): `j`/`k` move `agents_pick`, `p` pause/resume, `x` cancel,
+  beginning-of-line — `/agents`, or ↓ on an *empty* prompt while something is in flight
+  (`_agents_from_prompt`, bound only then: otherwise ↓ keeps prompt_toolkit's meaning)): one
+  sub-agent per row, cut to the box's inner width (`_agents_menu_rows`: the description gives way
+  before the state, steps and age); `j`/`k` move `agents_pick` — off the top row they close the
+  menu, the cursor back in the prompt, the way ↓ opened it — `p` pause/resume, `x` cancel,
   Enter hands `rec.loop.messages` to `show_transcript` on the Ctrl-O detour's path
   (`_AGENT_HISTORY` → `_AgentHistorySignal` → `_show_agent_history`; the draft survives), Esc
   closes; `rt.agents.on_change` is `Repl._agents_changed`, which closes the menu with the last

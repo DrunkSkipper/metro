@@ -2,8 +2,8 @@
 
 **Goal:** a from-scratch LLM agent harness — a Claude-Code-style terminal coding agent for daily use
 on my own repos, also drivable from Telegram (no tmux send-keys bridge, no Stop-hook pending markers).
-Same CLAUDE.md instructions, memory, skills and MCP servers as Claude Code, so both tools share one
-setup. Built by me, for me.
+Its own home, `~/.metro`, in Claude Code's layout — the same CLAUDE.md hierarchy, memory, skills,
+hooks and MCP formats, metro's own copies; a project's `.claude/` is read too. Built by me, for me.
 
 ## Architecture
 
@@ -22,7 +22,7 @@ setup. Built by me, for me.
      ├─► tools/          files, search, bash, Skill (+ MCPTool wrappers) → ToolOutput
      ├─► skills.py       instructions.py   (CLAUDE.md hierarchy, rules, memory dir) → prompts.py
      ├─► session.py      JSONL transcript, resume repair, usage + cost totals
-     ├─► mcp_client.py   MCPManager: stdio Client per server; imports ~/.claude.json + .mcp.json
+     ├─► mcp_client.py   MCPManager: stdio Client per server; ~/.metro/mcp.json + <cwd>/.mcp.json
      └─► telegram_mcp.py `metro mcp telegram [--poll]`: the Telegram MCP server
                               └─► telegram_api.py  Bot API over httpx2, markdown→HTML, 3800-char splits
    config.py — ~/.config/metro/config.toml (${VAR}, flag overrides, key resolution, prices)
@@ -63,8 +63,8 @@ metro telegram [--cwd DIR] [--allow CHAT_ID]…   headless, driven from Telegram
 Flags: `--provider` `--model` `--base-url` `--max-tokens` `--effort low|medium|high|xhigh|max`
 `--max-turns` `-p/--permission-mode auto|ask|yolo`
 `--no-mcp` `--no-hooks` `--no-status` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
-same parser (`--resume` and a prompt are ignored there). Hooks — Claude Code's, from the same
-settings files — are a section below.
+same parser (`--resume` and a prompt are ignored there). Hooks — Claude Code's format, from
+`~/.metro/settings.json` and the project's — are a section below.
 
 REPL: the prompt stays live during turns, at the bottom of the screen just above the toolbar and
 outlined by a rule above and below the input row — text scrolls above it and the toolbar is the
@@ -236,8 +236,51 @@ long-poller per token, so the old bridge and `metro telegram` cannot share a bot
       42k cached tokens) — its findings fixed the `/help` text and produced the Usage section above
 - [ ] the same from Telegram, once metro has its own bot token
 
-Later: subagents (`~/.claude/agents/*.md`), hooks, OpenAI-compatible adapter, images, tool search,
-HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdown rendering.
+### Phase 9 — metro's own home, Claude Code's casing, the step's tokens, the pink `!` line ✅
+- [x] `~/.metro` is the one home (`METRO_DIR`): setup read there in Claude Code's layout, nothing under
+      `~/.claude` any more; a project's `.claude/` stays a fallback behind its `.metro/` (2026-12-02)
+- [x] `Grep`, `Write` as `Read`/`Update`/`Bash` before them; the token row counts the current API step,
+      `↓` uncached; the input line pink while it is a `!` command; `thinking…`; the sub-agents' menu by
+      ↓ on the empty prompt and back by ↑ off its top row, its rows cut to the terminal; the sub-agent
+      step budget 60 and a config knob (`max_agent_turns`); metro's own config and sources writable
+      without the ask (`METRO_CONFIG`, `OWN_SOURCE`)
+
+Later: subagents (`~/.metro/agents/*.md`), images, tool search, `metro telegram --daemon`, windowed
+compaction, markdown rendering.
+
+## Product phase 2 — the feature list
+
+Phase 1 (the harness: build phases 0–9 above, 2026-11-28 → 2026-12-02) ended with metro as the daily
+driver. Phase 2 is three things the harness leans on others for:
+
+- [ ] **HTTP MCP transport.** `mcp_client._absorb` notes `"<name>: http transport arrives in a later
+      phase"` and skips the server — today that is `youtrack` and `wiki` in `~/.metro/mcp.json`, so
+      their tools never arrive. The streamable-HTTP client of the mcp 2.x SDK (`mcp.client.streamable_http`),
+      the spec's `headers` as they stand (`${VAR}` for the tokens), the same `mcp__<server>__<tool>`
+      wrapping, `trust` classes and `/mcp` view as the stdio servers; `[mcp.servers.*]` keeps winning by
+      name. Accepted when `metro doctor` lists an http server's tools beside the stdio ones.
+- [ ] **Scrolling by metro, not by the terminal.** Today history is the terminal's scrollback: output
+      is written under `patch_stdout`, and what the user can scroll back through, with what keys, with a
+      mouse or not, depends on the terminal's own capabilities (scrollback size, alternate screen,
+      mouse reporting). metro owns the scroll instead: the transcript viewer's engine (`transcript._Pager`:
+      vim keys, counts, page and half-page scrolls, the search) becomes the primary view of the
+      conversation — a metro-rendered, metro-scrolled region above the prompt block, SGR mouse wheel
+      events included, the terminal asked only for a plain grid. The REPL's layout grows that region
+      where the filler Window is; the printed `> `/`●`/`⎿` rows are the same `text`/`render` geometry
+      the viewer already shows. Accepted when a long turn can be scrolled with `j/k`, PgUp/PgDn and the
+      wheel in a terminal with a 0-line scrollback.
+- [ ] **metro's own API client.** `provider/` is the one module that imports `anthropic`, and the SDK
+      decides a lot metro then works around: the `[1m]`-suffix alias quirk, the `[1m]`-less ids Z.ai
+      wants, the buffered tool-input streaming Z.ai does, the parsed-event names (`message_start` vs
+      `raw_message_start`), retries metro already owns (`ProviderError.retryable`, `max_retries=0`),
+      the error shapes `metro doctor` probes by hand. Phase 2: an inventory of what the SDK is used for
+      (the stream call and its event union, the auth headers, `cache_control` placement, the thinking
+      and `output_config.effort` fields, the message types `block_to_dict`/`block_from_dict` already
+      translate), then a client of metro's own over `httpx2` — SSE parsing, the event shapes as
+      `types.py` events, bearer / `x-api-key`, the error classification `ProviderError` already carries —
+      and the `anthropic` dependency dropped; an OpenAI-compatible provider becomes a second
+      `provider/` module on the same client. Accepted when `metro doctor` reports the same findings
+      against zai and anthropic with the SDK uninstalled.
 
 ## Decisions log
 
@@ -332,11 +375,51 @@ HTTP/SSE MCP transports, `metro telegram --daemon`, windowed compaction, markdow
 | 2026-12-01 | The classifier's model is a config knob of its own: top-level `auto_mode_model` (and `--auto-mode-model`), then `[providers.<name>] auto_mode_model`, then the provider's `fast_model`, then the main model (`Config.active_provider` resolves the chain; `/model` and `/permissions` show the result). Default on zai: glm-5.3-flash | the user: "make classifier model customizable from config, switch it to glm-5.3-flash" — the per-provider key existed but read as a provider detail, and the fallback was the main model; the classifier is a utility call like a compaction summary, which the fast model already answers |
 | 2026-12-01 | `a` (always) on a Bash command grants the exact command and its `always_prefix` — the first word of the first segment that is a plain command (`rm tests/x && git status` → `rm`), two for a wrapper whose subcommand is the decision (`git push`, `uv add`); a `cd`, a shell keyword or a `VAR=$(…)` line is skipped. The prefix joins the configured ones for the session (`session_allow_bash`): a later *simple* command whose every segment is covered runs unasked, a compound with anything else or a substitution still asks. The question says what `a` grants (`always rm… this session`; Telegram's button too). And the classifier's own "ask" is explained: `Ask.reason` → `PermissionRequest.reason` → a dim `auto-check: <reason>` under the call line ("unsure …", "classifier unavailable") | the user asked why "always" kept asking: three `rm`/`$(…)` commands, three different strings, three asks — the grant was the exact command, by design, but read as "this kind of thing". Claude Code's "don't ask again for commands that start with …" is the shape the user expected; the every-segment rule and the constructs rule stay, so a prefix never lets `rm -rf $(…)` through. A classifier "ask" was indistinguishable from a dead classifier — the reason now travels with the ask. Validated live: glm-5.3-flash allowed `Bash`/`Read` calls on the renamed tools |
 | 2026-12-01 | The tools are `Read`, `Update`, `Bash` (were `read_file`, `update_file`, `bash`); `write_file`, `list_dir`, `glob`, `grep`, `Skill`, `Agent` as before. The config's permission lists use the same names (`DEFAULT_PERMISSIONS` updated; a user list with an old name simply does not match), hook matchers see them (`PreToolUse` on `Bash`/`Read` now means what it means under Claude Code), the prompt and the Agent tool's description name them, old transcripts replay as recorded | the user: "rename read_file tool to Read, update_file tool to Update, bash to Bash" — Claude Code's casing, so a settings file's hooks and habits carry over. Tools sort by name for the cache prefix, so `Read` now comes first: one cache reset per existing session, nothing more |
+| 2026-12-02 | metro's home is `~/.metro` (`METRO_DIR`), in Claude Code's layout: `CLAUDE.md`, `settings.json` (hooks, enabled plugins, `env` as the key's last resort), `mcp.json` (the user-scope `mcpServers` and `projects/<cwd>.mcpServers` that `.claude.json` held), `skills/`, `plugins/`, `projects/<slug>/memory/`, `telegram_chat_id`. Nothing under `~/.claude` is read for setup any more (the exception: Claude Code's `sessions/<pid>.json` registry, for the stamp on its Telegram pushes). `CLAUDE_CONFIG_DIR` is no longer metro's knob — `METRO_DIR` is the one. `[mcp] import_claude` is gone (the JSON files are metro's own now; `[mcp.servers.*]` still wins by name, `disabled` still drops one). The memory dir's `allow_paths` pattern is built per Config under `METRO_DIR` (`default_permissions`). In a project `config.project_dirs` = `[<cwd>/.metro, <cwd>/.claude]`: metro's own dir first, Claude Code's as the fallback — a later source wins a skills clash, hooks concatenate in that order, each ancestor's `CLAUDE.md` candidates are the plain file, then each dir's — except Claude's *user* file `~/.claude/CLAUDE.md`, which is its global and not a project's (every project under $HOME has it on the walk; before the split it was the same path as the global and deduped). The setup was copied over once by hand (`~/.claude/{CLAUDE.md,skills,plugins,hooks,telegram_chat_id}`, the memory dirs, `mcp.json` distilled from `.claude.json` with the `telegram` server pointed at metro's own, `settings.json` reduced to what metro reads — its hooks minus Claude's Telegram bridge piece, `enabledPlugins`, the key's `env` entry — and the disabled `telegram` plugin left out) | the user: "split metro and claude dirs — make new .metro folder and store plugins/hooks/configs accordingly, copy everything currently used from claude to metro folders" — the shared setup (2026-11-28) meant every hook, skill and server tuned for one tool ran under the other: Claude's Stop hook, its plugin set, its Telegram MCP server. A project's `.claude/` stays readable on purpose: a repo's skills and rules are the project's, and dropping them would take the `code-review` skill out of every repo at once |
+| 2026-12-02 | `grep` is `Grep` and `write_file` is `Write` (`glob`, `list_dir` as before). `DEFAULT_PERMISSIONS` and `PermissionPolicy.decide`'s path-allowed branch (`Write`/`Update`) name them so; a `PreToolUse` matcher on either applies | the user: "rename grep tool to Grep", "rename write_file tool to Write" — Claude Code's casing, as `Read`/`Update`/`Bash` the day before; `Grep` sorts before `glob` now, so sub-agent tool lists changed order; a user permission list still naming `write_file` or `grep` no longer matches, as with the earlier renames |
+| 2026-12-02 | The prompt block's token row counts the *current step* — the API turn the toolbar's `· N` numbers — never a running sum: `StatusModel.step_counts` is `(step_in, step_out or the stream estimate)`; a step's final count stays through its tool calls, the next step starts from its own (`step_started` clears `step_out`), `turn_in`/`turn_out` are gone. Telegram's live text shows the same count | the user: "on token line, show this turn's token use, not the totals" — the 2026-12-01 row summed the whole user turn, which in a long turn (every step's context added up) read as the session's totals and grew monotonically; the per-step count is the live number that means something: what this request read, what this response wrote |
+| 2026-12-02 | `↓` is the step's *uncached* input — `Usage.input_tokens`, never `total_input`: a cache read is a re-read, not this request's. The stand-in before the API reports (Z.ai's `message_start` carries zeros) is the context the prompt carried less what the previous request found in the cache (`StatusModel.cached`, `cache_read + cache_creation` of the last step's usage, seeded on resume by `loop.last_cached_input`); nothing is shown when neither is known | the user: "downstream token count doesn't look correct — don't add cached count to it" — the row added the cached prefix to every request's `↓`, which on a long context is almost all of it; the uncached part is what the request actually brings. The stand-in has to follow: the whole context would have been the very number the user rejected |
+| 2026-12-02 | The input line wears the theme's new `shell` role (Monokai's pink `#f92672`, magenta `#ff00ff` under `terminal`) while the buffer starts with `!` — the dispatch's own test (`parse_shell`; the bare `!` that prints the usage line included), so the line is pink for everything Enter would hand to the shell. `BottomPromptSession.input_style` is a callable Window style (`painted` takes one now), read per render; its class `layout.SHELL` gets its rule through `toolbar_style(rules=)` in `Repl._ui_style`, so `/theme` moves it | the user: "make the prompt input line pink if it's gonna run a shell command (starts with !)" — the colour says what Enter will do before it does; the pty fixture drives it (`run_shell_pink`: plain, empty, pink, cleared) |
+| 2026-12-02 | The activity says `thinking…` where it said `streaming…` (the loop's and both frontends' word for a response under way) | the user: "rename streaming status to thinking" — what the row shows while the model works is the thinking tail under it; "streaming" was the implementation's word |
+| 2026-12-02 | metro's own config under its home (`config.METRO_CONFIG`: `CLAUDE.md`, `settings.json`, `mcp.json`, `skills/`, `hooks/`, `plugins/`, `certs/`) and its own sources under the checkout (`config.OWN_SOURCE`: `src/`, `tests/`, `notes/`, `CLAUDE.md`, `README.md`, `Makefile`, `pyproject.toml`, `metro.spec`) are write roots (`app.project_roots`) and in the default `allow_paths`: the file tools change them without the ask — a static allow, so the auto-mode classifier never sees them. By name, not as the whole home: `sessions/`, `history`, `logs/` stay out of the roots (the audit log), and `.git/`, `.venv/`, `uv.lock` out of the allow (the checkout as a whole was already a root). Bash keeps asking: its prefixes are words, a directory-scoped `rm` cannot be written safely. The self-change rule now names the permission defaults in `config.py` beside `permissions.py` | the user: "add explicit permissions to modify .metro config and metro sources" — this session's auto-mode classifier declined the split's own deletions under `~/.metro` and a read-only pass over `settings.json`, and an edit for an earlier request in the same turn; metro maintaining its own setup is the one thing it should be able to do unasked. The grant is deliberately the file tools' path: `settings.json` hooks and `mcp.json` servers are code execution at the next start, and a prompt-injected write there is the risk the enumeration makes visible — the user's call, asked for by name |
+| 2026-12-02 | A sub-agent's step budget is `Config.max_agent_turns` (`--max-agent-turns`, default `config.DEFAULT_MAX_TURNS` = 60, was a fixed 25): the model's `max_turns` is clamped to `1..cap` in `_clamp_max_turns`, the tool carries the cap (`Agent(max_turns_cap=…)`, its schema says "default N, at most N"), and a sub-agent that ran out at the cap is told so — "a narrower prompt; `max_agent_turns` in the config lifts it" — instead of being sent round for a higher number it cannot get | the user: "relax the step budget for subagents" — 25 steps did not carry a review of a 40-file diff (two reviewers stopped at the cap in this session); the budget is the user's brake, so it is a config knob, not the model's |
+| 2026-12-02 | The sub-agent menu's keys: ↓ on an empty prompt while sub-agents are in flight opens the menu on the first (`_agents_from_prompt`, bound only when the buffer is empty, no slider is open and something is in flight — otherwise ↓ keeps prompt_toolkit's meaning); ↑ or k on the top row closes it (`_agents_move`: off the top, not clamped) — the cursor back in the prompt. One sub-agent per row, each cut to the box's inner width (`_agents_menu_rows`: the description gives way before the state, steps and age; the rows were ~96 cells and clipped on an 80-column terminal); the bar says `↓ or Ctrl-A manage`, the box's hint names ↑ | the user: "make subagents menu by one agent on a line, down arrow key on empty prompt switches to agents menu for me to select, up arrow on top agent switches cursor back to prompt block" — the bar was the only always-visible list and it crams every agent on one line; the popup was one per row but wider than the terminal. Driven in the pty (`run_agents_keys`: a sub-agent held at its registry gate before its first step, ↓ open, ↑ close, ↓ and x cancel) |
+
+## Home (`~/.metro`)
+
+metro's own home (`METRO_DIR`), in Claude Code's layout — the same file names and formats, metro's copies,
+so the two tools can be tuned apart:
+
+```
+~/.metro/
+  CLAUDE.md                   the global instructions
+  settings.json               Claude Code's format: `hooks`, `enabledPlugins`, `env` (the API key's last resort)
+  mcp.json                    user-scope `mcpServers` + `projects/<cwd>.mcpServers` (the shape .claude.json has)
+  skills/<name>/SKILL.md      user skills
+  plugins/installed_plugins.json + plugins/cache/   the enabled plugins' skills (`installPath` into the cache)
+  projects/<slug>/memory/     the per-project memory (slug: the absolute path with / and . as -)
+  telegram_chat_id            the chat `send_telegram` posts to
+  sessions/  logs/  history   runtime state
+```
+
+metro's own `config.toml` stays at `~/.config/metro/`. A session may change the entries above — and
+metro's own sources under its checkout (`config.OWN_SOURCE`: `src/`, `tests/`, `notes/`, the top-level
+docs and build files) — with the file tools without the ask: they are write roots and in the default
+`allow_paths` (`config.METRO_CONFIG`, `default_permissions`), a static allow the auto-mode classifier
+never sees. The `sessions/`, `history` and `logs/` under the same home are not roots (the transcript is
+the audit log), nor are `.git/`, `.venv/`, `uv.lock` in the checkout; Bash has no path rules, so a
+deletion there still asks. Nothing under `~/.claude` is read for setup (the
+one exception: Claude Code's `sessions/<pid>.json` registry, which stamps Telegram pushes coming from
+Claude Code sessions). In a project `config.project_dirs` is `[<cwd>/.metro, <cwd>/.claude]`: metro's own
+dir first, Claude Code's as the fallback through which a repo's skills, rules and settings keep working —
+a later source wins a skills clash, hooks concatenate in that order, each ancestor's `CLAUDE.md`
+candidates are the plain file, then `.metro/CLAUDE.md`, then `.claude/CLAUDE.md`.
 
 ## Hooks
 
-Claude Code's hooks, the same setup: the `hooks` tables of `~/.claude/settings.json`, `<cwd>/.claude/settings.json`
-and `<cwd>/.claude/settings.local.json` (`CLAUDE_CONFIG_DIR` honoured; one event's lists are concatenated in that
+Claude Code's hooks, the same format, metro's own files: the `hooks` tables of `~/.metro/settings.json`, then the
+project's `<cwd>/.metro/settings.json`, `<cwd>/.claude/settings.json`, `.metro/settings.local.json` and
+`<cwd>/.claude/settings.local.json` (one event's lists are concatenated in that
 order). A hook is a shell command that gets Claude Code's JSON on stdin — `session_id`, `transcript_path` (metro's
 JSONL session file), `cwd`, `hook_event_name` and the event's fields (`prompt`; `tool_name`, `tool_input`,
 `tool_response`; `message`) — and answers with its exit code: 0 is success (stdout is context for `UserPromptSubmit`
@@ -355,8 +438,9 @@ own — the parent's `SubagentStop` is their moment.
 
 No keys in the repo. Providers read `ZAI_API_KEY` or `~/.zai_key` (Z.ai) and `ANTHROPIC_API_KEY`
 (Anthropic) at runtime; Telegram reads `METRO_BOT_TOKEN` (metro's own bot) or `TELEGRAM_BOT_TOKEN`.
-MCP server secrets stay in `~/.claude.json` / the environment — metro's config only references them
-with `${VAR}`. `~/.config/metro/config.toml` is user-local (chmod 600) and never committed.
+MCP server secrets stay in `~/.metro/mcp.json` / the environment — metro's config only references them
+with `${VAR}`. `~/.config/metro/config.toml` and `~/.metro/settings.json` are user-local (chmod 600) and
+never committed.
 
 ## License
 

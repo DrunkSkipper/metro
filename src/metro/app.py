@@ -12,7 +12,7 @@ from pathlib import Path
 from metro import __version__
 from metro.auto_mode import AutoModeClassifier
 from metro.compact import Compactor
-from metro.config import SCRATCH, Config, ProviderConfig, metro_dir
+from metro.config import SCRATCH, Config, ProviderConfig, metro_config_paths, metro_dir
 from metro.hooks import Hooks
 from metro.instructions import (
     load_instructions,
@@ -99,10 +99,18 @@ def build_provider(cfg: Config, pc: ProviderConfig | None = None) -> AnthropicPr
 
 def project_roots(cfg: Config, cwd: Path) -> list[Path]:
     """Where the write tools may write: the working directory, the memory directory, `/tmp`
-    (scratch files; `allow_paths` lets both it and the memory dir through without the ask), the
-    configured roots — and metro's own checkout when it runs from one, so it can change itself
-    from any directory (the permission ask is unchanged)."""
-    roots = [cwd.resolve(), memory_dir(cwd).resolve(), SCRATCH.resolve(), *[p.resolve() for p in cfg.write_roots]]
+    (scratch files), metro's own config under its home and its own checkout when it runs from one
+    (`config.METRO_CONFIG`, `prompts.own_checkout`) — so it can change its setup and itself from
+    any directory; `allow_paths` (`config.default_permissions`) lets the memory dir, `/tmp`, the
+    config entries and the sources through without the ask, a cwd write and anything else in the
+    checkout still ask."""
+    roots = [
+        cwd.resolve(),
+        memory_dir(cwd).resolve(),
+        SCRATCH.resolve(),
+        *[p.resolve() for p in cfg.write_roots],
+        *[p.resolve() for p in metro_config_paths()],
+    ]
     own = own_checkout()
     if own is not None and own not in roots:
         roots.append(own)
@@ -127,8 +135,8 @@ def build_tools(
     agents: AgentRegistry | None = None,
 ) -> ToolRegistry:
     ctx.skills = skills
-    tool = [Agent(cfg.max_agents, registry=agents)] if cfg.max_agents > 0 else []  # 0 = none at all
-    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), SkillTool(skills), *tool])
+    agent = Agent(cfg.max_agents, registry=agents, max_turns_cap=cfg.max_agent_turns) if cfg.max_agents > 0 else None  # 0 = none at all
+    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), SkillTool(skills), *([agent] if agent else [])])
 
 
 def attach_agent(tools: ToolRegistry, loop: AgentLoop) -> None:

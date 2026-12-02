@@ -1,4 +1,4 @@
-"""Search tools: glob and grep (rg when available, pure-Python fallback)."""
+"""Search tools: glob and Grep (rg when available, pure-Python fallback)."""
 
 from __future__ import annotations
 
@@ -71,7 +71,7 @@ class Glob:
 
 
 class Grep:
-    name = "grep"
+    name = "Grep"  # Claude Code's casing, so its hook matchers and habits apply
     is_read_only = True
     description = (
         "Search file contents with a regular expression — ripgrep syntax (rg is used when "

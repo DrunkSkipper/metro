@@ -1,7 +1,9 @@
-"""Claude Code-compatible skills: user/project/plugin discovery, frontmatter, loading.
+"""Skills: user/project/plugin discovery, frontmatter, loading — Claude Code's layout, metro's dirs.
 
-Same locations Claude Code uses (~/.claude/skills, <cwd>/.claude/skills, enabled plugins), so one
-set of skills serves both tools. Skills are plain SKILL.md instructions the `Skill` tool loads.
+User skills come from `~/.metro/skills`, plugins from `~/.metro/plugins` (enabled in `settings.json`);
+in a project `.claude/skills` is read and then `.metro/skills` (`config.project_dirs`), so a repo's
+skills keep working and metro's own win a name clash. Skills are plain SKILL.md instructions the
+`Skill` tool loads.
 """
 
 from __future__ import annotations
@@ -12,7 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from metro.config import claude_dir
+from metro.config import metro_dir, project_dirs
 
 _MAX_DEPTH = 3  # skills/<name>/SKILL.md or skills/<group>/<name>/SKILL.md
 
@@ -132,10 +134,12 @@ def _load_tree(base: Path, *, source: str, plugin: str | None = None) -> list[Sk
     return skills
 
 
-def _enabled_plugins(claude: Path) -> dict[str, bool]:
+def _enabled_plugins(home: Path) -> dict[str, bool]:
     try:
-        settings = json.loads((claude / "settings.json").read_text())
+        settings = json.loads((home / "settings.json").read_text())
     except (OSError, ValueError):
+        return {}
+    if not isinstance(settings, dict):  # a settings file of another shape: no plugins, no crash
         return {}
     enabled = settings.get("enabledPlugins") or {}
     return {k: bool(v) for k, v in enabled.items()} if isinstance(enabled, dict) else {}
@@ -148,22 +152,28 @@ class SkillRegistry:
             self._skills[s.qualified_name] = s
 
     @classmethod
-    def discover(cls, cwd: Path, claude: Path | None = None) -> SkillRegistry:
-        claude = claude or claude_dir()
+    def discover(cls, cwd: Path, home: Path | None = None) -> SkillRegistry:
+        home = home or metro_dir()
         cwd = cwd.resolve()
-        skills = _load_tree(claude / "skills", source="user")
-        # project skills win over user skills on a name clash (later assignment replaces)
-        skills += _load_tree(cwd / ".claude" / "skills", source="project")
+        skills = _load_tree(home / "skills", source="user")
+        # project skills win over user skills on a name clash, metro's over Claude Code's (later
+        # assignment replaces) — so the lower precedence comes first
+        for d in reversed(project_dirs(cwd)):
+            skills += _load_tree(d / "skills", source="project")
         try:
-            manifest = json.loads((claude / "plugins" / "installed_plugins.json").read_text())
-            enabled = _enabled_plugins(claude)
+            manifest = json.loads((home / "plugins" / "installed_plugins.json").read_text())
+            enabled = _enabled_plugins(home)
         except (OSError, ValueError):
             manifest, enabled = {}, {}
-        for key, entries in (manifest.get("plugins") or {}).items():
+        if not isinstance(manifest, dict):  # a manifest of another shape: no plugins
+            manifest = {}
+        table = manifest.get("plugins")
+        for key, entries in (table if isinstance(table, dict) else {}).items():
             if enabled.get(key) is not True:
                 continue
             plugin = key.split("@")[0]
-            for entry in entries if isinstance(entries, list) else [entries]:
+            plugins = entries if isinstance(entries, list) else [entries] if isinstance(entries, dict) else []
+            for entry in plugins:
                 install = entry.get("installPath") if isinstance(entry, dict) else None
                 if install:
                     skills += _load_tree(Path(install) / "skills", source="plugin", plugin=plugin)

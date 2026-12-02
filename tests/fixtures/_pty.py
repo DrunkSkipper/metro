@@ -44,7 +44,7 @@ ROOT = Path(__file__).resolve().parents[2]
 DSR = "\x1b[6n"  # cursor position report: prompt_toolkit asks after every write
 PROMPT = "run the two commands"
 WIDE_ANSWER = (
-    "- **`src/metro/status.py`** — `step_started` / `step_usage` / `turn_counts` / `end_turn`: finished steps "
+    "- **`src/metro/status.py`** — `step_started` / `step_usage` / `step_counts` / `end_turn`: finished steps "
     "exact; the streaming step's output estimated from its chars, with chars-per-token re-measured on each "
     "finished step (live `↑ 768` vs the final 820 in the real run).\n- a short bullet after it.\n\n"
     "A closing paragraph that is also long enough to wrap past the right edge of a narrow terminal, so the "
@@ -107,9 +107,23 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
             c.Call("Bash", {"command": "echo second"}),
             c.Say("turn done"),
         ]
+    if mode == "agents":
+        # the turn starts a sub-agent that is held before its first step (its registry gate, shut
+        # by the wrapped `add` below), so it stays in flight while the keys are tried; x in the
+        # menu cancels it and the turn's answer follows the cancelled call
+        script = [c.Call("Agent", {"description": "hold the line", "prompt": "anything at all"}), c.Say("turn done")]
     cfg = Config(permission_mode="yolo", no_mcp=True)
     work = Path(cwd)
     rt = build_runtime(cfg, work, provider=c.FakeProvider(script))
+    if mode == "agents":
+        add = rt.agents.add
+
+        def held_add(description: str, prompt: str) -> Any:
+            rec = add(description, prompt)
+            rec.gate.clear()  # awaited before each step: the sub-agent waits here, in flight
+            return rec
+
+        rt.agents.add = held_add  # type: ignore[method-assign]
     return asyncio.run(Repl(cfg, work, runtime=rt).run())
 
 
@@ -345,6 +359,61 @@ def run_completion(width: int = 80, height: int = 10, *, timeout: float = 60.0) 
         t.wait("value-picked", "▸", timeout=timeout)
         t.key(b"\r")
         t.wait("run", "effort: low", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_shell_pink(width: int = 60, height: int = 10, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """The input line while it is a `!` shell command wears the theme's `shell` colour, and only
+    then: `echo hi` typed is the theme's text colour (snapshot `plain`), the line emptied, `!echo
+    hi` pink from the glyph to the last char (`shell`), the ground unchanged throughout. Nothing
+    is run: Ctrl-C clears the line, `/exit` leaves."""
+    t = _Pty(width, height)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.raw("echo hi")
+        t.wait("plain", "› echo hi", timeout=timeout)  # noqa: RUF001 — the prompt glyph
+        t.key(b"\x03")  # Ctrl-C: clears a non-empty buffer, no quit guard armed
+        t.gone("empty", "echo hi", timeout=timeout)
+        t.raw("!echo hi")
+        t.wait("shell", "› !echo hi", timeout=timeout)  # noqa: RUF001 — the prompt glyph
+        t.key(b"\x03")
+        t.gone("cleared", "!echo hi", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_agents_keys(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """The sub-agent menu over the real prompt while a sub-agent is in flight (held before its
+    first step by the child, see `child(mode="agents")`): ↓ on the empty prompt opens it — one row
+    per sub-agent in a box as wide as the terminal, the picked row in reverse video — ↑ on that
+    top row closes it and the prompt is back; ↓ again and x cancels the sub-agent, the bar goes
+    with it and the turn ends. Snapshots: flight, open, closed, reopened, done."""
+    t = _Pty(width, height, mode="agents")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("flight", "↓ or Ctrl-A manage", timeout=timeout, settle=0.1)
+        t.key(b"\x1b[B")  # ↓ on the empty prompt: the menu, the pick on the first row
+        t.wait("open", "sub-agents · 1 in flight", timeout=timeout, settle=0.1)
+        t.key(b"\x1b[A")  # ↑ on the top row: closed, the cursor back in the prompt
+        t.gone("closed", "sub-agents ·", timeout=timeout, settle=0.1)
+        t.key(b"\x1b[B")
+        t.wait("reopened", "sub-agents · 1 in flight", timeout=timeout, settle=0.1)
+        t.raw("x")  # cancel it: the call answers with the cancelled result, the bar goes, the turn ends
+        t.wait("done", "turn done", timeout=timeout)
         t.type("/exit")
         code = t.close()
         if code != 0:

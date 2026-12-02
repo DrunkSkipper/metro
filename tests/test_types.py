@@ -74,5 +74,5 @@ def test_stop_reason_parse() -> None:
 
 def test_preview_of_bash_and_path_tools() -> None:
     assert preview_of("Bash", {"command": "ls  -la"}) == "ls -la"
-    assert preview_of("write_file", {"path": "a.txt", "content": "x" * 50}) == "a.txt"
+    assert preview_of("Write", {"path": "a.txt", "content": "x" * 50}) == "a.txt"
     assert len(preview_of("Bash", {"command": "x" * 500})) <= 200

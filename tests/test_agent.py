@@ -11,9 +11,11 @@ from typing import Any
 import pytest
 from conftest import Call, Calls, FakeProvider, ProviderEvent, Say
 
-from metro.app import build_runtime
-from metro.config import Config
+from metro.app import build_runtime, build_tools
+from metro.config import Config, apply_toml
 from metro.permissions import PermissionPolicy
+from metro.skills import SkillRegistry
+from metro.tools import ToolContext
 from metro.tools.agent import CANCELLED, AgentRegistry
 from metro.types import Message, ToolUseBlock, TurnFinished
 
@@ -127,7 +129,7 @@ async def test_a_sub_agent_gets_the_read_only_tools_and_never_the_agent_itself(
     (req,) = fake.inner_requests
     assert req["system"].startswith(rt.loop.system)
     assert "# Sub-agent" in req["system"][len(rt.loop.system) :]
-    assert [t.name for t in req["tools"]] == ["Read", "Skill", "glob", "grep", "list_dir"]  # sorted by name
+    assert [t.name for t in req["tools"]] == ["Grep", "Read", "Skill", "glob", "list_dir"]  # sorted by name
     assert [m.text for m in req["messages"]] == ["research"]  # a fresh transcript: the task only
     assert "Agent" in [t.name for t in fake.requests[0]["tools"]]  # …while the parent has it
 
@@ -219,8 +221,26 @@ async def test_a_sub_agent_cannot_ask_and_stops_at_its_step_limit(tmp_path: Path
     capped = results[uses["endless"].id]
     assert capped.is_error and "stopped after 1 steps without finishing" in capped.content
     assert "raise --max-turns" not in capped.content
+    assert "or a higher max_turns" in capped.content  # one step asked for, the cap 60: a higher ask is possible
     # the first sub-agent saw its denial as a tool result, never as a question
     assert any("Permission denied" in r.content for req in fake.inner_requests for m in req["messages"] for r in m.tool_results())
+
+
+async def test_a_sub_agent_that_ran_out_at_the_cap_is_told_so(tmp_path: Path) -> None:
+    """At the cap there is no higher `max_turns` to ask for: the note names the config key that
+    lifts the cap instead of sending the parent round for a bigger number it cannot get."""
+    fake = ByPrompt(
+        [Calls(("Agent", {"description": "endless", "prompt": "keep going", "max_turns": 1})), Say("done")],
+        {"keep going": Call("Read", {"path": "y"})},
+        after=Say("not done yet"),
+    )
+    rt = _runtime(tmp_path, fake)
+    rt.loop.tools.get("Agent").max_turns_cap = 1  # type: ignore[union-attr]
+    await _run(rt)
+    uses = _uses(rt.loop.messages[1])
+    capped = {r.tool_use_id: r for r in rt.loop.messages[2].tool_results()}[uses["endless"].id]
+    assert capped.is_error and "narrower prompt (it ran at the cap, 1: `max_agent_turns` in the config lifts it)" in capped.content
+    assert "higher max_turns" not in capped.content
 
 
 async def test_cancelling_the_turn_cancels_the_sub_agents(tmp_path: Path) -> None:
@@ -369,13 +389,25 @@ async def test_a_cancelled_sub_agent_cancels_the_call(tmp_path: Path) -> None:
     assert isinstance(outcome, asyncio.CancelledError)
 
 
-def test_max_turns_is_clamped_to_one_step_and_the_default() -> None:
-    from metro.tools.agent import _clamp_max_turns
+def test_max_turns_is_clamped_to_one_step_and_the_cap() -> None:
+    """The model's `max_turns` lands in `1..cap`: the default cap is `Config.max_agent_turns`' (60),
+    the tool's own cap is whatever the config gave it — never the model's call to lift."""
+    from metro.config import DEFAULT_MAX_TURNS
+    from metro.tools.agent import Agent, _clamp_max_turns
 
-    assert _clamp_max_turns(None) == 25 and _clamp_max_turns("abc") == 25  # the default
+    assert DEFAULT_MAX_TURNS == 60 and Config().max_agent_turns == 60
+    assert _clamp_max_turns(None) == 60 and _clamp_max_turns("abc") == 60  # the default
     assert _clamp_max_turns(3) == 3
     assert _clamp_max_turns(0) == 1 and _clamp_max_turns(-5) == 1  # at least one step
-    assert _clamp_max_turns(999) == 25  # never past the default
+    assert _clamp_max_turns(999) == 60  # never past the default
+    assert _clamp_max_turns(999, 100) == 100 and _clamp_max_turns(None, 7) == 7  # a configured cap
+    told = Agent(2, max_turns_cap=120).input_schema["properties"]["max_turns"]["description"]
+    assert Agent(2, max_turns_cap=120).max_turns_cap == 120 and "at most 120" in told
+    assert Agent(2, max_turns_cap=0).max_turns_cap == 1  # the cap itself never goes under one step
+    cfg = apply_toml(Config(), {"max_agent_turns": 150})
+    ctx = ToolContext(root=Path("."))
+    tool = build_tools(cfg, Path("."), ctx, SkillRegistry([])).get("Agent")
+    assert cfg.max_agent_turns == 150 and tool.max_turns_cap == 150
 
 
 def test_max_agents_zero_means_no_agent_tool(tmp_path: Path) -> None:

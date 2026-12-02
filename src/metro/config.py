@@ -26,11 +26,23 @@ class ConfigError(Exception):
 
 
 def metro_dir() -> Path:
-    return Path(os.environ.get("METRO_DIR") or Path.home() / ".metro")
+    """metro's home (`METRO_DIR`, default `~/.metro`): the sessions and logs, and the user-level
+    setup in Claude Code's layout — `CLAUDE.md`, `settings.json` (hooks, enabled plugins, `env`),
+    `mcp.json`, `skills/`, `plugins/`, `projects/<slug>/memory/`. An absolute path; `~` is
+    expanded (the `allow_paths` patterns built from it are matched against resolved targets)."""
+    return Path(os.environ.get("METRO_DIR") or Path.home() / ".metro").expanduser()
 
 
 def claude_dir() -> Path:
+    """Claude Code's own config dir, read for one thing only: its session registry
+    (`sessions/<pid>.json`), which stamps Telegram pushes coming from Claude Code sessions."""
     return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
+
+
+def project_dirs(cwd: Path) -> list[Path]:
+    """A project's config dirs, metro's own first: `<cwd>/.metro`, then Claude Code's `<cwd>/.claude`
+    — a repo's project skills, rules and settings keep working under metro, and `.metro` wins a clash."""
+    return [cwd / ".metro", cwd / ".claude"]
 
 
 def default_config_path() -> Path:
@@ -65,11 +77,12 @@ class ProviderConfig:
             p = expand_path(self.key_file)
             if p.is_file():
                 return p.read_text().strip()
-        # last resort: the same credential Claude Code injects for this endpoint
+        # the same credential Claude Code injects for this endpoint, then the one metro's
+        # settings.json carries in its `env` (Claude Code's shape)
         alt = "ANTHROPIC_AUTH_TOKEN" if self.auth == "bearer" else "ANTHROPIC_API_KEY"
         if os.environ.get(alt, "").strip():
             return os.environ[alt].strip()
-        settings = claude_dir() / "settings.json"
+        settings = metro_dir() / "settings.json"
         try:
             token = str(json.loads(settings.read_text()).get("env", {}).get(alt, "")).strip()
         except (OSError, ValueError, AttributeError):
@@ -110,13 +123,76 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
 }
 
 SCRATCH = Path("/tmp")  # the system's scratch dir: a write root, allowed without asking
+DEFAULT_MAX_TURNS = 60  # steps a sub-agent (the Agent tool) may take before it must answer: `max_agent_turns`' default
+
+# metro's own setup under its home: what a session may change without the ask — write roots
+# (`app.project_roots`) and `allow_paths` (`default_permissions`). The instructions file, the
+# settings (hooks, plugins, the key's `env`), the MCP servers, the skills, the hook scripts, the
+# plugins, the CA cert — by name, so the sessions, the history and the logs under the same home
+# stay out of the roots: the transcript is the audit log. (name, a directory?)
+METRO_CONFIG: tuple[tuple[str, bool], ...] = (
+    ("CLAUDE.md", False),
+    ("settings.json", False),
+    ("mcp.json", False),
+    ("skills", True),
+    ("hooks", True),
+    ("plugins", True),
+    ("certs", True),
+)
+# the same for the checkout metro runs from (`prompts.own_checkout`, already a write root): its
+# sources, tests, notes and build files — not `.git/`, `.venv/` or the dist
+OWN_SOURCE: tuple[tuple[str, bool], ...] = (
+    ("src", True),
+    ("tests", True),
+    ("notes", True),
+    ("CLAUDE.md", False),
+    ("README.md", False),
+    ("Makefile", False),
+    ("pyproject.toml", False),
+    ("metro.spec", False),
+)
+
+
+def _entries(base: Path, entries: tuple[tuple[str, bool], ...]) -> list[Path]:
+    return [base / name for name, _ in entries]
+
+
+def metro_config_paths() -> list[Path]:
+    """`METRO_CONFIG` under `METRO_DIR`: write roots, so the tools can write there at all (the
+    checkout's root is `prompts.own_checkout` whole; its allowed entries are `allow_paths` only)."""
+    return _entries(metro_dir(), METRO_CONFIG)
+
+
+def _allow_patterns(base: Path, entries: tuple[tuple[str, bool], ...]) -> list[str]:
+    """The entries as `allow_paths` patterns: a directory's whole tree (`*` crosses `/` in fnmatch),
+    a file as itself."""
+    return [str(base / name) + ("/*" if is_dir else "") for name, is_dir in entries]
+
+
+def default_permissions() -> dict[str, list[str]]:
+    """The default rule lists. `allow_paths`: the memory dir (under `METRO_DIR`, read per Config),
+    metro's own config and its own sources (above), and `/tmp` — a write there never asks."""
+    from metro.prompts import own_checkout  # lazy: the self-modification block's helper
+
+    perms = {k: list(v) for k, v in DEFAULT_PERMISSIONS.items()}
+    home = metro_dir()
+    own = own_checkout()
+    perms["allow_paths"] = [
+        f"{home}/projects/*/memory/*",
+        *_allow_patterns(home, METRO_CONFIG),
+        *(_allow_patterns(own, OWN_SOURCE) if own is not None else []),
+        *perms["allow_paths"],
+    ]
+    return perms
+
 
 DEFAULT_PERMISSIONS: dict[str, list[str]] = {
-    "allow_tools": ["Read", "list_dir", "glob", "grep", "Skill"],
-    "ask_tools": ["write_file", "Update", "Bash", "mcp__*"],
+    "allow_tools": ["Read", "list_dir", "glob", "Grep", "Skill"],
+    "ask_tools": ["Write", "Update", "Bash", "mcp__*"],
     "deny_tools": [],
-    # the memory dir and /tmp never ask: notes and scratch files (both write roots, `app.project_roots`)
-    "allow_paths": ["~/.claude/projects/*/memory/*", f"{SCRATCH}/*"],
+    # the memory dir and /tmp never ask: notes and scratch files (both write roots, `app.project_roots`);
+    # the memory dir's pattern depends on `METRO_DIR`, so `default_permissions` adds it per Config
+    "allow_paths": [f"{SCRATCH}/*"],
     "allow_bash": [
         "git status",
         "git diff",
@@ -145,16 +221,23 @@ DEFAULT_PERMISSIONS: dict[str, list[str]] = {
     ],
 }
 
+
 DEFAULT_TELEGRAM: dict[str, Any] = {
     "token_env": "METRO_BOT_TOKEN",
     "fallback_token_env": "TELEGRAM_BOT_TOKEN",
-    "chat_id_file": "~/.claude/telegram_chat_id",
+    "chat_id_file": "",  # filled per Config under `METRO_DIR` (`default_telegram`): <home>/telegram_chat_id
     "chat_id": None,
     "allowed_chats": [],
     "allowed_dirs": [],
     "status_interval": 2.0,
     "permission_timeout": 300.0,
 }
+
+
+def default_telegram() -> dict[str, Any]:
+    """`[telegram]`'s defaults; the chat-id file lives under `METRO_DIR`, read per Config — the
+    same path the standalone server (`metro mcp telegram`) falls back to."""
+    return {**DEFAULT_TELEGRAM, "chat_id_file": str(metro_dir() / "telegram_chat_id")}
 
 
 @dataclass
@@ -169,20 +252,20 @@ class Config:
     permission_mode: str = "auto"  # auto | ask | yolo
     max_turns: int | None = None  # None = no cap on API turns per user turn (Ctrl-C is the brake)
     max_agents: int = 4  # sub-agents (the Agent tool) running at a time; more wait their turn
+    max_agent_turns: int = DEFAULT_MAX_TURNS  # steps a sub-agent may take at most: the ceiling on its `max_turns`
     no_mcp: bool = False
-    no_hooks: bool = False  # do not load Claude Code's lifecycle hooks from the settings files
+    no_hooks: bool = False  # do not load the lifecycle hooks from the settings files
     no_status: bool = False
     prices: dict[str, Prices] = field(default_factory=dict)
     compact_at: float = 0.8
     keep_turns: int = 2
-    permissions: dict[str, list[str]] = field(default_factory=lambda: {k: list(v) for k, v in DEFAULT_PERMISSIONS.items()})
+    permissions: dict[str, list[str]] = field(default_factory=default_permissions)
     read_roots: list[Path] = field(default_factory=list)  # empty = reads unrestricted
     write_roots: list[Path] = field(default_factory=list)  # extra roots beyond cwd + memory dir
     shell: str = "/bin/zsh"
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
     mcp_disabled: list[str] = field(default_factory=list)
-    mcp_import_claude: bool = True
-    telegram: dict[str, Any] = field(default_factory=lambda: dict(DEFAULT_TELEGRAM))
+    telegram: dict[str, Any] = field(default_factory=default_telegram)
     status: StatusTheme = field(default_factory=StatusTheme)  # REPL toolbar colours
     theme: Theme = field(default_factory=default_theme)  # the colours ([ui] theme, [themes.*])
     themes: dict[str, Theme] = field(default_factory=dict)  # user themes, for `/theme`
@@ -249,6 +332,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "permission_mode",
         "max_turns",
         "max_agents",
+        "max_agent_turns",
         "no_mcp",
         "no_hooks",
         "no_status",
@@ -298,7 +382,6 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
             cfg,
             mcp_servers={**cfg.mcp_servers, **(mcp.get("servers") or {})},
             mcp_disabled=[str(x) for x in mcp.get("disabled", cfg.mcp_disabled)],
-            mcp_import_claude=bool(mcp.get("import_claude", cfg.mcp_import_claude)),
         )
     if "telegram" in data:
         cfg = replace(cfg, telegram={**cfg.telegram, **(data["telegram"] or {})})

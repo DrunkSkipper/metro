@@ -1,4 +1,4 @@
-"""glob/grep: caps, skipped dirs, rg vs pure-Python fallback."""
+"""glob/Grep: caps, skipped dirs, rg vs pure-Python fallback, the tool names."""
 
 from __future__ import annotations
 
@@ -9,6 +9,11 @@ import pytest
 
 from metro.tools import ToolContext
 from metro.tools.search import Glob, Grep
+
+
+def test_tool_names() -> None:
+    """`Grep` in Claude Code's casing (hook matchers, habits); `glob` as before."""
+    assert Grep.name == "Grep" and Glob.name == "glob"
 
 
 @pytest.fixture

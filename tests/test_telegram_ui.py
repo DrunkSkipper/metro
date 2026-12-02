@@ -143,7 +143,7 @@ async def test_message_runs_a_turn_with_live_status(tmp_path: Path) -> None:
     h.bus.push_message("hi")
     await wait_until(lambda: any("✅" in t for _, t in h.bus.edits))
     assert "Hello from metro" in h.bus.texts()
-    assert h.bus.status and "streaming…" in h.bus.status[0]
+    assert h.bus.status and "thinking…" in h.bus.status[0]
     code = await h.stop()
     assert code == 0 and h.bus.started
     bindings = json.loads((tmp_path / "telegram.json").read_text())
@@ -151,15 +151,15 @@ async def test_message_runs_a_turn_with_live_status(tmp_path: Path) -> None:
 
 
 async def test_permission_buttons_allow_deny_and_timeout(tmp_path: Path) -> None:
-    tool = FakeTool("write_file", output="Wrote")
+    tool = FakeTool("Write", output="Wrote")
     h = await Harness(
         tmp_path,
         [
-            Call("write_file", {"text": "a.txt"}),
+            Call("Write", {"text": "a.txt"}),
             Say("done"),
-            Call("write_file", {"text": "b.txt"}),
+            Call("Write", {"text": "b.txt"}),
             Say("again"),
-            Call("write_file", {"text": "c.txt"}),
+            Call("Write", {"text": "c.txt"}),
             Say("third"),
         ],
         tools=[tool],
@@ -168,7 +168,7 @@ async def test_permission_buttons_allow_deny_and_timeout(tmp_path: Path) -> None
     h.bus.push_message("one")
     await wait_until(lambda: bool(h.bus.asks))
     text, buttons = h.bus.asks[-1]
-    assert "write_file" in text and [b[0] for b in buttons] == ["Allow", "Deny", "Always (session)"]
+    assert "Write" in text and [b[0] for b in buttons] == ["Allow", "Deny", "Always (session)"]
     call_id = buttons[0][1].split(":", 1)[1]
     h.bus.push_callback(f"allow:{call_id}")
     await wait_until(lambda: "done" in h.bus.texts())
@@ -189,13 +189,13 @@ async def test_permission_buttons_allow_deny_and_timeout(tmp_path: Path) -> None
 
 
 async def test_always_grants_for_the_session(tmp_path: Path) -> None:
-    tool = FakeTool("write_file", output="Wrote")
+    tool = FakeTool("Write", output="Wrote")
     h = await Harness(
         tmp_path,
         [
-            Call("write_file", {"text": "a"}),
+            Call("Write", {"text": "a"}),
             Say("one"),
-            Call("write_file", {"text": "b"}),
+            Call("Write", {"text": "b"}),
             Say("two"),
         ],
         tools=[tool],
@@ -226,10 +226,10 @@ async def test_stop_cancels_a_running_turn(tmp_path: Path) -> None:
 
 
 async def test_commands_and_safety(tmp_path: Path) -> None:
-    tool = FakeTool("write_file", output="Wrote")
+    tool = FakeTool("Write", output="Wrote")
     h = await Harness(
         tmp_path,
-        [Call("write_file", {"text": "a"}), Say("wrote"), Say("answered")],
+        [Call("Write", {"text": "a"}), Say("wrote"), Say("answered")],
         tools=[tool],
     ).start()
     h.bus.push_message("hi", chat="999")

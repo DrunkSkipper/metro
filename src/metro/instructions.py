@@ -1,8 +1,8 @@
-"""Claude Code-compatible instructions: the CLAUDE.md hierarchy, .claude/rules, @imports, memory.
+"""Instructions: the CLAUDE.md hierarchy, project rules, @imports, memory — from metro's own dirs.
 
-Same files Claude Code loads, in the same order, so both tools share one set of standing
-instructions.
-Memory uses the very same per-project directory (`~/.claude/projects/<slug>/memory/`).
+The user level is metro's home (`~/.metro`, `METRO_DIR`): its `CLAUDE.md` is the global file, the
+per-project memory is `projects/<slug>/memory/`. In a project metro reads `.metro/` first and then
+Claude Code's `.claude/` (`config.project_dirs`), so a repo's existing files keep working.
 """
 
 from __future__ import annotations
@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from metro.config import claude_dir, expand_path
+from metro.config import claude_dir, expand_path, metro_dir, project_dirs
 
 # `@path` import tokens: ~/, ./, ../, /abs or relative with a slash; emails and inline code excluded
 _IMPORT_RE = re.compile(r"(?<![\w`])@(~[^\s`]+|\.{0,2}/[^\s`]+|[\w.-]+/[\w./-]+)")
@@ -25,24 +25,29 @@ class LoadedDoc:
 
 
 def slug(path: Path) -> str:
-    """Claude Code's project-directory slug: absolute path with / and . replaced by '-'."""
+    """The project-directory slug (Claude Code's): absolute path with / and . replaced by '-'."""
     return str(path.resolve()).replace("/", "-").replace(".", "-")
 
 
-def memory_dir(cwd: Path, claude: Path | None = None) -> Path:
-    return (claude or claude_dir()) / "projects" / slug(cwd) / "memory"
+def memory_dir(cwd: Path, home: Path | None = None) -> Path:
+    return (home or metro_dir()) / "projects" / slug(cwd) / "memory"
 
 
-def candidate_docs(cwd: Path, claude: Path | None = None) -> list[tuple[Path, str]]:
-    claude = claude or claude_dir()
-    docs: list[tuple[Path, str]] = [(claude / "CLAUDE.md", "global")]
+def candidate_docs(cwd: Path, home: Path | None = None) -> list[tuple[Path, str]]:
+    docs: list[tuple[Path, str]] = [((home or metro_dir()) / "CLAUDE.md", "global")]
     cwd = cwd.resolve()
-    # ancestors from the root down to cwd, like Claude Code's lookup
+    # Claude Code's user-level file is its global one, not a project's: a project under $HOME has
+    # ~/.claude on its ancestor walk, and metro has its own global — Claude's must not load twice.
+    # Both places it can live: its config dir (CLAUDE_CONFIG_DIR) and the default ~/.claude.
+    claude_globals = {(d / "CLAUDE.md").resolve() for d in {claude_dir(), Path.home() / ".claude"}}
+    # ancestors from the root down to cwd, like Claude Code's lookup; in each the plain file, then
+    # the ones in a config dir (metro's, Claude Code's)
     for d in reversed([cwd, *cwd.parents]):
         docs.append((d / "CLAUDE.md", "project"))
-        docs.append((d / ".claude" / "CLAUDE.md", "project"))
+        docs.extend((p / "CLAUDE.md", "project") for p in project_dirs(d) if (p / "CLAUDE.md").resolve() not in claude_globals)
     docs.append((cwd / "CLAUDE.local.md", "local"))
-    docs.extend((p, "rule") for p in sorted((cwd / ".claude" / "rules").glob("*.md")))
+    for d in project_dirs(cwd):
+        docs.extend((p, "rule") for p in sorted((d / "rules").glob("*.md")))
     return docs
 
 
@@ -62,10 +67,10 @@ def expand_imports(text: str, base: Path, depth: int = 1) -> str:
     return _IMPORT_RE.sub(repl, text)
 
 
-def load_instructions(cwd: Path, claude: Path | None = None) -> list[LoadedDoc]:
+def load_instructions(cwd: Path, home: Path | None = None) -> list[LoadedDoc]:
     seen: set[Path] = set()
     docs: list[LoadedDoc] = []
-    for path, kind in candidate_docs(cwd, claude):
+    for path, kind in candidate_docs(cwd, home):
         if not path.is_file():
             continue
         real = path.resolve()
@@ -80,6 +85,6 @@ def render_instructions(docs: list[LoadedDoc]) -> str:
     return "\n".join(f"# Instructions from {d.path}\n\n{d.text.strip()}\n" for d in docs)
 
 
-def load_memory_index(cwd: Path, claude: Path | None = None) -> str | None:
-    p = memory_dir(cwd, claude) / "MEMORY.md"
+def load_memory_index(cwd: Path, home: Path | None = None) -> str | None:
+    p = memory_dir(cwd, home) / "MEMORY.md"
     return p.read_text() if p.is_file() else None

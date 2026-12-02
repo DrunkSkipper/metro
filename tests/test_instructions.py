@@ -1,4 +1,4 @@
-"""CLAUDE.md hierarchy, @imports, memory slug/directory — the Claude Code-compatible loading."""
+"""CLAUDE.md hierarchy, @imports, memory slug/directory — from metro's home and the project's dirs."""
 
 from __future__ import annotations
 
@@ -17,9 +17,9 @@ from metro.instructions import (
 
 
 def make_tree(root: Path) -> tuple[Path, Path]:
-    claude = root / "claude"
-    claude.mkdir()
-    (claude / "CLAUDE.md").write_text("global instructions\n")
+    metro = root / "metro"
+    metro.mkdir()
+    (metro / "CLAUDE.md").write_text("global instructions\n")
     proj = root / "work" / "proj"
     (proj / ".claude" / "rules").mkdir(parents=True)
     (root / "work" / "CLAUDE.md").write_text("parent dir instructions\n")
@@ -31,12 +31,12 @@ def make_tree(root: Path) -> tuple[Path, Path]:
     (proj / "docs").mkdir()
     (proj / "docs" / "style.md").write_text("style guide\n@./more.md\n")
     (proj / "docs" / "more.md").write_text("nested import content\n")
-    return claude, proj
+    return metro, proj
 
 
 def test_hierarchy_order_and_dedup(tmp_path: Path) -> None:
-    claude, proj = make_tree(tmp_path)
-    docs = load_instructions(proj, claude)
+    metro, proj = make_tree(tmp_path)
+    docs = load_instructions(proj, metro)
     kinds = [d.kind for d in docs]
     assert kinds == ["global", "project", "project", "project", "local", "rule", "rule"]
     texts = [d.text for d in docs]
@@ -48,9 +48,55 @@ def test_hierarchy_order_and_dedup(tmp_path: Path) -> None:
     assert rendered.count("# Instructions from") == 7
 
 
+def test_metro_project_dir_comes_before_claudes(tmp_path: Path) -> None:
+    """In a project metro reads `.metro/` before Claude Code's `.claude/`: its CLAUDE.md right after
+    the plain one in every ancestor, its rules before `.claude/rules`; both are loaded."""
+    metro, proj = make_tree(tmp_path)
+    (proj / ".metro").mkdir()
+    (proj / ".metro" / "CLAUDE.md").write_text("project .metro\n")
+    (proj / ".metro" / "rules").mkdir()
+    (proj / ".metro" / "rules" / "z.md").write_text("rule z\n")
+    (proj.parent / ".metro").mkdir()
+    (proj.parent / ".metro" / "CLAUDE.md").write_text("parent .metro\n")
+    docs = load_instructions(proj, metro)
+    paths = [d.path for d in docs]
+    assert paths == [
+        metro / "CLAUDE.md",
+        proj.parent / "CLAUDE.md",
+        proj.parent / ".metro" / "CLAUDE.md",
+        proj / "CLAUDE.md",
+        proj / ".metro" / "CLAUDE.md",
+        proj / ".claude" / "CLAUDE.md",
+        proj / "CLAUDE.local.md",
+        proj / ".metro" / "rules" / "z.md",
+        proj / ".claude" / "rules" / "a.md",
+        proj / ".claude" / "rules" / "b.md",
+    ]
+
+
+def test_claudes_user_file_is_not_a_project_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Every project lives under $HOME, so `<home>/.claude/CLAUDE.md` — Claude Code's *user* file —
+    sits on every ancestor walk as a `.claude/CLAUDE.md` candidate. metro has its own global and
+    must not load Claude's a second time as a project file; a `.claude/CLAUDE.md` deeper down is
+    the project's and still loads."""
+    home = tmp_path / "home"
+    claude = home / ".claude"
+    claude.mkdir(parents=True)
+    (claude / "CLAUDE.md").write_text("claude global\n")
+    proj = home / "work" / "proj"
+    (proj / ".claude").mkdir(parents=True)
+    (proj / ".claude" / "CLAUDE.md").write_text("project .claude\n")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    metro = tmp_path / "metro"
+    metro.mkdir()
+    (metro / "CLAUDE.md").write_text("metro global\n")
+    docs = load_instructions(proj, metro)
+    assert [(d.kind, d.text) for d in docs] == [("global", "metro global\n"), ("project", "project .claude\n")]
+
+
 def test_imports_inlined_one_level_deep_and_missing_left_alone(tmp_path: Path) -> None:
-    claude, proj = make_tree(tmp_path)
-    root = next(d for d in load_instructions(proj, claude) if d.path == proj / "CLAUDE.md")
+    metro, proj = make_tree(tmp_path)
+    root = next(d for d in load_instructions(proj, metro) if d.path == proj / "CLAUDE.md")
     assert "<!-- from " in root.text and "style guide" in root.text
     assert "nested import content" in root.text  # one nesting level is expanded
     assert "@missing/file.md" in root.text  # missing targets stay as written
@@ -67,24 +113,31 @@ def test_expand_imports_relative_and_depth(tmp_path: Path) -> None:
 
 
 def test_memory_slug_and_dir(tmp_path: Path) -> None:
-    claude = tmp_path / "claude"
-    claude.mkdir()
+    metro = tmp_path / "metro"
+    metro.mkdir()
     proj = tmp_path / "work" / "my.project"
     proj.mkdir(parents=True)
     assert slug(proj) == str(proj.resolve()).replace("/", "-").replace(".", "-")
     assert slug(proj).startswith("-")
-    d = memory_dir(proj, claude)
-    assert d == claude / "projects" / slug(proj) / "memory"
-    assert load_memory_index(proj, claude) is None
+    d = memory_dir(proj, metro)
+    assert d == metro / "projects" / slug(proj) / "memory"
+    assert load_memory_index(proj, metro) is None
     d.mkdir(parents=True)
     (d / "MEMORY.md").write_text("- [x](x.md)\n")
-    assert load_memory_index(proj, claude) == "- [x](x.md)\n"
+    assert load_memory_index(proj, metro) == "- [x](x.md)\n"
+
+
+def test_memory_dir_follows_metro_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a home the memory lives under `METRO_DIR` — the one knob, so the tests' tmp dir
+    isolates it as it does the sessions."""
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "home"))
+    assert memory_dir(tmp_path) == tmp_path / "home" / "projects" / slug(tmp_path) / "memory"
 
 
 def test_empty_when_nothing_exists(tmp_path: Path) -> None:
-    claude = tmp_path / "claude"
-    claude.mkdir()
-    assert load_instructions(tmp_path, claude) == []
+    metro = tmp_path / "metro"
+    metro.mkdir()
+    assert load_instructions(tmp_path, metro) == []
 
 
 def test_environment_block_names_ripgrep_when_installed(monkeypatch: pytest.MonkeyPatch) -> None:

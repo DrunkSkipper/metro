@@ -1,4 +1,4 @@
-"""MCP: schema sanitizing, result formatting, Claude config import, and a real stdio server."""
+"""MCP: schema sanitizing, result formatting, the JSON server files (`mcp.json`, `.mcp.json`), and a real stdio server."""
 
 from __future__ import annotations
 
@@ -46,13 +46,15 @@ def test_format_content() -> None:
     assert '{"k": 1}' in out and '{"structured": true}' in out
 
 
-def test_load_server_specs_merges_claude_scopes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_load_server_specs_merges_the_json_scopes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`~/.metro/mcp.json` (user scope + `projects/<cwd>` local scope, Claude Code's shape), then
+    `<cwd>/.mcp.json`; metro's `[mcp.servers.*]` wins by name, `disabled` drops one."""
     monkeypatch.setenv("GITLAB_PERSONAL_ACCESS_TOKEN", "tok")
-    claude = tmp_path / "claude"
-    claude.mkdir()
+    home = tmp_path / "metro"
+    home.mkdir()
     cwd = tmp_path / "proj"
     cwd.mkdir()
-    (claude / ".claude.json").write_text(
+    (home / "mcp.json").write_text(
         json.dumps(
             {
                 "mcpServers": {
@@ -74,7 +76,7 @@ def test_load_server_specs_merges_claude_scopes(tmp_path: Path, monkeypatch: pyt
     cfg.mcp_disabled = ["disabled-one"]
     cfg.mcp_servers = {"gitlab": {"command": "my-gitlab", "trust": "read_only"}}
     notes: list[str] = []
-    specs = {s.name: s for s in load_server_specs(cfg, cwd, claude, notes)}
+    specs = {s.name: s for s in load_server_specs(cfg, cwd, home, notes)}
     assert set(specs) == {"codegraph", "gitlab", "local-only", "proj"}
     assert specs["gitlab"].command == "my-gitlab" and specs["gitlab"].trust == "read_only"  # metro wins
     assert specs["codegraph"].env == {"K": "1"} and specs["codegraph"].args == [
@@ -82,8 +84,34 @@ def test_load_server_specs_merges_claude_scopes(tmp_path: Path, monkeypatch: pyt
         "exec codegraph start stdio",
     ]
     assert any("youtrack" in n and "http" in n for n in notes) and any("disabled-one" in n for n in notes)
-    cfg.mcp_import_claude = False
-    assert [s.name for s in load_server_specs(cfg, cwd, claude)] == ["gitlab"]
+    # no file: only metro's own servers, and nothing is said
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    notes = []
+    assert [s.name for s in load_server_specs(cfg, empty, empty, notes)] == ["gitlab"] and notes == []
+
+
+def test_load_server_specs_survives_json_that_is_not_an_object(tmp_path: Path) -> None:
+    """Valid JSON of the wrong shape is a note, never a crash at startup: a `mcp.json` that is a
+    list, a `mcpServers` that is a string, a `projects` that is a list, a `.mcp.json` of `null` —
+    the servers that are readable still load."""
+    home, cwd = tmp_path / "metro", tmp_path / "proj"
+    home.mkdir()
+    cwd.mkdir()
+    (home / "mcp.json").write_text(json.dumps({"mcpServers": {"good": {"command": "python3", "args": ["g.py"]}}, "projects": []}))
+    notes: list[str] = []
+    specs = {s.name: s for s in load_server_specs(Config(), cwd, home, notes)}
+    assert set(specs) == {"good"} and any("mcp.json: projects: not an object" in n for n in notes)
+    (home / "mcp.json").write_text("[]")
+    (cwd / ".mcp.json").write_text("null")
+    notes = []
+    assert load_server_specs(Config(), cwd, home, notes) == []
+    assert [n.rsplit(": ", 1)[-1] for n in notes] == ["not an object", "not an object"]
+    (home / "mcp.json").write_text(json.dumps({"mcpServers": "nope", "projects": {str(cwd.resolve()): {"mcpServers": 7}}}))
+    (cwd / ".mcp.json").write_text(json.dumps({"mcpServers": {"late": {"command": "true"}}}))
+    notes = []
+    assert [s.name for s in load_server_specs(Config(), cwd, home, notes)] == ["late"]
+    assert sum("not an object" in n for n in notes) == 2
 
 
 @pytest.mark.slow

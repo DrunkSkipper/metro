@@ -3,12 +3,23 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 
-from metro.config import Config, ConfigError, ProviderConfig, apply_toml, load_config
+from metro.config import (
+    SCRATCH,
+    Config,
+    ConfigError,
+    ProviderConfig,
+    apply_toml,
+    load_config,
+    metro_config_paths,
+    metro_dir,
+)
+from metro.prompts import own_checkout
 from metro.status import StatusTheme
 from metro.theme import MONOKAI, TERMINAL
 from metro.types import Prices
@@ -89,20 +100,67 @@ def test_key_resolution_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     cfg = apply_toml(Config(), {"providers": {"zai": {"key_file": str(key_file)}}})
     monkeypatch.delenv("ZAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "noclaude"))
     with pytest.raises(ConfigError, match="no API key"):
-        cfg.active_provider().resolve_key()
+        cfg.active_provider().resolve_key()  # METRO_DIR (conftest) holds no settings.json
     key_file.write_text("from-file\n")
     assert cfg.active_provider().resolve_key() == "from-file"
     monkeypatch.setenv("ZAI_API_KEY", "from-env")
     assert cfg.active_provider().resolve_key() == "from-env"
-    # last resort: the token Claude Code injects, read from its settings.json
+    # last resort: the token settings.json carries in its `env` (Claude Code's shape), under METRO_DIR
     monkeypatch.delenv("ZAI_API_KEY")
     key_file.unlink()
-    (tmp_path / "claude").mkdir()
-    (tmp_path / "claude" / "settings.json").write_text(json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "from-claude"}}))
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
-    assert cfg.active_provider().resolve_key() == "from-claude"
+    home = Path(os.environ["METRO_DIR"])
+    home.mkdir(parents=True)
+    (home / "settings.json").write_text(json.dumps({"env": {"ANTHROPIC_AUTH_TOKEN": "from-settings"}}))
+    assert cfg.active_provider().resolve_key() == "from-settings"
+
+
+def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`allow_paths` names the memory dir, metro's own config entries and its own sources under the
+    running checkout, and `/tmp`, all under `METRO_DIR` where they live there; a configured
+    `allow_paths` replaces the list, as any list does."""
+    other = tmp_path / "elsewhere"
+    monkeypatch.setenv("METRO_DIR", str(other))
+    cfg = Config()
+    own = own_checkout()
+    assert own is not None  # the suite runs from a checkout
+    assert cfg.permissions["allow_paths"] == [
+        f"{other}/projects/*/memory/*",
+        f"{other}/CLAUDE.md",
+        f"{other}/settings.json",
+        f"{other}/mcp.json",
+        f"{other}/skills/*",
+        f"{other}/hooks/*",
+        f"{other}/plugins/*",
+        f"{other}/certs/*",
+        f"{own}/src/*",
+        f"{own}/tests/*",
+        f"{own}/notes/*",
+        f"{own}/CLAUDE.md",
+        f"{own}/README.md",
+        f"{own}/Makefile",
+        f"{own}/pyproject.toml",
+        f"{own}/metro.spec",
+        f"{SCRATCH}/*",
+    ]
+    assert [p.name for p in metro_config_paths()] == ["CLAUDE.md", "settings.json", "mcp.json", "skills", "hooks", "plugins", "certs"]
+    assert all(p.parent == other for p in metro_config_paths())  # the roots follow METRO_DIR too
+    cfg = apply_toml(cfg, {"permissions": {"allow_paths": ["/x/*"]}})
+    assert cfg.permissions["allow_paths"] == ["/x/*"]
+
+
+def test_metro_dir_expands_and_the_telegram_default_follows_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`METRO_DIR` with a `~` is expanded (the patterns built from it match resolved targets); the
+    `[telegram]` chat-id file defaults to `<METRO_DIR>/telegram_chat_id`, the path `metro mcp
+    telegram` falls back to — one default, two entry points."""
+    monkeypatch.setenv("METRO_DIR", "~/.metro-elsewhere")
+    home = Path.home() / ".metro-elsewhere"
+    assert metro_dir() == home and Config().permissions["allow_paths"][1] == f"{home}/CLAUDE.md"
+    assert Config().telegram["chat_id_file"] == f"{home}/telegram_chat_id"
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "m"))
+    assert Config().telegram["chat_id_file"] == str(tmp_path / "m" / "telegram_chat_id")
+    cfg = apply_toml(Config(), {"telegram": {"chat_id_file": "/etc/ids"}})
+    assert cfg.telegram["chat_id_file"] == "/etc/ids"  # a configured one wins, as any table entry does
 
 
 def test_base_url_empty_means_default(tmp_path: Path) -> None:

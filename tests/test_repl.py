@@ -143,12 +143,12 @@ class ScriptedRepl(Repl):
 
 
 async def test_repl_session(tmp_path: Path) -> None:
-    tool = FakeTool("write_file", output="Wrote x")
+    tool = FakeTool("Write", output="Wrote x")
     fake = FakeProvider(
         [
-            Call("write_file", {"path": "x.txt", "content": "x"}),
+            Call("Write", {"path": "x.txt", "content": "x"}),
             Say("done"),
-            Call("write_file", {"path": "x.txt", "content": "x"}),
+            Call("Write", {"path": "x.txt", "content": "x"}),
             Say("redone"),
             Say("second answer"),
         ]
@@ -519,8 +519,8 @@ async def test_permission_ask_is_answered_at_the_live_prompt(tmp_path: Path, mon
     """The prompt stays up during the turn; a pending ask is resolved by the y/n/a keys."""
     from conftest import Call
 
-    tool = FakeTool("write_file", output="Wrote")
-    fake = FakeProvider([Call("write_file", {"text": "x"}), Say("done")])
+    tool = FakeTool("Write", output="Wrote")
+    fake = FakeProvider([Call("Write", {"text": "x"}), Say("done")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
     rt.loop.tools.add(tool)
     out = io.StringIO()
@@ -544,7 +544,7 @@ async def test_permission_ask_is_answered_at_the_live_prompt(tmp_path: Path, mon
             task.cancel()
 
     assert await run() == 0
-    assert seen[0] == "write_file" and "Allow? [y]es [n]o [a]lways" in seen[1]  # type: ignore[operator]
+    assert seen[0] == "Write" and "Allow? [y]es [n]o [a]lways" in seen[1]  # type: ignore[operator]
     tool_calls = tool.calls
     assert tool_calls == [{"text": "x"}]
     text = out.getvalue()
@@ -826,10 +826,10 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, mon
 
 
 async def test_the_running_turn_s_row_sits_above_the_thinking_line(tmp_path: Path) -> None:
-    """While a turn runs, the prompt block's first row is what the turn is doing with the turn's
-    tokens: `… streaming…` as soon as the API takes the request — its input counted, the output
-    estimated from the chars streamed so far, thinking included — then `⏵ executing <tool>` once
-    the step is done, its output the API's count; the thinking tail line sits under it. Idle,
+    """While a turn runs, the prompt block's first row is what the turn is doing with the step's
+    tokens: `… thinking…` as soon as the API takes the request — its uncached input counted, the
+    output estimated from the chars streamed so far, thinking included — then `⏵ executing <tool>`
+    once the step is done, its output the API's count; the thinking tail line sits under it. Idle,
     nothing — and the toolbar carries neither the activity nor the totals."""
     streaming, running = asyncio.Event(), asyncio.Event()
     args = '{"text": "x"}'  # the tool input as the API streams it: 14 chars, counted like text
@@ -872,22 +872,65 @@ async def test_the_running_turn_s_row_sits_above_the_thinking_line(tmp_path: Pat
         yellow, dim = repl.theme.pt_style("yellow"), repl.theme.pt_style("dim")
         think = repl.printer.thinking_lines(shutil.get_terminal_size().columns - 2, 1)[0]
         assert repl._prompt_message() == [
-            (yellow, "… streaming…"),
+            (yellow, "… thinking…"),
             (dim, f" · ↓ 10 · ↑ {streamed // 4}"),
             ("", "\n"),
             (dim, f"✻ {think}\n"),
             ("", GLYPH),
         ]
-        assert "streaming" not in fragment_list_to_text(render_toolbar(repl.model, theme=repl.theme))
+        assert "thinking" not in fragment_list_to_text(render_toolbar(repl.model, theme=repl.theme))
         streaming.set()  # the first step finishes: its output is the API's 50; the call it made blocks
         async with asyncio.timeout(5):
             while rt.loop._active_tools == 0:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
-        assert repl._prompt_message()[:3] == [(yellow, "⏵ executing slow"), (dim, " · ↓ 150 · ↑ 50"), ("", "\n")]
-        assert repl.model.chars_per_token == pytest.approx(streamed / 50)  # measured on the finished step
+        # ↓ is the uncached input alone (100, not 150 with the 50 read from the cache), kept through the tool phase
+        assert repl._prompt_message()[:3] == [(yellow, "⏵ executing slow"), (dim, " · ↓ 100 · ↑ 50"), ("", "\n")]
+        assert repl.model.cached == 50 and repl.model.chars_per_token == pytest.approx(streamed / 50)  # measured on the finished step
         repl._cancel()
         await repl._wait_idle()
         assert repl._prompt_message() == GLYPH  # the counts were the turn's
+    finally:
+        await rt.aclose()
+
+
+async def test_the_input_line_turns_the_shell_colour_with_a_leading_bang(tmp_path: Path) -> None:
+    """The input Window's style is a callable read per render (`BottomPromptSession.input_style`):
+    the block's, plus the theme's `shell` class while the buffer starts with `!` — the dispatch's
+    own test (`parse_shell`), so the line turns pink exactly when Enter would run a shell — and
+    the class has its rule in the app's style (`_ui_style`), so `/theme` moves it with the rest."""
+    from prompt_toolkit.layout import ConditionalContainer, Window
+    from prompt_toolkit.layout.controls import BufferControl
+    from prompt_toolkit.styles import default_ui_style, merge_styles
+
+    from metro.layout import BLOCK, SHELL
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    try:
+        # the block's main container: its alternative (the input, not the done-frame) holds the rows;
+        # the input is the Window whose BufferControl shows the default buffer, wherever it sits
+        main = repl.pt.app.layout.container.children[1].content.content.children[0]
+        window = next(
+            c.content
+            for c in main.alternative_content.content.children
+            if isinstance(c, ConditionalContainer)
+            and isinstance(c.content, Window)
+            and isinstance(c.content.content, BufferControl)
+            and c.content.content.buffer is repl.pt.default_buffer
+        )
+        assert callable(window.style)
+        buf = repl.pt.default_buffer
+        assert window.style() == BLOCK
+        buf.text = "!ls -la"
+        assert window.style() == f"{BLOCK} {SHELL}" and parse_shell(buf.text) == "ls -la"
+        buf.text = " !ls"  # a leading space: a prompt, not a command — for the dispatch as for the colour
+        assert window.style() == BLOCK and parse_shell(buf.text) is None
+        style = merge_styles([default_ui_style(), repl._ui_style()])
+        attrs = style.get_attrs_for_style_str(SHELL)
+        assert attrs.color == "f92672" and attrs.bgcolor == "272822"  # Monokai's pink on the base rule's ground
+        buf.text = "!"  # the bare `!` prints the usage line: pink all the same — it is the dispatch's test
+        both = style.get_attrs_for_style_str(window.style())  # the two-class string the renderer is handed
+        assert both.color == "f92672" and both.bgcolor == "272822"
     finally:
         await rt.aclose()
 
@@ -922,13 +965,13 @@ async def test_run_loop_shows_the_transcript_then_reprompts(tmp_path: Path, monk
 async def test_repl_thinking_is_collapsed_by_default(tmp_path: Path) -> None:
     fake = FakeProvider(
         [
-            Call("write_file", {"text": "x"}, think="planning the change"),  # FakeTool wants `text`
+            Call("Write", {"text": "x"}, think="planning the change"),  # FakeTool wants `text`
             Say("done", think="wrapping up"),
         ]
     )
     rt = build_runtime(Config(), tmp_path, provider=fake)
     rt.loop.permissions = AllowAll()
-    rt.loop.tools.add(FakeTool("write_file", output="Wrote x"))
+    rt.loop.tools.add(FakeTool("Write", output="Wrote x"))
     out = io.StringIO()
     repl = ScriptedRepl(Config(), tmp_path, script=["go", "/nope"], runtime=rt, out=out, history=None)
     assert await repl.run() == 0
@@ -951,9 +994,9 @@ async def test_pane_shows_the_running_turn_s_thinking_only(tmp_path: Path) -> No
 
 
 async def test_allow_question_is_a_yellow_layout_row(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    fake = FakeProvider([Call("write_file", {"text": "x"}), Say("done")])
+    fake = FakeProvider([Call("Write", {"text": "x"}), Say("done")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
-    rt.loop.tools.add(FakeTool("write_file", output="Wrote"))
+    rt.loop.tools.add(FakeTool("Write", output="Wrote"))
     out = io.StringIO()
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     repl = ScriptedRepl(Config(), tmp_path, script=["go", ""], runtime=rt, out=out, history=None)
@@ -1057,9 +1100,18 @@ async def test_theme_command_lists_and_switches_for_the_session(tmp_path: Path) 
     text = out.getvalue()
     assert "theme: unknown 'nope'" in text and "theme: terminal · code blocks: ansi_dark" in text
     assert "themes: monokai  terminal ●" in text
+    # the `!` line's rule moved with the theme: the app style is the new one, the class is terminal's pink
+    from prompt_toolkit.styles import default_ui_style, merge_styles
+
+    from metro.layout import SHELL
+
+    shell = merge_styles([default_ui_style(), repl.pt.app.style]).get_attrs_for_style_str(SHELL)
+    assert shell.color == "ff00ff" and shell.bgcolor == ""  # no ground under `terminal`
     repl.printer.code_theme = "dracula"  # set apart from the theme: a switch leaves it alone
     await repl._command(parse_slash("/theme monokai"))  # type: ignore[arg-type]
     assert repl.printer.theme.name == "monokai" and repl.printer.code_theme == "dracula"
+    shell = merge_styles([default_ui_style(), repl.pt.app.style]).get_attrs_for_style_str(SHELL)
+    assert shell.color == "f92672" and shell.bgcolor == "272822"  # and back
 
 
 async def test_theme_file_is_read_again_on_switch(tmp_path: Path) -> None:
@@ -1120,8 +1172,27 @@ async def test_the_sub_agent_bar_shows_in_flight_agents_and_the_menu_controls_th
 
     rec = rt.agents.add("survey the code", "look around")
     text = fragment_list_to_text(repl._agents_bar())
-    assert bar.filter() and "⋯ 1 survey the code" in text and "waiting" in text and "Ctrl-A manage" in text
+    assert bar.filter() and "⋯ 1 survey the code" in text and "waiting" in text and "↓ or Ctrl-A manage" in text
     rec.state = "running"
+    # ↓ on the empty prompt opens the menu on the first one in flight; with something typed, the
+    # slider open or nothing in flight the key is not metro's and keeps prompt_toolkit's meaning
+    down = next(b for b in repl.pt.key_bindings.bindings if b.keys == ("down",) and b.handler.__name__ == "_agents_from_prompt")
+    assert down.filter()
+    repl.pt.default_buffer.text = "typed"
+    assert not down.filter()
+    repl.pt.default_buffer.text = ""
+    repl.effort_pick = 2
+    assert not down.filter()
+    repl.effort_pick = None
+    down.handler(None)  # type: ignore[arg-type]
+    assert repl.agents_pick == 0
+    # ↑ (k) on the top one closes it: the cursor is back in the prompt; ↓ opens it again
+    repl._agents_move(-1)
+    assert repl.agents_pick is None
+    down.handler(None)  # type: ignore[arg-type]
+    assert repl.agents_pick == 0
+    await repl._command(parse_slash("/agents"))
+    assert repl.agents_pick is None  # /agents on an open menu closes it, like Ctrl-A
     await repl._command(parse_slash("/agents"))
     assert repl.agents_pick == 0
     repl._agents_move(1)
@@ -1155,8 +1226,28 @@ async def test_the_sub_agent_bar_shows_in_flight_agents_and_the_menu_controls_th
     repl._agents_cancel()
     assert rec.state == "cancelled" and not bar.filter()
     other = rt.agents.add("second", "p")
+    third = rt.agents.add("third", "a description long enough to be cut on a narrow terminal, twice over " * 2)
     repl.agents_pick = 0
-    rt.agents.cancel(other.id)  # the registry's change closes the menu with the last one
+    repl._agents_move(1)
+    assert repl.agents_pick == 1  # two in flight: down the list
+    repl._agents_move(-1)
+    assert repl.agents_pick == 0
+    repl._agents_move(-1)
+    assert repl.agents_pick is None  # off the top: back in the prompt
+    # one sub-agent per row, each cut to the box's inner width: no row wraps or clips
+    from metro.widgets import AGENTS_HINT, menu_box
+
+    inner = shutil.get_terminal_size().columns - 4
+    rows = repl._agents_menu_rows()
+    assert len(rows) == 2 and all(fragment_list_to_text(r).endswith(" ") for r in rows)
+    assert all(len(fragment_list_to_text(r)) == inner for r in rows)
+    assert "third" in fragment_list_to_text(rows[1]) and "twice over" not in fragment_list_to_text(rows[1])  # the description gave way
+    box = fragment_list_to_text(menu_box("sub-agents · 2 in flight", rows, AGENTS_HINT, ""))
+    assert all(len(line) <= shutil.get_terminal_size().columns for line in box.splitlines()) and len(AGENTS_HINT) + 2 <= inner + 4
+    repl.agents_pick = 0
+    rt.agents.cancel(other.id)  # the registry's change keeps the pick on a record still in flight
+    assert repl.agents_pick == 0
+    rt.agents.cancel(third.id)  # …and closes the menu with the last one
     assert repl.agents_pick is None
 
 
@@ -1576,7 +1667,7 @@ async def test_ctrl_c_clears_the_line_and_never_quits_without_a_warning(tmp_path
 
 async def test_btw_beside_the_turn_leaves_the_toolbar_to_it(tmp_path: Path) -> None:
     """A side question beside a turn reports no activity: the toolbar keeps the running tool's
-    `⏵ …` instead of flipping to `streaming…` for the side request and then to nothing."""
+    `⏵ …` instead of flipping to `thinking…` for the side request and then to nothing."""
     gate = asyncio.Event()
     slow = FakeTool("slow", block=gate)
     fake = FakeProvider([Call("slow", {"text": "x"}), Say("side answer"), Say("turn one done")])
@@ -1595,6 +1686,9 @@ async def test_btw_beside_the_turn_leaves_the_toolbar_to_it(tmp_path: Path) -> N
             await asyncio.sleep(0.01)
     assert not gate.is_set()  # the tool still runs…
     assert (repl.model.activity or "").startswith("⏵ executing slow")  # …and the toolbar says so
+    # …and the step's count is still the turn's own: the side question's usage events never reached the model
+    assert repl.model.step_counts(0) == (100, 5) and repl.model.cached == 50
+    assert repl._prompt_message()[1] == (repl.theme.pt_style("dim"), " · ↓ 100 · ↑ 5")
     gate.set()
     await repl._wait_idle()
 

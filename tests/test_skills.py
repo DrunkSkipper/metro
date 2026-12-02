@@ -11,33 +11,38 @@ from metro.tools.skill import SkillTool
 
 
 def make_world(tmp_path: Path) -> tuple[Path, Path]:
-    claude, cwd = tmp_path / "claude", tmp_path / "proj"
-    (claude / "skills" / "mr-description").mkdir(parents=True)
-    (claude / "skills" / "mr-description" / "SKILL.md").write_text(
+    metro, cwd = tmp_path / "metro", tmp_path / "proj"
+    (metro / "skills" / "mr-description").mkdir(parents=True)
+    (metro / "skills" / "mr-description" / "SKILL.md").write_text(
         "---\nname: mr-description\ndescription: Draft MR descriptions in the approved style.\n"
         "argument-hint: <project> <mr-iid>\n---\n# MR descriptions\n\n"
         "Use $ARGUMENTS as the target.\n"
     )
-    (claude / "skills" / "hidden").mkdir()
-    (claude / "skills" / "hidden" / "SKILL.md").write_text(
+    (metro / "skills" / "hidden").mkdir()
+    (metro / "skills" / "hidden" / "SKILL.md").write_text(
         "---\nname: hidden\ndescription: not for the model.\ndisable-model-invocation: true\n---\nbody\n"
     )
-    (claude / "skills" / "group" / "nested").mkdir(parents=True)
-    (claude / "skills" / "group" / "nested" / "SKILL.md").write_text("---\nname: nested\n---\n# Nested\n")
+    (metro / "skills" / "group" / "nested").mkdir(parents=True)
+    (metro / "skills" / "group" / "nested" / "SKILL.md").write_text("---\nname: nested\n---\n# Nested\n")
     (cwd / ".claude" / "skills" / "local").mkdir(parents=True)
     (cwd / ".claude" / "skills" / "local" / "SKILL.md").write_text("---\nname: local\n---\n# Local\n")
     (cwd / ".claude" / "skills" / "dup").mkdir()
     (cwd / ".claude" / "skills" / "dup" / "SKILL.md").write_text("---\nname: dup\n---\n# project\n")
-    (claude / "skills" / "dup").mkdir()
-    (claude / "skills" / "dup" / "SKILL.md").write_text("---\nname: dup\n---\n# user\n")
+    (metro / "skills" / "dup").mkdir()
+    (metro / "skills" / "dup" / "SKILL.md").write_text("---\nname: dup\n---\n# user\n")
+    # metro's own project dir: a skill of its own, and the clash winner over `.claude`'s
+    (cwd / ".metro" / "skills" / "own").mkdir(parents=True)
+    (cwd / ".metro" / "skills" / "own" / "SKILL.md").write_text("---\nname: own\n---\n# Own\n")
+    (cwd / ".metro" / "skills" / "dup").mkdir()
+    (cwd / ".metro" / "skills" / "dup" / "SKILL.md").write_text("---\nname: dup\n---\n# metro\n")
     plugin = tmp_path / "plugins" / "ocr" / "1.0.0" / "skills" / "review"
     plugin.mkdir(parents=True)
     (plugin / "SKILL.md").write_text("---\nname: review\ndescription: Run the OCR review.\n---\n# Review\n")
     plugin_off = tmp_path / "plugins" / "off" / "1.0.0" / "skills" / "x"
     plugin_off.mkdir(parents=True)
     (plugin_off / "SKILL.md").write_text("---\nname: x\n---\n# off\n")
-    (claude / "plugins").mkdir()
-    (claude / "plugins" / "installed_plugins.json").write_text(
+    (metro / "plugins").mkdir()
+    (metro / "plugins" / "installed_plugins.json").write_text(
         json.dumps(
             {
                 "version": 1,
@@ -58,8 +63,8 @@ def make_world(tmp_path: Path) -> tuple[Path, Path]:
             }
         )
     )
-    (claude / "settings.json").write_text(json.dumps({"enabledPlugins": {"ocr@market": True, "off@market": False}}))
-    return claude, cwd
+    (metro / "settings.json").write_text(json.dumps({"enabledPlugins": {"ocr@market": True, "off@market": False}}))
+    return metro, cwd
 
 
 def test_frontmatter_parser() -> None:
@@ -77,11 +82,14 @@ def test_frontmatter_parser() -> None:
 
 
 def test_discovery_sources_precedence_and_plugins(tmp_path: Path) -> None:
-    claude, cwd = make_world(tmp_path)
-    reg = SkillRegistry.discover(cwd, claude)
+    """User skills, then the project's — Claude Code's `.claude/skills`, then metro's `.metro/skills`
+    (each later source wins a name clash) — plus the enabled plugins'."""
+    metro, cwd = make_world(tmp_path)
+    reg = SkillRegistry.discover(cwd, metro)
     names = [s.qualified_name for s in reg.all()]
-    assert names == ["dup", "hidden", "local", "mr-description", "nested", "ocr:review"]
-    assert reg.get("dup").body == "# project\n"  # project wins over user
+    assert names == ["dup", "hidden", "local", "mr-description", "nested", "ocr:review", "own"]
+    assert reg.get("dup").body == "# metro\n"  # .metro beats .claude, which beats user
+    assert reg.get("own").source == "project" and reg.get("own").path == cwd / ".metro" / "skills" / "own" / "SKILL.md"
     assert reg.get("ocr:review").source == "plugin" and reg.get("ocr:review").plugin == "ocr"
     assert reg.get("off:x") is None  # plugin disabled in settings
     assert [n for n, _ in reg.model_listing()] == [
@@ -90,6 +98,7 @@ def test_discovery_sources_precedence_and_plugins(tmp_path: Path) -> None:
         "mr-description",
         "nested",
         "ocr:review",
+        "own",
     ]
     assert reg.get("mr-description").argument_hint == "<project> <mr-iid>"
     assert reg.for_user("nested") is not None
@@ -97,18 +106,18 @@ def test_discovery_sources_precedence_and_plugins(tmp_path: Path) -> None:
 
 
 def test_load_substitutes_arguments_and_names_base_dir(tmp_path: Path) -> None:
-    claude, cwd = make_world(tmp_path)
-    reg = SkillRegistry.discover(cwd, claude)
+    metro, cwd = make_world(tmp_path)
+    reg = SkillRegistry.discover(cwd, metro)
     text = reg.load(reg.for_user("mr-description"), "pt-ngfw 123")
-    base = f"Base directory for this skill: {claude / 'skills' / 'mr-description'}\n\n"
+    base = f"Base directory for this skill: {metro / 'skills' / 'mr-description'}\n\n"
     assert text.startswith(base + "# MR descriptions")
     assert "Use pt-ngfw 123 as the target." in text and text.rstrip().endswith("pt-ngfw 123")
     assert reg.for_user("nope") is None
 
 
 async def test_skill_tool(tmp_path: Path) -> None:
-    claude, cwd = make_world(tmp_path)
-    reg = SkillRegistry.discover(cwd, claude)
+    metro, cwd = make_world(tmp_path)
+    reg = SkillRegistry.discover(cwd, metro)
     ctx = ToolContext(root=cwd, write_roots=[cwd])
     ctx.skills = reg
     tool = SkillTool()
@@ -124,9 +133,24 @@ async def test_skill_tool(tmp_path: Path) -> None:
 
 def test_user_invocable_false_is_not_a_slash_command(tmp_path: Path) -> None:
     """`user-invocable: false` hides a skill from `/name` while the model may still load it."""
-    claude, cwd = make_world(tmp_path)
-    (claude / "skills" / "model-only").mkdir()
-    (claude / "skills" / "model-only" / "SKILL.md").write_text("---\nname: model-only\nuser-invocable: false\n---\n# Model only\n")
-    reg = SkillRegistry.discover(cwd, claude)
+    metro, cwd = make_world(tmp_path)
+    (metro / "skills" / "model-only").mkdir()
+    (metro / "skills" / "model-only" / "SKILL.md").write_text("---\nname: model-only\nuser-invocable: false\n---\n# Model only\n")
+    reg = SkillRegistry.discover(cwd, metro)
     assert reg.for_user("model-only") is None and reg.for_model("model-only") is not None
     assert [n for n, _ in reg.model_listing()].count("model-only") == 1
+
+
+def test_discovery_survives_json_that_is_not_an_object(tmp_path: Path) -> None:
+    """A `settings.json` or `installed_plugins.json` that is valid JSON of another shape is no
+    plugins — never a crash out of `SkillRegistry.discover`, which `build_runtime` runs unguarded."""
+    metro, cwd = make_world(tmp_path)
+    (metro / "settings.json").write_text("[]")
+    assert "ocr:review" not in SkillRegistry.discover(cwd, metro).all()  # the user and project skills still load
+    (metro / "settings.json").write_text(json.dumps({"enabledPlugins": "all"}))
+    assert "ocr:review" not in SkillRegistry.discover(cwd, metro).all()
+    (metro / "settings.json").write_text(json.dumps({"enabledPlugins": {"ocr@market": True}}))
+    for shape in ("null", "[1, 2]", json.dumps({"plugins": ["x"]}), json.dumps({"plugins": {"ocr@market": "nowhere"}})):
+        (metro / "plugins" / "installed_plugins.json").write_text(shape)
+        assert "ocr:review" not in SkillRegistry.discover(cwd, metro).all()
+    assert len(SkillRegistry.discover(cwd, metro).all()) == 6  # nothing was lost of the plain skills

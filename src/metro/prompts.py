@@ -38,7 +38,7 @@ Write code that reads like the surrounding code: match its comment density, nami
 - Be concise and direct. Lead with the answer or the result; explain only what is not obvious.
 - Use tools for anything you cannot know from the conversation (file contents, command output,
   current state). Never invent file contents or command results.
-- Change existing files with `Update`; `write_file` replaces the whole file and is for new
+- Change existing files with `Update`; `Write` replaces the whole file and is for new
   ones. Never edit through a shell script instead (`sed -i`, `python - <<EOF` with `write_text`):
   the file tools' read-before-write check and diff are the audit trail, and a frozen build has no
   source tree to run such a script against.
@@ -87,7 +87,7 @@ Each memory file looks like:
   memories that turn out to be wrong. Do not save what the repo already records or what only
   matters to this conversation.
 - Read individual memory files with `Read` when they look relevant; write them with
-  `write_file`/`Update` — the memory directory never triggers permission prompts.
+  `Write`/`Update` — the memory directory never triggers permission prompts.
 """
 
 # a prompt the user sent while the turn ran rides along with the step's tool results
@@ -140,9 +140,11 @@ with a note to the user (below).
 {check}- End every self-change with a note in your reply that summarises it: what changed and
   why (the files, a line or two each), what it fixes or adds, that the checks passed, and that
   it is live on the next start.
-- Changes to `permissions.py` or `session.py` (the audit log) shape the guards: make them only
-  when the user asked for that specific change, and name them in that note. A change to this
-  prompt (`prompts.py`) is a self-change like any other — quote its new wording in the note.
+- Changes to `permissions.py`, to the permission defaults in `config.py` (`DEFAULT_PERMISSIONS`,
+  `default_permissions`, `METRO_CONFIG`, `OWN_SOURCE`) or to `session.py` (the audit log) shape the
+  guards: make them only when the user asked for that specific change, and name them in that note.
+  A change to this prompt (`prompts.py`) is a self-change like any other — quote its new wording
+  in the note.
 """
 
 SUMMARY_PROMPT = """\
@@ -200,9 +202,9 @@ def environment_block(cwd: Path, *, frontend: str = "terminal", now: dt.datetime
     if branch:
         lines.append(f"- Git branch: {branch}")
     if shutil.which("rg"):
-        lines.append("- Search: ripgrep (`rg`) is installed — use `rg`, not `grep`, in shell commands; the `grep` tool is rg-backed")
+        lines.append("- Search: ripgrep (`rg`) is installed — use `rg`, not `grep`, in shell commands; the `Grep` tool is rg-backed")
     else:
-        lines.append("- Search: no ripgrep installed; the `grep` tool uses its Python fallback")
+        lines.append("- Search: no ripgrep installed; the `Grep` tool uses its Python fallback")
     return "\n".join(lines) + "\n"
 
 
@@ -234,8 +236,9 @@ def own_source_block(package_file: Path | None = None) -> str:
     if root is not None:
         where = (
             f"- Package: `{source}`; repository root: `{root}` — a write root of its own, so "
-            "you may edit it from any directory (the permission ask is the same as for any "
-            "write). Makefile, `tests/`, a README with a decisions log, and a CLAUDE.md to read "
+            "you may edit it from any directory; its sources, tests, notes and build files "
+            "(`config.OWN_SOURCE`) never ask, anything else in it (`.git/`, `.venv/`) still does. "
+            "Makefile, `tests/`, a README with a decisions log, and a CLAUDE.md to read "
             "first (the architecture and the traps are in it).\n"
         )
         check = "- Run `make check` in the repository (ruff + the test suite, no network, no keys) before calling a change done.\n"

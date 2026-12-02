@@ -1,4 +1,4 @@
-"""MCP client: stdio servers from metro's config and from Claude Code's ~/.claude.json / .mcp.json.
+"""MCP client: stdio servers from metro's config, ~/.metro/mcp.json and <cwd>/.mcp.json.
 
 Uses the mcp 2.x `Client(...)` API. The `mcp` package is imported lazily (`--no-mcp` and `--version`
 stay fast). Server stderr goes to ~/.metro/logs/mcp-<name>.log, never the terminal. A server that
@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from metro import __version__
-from metro.config import Config, claude_dir, expand_vars
+from metro.config import Config, expand_vars, metro_dir
 from metro.tools import ToolContext, ToolOutput, truncate
 
 MAX_RESULT_CHARS = 30_000
@@ -283,39 +283,26 @@ class MCPManager:
         return lines
 
 
-# --- server specs: metro's config + Claude Code's ------------------------------------
+# --- server specs: the JSON files + metro's config -----------------------------------
 
 
-def load_server_specs(cfg: Config, cwd: Path, claude: Path | None = None, notes: list[str] | None = None) -> list[ServerSpec]:
-    """metro `[mcp.servers.*]` wins by name; otherwise Claude Code's stdio servers are imported."""
+def load_server_specs(cfg: Config, cwd: Path, home: Path | None = None, notes: list[str] | None = None) -> list[ServerSpec]:
+    """metro `[mcp.servers.*]` wins by name; otherwise the JSON files: `~/.metro/mcp.json` — user
+    scope `mcpServers`, and `projects/<cwd>.mcpServers` (Claude Code's local scope, same shape) —
+    then `<cwd>/.mcp.json`."""
     notes = notes if notes is not None else []
     raw: dict[str, tuple[dict[str, Any], str]] = {}
-    if cfg.mcp_import_claude:
-        claude = claude or claude_dir()
-        # Claude Code keeps .claude.json in the home dir (or $CLAUDE_CONFIG_DIR when set)
-        config_file = claude / ".claude.json" if os.environ.get("CLAUDE_CONFIG_DIR") else Path.home() / ".claude.json"
-        if config_file.is_file():
-            try:
-                data = json.loads(config_file.read_text())
-            except (OSError, ValueError):
-                data = {}
-                notes.append(f"{config_file}: unreadable")
-            _absorb(raw, notes, data.get("mcpServers") or {}, "user")
-            # Claude Code's local scope lives under projects/<cwd>.mcpServers
-            project = (data.get("projects") or {}).get(str(cwd.resolve()))
-            if isinstance(project, dict):
-                _absorb(raw, notes, project.get("mcpServers") or {}, "local")
-        project_file = cwd / ".mcp.json"
-        if project_file.is_file():
-            try:
-                _absorb(
-                    raw,
-                    notes,
-                    json.loads(project_file.read_text()).get("mcpServers") or {},
-                    "project",
-                )
-            except (OSError, ValueError):
-                notes.append(f"{project_file}: unreadable")
+    config_file = (home or metro_dir()) / "mcp.json"
+    if config_file.is_file():
+        data = _read_object(config_file, notes)
+        _absorb(raw, notes, _object(data.get("mcpServers"), notes, f"{config_file}: mcpServers"), "user")
+        # the local scope lives under projects/<cwd>.mcpServers
+        project = _object(data.get("projects"), notes, f"{config_file}: projects").get(str(cwd.resolve()))
+        if isinstance(project, dict):
+            _absorb(raw, notes, _object(project.get("mcpServers"), notes, f"{config_file}: projects.mcpServers"), "local")
+    project_file = cwd / ".mcp.json"
+    if project_file.is_file():
+        _absorb(raw, notes, _object(_read_object(project_file, notes).get("mcpServers"), notes, f"{project_file}: mcpServers"), "project")
     specs: dict[str, ServerSpec] = {}
     for name, (s, scope) in raw.items():
         if name in cfg.mcp_disabled:
@@ -330,6 +317,31 @@ def load_server_specs(cfg: Config, cwd: Path, claude: Path | None = None, notes:
             continue
         specs[name] = _spec(name, s, "metro")
     return list(specs.values())
+
+
+def _read_object(path: Path, notes: list[str]) -> dict[str, Any]:
+    """A JSON file that must hold an object (`mcp.json`, `.mcp.json`): anything else — unreadable,
+    or valid JSON of another shape, `null` included — is no servers and a note, never a crash."""
+    try:
+        data = json.loads(path.read_text())
+    except (OSError, ValueError):
+        notes.append(f"{path}: unreadable")
+        return {}
+    if not isinstance(data, dict):
+        notes.append(f"{path}: not an object")
+        return {}
+    return data
+
+
+def _object(value: Any, notes: list[str], where: str) -> dict[str, Any]:
+    """A member that must be an object (`mcpServers`, `projects`): {} and a note when it is not;
+    absent ({}) is nothing said."""
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        notes.append(f"{where}: not an object")
+        return {}
+    return value
 
 
 def _absorb(

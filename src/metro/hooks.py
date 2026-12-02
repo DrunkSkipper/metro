@@ -1,10 +1,11 @@
-"""Claude Code's hooks — the same setup, the same semantics.
+"""Claude Code's hooks — the same format, the same semantics, metro's own files.
 
-A hook is a shell command fired at a lifecycle event, read from the settings files Claude Code
-reads (`~/.claude/settings.json`, `<cwd>/.claude/settings.json`, `<cwd>/.claude/settings.local.json`
-— `CLAUDE_CONFIG_DIR` honoured; the lists of one event are concatenated in that order). The command
-gets Claude Code's JSON on stdin (`session_id`, `transcript_path`, `cwd`, `hook_event_name` and the
-event's own fields), and answers with its exit code: 0 is success (stdout is context for
+A hook is a shell command fired at a lifecycle event, read from the settings files in Claude Code's
+format: `~/.metro/settings.json`, then the project's — `.metro/settings.json`, `.claude/settings.json`,
+`.metro/settings.local.json`, `.claude/settings.local.json` (one event's lists are concatenated in
+that order; `.metro` is metro's own project dir, `.claude` Claude Code's, `config.project_dirs`).
+The command gets Claude Code's JSON on stdin (`session_id`, `transcript_path`, `cwd`, `hook_event_name`
+and the event's own fields), and answers with its exit code: 0 is success (stdout is context for
 `UserPromptSubmit` and `SessionStart`; a JSON `hookSpecificOutput` may carry a decision), 2 blocks
 — stderr goes to the model (`PreToolUse`, `PostToolUse`) or the user (`UserPromptSubmit`), or sends
 the model on (`Stop`, `SubagentStop`) — anything else is a non-blocking error shown in the outcome.
@@ -24,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from metro.config import claude_dir
+from metro.config import metro_dir, project_dirs
 
 EVENTS = (
     "PreToolUse",
@@ -140,11 +141,14 @@ class Hooks:
 
     @classmethod
     def load(cls, cwd: Path, session_id: str, transcript_path: Path) -> Hooks:
-        """The user's settings, then the project's shared and local ones, concatenated per event."""
+        """The user's settings (`~/.metro/settings.json`), then the project's — the shared
+        `settings.json` of each config dir (metro's, Claude Code's), then each local one —
+        concatenated per event."""
+        project = project_dirs(cwd)
         files = [
-            claude_dir() / "settings.json",
-            cwd / ".claude" / "settings.json",
-            cwd / ".claude" / "settings.local.json",
+            metro_dir() / "settings.json",
+            *[d / "settings.json" for d in project],
+            *[d / "settings.local.json" for d in project],
         ]
         merged: dict[str, list[HookGroup]] = {}
         problems: list[str] = []

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from metro.tools import ToolContext
-from metro.tools.files import ListDir, ReadFile, UpdateFile, WriteFile
+from metro.tools.files import ListDir, ReadFile, UpdateFile, WriteFile, builtin_tools
 
 
 @pytest.fixture
@@ -44,7 +44,12 @@ async def test_read_file_errors(ctx: ToolContext, tmp_path: Path) -> None:
     assert (tmp_path / "a.txt").resolve() in ctx.read_files
 
 
-async def test_write_file_confined_to_roots(ctx: ToolContext, tmp_path: Path) -> None:
+def test_tool_names() -> None:
+    """The file tools in Claude Code's casing (hook matchers, habits): Read, Write, Update, list_dir."""
+    assert [t.name for t in builtin_tools()] == ["Read", "Write", "Update", "list_dir"]
+
+
+async def test_write_confined_to_roots(ctx: ToolContext, tmp_path: Path) -> None:
     out = await WriteFile().run({"path": "sub/new/c.txt", "content": "hi\n"}, ctx)
     assert not out.is_error and (tmp_path / "sub" / "new" / "c.txt").read_text() == "hi\n"
     assert out.content == "Created sub/new/c.txt (1 line)"  # a new file: nothing to diff
@@ -56,9 +61,10 @@ async def test_write_file_confined_to_roots(ctx: ToolContext, tmp_path: Path) ->
     assert not out.is_error and (tmp_path / "mem" / "notes.md").read_text() == "ok"
 
 
-async def test_write_file_requires_read_for_existing(ctx: ToolContext) -> None:
+async def test_write_requires_read_for_existing(ctx: ToolContext) -> None:
     out = await WriteFile().run({"path": "a.txt", "content": "replaced\n"}, ctx)
     assert out.is_error and "not been read" in out.content
+    assert "Write creates it" in (await UpdateFile().run({"path": "missing.txt", "old_string": "a", "new_string": "b"}, ctx)).content
     await ReadFile().run({"path": "a.txt"}, ctx)
     out = await WriteFile().run({"path": "a.txt", "content": "replaced\n"}, ctx)
     # replacing a file answers with the summary line and the diff against what was there

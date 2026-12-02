@@ -112,7 +112,7 @@ def effort_slider(levels: Sequence[str], picked: Callable[[], str], theme: Statu
     return Window(FormattedTextControl(text), dont_extend_height=True)
 
 
-AGENTS_HINT = " j/k select · enter history · p pause/resume · x cancel · esc close "
+AGENTS_HINT = " j/k select · enter history · p pause · x cancel · ↑ on first / esc close "
 
 
 def menu_box(title: str, rows: Sequence[StyleAndTextTuples], hint: str, dim: str) -> StyleAndTextTuples:

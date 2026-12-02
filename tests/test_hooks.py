@@ -1,11 +1,12 @@
-"""Claude Code's hooks in metro: the settings files are read the same way, the commands get the
-same JSON and answer with the same exit codes; the loop asks them at its moments (a prompt may be
-refused or given context, a tool call denied, a turn sent on) and the session starts and ends
-with them. The commands here are real `sh -c` ones, as a user's hooks are."""
+"""Claude Code's hooks in metro: the settings files (metro's own dirs) are read the same way, the
+commands get the same JSON and answer with the same exit codes; the loop asks them at its moments
+(a prompt may be refused or given context, a tool call denied, a turn sent on) and the session
+starts and ends with them. The commands here are real `sh -c` ones, as a user's hooks are."""
 
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -100,12 +101,14 @@ async def test_an_async_hook_runs_in_the_background_and_close_waits_for_it(tmp_p
 
 
 def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`~/.claude/settings.json` (here `CLAUDE_CONFIG_DIR`), then the project's shared and local
-    settings; one event's groups are concatenated in that order; malformed entries are skipped
-    with their reasons; events metro has no moment for are ignored."""
+    """`~/.metro/settings.json` (here `METRO_DIR`), then the project's — `.metro/settings.json`,
+    `.claude/settings.json`, `.metro/settings.local.json`, `.claude/settings.local.json`; one event's
+    groups are concatenated in that order; malformed entries are skipped with their reasons; events
+    metro has no moment for are ignored."""
     home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / "settings.json").write_text(
+    metro = home / ".metro"
+    metro.mkdir(parents=True)
+    (metro / "settings.json").write_text(
         json.dumps(
             {
                 "hooks": {
@@ -116,7 +119,11 @@ def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path
         )
     )
     project = tmp_path / "work"
-    (project / ".claude").mkdir(parents=True)
+    (project / ".metro").mkdir(parents=True)
+    (project / ".metro" / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo metro"}]}]}})
+    )
+    (project / ".claude").mkdir()
     (project / ".claude" / "settings.json").write_text(
         json.dumps(
             {
@@ -129,22 +136,30 @@ def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path
             }
         )
     )
+    (project / ".metro" / "settings.local.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo metro-local"}]}]}})
+    )
     (project / ".claude" / "settings.local.json").write_text("not json")  # skipped like an absent file
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+    monkeypatch.setenv("METRO_DIR", str(metro))
     hooks = Hooks.load(project, "s1", project / "s1.jsonl")
     groups = hooks.groups["PreToolUse"]
-    assert [g.matcher for g in groups] == [None, "Bash"] and groups[1].hooks[0].timeout == 3.0
-    assert [h.command for g in groups for h in g.hooks] == ["echo user", "echo project"]  # in order
+    assert [g.matcher for g in groups] == [None, None, "Bash", None] and groups[2].hooks[0].timeout == 3.0
+    assert [h.command for g in groups for h in g.hooks] == ["echo user", "echo metro", "echo project", "echo metro-local"]
     assert "StopFailure" not in hooks.groups
     assert len(hooks.problems) == 2 and "prompt" in hooks.problems[0] and "nope" in hooks.problems[1]
+    assert all(p.startswith(f"{project / '.claude' / 'settings.json'}: ") for p in hooks.problems)  # each names its file
     assert set(EVENTS) >= {"PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd"}
 
 
-async def test_no_hooks_skips_the_settings(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = tmp_path / "home"
-    (home / ".claude").mkdir(parents=True)
-    (home / ".claude" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": "echo x"}]}]}}))
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
+def _settings_with_a_stop_hook() -> None:
+    """`~/.metro/settings.json` (here `METRO_DIR`) with one Stop hook."""
+    metro = Path(os.environ["METRO_DIR"])
+    metro.mkdir(parents=True)
+    (metro / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": "echo x"}]}]}}))
+
+
+async def test_no_hooks_skips_the_settings(tmp_path: Path) -> None:
+    _settings_with_a_stop_hook()
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     assert rt.hooks is not None and rt.hooks.has("Stop")
     off = build_runtime(Config(no_hooks=True), tmp_path, provider=FakeProvider([]))

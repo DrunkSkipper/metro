@@ -122,7 +122,7 @@ class Bash:
         "Run a shell command with zsh in the working directory and return stdout, stderr and the "
         "exit code. Each call is independent (no persistent cwd or state): chain with && or "
         "`cd x && ...`. `timeout` is in seconds (max 600); the whole process group is killed on "
-        "timeout or cancellation. For searching use the `grep` tool, or `rg` (ripgrep) in the "
+        "timeout or cancellation. For searching use the `Grep` tool, or `rg` (ripgrep) in the "
         "shell when it is installed — not `grep`."
     )
     input_schema = schema(
