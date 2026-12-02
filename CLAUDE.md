@@ -412,7 +412,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   Typing `/` completes (`completion.py`): `SlashCompleter` over the commands (alphabetically),
   the skills and the values `/effort` `/keys` `/theme` `/queue` `/resume` `/model` take; the list is a row
   of the input block between the thinking row and the upper rule (`BottomPromptSession(menu=…)`,
-  `COMPLETION_ROWS = 6`, a `ConditionalContainer` over a `dont_extend_height` Window), so the
+  `COMPLETION_ROWS = 6`, a `ConditionalContainer` over a `dont_extend_height` Window — painted
+  with the block's ground like every other row of it (`painted`, the hint row's Window included):
+  an unpainted Window leaves the cells right of its text unwritten, and a short row (`low`, `max`)
+  showed the terminal's own background to the edge), so the
   block grows by its height: the scrolled output above moves up while the list is open and blank
   rows stay there until the next output (the renderer never shrinks its region; a terminal cannot
   unscroll). Not a `Float` over those rows: a float cannot leave the layout region, which ends

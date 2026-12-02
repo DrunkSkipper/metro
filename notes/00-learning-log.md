@@ -1407,3 +1407,26 @@ One entry per work session. Format:
   two thoughts) and was rewritten whole.
 - next: the viewer could show the duration row now that the block carries it; a `--resume` of a
   huge session is 0.7 s per 800 messages — fine, until it is not.
+
+## 2026-12-02 — the `/` popup's ground to the right edge (metro's turn)
+- did: the user: "helper menu on / is not drawing bg color to end of screen". The popup's Window
+  (`completion_menu`) was the one row of the block `_create_layout` never painted: `painted` ran
+  over the thinking, search and input rows, the agents bar carried `style=BLOCK` itself, and the
+  menu — inserted into the HSplit on its own line — and the hint row were left unstyled, so every
+  cell right of their text stayed unwritten (`Char(" ", "")`) and a terminal without back-color
+  erase showed its own background there. Both are painted now (`painted(menu, BLOCK)`, the footer
+  Window built first and painted). The completion pty test asserts every cell of the popup's rows
+  and of the hint row on the ground at 80 columns — the short `low`/`max` rows are the proof.
+  Docs: CLAUDE.md's completion paragraph, README's decisions log. Tests: 394.
+- learned: `Window._apply_style` runs after the content and prepends the Window's style to every
+  cell of its area, so `painted` is what puts the ground under a row's text *and* its empty
+  right side; an unstyled Window gets `fill_area` skipped whole (`if not style.strip(): return`).
+  pyte's `buffer[y][x]` yields `Char(" ", "default")` for a cell never written — indexing every
+  column is the honest check (`.values()` would skip them). `tmux capture-pane -e` is not a
+  ground truth for attributes: it showed the upper rule without a background while the bytes tmux
+  sends a client (rendered with pyte, the learning log's method) have it on the ground — a pyte
+  `Screen` subclass that ignores `report_device_status`/`identify` is what tmux's attach queries
+  need. Same harness before and after the fix: 110 default cells per popup row at 120 columns,
+  then none.
+- broke: nothing.
+- next: nothing pending.

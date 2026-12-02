@@ -131,19 +131,19 @@ class BottomPromptSession[T](PromptSession[T]):
         main.alternative_content.floats = [f for f in main.alternative_content.floats if not isinstance(f.content, menus)]
         # the theme's ground under every row of the block: prompt_toolkit writes no cell it was not
         # asked for, and a Window with an empty `style` leaves the right side of its row on the
-        # terminal's own background — the input row, the thinking and search rows
-        for container in (prompt_rows, *rest[1:]):
+        # terminal's own background — the input row, the thinking, search, menu and hint rows
+        for container in (prompt_rows, *([self.menu] if self.menu is not None else []), *rest[1:]):
             painted(container, BLOCK)
         painted(rest[0], self.input_style)  # the input row: the block's ground, pink while it is a `!` shell command
         rows = [main, self._rule(self.label), *outer.children[1:]]
         if self.footer is not None:
-            rows.append(
-                Window(
-                    FormattedTextControl(self.footer, style="class:bottom-toolbar.text"),
-                    height=1,
-                    dont_extend_height=True,
-                )
+            footer = Window(
+                FormattedTextControl(self.footer, style="class:bottom-toolbar.text"),
+                height=1,
+                dont_extend_height=True,
             )
+            painted(footer, BLOCK)
+            rows.append(footer)
         if self.agents_bar is not None:
             rows.append(self.agents_bar)  # under the hint row: the mode row, then the sub-agents
         block = ConditionalContainer(HSplit(rows), visible)

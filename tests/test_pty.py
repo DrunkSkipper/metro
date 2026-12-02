@@ -202,6 +202,12 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     values = shots["values"]
     assert input_row(values) == "› /effort"  # plus a trailing space the screen does not show  # noqa: RUF001
     assert above_rule(values) == ["", "  low", "  medium", "  high", "  xhigh", "  max"]
+    # every cell of the popup's rows and of the hint row sits on the theme's ground: the list's
+    # Window is painted like the rest of the block, so a short row (`low`, `max`) leaves no strip of
+    # the terminal's own background to the right of its text
+    for shot in (open_, values):
+        assert {shot.buffer[r][x].bg for r in range(y - 7, y - 1) for x in range(80)} == {"272822"}
+    assert {shots["turn"].buffer[len(rows(shots["turn"])) - 1][x].bg for x in range(80)} == {"272822"}
     assert input_row(shots["value-picked"]) == "› /effort low"  # noqa: RUF001
     assert rows(shots["value-picked"])[y - 6].startswith("▸ low")
     run = shots["run"]
