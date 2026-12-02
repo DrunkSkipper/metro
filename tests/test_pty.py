@@ -234,9 +234,9 @@ def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
     assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == "66d9ef"  # the accent, whole (24-bit)
     assert rows(top)[y + 2] == "   • check pytest" and rows(top)[y + 3] == "   • then run"
     assert top.buffer[y + 3][5].bold  # **then**
-    call = find(top, "● bash(echo ok)")
+    call = find(top, "● Bash(echo ok)")
     name = top.buffer[call][2]
-    assert name.data == "b" and name.fg == "a6e22e" and name.bold  # as printed: the tool colour, Monokai's functions
+    assert name.data == "B" and name.fg == "a6e22e" and name.bold  # as printed: the tool colour, Monokai's functions
     assert top.buffer[find(top, "All good.")][4].bold  # **good**
     assert "x = 1" in rows(top)[find(top, "x = 1")] and "⎿ ok" in rows(top)
     assert sum("Plan first" in r for r in rows(top)) == 1  # no live copy next to the message's
@@ -293,7 +293,7 @@ def test_a_prompt_typed_during_a_turn_joins_it() -> None:
         return [r.rstrip() for r in shot.display]
 
     joined = rows(shots["joined"])
-    call = next(i for i, r in enumerate(joined) if r.startswith("● bash") and "sleep 4" in r)
+    call = next(i for i, r in enumerate(joined) if r.startswith("● Bash") and "sleep 4" in r)
     echo = next(i for i, r in enumerate(joined) if r == "> and the tests too")
     assert call < echo and joined[echo + 1] == "  (joins the running turn)"
     assert not any("⎿" in r for r in joined)  # the call is still open: echoed before any result
@@ -314,7 +314,7 @@ def test_btw_during_a_turn_goes_out_beside_it() -> None:
         return [r.rstrip() for r in shot.display]
 
     asked = rows(shots["asked"])
-    call = next(i for i, r in enumerate(asked) if r.startswith("● bash") and "sleep 2" in r)
+    call = next(i for i, r in enumerate(asked) if r.startswith("● Bash") and "sleep 2" in r)
     echo = next(i for i, r in enumerate(asked) if r == "> /btw quick one")
     assert call < echo and not any("⎿" in r for r in asked)  # the call is still open
     done = rows(shots["done"])

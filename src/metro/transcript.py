@@ -132,16 +132,20 @@ def _markdown_lines(
     text: str, color: str | None, code_theme: str, width: int, questions: bool, theme: Theme, thinking: bool
 ) -> tuple[StyleAndTextTuples, ...]:
     """rich's rendering of `text` as fragment lines, cached per block (the theme is part of the key,
-    a frozen dataclass): a long session reopens its transcript instantly. No soft wrapping (the
-    viewer wraps to its own width), no trailing blank line (blocks are stacked directly), the
-    theme's markdown rules on rich's Console. `questions`: model text, whose questions to the user
-    are bold; `thinking`: its plain text in the theme's dim, as the REPL's thinking pane is.
+    a frozen dataclass): a long session reopens its transcript instantly. rich wraps to the width
+    itself — a list item is drawn by its line renderer, which under soft wrap cropped it at the
+    width instead of letting the window wrap it (a bullet longer than the screen lost its tail,
+    2026-12-01) — so the window's own wrapping only covers a resize, until the next refresh
+    re-renders at the new width; no trailing blank line (blocks are stacked directly), the theme's
+    markdown rules on rich's Console. `questions`: model text, whose questions to the user are
+    bold; `thinking`: its plain text in the theme's dim, as the REPL's thinking pane is.
     rich's hyperlinks (OSC 8) are dropped first: prompt_toolkit's ANSI lexer does not know them and
     would print their text (`8;id=…;https://…`) around the link."""
     buf = io.StringIO()
-    # one column short of the width: rich pads code-block lines to the console width, and the
-    # viewer's window wraps a line that reaches its own edge (a styled pad is kept, see below)
-    Console(file=buf, width=max(width - 1, 20), color_system=color, soft_wrap=True, theme=rich_theme(theme, thinking=thinking)).print(
+    # three columns short of the width: rich pads code-block lines to the console width, a marked
+    # block indents every row but its first by two, and the viewer's window wraps a line that
+    # reaches its own edge (a styled pad is kept, see below)
+    Console(file=buf, width=max(width - 3, 20), color_system=color, theme=rich_theme(theme, thinking=thinking)).print(
         model_markdown(text, code_theme=code_theme, questions=questions),
         markup=False,
         highlight=False,
@@ -182,7 +186,7 @@ def _marked(lines: Sequence[StyleAndTextTuples], marker: str, cls: str) -> list[
 
 def _plain(lines: Sequence[str], cls: str) -> list[StyleAndTextTuples]:
     # spaces for tabs: prompt_toolkit counts a tab as nothing and the terminal jumps it to its
-    # stop, so every repaint of the row lands at the wrong column (read_file's `N<TAB>line`)
+    # stop, so every repaint of the row lands at the wrong column (Read's `N<TAB>line`)
     return [[(_class(cls), line.expandtabs(4))] for line in lines]
 
 

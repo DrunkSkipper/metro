@@ -57,10 +57,10 @@ from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, metro_dir
 from metro.hooks import DEFAULT_TIMEOUT
 from metro.layout import BLOCK, GLYPH, SHOWMODE, BottomPromptSession, file_history
-from metro.render import Printer
+from metro.render import Printer, always_choice
 from metro.session import SessionError, find_session, format_usage, list_sessions
-from metro.status import StatusModel, render_toolbar
-from metro.text import safe_text
+from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
+from metro.text import cut, cwidth, safe_text
 from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
 from metro.tools.skill import SkillTool
@@ -70,6 +70,7 @@ from metro.types import (
     PermissionRequest,
     RetryScheduled,
     Role,
+    StepUsage,
     TextBlock,
     TextDelta,
     TurnFinished,
@@ -369,16 +370,33 @@ class Repl:
         return self.theme.toolbar_style(fg=t.fg, bg=t.bg)
 
     def _prompt_message(self) -> Any:
-        """The prompt glyph, preceded by layout rows that must stay right above the input:
-        a dim tail line of this turn's thinking (the full text is Ctrl-O away) and, while a
-        permission ask is pending, the question itself — never a printed line, so it cannot
-        be pushed around by anything that scrolls."""
+        """The prompt glyph, preceded by layout rows that must stay right above the input: what
+        the turn is doing (`… streaming… 12s`, `⏵ executing Bash 3s`) with the turn's token count
+        (`↓ in · ↑ out`: its requests' input as the API reports it or, until it does, the context
+        the prompt carried; its output so far — the finished steps counted, the streaming one
+        estimated from its chars; a count not known yet is left out), then a dim tail line of
+        this turn's thinking (the full text is Ctrl-O away) and, while a permission ask is
+        pending, the question itself — never a printed line, so it cannot be pushed around by
+        anything that scrolls."""
         rows: list[tuple[str, str]] = []
-        if line := self.printer.thinking_lines(shutil.get_terminal_size().columns - 2, 1):
+        width = shutil.get_terminal_size().columns - 2
+        mark, activity = split_activity(self.model.activity_text())
+        tokens_in, tokens_out = self.model.turn_counts(self.rt.loop.streamed_chars)
+        # a count the API has not reported yet (Z.ai's message_start, a first request's context) is
+        # left out, not shown as 0
+        tokens = " · ".join(f"{arrow} {human_tokens(n)}" for arrow, n in zip(("↓", "↑"), (tokens_in, tokens_out), strict=True) if n)
+        if mark:
+            yellow, dim = self.theme.pt_style("yellow"), self.theme.pt_style("dim")
+            rows.append((yellow, cut(f"{mark} {activity}", width - cwidth(tokens) - 3 if tokens else width)))
+            if tokens:
+                rows.append((dim, f" · {tokens}"))
+            rows.append(("", "\n"))
+        if line := self.printer.thinking_lines(width, 1):
             rows.append((self.theme.pt_style("dim"), f"✻ {line[0]}\n"))
         if self.pending is not None:
             question = self.printer.theme.warn_style  # a prompt_toolkit style string, not ANSI
-            rows.append((question, "  Allow? [y]es [n]o [a]lways (this session)\n"))
+            policy = self.rt.loop.permissions
+            rows.append((question, f"  Allow? [y]es [n]o {always_choice(policy, self.pending.call)}\n"))
         if not rows:
             return GLYPH
         return [*rows, ("", GLYPH)]
@@ -803,8 +821,10 @@ class Repl:
             await self.rt.session_end()
             await self.rt.aclose()
             # the prompt block is gone: the last line says how to come back to this conversation
-            sid = self.rt.session.id
-            self.printer.note(f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions")
+            # (a session that recorded nothing was never saved — there is no way back)
+            if self.rt.session.started:
+                sid = self.rt.session.id
+                self.printer.note(f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions")
         return self.exit_code
 
     async def _prompt(self) -> str:
@@ -1008,6 +1028,9 @@ class Repl:
             async for ev in loop.run_turn(text):
                 if isinstance(ev, TurnStep):
                     self.model.api_turn = ev.api_turn
+                    self.model.step_started(ev.context_used)
+                elif isinstance(ev, StepUsage):
+                    self.model.step_usage(ev.usage, done=ev.done, chars=loop.streamed_chars)
                 elif isinstance(ev, TurnFinished):
                     u = ev.usage
                     self.model.ctx_used = ev.context_used
@@ -1024,7 +1047,7 @@ class Repl:
         finally:
             ticker.cancel()
             self.printer.close_calls()  # a turn that died in the handler leaves its ●s to no one
-            self.model.stream_chars = 0
+            self.model.end_turn()
             self.model.set_activity(None)
             self._invalidate()
 
@@ -1034,9 +1057,9 @@ class Repl:
         the output go to the model as the user's prompt — a turn of its own (`_turn`). The toolbar
         ticks like a turn's; Ctrl-C kills the process group as it does a call's and is the same
         130; a fault in the tool is the `✗` line a turn's fault is, and no turn follows."""
-        tool = self.rt.loop.tools.get("bash")
+        tool = self.rt.loop.tools.get("Bash")
         if tool is None:
-            self.printer.message("no bash tool in this session")
+            self.printer.message("no Bash tool in this session")
             return
         shown = " ".join(command.split())  # the toolbar is one row: a pasted script shows as a word
         self.model.set_activity(f"! {shown}" if len(shown) <= 30 else f"! {shown[:29]}…")
@@ -1062,10 +1085,10 @@ class Repl:
         await self._turn(shell_prompt(command, body))
 
     async def _ticker(self) -> None:
-        """Toolbar: elapsed seconds and streaming size; prompt_toolkit redraws on invalidation."""
+        """The prompt block's row while a turn runs: elapsed seconds, the output estimate between
+        deltas; prompt_toolkit redraws on invalidation."""
         while True:
             await asyncio.sleep(0.25)
-            self.model.stream_chars = self.printer.buffered_chars
             self._invalidate()
 
     # -- output helpers --------------------------------------------------------------------
@@ -1144,9 +1167,10 @@ class Repl:
         policy = self.rt.loop.permissions
         info = policy.describe() if policy is not None else {"mode": self.model.mode, "session_grants": []}
         grants = ", ".join(info["session_grants"]) or "(none)"
+        prefixes = f" · session bash prefixes: {', '.join(info.get('session_allow_bash', []))}" if info.get("session_allow_bash") else ""
         auto = policy.auto if policy is not None else None
         classifier = f" · classifier {auto.model}" if auto is not None and info["mode"] == "auto" else ""
-        self.printer.message(f"mode {info['mode']}{classifier} · session grants: {grants}")
+        self.printer.message(f"mode {info['mode']}{classifier} · session grants: {grants}{prefixes}")
         return False
 
     async def _cmd_effort(self, args: str) -> bool:
@@ -1211,7 +1235,9 @@ class Repl:
 
     async def _cmd_model(self, args: str) -> bool:
         if not args:
-            self.printer.message(f"model: {self.rt.loop.model} (fast: {self.rt.loop.fast_model})")
+            policy = self.rt.loop.permissions
+            classifier = f" · classifier: {policy.auto.model}" if policy is not None and policy.auto is not None else ""
+            self.printer.message(f"model: {self.rt.loop.model} (fast: {self.rt.loop.fast_model}{classifier})")
         else:
             self.rt.loop.model = args
             self.model.model = args
@@ -1411,7 +1437,6 @@ class Repl:
                 self._invalidate()
         finally:
             ticker.cancel()
-            self.model.stream_chars = 0
             self.model.set_activity(None)
             self._invalidate()
 

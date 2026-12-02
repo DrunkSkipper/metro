@@ -44,7 +44,7 @@ def safe_text(text: str, *, tabs: bool = True) -> str:
     """Strip terminal control sequences from untrusted text (model output, tool results) and,
     for a row (`tabs`), put spaces for tabs: the terminal jumps a tab to its stop while `_cwidth`
     says nothing (wcswidth is -1 for a row holding one), so the padding, the row ledger and the
-    viewer's repaints all go wrong on it — read_file's `N<TAB>line` results, a tab-indented diff.
+    viewer's repaints all go wrong on it — Read's `N<TAB>line` results, a tab-indented diff.
     Model text is rich's, which spaces tabs line-relative: a streamed delta expanded on its own
     would count from column 0.
 
@@ -102,7 +102,7 @@ def diff_rows(diff: str) -> list[DiffRow]:
 DiffBoxRow = tuple[str, str, str, str, int]
 
 
-def _cut(text: str, width: int) -> str:
+def cut(text: str, width: int) -> str:
     """The first `width` display columns, `…` standing for what fell off; unchanged if it fits."""
     return text if cwidth(text) <= width else _head(text, width - 1) + "…"
 
@@ -126,7 +126,7 @@ def diff_box(diff: str, width: int) -> list[DiffBoxRow]:
             before, marker, after = "", "", text
         else:
             before, marker, after = num + " ", kind, " " + text
-        after = _cut(after, inner - cwidth(before) - cwidth(marker))
+        after = cut(after, inner - cwidth(before) - cwidth(marker))
         pad = inner - cwidth(before) - cwidth(marker) - cwidth(after)
         out.append((kind, before, marker, after, pad))
     out.append(("border", bottom, "", "", 0))

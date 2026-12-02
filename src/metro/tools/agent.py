@@ -156,7 +156,7 @@ class Agent:
         self._registry = registry  # where the control menu finds the sub-agents; None = none kept
         self.description = (
             "Run a sub-agent on a task of its own: a fresh conversation with the read-only tools "
-            "(read_file, list_dir, glob, grep, Skill) under the same instructions, for at most "
+            "(Read, list_dir, glob, grep, Skill) under the same instructions, for at most "
             "`max_turns` steps, whose final message is this call's result. Use it for research "
             "that would flood this conversation — a survey of the code, a question answered from "
             "many files. Launch several in one response to run them in parallel: "

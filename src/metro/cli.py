@@ -33,6 +33,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--provider", help="provider name from config (default: zai)")
     p.add_argument("--model", help="model id (default: the provider's)")
+    p.add_argument(
+        "--auto-mode-model",
+        help="the auto-mode permission classifier's model (default: the provider's auto_mode_model, else its fast model)",
+    )
     p.add_argument("--base-url", help="override the provider's base URL")
     p.add_argument("--max-tokens", type=int, help="max output tokens per response")
     p.add_argument(
@@ -70,6 +74,7 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         cfg,
         provider=args.provider or cfg.provider,
         model=args.model or cfg.model,
+        auto_mode_model=args.auto_mode_model or cfg.auto_mode_model,
         base_url=args.base_url or cfg.base_url,
         max_tokens=args.max_tokens or cfg.max_tokens,
         effort=args.effort or cfg.effort,

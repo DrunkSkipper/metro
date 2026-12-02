@@ -55,7 +55,7 @@ class ProviderConfig:
     max_tokens: int = 64_000
     cache_control: bool = True
     thinking: dict[str, Any] | None = None
-    auto_mode_model: str = ""  # classifier model for -p auto; empty = the main model
+    auto_mode_model: str = ""  # classifier model for -p auto; empty = the provider's fast_model, else the main model
     effort: str = "high"  # reasoning effort sent as output_config.effort (EFFORT_LEVELS)
 
     def resolve_key(self) -> str:
@@ -109,11 +109,14 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
     ),
 }
 
+SCRATCH = Path("/tmp")  # the system's scratch dir: a write root, allowed without asking
+
 DEFAULT_PERMISSIONS: dict[str, list[str]] = {
-    "allow_tools": ["read_file", "list_dir", "glob", "grep", "Skill"],
-    "ask_tools": ["write_file", "update_file", "bash", "mcp__*"],
+    "allow_tools": ["Read", "list_dir", "glob", "grep", "Skill"],
+    "ask_tools": ["write_file", "Update", "Bash", "mcp__*"],
     "deny_tools": [],
-    "allow_paths": ["~/.claude/projects/*/memory/*"],
+    # the memory dir and /tmp never ask: notes and scratch files (both write roots, `app.project_roots`)
+    "allow_paths": ["~/.claude/projects/*/memory/*", f"{SCRATCH}/*"],
     "allow_bash": [
         "git status",
         "git diff",
@@ -159,6 +162,7 @@ class Config:
     provider: str = "zai"
     providers: dict[str, ProviderConfig] = field(default_factory=lambda: {k: replace(v) for k, v in DEFAULT_PROVIDERS.items()})
     model: str | None = None  # overrides the provider's model
+    auto_mode_model: str = ""  # the auto-mode classifier's model; empty = the provider's auto_mode_model, else its fast_model
     base_url: str | None = None  # overrides the provider's base_url
     max_tokens: int | None = None
     effort: str | None = None  # overrides the provider's effort
@@ -196,6 +200,9 @@ class Config:
         return replace(
             pc,
             model=self.model or pc.model,
+            # the classifier is a utility call like a compaction summary: the fast model's job unless
+            # a config or --auto-mode-model names one
+            auto_mode_model=self.auto_mode_model or pc.auto_mode_model or pc.fast_model or pc.model,
             base_url=self.base_url or pc.base_url,
             max_tokens=self.max_tokens or pc.max_tokens,
             effort=self.effort or pc.effort,
@@ -235,6 +242,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
     for key in (
         "provider",
         "model",
+        "auto_mode_model",
         "base_url",
         "max_tokens",
         "effort",

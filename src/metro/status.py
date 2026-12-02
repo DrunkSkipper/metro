@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from metro.types import Usage
+
 if TYPE_CHECKING:
     from prompt_toolkit.styles import BaseStyle
 
@@ -56,15 +58,19 @@ class StatusModel:
     git_dirty: bool = False
     ctx_used: int = 0
     ctx_limit: int = 1_000_000
-    tokens_in: int = 0  # session totals
+    tokens_in: int = 0  # session totals (`/usage`, Telegram's closing line; not drawn live)
     tokens_out: int = 0
     cache_read: int = 0
     cost_usd: float = 0.0
+    step_in: int = 0  # the running turn's streaming step: its input — the context it carried, then the API's count
+    streaming: bool = False  # a step's response is under way: its output is the estimate below
+    turn_in: int = 0  # the running turn's finished steps: their inputs
+    turn_out: int = 0  # … and outputs
+    chars_per_token: float = 4.0  # the streaming step's output is estimated from its chars; re-measured per step
     turn: int = 0
     api_turn: int = 0
     activity: str | None = None  # None = idle
     activity_started: float | None = None
-    stream_chars: int = 0  # chars of the current message buffered so far (rendered at the end)
     queued: int = 0  # inputs waiting behind the running turn
     mcp_ok: int = 0
     mcp_total: int = 0
@@ -81,8 +87,40 @@ class StatusModel:
         elapsed = ""
         if self.activity_started is not None and now - self.activity_started >= 1:
             elapsed = f" {now - self.activity_started:.0f}s"
-        size = f" {human_tokens(self.stream_chars)} chars" if self.stream_chars else ""
-        return f"{self.activity}{elapsed}{size}"
+        return f"{self.activity}{elapsed}"
+
+    def step_started(self, expected_input: int = 0) -> None:
+        """The step's request is on its way (`TurnStep`): until the API reports the input, the
+        context the prompt carried stands in for it."""
+        self.streaming = True
+        self.step_in = expected_input
+
+    def step_usage(self, usage: Usage, *, done: bool, chars: int = 0) -> None:
+        """The API's count for the step (`StepUsage`): its input once it reports one (Z.ai's
+        message_start carries zeros — the stand-in stays), its output when the message is done —
+        and then its chars per output token (a short sample is noise) measure the next step's
+        live estimate."""
+        if done:
+            self.streaming = False
+            self.turn_in += usage.total_input
+            self.turn_out += usage.output_tokens
+            self.step_in = 0
+            if usage.output_tokens >= 32 and chars:
+                self.chars_per_token = chars / usage.output_tokens
+        elif usage.total_input:
+            self.step_in = usage.total_input
+
+    def end_turn(self) -> None:
+        """The running turn's counts are the running turn's: gone with it (a side question or a
+        compaction runs beside or without a turn and must not show the last one's)."""
+        self.streaming = False
+        self.step_in = self.turn_in = self.turn_out = 0
+
+    def turn_counts(self, chars: int) -> tuple[int, int]:
+        """(in, out) of the running turn so far: the inputs as reported, the finished steps'
+        output plus — while a step streams — its estimate from `chars` (`AgentLoop.streamed_chars`)."""
+        estimate = int(chars / self.chars_per_token) if self.streaming else 0
+        return self.turn_in + self.step_in, self.turn_out + estimate
 
     @property
     def ctx_pct(self) -> float:
@@ -135,8 +173,18 @@ class Seg:
     bold: bool = False  # on top of the style's colour; a theme override's own bold/nobold wins
 
 
-def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
-    now = now or time.monotonic()
+def split_activity(text: str) -> tuple[str, str]:
+    """The activity's mark and its text: `⏵` is the loop's own, for an executing tool (the call
+    line has the arguments); every other — streaming, a permission wait, an auto-check, a
+    compaction — is `…`. ('', '') when idle."""
+    if not text:
+        return "", ""
+    if text.startswith("⏵"):
+        return "⏵", text[1:].strip()
+    return "…", text
+
+
+def segments(m: StatusModel) -> list[Seg]:
     # ✻ rather than the robbyrussell ➜: the bar must never be mistaken for the zsh prompt
     segs: list[Seg] = [Seg("✻ ", "green", bold=True), Seg(m.cwd.name, "cyan")]
     if m.git_branch:
@@ -152,12 +200,9 @@ def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
         segs += [Seg(" ", "dim"), Seg(m.model, "cyan", bold=True)]
     if m.effort:
         segs += [Seg(" ", "dim"), Seg(f"effort {m.effort}", "magenta", bold=True)]
-    activity = m.activity_text(now)
-    if activity:
-        mark = "⏵" if activity.startswith("⏵") else "…"
-        text = activity[1:].strip() if activity.startswith("⏵") else activity
-        segs += [Seg(" ", "dim"), Seg(f"{mark} {text}", "yellow")]
-    if m.turn and activity:
+    # what the turn is doing (`… streaming…`, `⏵ executing Bash`) is not here: it is the prompt
+    # block's row above the thinking line, with the turn's token count (`Repl._prompt_message`)
+    if m.turn and m.activity:
         segs += [Seg(" ", "dim"), Seg(f"turn {m.turn}", "dim"), Seg(f" · {m.api_turn}", "dim")]
     if m.queued:
         segs += [Seg(" ", "dim"), Seg(f"{m.queued} queued", "yellow")]
@@ -167,15 +212,8 @@ def segments(m: StatusModel, now: float | None = None) -> list[Seg]:
         segs += [Seg(" ", "dim"), Seg(f"{pct:.0f}%", "yellow", bold=True)]
         if pct >= 80:
             segs.append(Seg(f" ({human_tokens(m.ctx_used)}/{human_tokens(m.ctx_limit)})", "dim"))
-    if m.tokens_in or m.tokens_out:
-        segs += [
-            Seg(" ", "dim"),
-            Seg(f"↓ {human_tokens(m.tokens_in)}", "dim"),
-            Seg(" · ", "dim"),
-            Seg(f"↑ {human_tokens(m.tokens_out)}", "dim"),
-        ]
-        if m.cache_read:
-            segs += [Seg(" · ", "dim"), Seg(f"cache {human_tokens(m.cache_read)}", "dim")]
+    # the session's token totals are not here: `/usage` has them, and while a turn runs the
+    # prompt block's row above the thinking line counts that turn (`Repl._prompt_message`)
     if m.cost_usd:
         segs += [Seg(" ", "dim"), Seg(f"${m.cost_usd:.4f}", "dim")]
     segs += [Seg(" ", "dim"), Seg(m.mode, "red" if m.mode == "yolo" else "dim")]
@@ -245,14 +283,16 @@ class StatusTheme:
 DEFAULT_THEME = StatusTheme()
 
 
-def render_toolbar(m: StatusModel, now: float | None = None, *, theme: StatusTheme | None = None) -> list[tuple[str, str]]:
+def render_toolbar(m: StatusModel, *, theme: StatusTheme | None = None) -> list[tuple[str, str]]:
     """prompt_toolkit formatted text fragments for `bottom_toolbar`. The row background is not
     baked in here: `theme.toolbar_style()` paints the whole Window, fragments only colour text."""
     theme = theme or DEFAULT_THEME
-    return [(theme.pt_style(s.style, bold=s.bold), s.text) for s in segments(m, now)]
+    return [(theme.pt_style(s.style, bold=s.bold), s.text) for s in segments(m)]
 
 
-def render_telegram(m: StatusModel, now: float | None = None) -> str:
+def render_telegram(m: StatusModel, now: float | None = None, *, chars: int = 0) -> str:
+    """The live status text; `chars` is the running step's (`AgentLoop.streamed_chars`), for the
+    turn's output estimate — the same count the REPL's prompt block shows."""
     parts = [m.model] if m.model else []
     if m.turn:
         parts.append(f"turn {m.turn}")
@@ -261,8 +301,12 @@ def render_telegram(m: StatusModel, now: float | None = None) -> str:
         parts.append(activity)
     if m.ctx_used:
         parts.append(f"ctx {m.ctx_pct:.0f}%")
-    if m.tokens_in or m.tokens_out:
-        parts.append(f"in {human_tokens(m.tokens_in)} out {human_tokens(m.tokens_out)}")
+    tokens_in, tokens_out = m.turn_counts(chars)
+    # a count the API has not reported yet (Z.ai's message_start, a first request's context) is
+    # left out, not shown as 0
+    counts = [f"{word} {human_tokens(n)}" for word, n in zip(("in", "out"), (tokens_in, tokens_out), strict=True) if n]
+    if counts:
+        parts.append(" ".join(counts))
     if m.cost_usd:
         parts.append(f"${m.cost_usd:.4f}")
     return " · ".join(parts)

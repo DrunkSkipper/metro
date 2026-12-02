@@ -14,7 +14,9 @@ from metro.status import (
     render_telegram,
     render_toolbar,
     segments,
+    split_activity,
 )
+from metro.types import Usage
 
 
 def text(m: StatusModel) -> str:
@@ -48,16 +50,58 @@ def test_human_tokens() -> None:
 
 
 def test_toolbar_has_every_segment(tmp_path: Path) -> None:
+    """The bar: cwd, git, model, the turn's progress while something runs, context %, cost, mode,
+    MCP, the session — not what the turn is doing (`… streaming…`, `⏵ executing bash`) nor the
+    session's token totals: the first is the prompt block's row above the thinking line with the
+    turn's own count (`Repl._prompt_message`), the second `/usage`'s. Telegram's text has both."""
     m = sample(tmp_path)
     m.set_activity("⏵ bash ls")
     line = text(m)
-    assert line.startswith("✻ harness git:(main)✗ glm-5.4 ⏵ bash ls")
-    assert "turn 3 · 2" in line and " 12% ↓ 1.2k" in line
-    assert "↑ 567 · cache 9.9k" in line
-    assert "$0.0123" in line and " ask " in line and "mcp 2/3" in line and "#20261129" in line
+    assert line.startswith("✻ harness git:(main)✗ glm-5.4 turn 3 · 2 12% $0.0123")
+    assert "bash ls" not in line and "↓" not in line and "cache" not in line
+    assert " ask " in line and "mcp 2/3" in line and "#20261129" in line
     assert all(isinstance(t, str) for _, t in render_toolbar(m))
-    tg = render_telegram(m)
+    m.set_activity(None)
+    assert "turn" not in text(m)  # the progress shows while something runs only
+    m.set_activity("⏵ bash ls")
+    m.step_started(expected_input=1234)
+    tg = render_telegram(m, chars=400)
     assert tg.startswith("glm-5.4 · turn 3 · ⏵ bash ls") and "ctx 12%" in tg and "$0.0123" in tg
+    assert "in 1.2k out 100" in tg and "out 567" not in tg  # the turn's count (400 chars at 4 a token), not the totals
+
+
+def test_turn_counts_follow_the_steps_and_estimate_the_stream(tmp_path: Path) -> None:
+    """`step_started` (the request on its way) stands the context it carries in for its input until
+    the API reports one: Anthropic's message_start does, Z.ai's carries zeros and the stand-in
+    stays; `step_usage` done makes the step's input and output final — and its chars per output
+    token measure the next step's live estimate (a short sample is noise). `turn_counts` adds the
+    streaming step's estimate from its chars; `end_turn` clears it all: the counts are the running
+    turn's, never the last one's."""
+    m = StatusModel(cwd=tmp_path / "x")
+    assert m.turn_counts(0) == (0, 0)
+    m.step_started(expected_input=200)
+    assert m.turn_counts(400) == (200, 100)  # four chars a token until measured
+    m.step_usage(Usage(), done=False)
+    assert m.turn_counts(0) == (200, 0)  # zeros reported: nothing learned
+    m.step_usage(Usage(input_tokens=10), done=False)
+    assert m.turn_counts(0) == (10, 0)
+    m.step_usage(Usage(input_tokens=100, output_tokens=40, cache_read_input_tokens=50), done=True, chars=120)
+    assert m.turn_counts(0) == (150, 40) and m.chars_per_token == 3.0
+    m.step_started(expected_input=190)
+    assert m.turn_counts(90) == (340, 70)  # the first step's input and output plus 90 chars at 3
+    m.step_usage(Usage(input_tokens=160), done=False)
+    assert m.turn_counts(90) == (310, 70)  # the report replaces the stand-in
+    m.step_usage(Usage(input_tokens=160, output_tokens=5), done=True, chars=2)
+    assert (m.turn_in, m.turn_out) == (310, 45) and m.chars_per_token == 3.0  # two chars for five tokens: noise
+    m.end_turn()
+    assert m.turn_counts(500) == (0, 0) and m.chars_per_token == 3.0  # the measure stays for the next turn
+
+
+def test_split_activity() -> None:
+    assert split_activity("") == ("", "")
+    assert split_activity("⏵ executing slow 3s") == ("⏵", "executing slow 3s")
+    assert split_activity("streaming… 12s") == ("…", "streaming… 12s")
+    assert split_activity("compacting") == ("…", "compacting")
 
 
 def test_segments_follow_claude_code_palette(tmp_path: Path) -> None:

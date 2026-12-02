@@ -23,7 +23,7 @@ from metro.config import Config, load_config
 from metro.layout import GLYPH
 from metro.repl import Repl
 from metro.session import find_session, list_sessions, read_records
-from metro.status import StatusTheme
+from metro.status import StatusTheme, render_toolbar
 from metro.theme import MONOKAI
 from metro.types import (
     Message,
@@ -31,9 +31,13 @@ from metro.types import (
     MessageStart,
     ProviderEvent,
     Role,
+    StopReason,
     TextBlock,
     TextDelta,
     ThinkingDelta,
+    ToolInputDelta,
+    ToolUseBlock,
+    ToolUseStart,
     Usage,
     user_message,
 )
@@ -111,7 +115,7 @@ async def test_bang_cancel_is_130_and_a_tool_fault_is_a_line(tmp_path: Path) -> 
     assert repl.exit_code == 130 and not repl.in_shell and fake.requests == []
 
     class Broken:
-        name = "bash"
+        name = "Bash"
 
         async def run(self, args: dict[str, Any], ctx: Any) -> None:
             raise RuntimeError("no shell today")
@@ -297,15 +301,15 @@ async def test_exit_line_says_how_to_resume_and_the_apps_wait_like_vim(tmp_path:
 
     from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 
-    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("ok")]))
     out = io.StringIO()
-    repl = ScriptedRepl(Config(), tmp_path, script=["/usage"], runtime=rt, out=out, history=None)
+    repl = ScriptedRepl(Config(), tmp_path, script=["hi", "/usage"], runtime=rt, out=out, history=None)
     code = await repl.run()
     text = out.getvalue()
     last = text.rstrip().split("\n")[-1]
     sid = rt.session.id
     assert code == 0 and last == f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions"
-    assert "turns 0" in text  # the command ran before it
+    assert "turns 1" in text  # the command ran after the turn
     assert (repl.pt.app.timeoutlen, repl.pt.app.ttimeoutlen) == (KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT)
     from prompt_toolkit.application import Application
 
@@ -321,22 +325,48 @@ async def test_exit_line_says_how_to_resume_and_the_apps_wait_like_vim(tmp_path:
     assert (seen[0].timeoutlen, seen[0].ttimeoutlen) == (KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT)
 
 
+async def test_a_repl_that_recorded_nothing_saves_no_session(tmp_path: Path) -> None:
+    """No turn, no saved context: the session file is never created — not by `/usage`, by
+    `/clear` (its `session_end` record included) or on exit — `/sessions` does not list it, and
+    the exit line names no way back, there being nothing to resume. The first turn creates it,
+    the `session_start` header first."""
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("ok")]))
+    first = rt.session
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=["/usage", "/clear", "/sessions", "hi"], runtime=rt, out=out, history=None)
+    import metro.repl as repl_mod
+
+    orig_build = repl_mod.build_runtime
+    repl_mod.build_runtime = lambda cfg, cwd, on_activity=None, **kw: build_runtime(  # type: ignore[assignment]
+        cfg, cwd, provider=FakeProvider([Say("ok")]), on_activity=on_activity
+    )
+    try:
+        assert await repl.run() == 0
+    finally:
+        repl_mod.build_runtime = orig_build  # type: ignore[assignment]
+    text = out.getvalue()
+    assert "turns 0" in text and "started a new session" in text and "no sessions for this directory" in text
+    assert not first.path.exists() and not first.started
+    assert repl.rt.session.started and [r["type"] for r in read_records(repl.rt.session.path)[:2]] == ["session_start", "turn_start"]
+    assert text.count("resume: metro --resume") == 1 and f"resume: metro --resume {repl.rt.session.id}" in text
+
+
 async def test_sessions_lists_this_directory_and_all_of_them(tmp_path: Path) -> None:
     """`/sessions`: this directory's sessions, the id `/resume` takes, the first prompt; `/sessions
     all`: every directory's, each with its directory (`~` for home). A session started elsewhere
-    is not in the bare list."""
+    is not in the bare list; the REPL's own is, once a turn saved it."""
     from metro.session import SessionStore
 
     elsewhere = SessionStore.create(cwd=tmp_path / "elsewhere", model="fake", provider="fake", system_prompt="s")
     elsewhere.append("turn_start", turn=1)
     elsewhere.close()
-    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("ok")]))
     out = io.StringIO()
-    repl = ScriptedRepl(Config(), tmp_path, script=["/sessions", "/sessions all", "/sessions x"], runtime=rt, out=out, history=None)
+    repl = ScriptedRepl(Config(), tmp_path, script=["hi", "/sessions", "/sessions all", "/sessions x"], runtime=rt, out=out, history=None)
     await repl.run()
     rows = [ln for ln in out.getvalue().split("\n") if " turns · " in ln]
     bare, every = rows[:1], rows[1:]  # this directory's one session; then both, newest first
-    assert bare[0].startswith(rt.session.id) and "terminal · 0 turns" in bare[0] and "elsewhere" not in bare[0]
+    assert bare[0].startswith(rt.session.id) and "terminal · 1 turns" in bare[0] and "elsewhere" not in bare[0]
     assert [r.split(" · ")[0] for r in every] == [rt.session.id, elsewhere.id]  # created second, listed second
     assert f" · {tmp_path} · " in every[0] and f" · {tmp_path / 'elsewhere'} · " in every[1]  # the directory after the id
     assert "usage: /sessions [all]" in out.getvalue()
@@ -795,6 +825,73 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, mon
         await rt.aclose()
 
 
+async def test_the_running_turn_s_row_sits_above_the_thinking_line(tmp_path: Path) -> None:
+    """While a turn runs, the prompt block's first row is what the turn is doing with the turn's
+    tokens: `… streaming…` as soon as the API takes the request — its input counted, the output
+    estimated from the chars streamed so far, thinking included — then `⏵ executing <tool>` once
+    the step is done, its output the API's count; the thinking tail line sits under it. Idle,
+    nothing — and the toolbar carries neither the activity nor the totals."""
+    streaming, running = asyncio.Event(), asyncio.Event()
+    args = '{"text": "x"}'  # the tool input as the API streams it: 14 chars, counted like text
+    streamed = len("let me think " * 10) + len("hello " * 40) + len(args)  # 394: 98 tokens at four a token
+
+    class SlowSay(FakeProvider):
+        async def stream(self, **kw: Any) -> AsyncIterator[ProviderEvent]:
+            if not self.requests:  # the first response streams, then waits
+                self.requests.append(kw)
+                yield MessageStart(Usage(input_tokens=10))
+                yield ThinkingDelta("let me think " * 10)
+                yield TextDelta("hello " * 40)
+                yield ToolUseStart("t1", "slow")
+                yield ToolInputDelta("t1", args)
+                await streaming.wait()
+                yield MessageDone(
+                    Message(
+                        role=Role.ASSISTANT,
+                        content=[TextBlock("hello " * 40), ToolUseBlock("t1", "slow", {"text": "x"})],
+                        stop_reason=StopReason.TOOL_USE,
+                        usage=Usage(input_tokens=100, output_tokens=50, cache_read_input_tokens=50),
+                    )
+                )
+                return
+            async for ev in super().stream(**kw):
+                yield ev
+
+    slow = FakeTool("slow", block=running)
+    fake = SlowSay([Call("slow", {"text": "x"}), Say("done")])
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    try:
+        repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+        assert repl._prompt_message() == GLYPH  # idle: no row
+        repl._start_turn("hi")
+        async with asyncio.timeout(5):
+            while rt.loop.streamed_chars == 0:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        yellow, dim = repl.theme.pt_style("yellow"), repl.theme.pt_style("dim")
+        think = repl.printer.thinking_lines(shutil.get_terminal_size().columns - 2, 1)[0]
+        assert repl._prompt_message() == [
+            (yellow, "… streaming…"),
+            (dim, f" · ↓ 10 · ↑ {streamed // 4}"),
+            ("", "\n"),
+            (dim, f"✻ {think}\n"),
+            ("", GLYPH),
+        ]
+        assert "streaming" not in fragment_list_to_text(render_toolbar(repl.model, theme=repl.theme))
+        streaming.set()  # the first step finishes: its output is the API's 50; the call it made blocks
+        async with asyncio.timeout(5):
+            while rt.loop._active_tools == 0:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert repl._prompt_message()[:3] == [(yellow, "⏵ executing slow"), (dim, " · ↓ 150 · ↑ 50"), ("", "\n")]
+        assert repl.model.chars_per_token == pytest.approx(streamed / 50)  # measured on the finished step
+        repl._cancel()
+        await repl._wait_idle()
+        assert repl._prompt_message() == GLYPH  # the counts were the turn's
+    finally:
+        await rt.aclose()
+
+
 async def test_run_loop_shows_the_transcript_then_reprompts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     import metro.repl as repl_mod
     from metro.repl import _TranscriptSignal
@@ -878,9 +975,44 @@ async def test_allow_question_is_a_yellow_layout_row(tmp_path: Path, monkeypatch
             task.cancel()
 
     assert await run() == 0
-    question = "  Allow? [y]es [n]o [a]lways (this session)\n"
+    question = "  Allow? [y]es [n]o [a]lways this session\n"
     assert seen and (f"bold {MONOKAI.warn}", question) in seen[0]  # a layout row above the glyph
     assert "Allow?" not in out.getvalue()  # the question is layout, not a printed line
+
+
+async def test_a_bash_ask_spells_out_the_prefix_and_the_classifier_s_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`a` on a bash command grants its first plain word: the question says so (`always rm… this
+    session`); and the classifier's own "ask" is explained under the call line (`auto-check: …`),
+    here the fake provider's verdict-less answer."""
+    from conftest import Call
+
+    fake = FakeProvider([Call("Bash", {"command": "rm x.py"}), Say("done")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("Bash", output="removed"))
+    out = io.StringIO()
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    repl = ScriptedRepl(Config(), tmp_path, script=["go", ""], runtime=rt, out=out, history=None)
+    seen: list[object] = []
+
+    async def answerer() -> None:
+        async with asyncio.timeout(5):
+            while repl.pending is None:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        seen.append(repl.pending.reason)
+        seen.append(str(repl._prompt_message()))
+        repl._answer("always")  # the `a` key's value
+
+    async def run() -> int:
+        task = asyncio.create_task(answerer())
+        try:
+            return await repl.run()
+        finally:
+            task.cancel()
+
+    assert await run() == 0
+    assert seen[0] == "no verdict" and "[a]lways rm… this session" in seen[1]  # type: ignore[operator]
+    assert "  auto-check: no verdict" in out.getvalue()
+    assert rt.loop.permissions.describe()["session_allow_bash"] == ["rm"]  # what `a` (always) granted
 
 
 async def test_accepted_inputs_are_echoed_as_bold_transcript_lines(tmp_path: Path) -> None:
@@ -1340,8 +1472,7 @@ async def test_btw_answers_outside_the_session(tmp_path: Path) -> None:
     assert req["system"].startswith(rt.loop.system)  # …plus SIDE_QUESTION_PROMPT
     assert "Side question" in req["system"][len(rt.loop.system) :]
     assert rt.loop.messages == [] and rt.loop.turn == 0 and repl.model.turn == 0
-    kept = [r for r in read_records(rt.session.path) if r["type"] != "session_start"]
-    assert kept == []  # no turn_start / message / turn_end: the session file never grew
+    assert not rt.session.path.exists()  # nothing recorded: the session was never saved at all
 
 
 async def test_btw_typed_during_a_turn_goes_out_beside_it(tmp_path: Path) -> None:
@@ -1567,14 +1698,17 @@ async def test_resume_choices_are_scanned_off_the_keystroke(tmp_path: Path) -> N
     """`/resume` completion never scans transcripts on the keystroke: the first call returns at
     once (empty), the scan runs in a thread and lands for the next keystroke; a prompt change
     while it runs drops its result, and the next call scans again."""
-    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    from conftest import collect
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("ok")]))
+    await collect(rt.loop, "q")  # the runtime's own session, on disk
     out = io.StringIO()
     repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
     assert repl._session_choices() == []  # nothing on the keystroke
     await asyncio.gather(*repl._tasks)
     choices = repl._session_choices()
     assert [c[0] for c in choices] == [m.id for m in list_sessions(cwd=tmp_path, limit=8)]
-    assert choices  # the runtime's own session, at least
+    assert choices == [(rt.session.id, "1 turns · q")]  # its own session, saved by the turn
     repl._sessions = None
     repl._session_choices()  # a scan on its way…
     repl._sessions = None  # …the prompt changed again before it landed
@@ -1812,7 +1946,7 @@ async def test_hooks_command_lists_them(tmp_path: Path) -> None:
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     rt.hooks = Hooks(  # type: ignore[assignment]
         {
-            "PreToolUse": (HookGroup("bash", (Hook("echo pre", timeout=5),)),),
+            "PreToolUse": (HookGroup("Bash", (Hook("echo pre", timeout=5),)),),
             "Stop": (HookGroup(None, (Hook("notify.sh", async_=True),)),),
         },
         cwd=tmp_path,
@@ -1824,7 +1958,7 @@ async def test_hooks_command_lists_them(tmp_path: Path) -> None:
     repl = ScriptedRepl(Config(), tmp_path, script=["/hooks"], runtime=rt, out=out, history=None)
     await repl.run()
     text = out.getvalue()
-    assert "PreToolUse · bash: echo pre  [5s]" in text and "Stop: notify.sh  [async]" in text
+    assert "PreToolUse · Bash: echo pre  [5s]" in text and "Stop: notify.sh  [async]" in text
     assert "! settings.json: PreToolUse: a hook without a command" in text
 
 

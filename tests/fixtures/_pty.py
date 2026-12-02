@@ -43,6 +43,13 @@ import pyte
 ROOT = Path(__file__).resolve().parents[2]
 DSR = "\x1b[6n"  # cursor position report: prompt_toolkit asks after every write
 PROMPT = "run the two commands"
+WIDE_ANSWER = (
+    "- **`src/metro/status.py`** — `step_started` / `step_usage` / `turn_counts` / `end_turn`: finished steps "
+    "exact; the streaming step's output estimated from its chars, with chars-per-token re-measured on each "
+    "finished step (live `↑ 768` vs the final 820 in the real run).\n- a short bullet after it.\n\n"
+    "A closing paragraph that is also long enough to wrap past the right edge of a narrow terminal, so the "
+    "row after it can be checked too: the usage line."
+)
 
 
 def _conftest() -> Any:
@@ -69,31 +76,35 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
 
     c = _conftest()
     script = [
-        c.Calls(("bash", {"command": "echo ok"}), ("bash", {"command": "false"})),
+        c.Calls(("Bash", {"command": "echo ok"}), ("Bash", {"command": "false"})),
         c.Say("done"),
     ]
     if mode == "transcript":
         script = [
             c.Call(
-                "bash",
+                "Bash",
                 {"command": "echo ok"},
                 think="Plan first.\n\n- check `pytest`\n- **then** run",
             ),
             c.Say("All **good**.\n\n```python\nx = 1\n```"),
         ]
     if mode == "inject":
-        script = [c.Call("bash", {"command": "sleep 4"}), c.Say("first with the addition")]
+        script = [c.Call("Bash", {"command": "sleep 4"}), c.Say("first with the addition")]
+    if mode == "wide":
+        # an answer with a bullet longer than the terminal is wide: the terminal wraps it, and
+        # every row of it must keep the ground and the rows under it must start where they should
+        script = [c.Say(WIDE_ANSWER)]
     if mode == "live":
         # Ctrl-O while the call runs: the viewer must show the answer as it lands, and the rows
         # the REPL writes meanwhile must wait for it
-        script = [c.Call("bash", {"command": "sleep 4"}), c.Say("the **late** answer")]
+        script = [c.Call("Bash", {"command": "sleep 4"}), c.Say("the **late** answer")]
     if mode == "btw":
         # requests in order: the turn's first call (slow), the side question sent beside it, the
         # turn's second call, the turn's answer
         script = [
-            c.Call("bash", {"command": "sleep 2"}),
+            c.Call("Bash", {"command": "sleep 2"}),
             c.Say("side answer"),
-            c.Call("bash", {"command": "echo second"}),
+            c.Call("Bash", {"command": "echo second"}),
             c.Say("turn done"),
         ]
     cfg = Config(permission_mode="yolo", no_mcp=True)
@@ -231,6 +242,25 @@ def run_repl(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> tup
         t.close()
         raise
     return t.screen, t.shots
+
+
+def run_wide(width: int = 60, height: int = 14, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """An answer with a bullet and a paragraph longer than the terminal is wide (`WIDE_ANSWER`):
+    the terminal wraps them; the screen after the turn shows every word, the rows under the long
+    ones start where they should, and the usage line closes the turn."""
+    t = _Pty(width, height, mode="wide")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("turn", "api turn", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
 
 
 def run_fresh_page(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, Any]:
@@ -530,6 +560,12 @@ def main(argv: list[str]) -> int:
         width = int(argv[1]) if len(argv) > 1 else 80
         height = int(argv[2]) if len(argv) > 2 else 26
         for label, screen in run_btw(width, height).items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] == ["--wide"]:
+        width = int(argv[1]) if len(argv) > 1 else 60
+        height = int(argv[2]) if len(argv) > 2 else 14
+        for label, screen in run_wide(width, height).items():
             print(dump(screen, label))
         return 0
     if argv[:1] == ["--ctrl-d"]:

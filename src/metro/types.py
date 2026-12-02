@@ -314,6 +314,7 @@ class Deny:
 @dataclass(slots=True)
 class Ask:
     preview: str
+    reason: str = ""  # the auto-mode classifier's, when it was the one sending the call to the user
 
 
 Decision = Allow | Deny | Ask
@@ -371,6 +372,17 @@ class TurnStarted:
 @dataclass(slots=True)
 class TurnStep:
     api_turn: int
+    context_used: int = 0  # the context the request carries (the last response's next_context)
+
+
+@dataclass(slots=True)
+class StepUsage:
+    """A step's usage as the API reports it: `done` False at `message_start` — the request's input,
+    what the model reads now — and True at `message_done`, its output too. The frontends' live
+    token count of the running turn (`StatusModel.step_usage`)."""
+
+    usage: Usage
+    done: bool
 
 
 @dataclass(slots=True)
@@ -391,11 +403,13 @@ class ToolCallStarted:
 
 @dataclass(slots=True)
 class PermissionRequest:
-    """The loop awaits `future` (True = allow); the frontend resolves it."""
+    """The loop awaits `future` (True = allow); the frontend resolves it. `reason` is the
+    classifier's when its "ask" sent the call here (`Ask.reason`), shown with the question."""
 
     call: ToolCall
     preview: str
     future: asyncio.Future[bool]
+    reason: str = ""
 
 
 @dataclass(slots=True)
@@ -461,6 +475,7 @@ class HookNotice:
 UIEvent = (
     TurnStarted
     | TurnStep
+    | StepUsage
     | UserInjected
     | TextDelta
     | ThinkingDelta
@@ -479,7 +494,7 @@ UIEvent = (
 
 def preview_of(name: str, args: dict[str, Any]) -> str:
     """One-line human summary of a tool call for rendering and permission prompts."""
-    if name == "bash":
+    if name == "Bash":
         s = str(args.get("command", ""))
     elif name == "Agent":  # its few words of description, never the whole prompt
         s = str(args.get("description", ""))

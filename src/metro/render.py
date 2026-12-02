@@ -34,6 +34,7 @@ from metro.types import (
     PermissionDecided,
     PermissionRequest,
     RetryScheduled,
+    StepUsage,
     TextDelta,
     ThinkingDelta,
     ToolCallFinished,
@@ -48,13 +49,20 @@ _RESET = "\x1b[0m"
 _BOLD = "\x1b[1m"  # an attribute, not a colour: the theme has no say in it
 
 
+def always_choice(policy: Any, call: Any) -> str:
+    """The `a` key's wording: `always rm… this session` for a bash command with a prefix to
+    grant (`PermissionPolicy.always_hint`), `always this session` otherwise."""
+    hint = policy.always_hint(call) if policy is not None else ""
+    return f"[a]lways {hint}… this session" if hint else "[a]lways this session"
+
+
 def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = input) -> Any:
     """y / n / a(always, this session) on a terminal; deny without one (scripts never hang)."""
 
     async def ask(req: PermissionRequest) -> bool:
         if not sys.stdin.isatty():
             return False  # the Printer explains; scripts must never hang on a prompt
-        choices = "  Allow? [y]es [n]o [a]lways (this session): " if policy else "  Allow? [y]es [n]o: "
+        choices = f"  Allow? [y]es [n]o {always_choice(policy, req.call)}: " if policy else "  Allow? [y]es [n]o: "
         try:
             answer = (await asyncio.to_thread(input_fn, choices)).strip().lower()
         except EOFError:
@@ -307,15 +315,18 @@ class Printer:
         open instead of erasing it, and a side answer needs no quiet moment to print in. Rich
         renders into a buffer with the terminal's own colour system and width — a probe Console
         on the stream reads both (a buffer on its own would detect neither) — in the theme's
-        markdown rules (`rich_theme`). `questions`: an answer, whose questions to the user are set
-        bold (`model_markdown`); the thinking is not."""
-        probe = Console(file=self.out or sys.stdout, color_system="auto" if self.color else None, soft_wrap=True)
+        markdown rules (`rich_theme`), wrapping to that width itself: rich draws a list item
+        through its line renderer, which under soft wrap cropped it at the width instead of
+        letting the terminal wrap it (a bullet longer than the screen lost its tail, 2026-12-01),
+        so no row relies on the terminal's wrapping and a wrapped item gets its hanging indent.
+        `questions`: an answer, whose questions to the user are set bold (`model_markdown`); the
+        thinking is not."""
+        probe = Console(file=self.out or sys.stdout, color_system="auto" if self.color else None)
         buf = io.StringIO()
         Console(
             file=buf,
             width=probe.width,
             color_system=probe.color_system,
-            soft_wrap=True,
             legacy_windows=False,
             theme=rich_theme(self.theme),
         ).print(
@@ -323,7 +334,10 @@ class Printer:
             markup=False,
             highlight=False,
         )
-        self._write(buf.getvalue())
+        # rich left-justifies, padding every wrapped line to its width: plain trailing spaces are
+        # nothing on the theme's ground and clutter a pipe, so they go; a code block's pad sits
+        # inside its background's SGR and stays
+        self._write("\n".join(line.rstrip(" ") for line in buf.getvalue().split("\n")))
 
     # -- thinking ----------------------------------------------------------------------
 
@@ -501,6 +515,8 @@ class Printer:
             v = getattr(ev, f.name)
             if type(v) is str:  # not StopReason & co., which subclass str
                 setattr(ev, f.name, safe_text(v, tabs=rows))
+        if isinstance(ev, StepUsage):  # the status models' (the REPL's row, Telegram's text); nothing to draw
+            return
         if isinstance(ev, ThinkingDelta):
             if self.show_thinking:
                 self._think.append(ev.text)
@@ -532,6 +548,8 @@ class Printer:
             self._flush_text()
             name = safe_text(ev.call.name)  # the ToolCall is shared with the loop; never mutate it
             self._line(f"  {self._c(self.theme.warn_code, '⚠')} {self._c(_BOLD, name)}: {ev.preview}")
+            if ev.reason:  # the classifier's own "ask": why the user is asked, dim under the call
+                self._line(self._c(self.theme.dim_code, f"  auto-check: {safe_text(ev.reason)}"))
             if not sys.stdin.isatty():
                 self._line(self._c(self.theme.dim_code, "  [no terminal to ask — denied]"))
             allowed = await self.ask(ev)

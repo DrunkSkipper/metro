@@ -1,7 +1,7 @@
-"""File tools: read_file, write_file, update_file, list_dir.
+"""File tools: Read, write_file, Update, list_dir.
 
-Writes are confined to the write roots (cwd + the memory dir + metro's own checkout); reads are
-unrestricted. write_file and update_file answer with a one-line summary and a unified diff of
+Writes are confined to the write roots (cwd + the memory dir + /tmp + metro's own checkout); reads are
+unrestricted. write_file and Update answer with a one-line summary and a unified diff of
 the change: the model checks where its edit landed, the REPL shows the summary line, Ctrl-O the
 diff — the output carries both apart (`summary`, `diff`) for the frontends.
 """
@@ -39,7 +39,7 @@ def _int_arg(args: dict[str, Any], key: str, default: int) -> int | str:
 
 
 class ReadFile:
-    name = "read_file"
+    name = "Read"
     is_read_only = True
     description = (
         "Read a text file from the local filesystem. Returns lines numbered `cat -n` style; "
@@ -112,7 +112,7 @@ class WriteFile:
         "Write a whole file (creating parent directories as needed), replacing its content if it "
         "exists. An existing file must have been read in this session first. The result is a "
         "summary line and, when replacing a file, a unified diff of the change. Only paths inside "
-        "the working directory, the memory directory and metro's own source can be written."
+        "the working directory, the memory directory, /tmp and metro's own source can be written."
     )
     input_schema = schema(
         {"path": _PATH, "content": {"type": "string", "description": "full file content"}},
@@ -138,7 +138,7 @@ class WriteFile:
 
 
 class UpdateFile:
-    name = "update_file"
+    name = "Update"
     is_read_only = False
     description = (
         "Exact string replacement in an existing file. old_string must match the file text "
@@ -202,9 +202,9 @@ async def _writable(path_arg: str, ctx: ToolContext, verb: str, *, must_exist: b
     if must_exist and not info.is_file:
         raise _Refused(f"{target} is not a regular file")
     if info.exists and target not in ctx.read_files:
-        raise _Refused(f"{target} has not been read in this session; read_file it first")
+        raise _Refused(f"{target} has not been read in this session; read it with Read first")
     if must_exist and info.mtime != ctx.read_files[target]:
-        raise _Refused(f"{target} was modified since it was read; read_file it again")
+        raise _Refused(f"{target} was modified since it was read; Read it again")
     return target, info
 
 

@@ -119,9 +119,21 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   > MCP trust > class default (`is_read_only` → allow, else ask). Bash: an allow-prefix must
   cover *every* shell segment, a deny prefix any one (including inside `$(...)`/backticks), and
   a command with substitution, backticks, redirection, a background job or a newline is never
-  auto-allowed by a prefix. Double quotes do not suppress `$(...)` — only single quotes do.
-  In `auto` mode only the "ask" bucket goes to the classifier model (`auto_mode.py`); static
-  rules always win. The loop takes a `PermissionPolicy` as it is (`decide_async`, `.auto`) — the
+  auto-allowed by a prefix — a session prefix included. Double quotes do not suppress `$(...)`
+  — only single quotes do. `a` (always) on a Bash command grants
+  the exact command and its `always_prefix` (the first plain command's word — `rm`, or two for a
+  wrapper: `git push`, `uv add`) as a session prefix, added to the configured ones, so a later
+  simple command made of it and allowed segments runs unasked; the question says what it grants
+  (`always_choice` → `always rm… this session`); any other tool is granted by name.
+  In `auto` mode only the "ask" bucket goes to the classifier model (`auto_mode.py`; the
+  provider's `fast_model` by default — `auto_mode_model` top-level or per provider names another),
+  and the classifier's own "ask" carries its reason to the question (`Ask.reason` → a dim
+  `auto-check: …` under the call line); static rules always win. The write roots
+  (`app.project_roots`: cwd, the memory dir, `/tmp`, the
+  configured `[tools] write_roots`, metro's own checkout) confine the write tools; `allow_paths`
+  (default: the memory dir and `/tmp/*`) lets a write through without the ask — a pattern's
+  literal prefix is resolved (`/tmp/*` is `/private/tmp/*` on macOS) because the targets are.
+  The loop takes a `PermissionPolicy` as it is (`decide_async`, `.auto`) — the
   test fakes subclass `conftest.Policy`; what the classifier spends rides the turn's
   `extra_usage` with compaction's and the sub-agents' (`TurnFinished` and the record count every
   request the turn made).
@@ -132,7 +144,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **Sessions** are append-only JSONL under `$METRO_DIR/sessions/` (default `~/.metro`): records
   `session_start`, `turn_start`, `message`, `tool_result`, `turn_end`, `compaction`,
   `session_resume`. `replay()` rebuilds the message list (applying compaction records); the
-  transcript is also the audit log (`metro sessions <id> --dump`).
+  transcript is also the audit log (`metro sessions <id> --dump`). A new session's file is
+  created by its first record (`SessionStore.create` keeps the header in memory; `session_end`
+  alone does not start it): one that ran no turn and saved no context is never saved — not in
+  `metro sessions`, and the REPL's exit line names no way back.
 - **Compaction** (`compact.py`) is client-side: `loop.context_used` is the last response's
   usage, trigger at `context_limit × compact_at`, split at the k-th-from-last *real* user turn
   so a tool_use/tool_result pair is never cut; the fast model's `<summary>` becomes the first
@@ -165,10 +180,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `hooks=None`); the frontends call `rt.session_start()` (stdout → `loop.hook_context`, for the
   first turn only) and `rt.session_end()`. `--no-hooks` / `no_hooks` → `Runtime.hooks is None`.
 - **Prompts** (`prompts.py`): the environment block names ripgrep when `rg` is installed, and
-  the bash/grep tool descriptions point at `rg` / the `grep` tool instead of shell `grep` —
-  keep that nudge. Tools: bash and `rg` are subprocesses (own process group, cancellable);
-  file tools do their I/O through `asyncio.to_thread` so the status line never stalls.
-  `write_file`/`update_file` answer with a summary line (`Created …` / `Updated path (+N -M)`)
+  the Bash/grep tool descriptions point at `rg` / the `grep` tool instead of shell `grep` —
+  keep that nudge. The tools are `Read`, `write_file`, `Update`, `list_dir`, `glob`, `grep`,
+  `Bash`, `Skill`, `Agent` (Claude Code's casing, so its hook matchers apply; the config's
+  permission lists use the same names). Tools: Bash and `rg` are subprocesses (own process group,
+  cancellable); file tools do their I/O through `asyncio.to_thread` so the status line never
+  stalls. `write_file`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`)
   and then a unified diff (`_changed`, worked out in a thread, cut at `MAX_DIFF_LINES`); the
   output carries both apart as well (`ToolOutput.summary`/`.diff`, kept on the result block and
   in the session record, never on the wire): a tool declares its one line, the loop and the
@@ -176,7 +193,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`Printer._call_line`, the viewer's tool row). The REPL prints the summary and the
   diff as a box (`text.diff_box`: a rounded frame — top, bottom and the side `│` cells are the
   frame's, dim; the ground paints only the inside — `-`/`+` rows on the theme's red/green grounds;
-  markdown goes through `_write` too, so `_rows` is exact) and the Ctrl-O viewer the same rows by
+  markdown goes through `_write` too, so `_rows` is exact — rich wraps it at the terminal width
+  itself, list items included: under soft wrap its line renderer *cropped* them at the width,
+  and its plain trailing pads are stripped per line) and the Ctrl-O viewer the same rows by
   class, its box one column short of the width (its window wraps a row that reaches the edge —
   a blank row under every line). A line of an answer ending in `?` is
   bold (`text.model_markdown`: strong tokens added around rich's parsed inline tokens, so no
@@ -220,7 +239,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `Printer(code_theme=…)`; `[providers.<name>] effort`
   (`EFFORT_LEVELS`, default `high`) is sent as `output_config.effort` per streamed request —
   `AnthropicProvider.effort` is read at request time so the REPL can change it live (Ctrl-T),
-  while `complete()` (classifier, compaction summaries) is pinned to `utility_effort=low`.
+  while `complete()` (classifier, compaction summaries) is pinned to `utility_effort=low`. The
+  classifier's model is `auto_mode_model` — top-level (also `--auto-mode-model`), then the
+  provider's, then its `fast_model`, then the main model (`Config.active_provider` resolves it;
+  `/model` and `/permissions` show it).
 - **Telegram is MCP end to end.** `telegram_mcp.py` is the stdio MCP server (`send_telegram`
   keeps the schema of the older hand-rolled server so Claude Code keeps working; `--poll` adds
   the receive side and is for metro's own `METRO_BOT_TOKEN` only — one long-poller per token).
@@ -229,9 +251,15 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `metro mcp telegram --poll` when `sys.frozen` (a PyInstaller build, `metro.spec`, is its own
   interpreter and has no `-m`).
 - **REPL**: one live prompt_toolkit prompt with `patch_stdout`; the bottom toolbar *is* the
-  status line (`StatusModel` → toolbar / Telegram text; a running call is
-  `⏵ executing <tool>` — `loop._run_tool` sets it, the arguments stay on the call line — and
-  the totals read `↓ in · ↑ out`). Colours come from the
+  status line (`StatusModel` → toolbar / Telegram text; the turn's progress `turn N · api` while
+  something runs, the context %, the cost, the mode). What the turn is *doing* and its tokens are
+  the prompt block's first row, above the thinking line (`Repl._prompt_message`): `… streaming… 12s`
+  or `⏵ executing bash 3s` (`loop._run_tool` sets the activity; the arguments stay on the call
+  line), then `↓ in · ↑ out` — the running turn's count, not the session's: each request's input
+  as the API reports it (`StepUsage` at `message_start`; Z.ai reports zeros there, so the context
+  the prompt carried stands in — `TurnStep.context_used`), the finished steps' output and the
+  streaming step's estimate from its chars (`AgentLoop.streamed_chars`, chars per token
+  re-measured on each finished step). The session's totals are `/usage`'s. Colours come from the
   `[status]` table (`StatusTheme`): a `Style` rule on `class:bottom-toolbar` passed to
   `PromptSession(style=…)` drops prompt_toolkit's default `reverse` — default is plain coloured
   text, `bg` opts into a bar background; `--no-status` → `bottom_toolbar=None`. No ANSI cursor
@@ -249,7 +277,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   scrolls into the scrollback instead of being dropped as `\x1b[2J` would; the ledger restarts.
   Not the alternate screen: the conversation must keep landing in the terminal's scrollback.
   Thinking is buffered in `Printer` and never written in the REPL: the prompt `message` is a
-  callable that prepends a dim tail line (`printer.thinking_lines`; the turn's text kept in
+  callable that prepends the turn's row (above) and a dim tail line (`printer.thinking_lines`; the turn's text kept in
   `thinking_all` until `TurnFinished` clears it — the pane is the running turn's) and, while
   `Repl.pending` is set, the bold
   permission question in the theme's `warn` colour — layout rows, never printed, so they are always the rows before the glyph

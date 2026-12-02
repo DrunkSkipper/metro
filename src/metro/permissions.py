@@ -3,7 +3,9 @@
 Pure and testable — the frontend injects the interactive ask. "The model proposes, code decides
 the risk": a bash allow-prefix must cover *every* shell segment, a deny prefix any one (including
 the inside of `$(...)`/backticks), and a command using constructs a prefix cannot reason about
-(command substitution, backticks, redirection, background jobs, newlines) is never auto-allowed.
+(command substitution, backticks, redirection, background jobs, newlines) is never auto-allowed —
+by a configured prefix or by one `a` granted for the session alike; an exact grant is the one
+way around it.
 """
 
 from __future__ import annotations
@@ -173,6 +175,36 @@ def _name_match(name: str, patterns: Iterable[str]) -> bool:
     return any(name == pat or fnmatch.fnmatchcase(name, pat) for pat in patterns)
 
 
+# wrappers whose subcommand is the decision: `git push` is not `git status`, `uv add` is not `uv run`
+_WRAPPERS = frozenset("git uv pip pip3 npm pnpm yarn bun cargo docker docker-compose kubectl brew go poetry gh apt systemctl".split())
+# a directory change or a shell keyword: a segment that starts with one is not a program to grant
+_NOT_A_PROGRAM = frozenset("cd pushd popd for while until if then else do done fi { ( [ [[ true false :".split())
+_PROGRAM = re.compile(r"[A-Za-z_][\w.+-]*")
+
+
+def always_prefix(command: str) -> str:
+    """What `a` (always) grants for a bash command — Claude Code's "don't ask again for commands
+    that start with …": the first word of its first segment that is a plain command (`rm tests/x
+    && git status` → `rm`), or two when the first is a wrapper whose subcommand is the decision
+    (`git push`, `uv add`). A directory change, a shell keyword or a `VAR=$(…)` line is skipped:
+    there is nothing to grant in them. "" when no segment qualifies (the exact command is)."""
+    for seg in segments(command):
+        words = seg.split()
+        if not words or not _PROGRAM.fullmatch(words[0]) or words[0] in _NOT_A_PROGRAM:
+            continue
+        return f"{words[0]} {words[1]}" if words[0] in _WRAPPERS and len(words) > 1 else words[0]
+    return ""
+
+
+def _resolved_pattern(pattern: str) -> str:
+    """An `allow_paths` pattern is matched against resolved targets, so its literal prefix is
+    resolved too: `/tmp/*` is `/private/tmp/*` on macOS, where /tmp is a symlink. A relative
+    pattern is left as it is."""
+    first = re.search(r"[*?\[]", pattern)
+    head = pattern[: first.start() if first else len(pattern)].rstrip("/")
+    return os.path.realpath(head) + pattern[len(head) :] if os.path.isabs(head) else pattern
+
+
 class PermissionPolicy:
     def __init__(
         self,
@@ -190,15 +222,17 @@ class PermissionPolicy:
         self.allow_tools = list(allow_tools)
         self.ask_tools = list(ask_tools)
         self.deny_tools = list(deny_tools)
-        self.allow_paths = [os.path.expanduser(p) for p in allow_paths]
+        self.allow_paths = [_resolved_pattern(os.path.expanduser(p)) for p in allow_paths]
         self.allow_bash = list(allow_bash)
         self.deny_bash = list(deny_bash)
         self.trust = dict(trust or {})
         self.session_grants: set[str] = set()
+        self.session_allow_bash: list[str] = []  # what `a` granted as prefixes (`always_prefix`)
         self.auto: AutoModeClassifier | None = None  # attached by build_runtime; None = no classifier
 
     async def decide_async(self, call: ToolCall, tool: Tool, ctx: ToolContext, request: str = "") -> Decision:
-        """Static rules first; in auto mode the remaining "ask" goes to the classifier."""
+        """Static rules first; in auto mode the remaining "ask" goes to the classifier — whose own
+        "ask" (unsure, or the classifier unreachable) carries its reason to the user."""
         d = self.decide(call, tool, ctx)
         if isinstance(d, Ask) and self.mode == "auto" and self.auto is not None:
             verdict = await self.auto.classify(call, tool, ctx, request)
@@ -206,6 +240,7 @@ class PermissionPolicy:
                 return Allow("auto", verdict.reason)
             if verdict.decision == "deny":
                 return Deny(f"auto mode: {verdict.reason}" if verdict.reason else "auto mode denied")
+            return Ask(d.preview, verdict.reason)
         return d
 
     def decide(self, call: ToolCall, tool: Tool, ctx: ToolContext) -> Decision:
@@ -214,9 +249,9 @@ class PermissionPolicy:
         name = tool.name
         if _name_match(name, self.deny_tools):
             return Deny("denied by rule (tool)")
-        if name == "bash":
+        if name == "Bash":
             return self._decide_bash(call)
-        if name in ("write_file", "update_file") and self._path_allowed(call, ctx):
+        if name in ("write_file", "Update") and self._path_allowed(call, ctx):
             return Allow("rule")
         if _name_match(name, self.allow_tools):
             return Allow("rule")
@@ -238,8 +273,15 @@ class PermissionPolicy:
         if any(_prefix_match(s, d) for d in self.deny_bash for s in [*segs, *inner]):
             return Deny("denied by rule (bash command matches a deny prefix)")
         simple = not complexities(raw)
-        if simple and segs and all(any(_prefix_match(s, a) for a in self.allow_bash) for s in segs):
-            return Allow("rule")
+        if simple and segs:
+            by_rule = [any(_prefix_match(s, a) for a in self.allow_bash) for s in segs]
+            if all(by_rule):
+                return Allow("rule")
+            # a session prefix adds to the configured ones: every segment still needs one of either
+            if self.session_allow_bash and all(
+                ok or any(_prefix_match(s, a) for a in self.session_allow_bash) for ok, s in zip(by_rule, segs, strict=True)
+            ):
+                return Allow("session")
         if command in self.session_grants:
             return Allow("session")
         return Ask(command)
@@ -262,16 +304,31 @@ class PermissionPolicy:
         return Ask(preview_of(call.name, call.input))
 
     def grant(self, call: ToolCall) -> None:
-        """`a` (always, this session): the exact bash command, or the tool name."""
-        if call.name == "bash":
-            self.session_grants.add(" ".join(str(call.input.get("command", "")).split()))
+        """`a` (always, this session). A bash command is granted exactly — and its `always_prefix`
+        (`rm`, `git push`) becomes a session allow-prefix, so a later simple command made of it
+        and other allowed segments runs unasked, while a compound with anything else or a
+        substitution still asks. Any other tool is granted by name."""
+        if call.name == "Bash":
+            raw = str(call.input.get("command", ""))
+            self.session_grants.add(" ".join(raw.split()))
+            prefix = always_prefix(raw)
+            if prefix and prefix not in self.session_allow_bash:
+                self.session_allow_bash.append(prefix)
         else:
             self.session_grants.add(call.name)
+
+    def always_hint(self, call: ToolCall) -> str:
+        """What `a` will grant, for the question's wording: the Bash prefix (`rm`, `git push`) or
+        "" — the exact command only, or the tool by name."""
+        if call.name != "Bash":
+            return ""
+        return always_prefix(str(call.input.get("command", "")))
 
     def describe(self) -> dict[str, Any]:
         return {
             "mode": self.mode,
             "session_grants": sorted(self.session_grants),
+            "session_allow_bash": list(self.session_allow_bash),
             "allow_bash": self.allow_bash,
             "deny_bash": self.deny_bash,
             "allow_tools": self.allow_tools,

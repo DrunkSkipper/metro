@@ -127,7 +127,7 @@ async def test_a_sub_agent_gets_the_read_only_tools_and_never_the_agent_itself(
     (req,) = fake.inner_requests
     assert req["system"].startswith(rt.loop.system)
     assert "# Sub-agent" in req["system"][len(rt.loop.system) :]
-    assert [t.name for t in req["tools"]] == ["Skill", "glob", "grep", "list_dir", "read_file"]
+    assert [t.name for t in req["tools"]] == ["Read", "Skill", "glob", "grep", "list_dir"]  # sorted by name
     assert [m.text for m in req["messages"]] == ["research"]  # a fresh transcript: the task only
     assert "Agent" in [t.name for t in fake.requests[0]["tools"]]  # …while the parent has it
 
@@ -204,13 +204,13 @@ async def test_a_sub_agent_cannot_ask_and_stops_at_its_step_limit(tmp_path: Path
             Say("done"),
         ],
         {
-            "read something": Call("read_file", {"path": "x"}),
-            "keep going": Call("read_file", {"path": "y"}),
+            "read something": Call("Read", {"path": "x"}),
+            "keep going": Call("Read", {"path": "y"}),
         },
         after=Say("I was refused, so no findings."),
     )
     rt = _runtime(tmp_path, fake)
-    rt.loop.permissions = PermissionPolicy(mode="ask", deny_tools=["read_file"])
+    rt.loop.permissions = PermissionPolicy(mode="ask", deny_tools=["Read"])
     await _run(rt)
     results = {r.tool_use_id: r for r in rt.loop.messages[2].tool_results()}
     uses = _uses(rt.loop.messages[1])
@@ -311,7 +311,7 @@ async def test_a_sub_agents_reads_do_not_count_as_the_parent_s(tmp_path: Path) -
     (tmp_path / "x.txt").write_text("secret content\n")
     fake = ByPrompt(
         [Call("Agent", {"description": "read", "prompt": "read x.txt"}), Say("done")],
-        {"read x.txt": Call("read_file", {"path": "x.txt"})},
+        {"read x.txt": Call("Read", {"path": "x.txt"})},
         after=Say("I read it: secret content"),
     )
     rt = _runtime(tmp_path, fake)
@@ -341,11 +341,11 @@ async def test_a_sub_agent_never_reaches_the_auto_classifier(tmp_path: Path) -> 
 
     fake = ByPrompt(
         [Call("Agent", {"description": "read", "prompt": "read x"}), Say("done")],
-        {"read x": Call("read_file", {"path": "x.txt"})},
+        {"read x": Call("Read", {"path": "x.txt"})},
         after=Say("refused, nothing found"),
     )
     rt = _runtime(tmp_path, fake)
-    policy = PermissionPolicy(mode="auto", ask_tools=["read_file"])
+    policy = PermissionPolicy(mode="auto", ask_tools=["Read"])
     policy.auto = Classifier()
     rt.loop.permissions = policy
     await _run(rt)

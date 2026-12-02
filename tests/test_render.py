@@ -48,7 +48,7 @@ async def test_printer_keeps_own_ansi_strips_injected() -> None:
     p = Printer(out=out, color=True, thinking="expanded")  # expanded: thinking is written too
     await p.handle(ThinkingDelta("\x1b]0;pwned\x07thinking"))
     await p.handle(TextDelta("answer\x1b[35mevil"))
-    await p.handle(ToolCallFinished("1", "bash", False, "\x1b[35mred\x1b[0m ok", 1.0, False))
+    await p.handle(ToolCallFinished("1", "Bash", False, "\x1b[35mred\x1b[0m ok", 1.0, False))
     await p.handle(LoopError("\x07boom"))
     await p.handle(TurnFinished(StopReason.END_TURN, Usage(), 0.0, 1, False, 0))
     text = out.getvalue()
@@ -67,7 +67,7 @@ async def test_thinking_collapsed_writes_nothing_but_keeps_the_turn_for_the_pane
     await p.handle(ThinkingDelta("First thought, quite long\n\nsecond para"))
     assert out.getvalue() == ""  # nothing reaches the stream: patch_stdout erases partial lines
     assert p.thinking_lines(200, 10) == ["First thought, quite long", "", "second para"]
-    await p.handle(ToolCallFinished("1", "bash", False, "ok", 1.0, False))
+    await p.handle(ToolCallFinished("1", "Bash", False, "ok", 1.0, False))
     assert p.thinking_all == "First thought, quite long\n\nsecond para"  # kept for the pane
     assert "First thought" not in out.getvalue()  # and never printed
     await p.handle(TurnStarted(2))
@@ -124,7 +124,7 @@ async def test_uncommitted_thinking_is_what_the_message_list_lacks() -> None:
     p = Printer(out=io.StringIO(), color=True)
     await p.handle(TurnStarted(1))
     await p.handle(ThinkingDelta("first\n\n"))
-    await p.handle(ToolCallFinished("1", "bash", False, "ok", 1.0, False))  # ends the block
+    await p.handle(ToolCallFinished("1", "Bash", False, "ok", 1.0, False))  # ends the block
     await p.handle(ThinkingDelta("second"))
     assert p.uncommitted_thinking == "first\n\nsecond" == p.thinking_all
     await p.handle(TurnStep(2))  # the response before it is in the message list now
@@ -157,7 +157,7 @@ async def test_uncommitted_thinking_ends_when_the_calls_start() -> None:
     await p.handle(ThinkingDelta("I will run ls"))
     await p.handle(TextDelta("Running it."))  # ends the thinking block
     assert p.uncommitted_thinking == "I will run ls"  # not in the list yet
-    await p.handle(ToolCallStarted("1", "bash", {}, "ls"))
+    await p.handle(ToolCallStarted("1", "Bash", {}, "ls"))
     assert p.uncommitted_thinking == "" and p.thinking_all == "I will run ls"  # the pane keeps it
 
 
@@ -170,7 +170,7 @@ async def test_side_answer_is_counted_like_any_line() -> None:
     p = Printer(out=out, color=True)
     assert not p.calls_in_flight
     await p.handle(TurnStarted(1))
-    await p.handle(ToolCallStarted("1", "bash", {}, "sleep 2"))
+    await p.handle(ToolCallStarted("1", "Bash", {}, "sleep 2"))
     await p.handle(TextDelta("live"))  # the turn's buffer, not the side answer's
     assert p.calls_in_flight
     done = TurnFinished(StopReason.END_TURN, Usage(input_tokens=150, output_tokens=5), 0.0, 1, False, 155)
@@ -179,7 +179,7 @@ async def test_side_answer_is_counted_like_any_line() -> None:
     assert p._rows - rows == 3  # header, one markdown row, the usage line — every one counted
     text = out.getvalue()
     assert text.count("  btw\x1b[0m\n") == 1 and p.calls_in_flight  # the header, once
-    await p.handle(ToolCallFinished("1", "bash", False, "", 2000.0, False))  # the ● is recoloured
+    await p.handle(ToolCallFinished("1", "Bash", False, "", 2000.0, False))  # the ● is recoloured
     after = out.getvalue()
     assert after.count("  btw\x1b[0m\n") == 2 and after.count("side answer") == 2
     assert "**" not in text and "1.8s" in text  # markdown; the caller's timing, not the turn's
@@ -318,8 +318,8 @@ async def test_the_ground_survives_the_recolour(monkeypatch: pytest.MonkeyPatch)
     base = MONOKAI.base_code
     out = io.StringIO()
     p = Printer(out=out, color=True, ground=True)
-    await p.handle(ToolCallStarted("1", "bash", {"command": "true"}, "true"))
-    await p.handle(ToolCallFinished("1", "bash", False, "ok", 1.0, False))
+    await p.handle(ToolCallStarted("1", "Bash", {"command": "true"}, "true"))
+    await p.handle(ToolCallFinished("1", "Bash", False, "ok", 1.0, False))
     text = out.getvalue()
     assert text.count(base + "\x1b[1A\r\x1b[J" + OK + "●\x1b[0m" + base + " " + TOOL) == 1  # the green ● row
     assert all(len(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", r.replace("\r", ""))) <= 40 for r in text.split("\n"))  # rows fit
@@ -327,8 +327,8 @@ async def test_the_ground_survives_the_recolour(monkeypatch: pytest.MonkeyPatch)
 
 # --- finished calls: the ● is recoloured where it was printed ------------------------------------
 
-WHITE_BULLET = f"\x1b[1m●\x1b[0m {TOOL}bash\x1b[0m(true)\n"
-GREEN_BULLET = f"{OK}●\x1b[0m {TOOL}bash\x1b[0m(true)\n"
+WHITE_BULLET = f"\x1b[1m●\x1b[0m {TOOL}Bash\x1b[0m(true)\n"
+GREEN_BULLET = f"{OK}●\x1b[0m {TOOL}Bash\x1b[0m(true)\n"
 
 
 async def test_finished_call_recolors_its_bullet_one_row_up(
@@ -337,8 +337,8 @@ async def test_finished_call_recolors_its_bullet_one_row_up(
     monkeypatch.setenv("COLUMNS", "80")  # the row count is derived from the width
     out = io.StringIO()
     p = Printer(out=out, color=True)
-    await p.handle(ToolCallStarted("1", "bash", {"command": "true"}, "true"))
-    await p.handle(ToolCallFinished("1", "bash", False, "ok", 1.0, False))
+    await p.handle(ToolCallStarted("1", "Bash", {"command": "true"}, "true"))
+    await p.handle(ToolCallFinished("1", "Bash", False, "ok", 1.0, False))
     text = out.getvalue()
     assert text.startswith(WHITE_BULLET)
     # one row up, erase to the end of the screen, the same line in green, then the result line
@@ -356,23 +356,23 @@ async def test_a_grounded_recolor_pads_the_call_line_by_its_visible_width(monkey
     for preview, pad in (("x" * 150, 2), ("true", 68)):  # a line past the width, to its last row's edge; one of 12 cells
         out = io.StringIO()
         p = Printer(out=out, color=True, ground=True)
-        await p.handle(ToolCallStarted("1", "bash", {}, preview))
-        await p.handle(ToolCallFinished("1", "bash", False, "", 1.0, False))
+        await p.handle(ToolCallStarted("1", "Bash", {}, preview))
+        await p.handle(ToolCallFinished("1", "Bash", False, "", 1.0, False))
         plain = ansi.sub("", out.getvalue())
         row = plain[plain.index("\r") + 1 :].split("\n", 1)[0]  # the recolour's write: `␍` then its row
-        assert row == f"● bash({preview})" + " " * pad
+        assert row == f"● Bash({preview})" + " " * pad
 
 
 async def test_a_grounded_result_row_with_a_tab_is_one_row(monkeypatch: pytest.MonkeyPatch) -> None:
-    """read_file's `N<TAB>line` preview: a tab measured as nothing (wcswidth is -1 for it) padded
+    """Read's `N<TAB>line` preview: a tab measured as nothing (wcswidth is -1 for it) padded
     the row to the full width on top of its text, and the terminal wrapped it — a blank row under
     every such result, the row ledger off, the next recolour misplaced. Spaces for tabs."""
     monkeypatch.setenv("COLUMNS", "80")
     ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
     out = io.StringIO()
     p = Printer(out=out, color=True, ground=True)
-    await p.handle(ToolCallStarted("1", "read_file", {}, "a.py"))
-    await p.handle(ToolCallFinished("1", "read_file", False, "1\tcode\n2\tmore", 1.0, False))
+    await p.handle(ToolCallStarted("1", "Read", {}, "a.py"))
+    await p.handle(ToolCallFinished("1", "Read", False, "1\tcode\n2\tmore", 1.0, False))
     rows = [r for r in ansi.sub("", out.getvalue()).split("\n") if "code" in r or "more" in r]
     assert [len(r) for r in rows] == [80, 80] and rows[0].startswith("  ⎿ 1   code") and rows[1].startswith("    2   more")
 
@@ -383,14 +383,14 @@ async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
     monkeypatch.setenv("COLUMNS", "80")
     out = io.StringIO()
     p = Printer(out=out, color=True)
-    await p.handle(ToolCallStarted("1", "bash", {}, "true"))
-    await p.handle(ToolCallStarted("2", "bash", {}, "false"))
-    await p.handle(ToolCallFinished("1", "bash", False, "", 1.0, False))
+    await p.handle(ToolCallStarted("1", "Bash", {}, "true"))
+    await p.handle(ToolCallStarted("2", "Bash", {}, "false"))
+    await p.handle(ToolCallFinished("1", "Bash", False, "", 1.0, False))
     text = out.getvalue()
-    second = f"\x1b[1m●\x1b[0m {TOOL}bash\x1b[0m(false)\n"
+    second = f"\x1b[1m●\x1b[0m {TOOL}Bash\x1b[0m(false)\n"
     # two rows up (the cursor sits below both ● lines), then the sibling reprinted as it was
     assert text.count("\x1b[2A\r\x1b[J" + GREEN_BULLET + second) == 1
-    await p.handle(ToolCallFinished("2", "bash", True, "exit 1", 1.0, False))
+    await p.handle(ToolCallFinished("2", "Bash", True, "exit 1", 1.0, False))
     text = out.getvalue()
     # the second rewrite starts at its own row (three up: the sibling, the result and its time —
     # no blank yet, the step is still open): the green ● above is neither erased nor reprinted
@@ -405,11 +405,11 @@ async def test_recolor_is_skipped_after_a_resize_or_for_an_unknown_call(
     monkeypatch.setenv("COLUMNS", "80")
     out = io.StringIO()
     p = Printer(out=out, color=True)
-    await p.handle(ToolCallStarted("1", "bash", {}, "true"))
-    await p.handle(ToolCallStarted("2", "bash", {}, "false"))
+    await p.handle(ToolCallStarted("1", "Bash", {}, "true"))
+    await p.handle(ToolCallStarted("2", "Bash", {}, "false"))
     monkeypatch.setenv("COLUMNS", "100")  # the ● lines would wrap differently now
-    await p.handle(ToolCallFinished("1", "bash", False, "", 1.0, False))
-    await p.handle(ToolCallFinished("nope", "bash", True, "", 1.0, False))
+    await p.handle(ToolCallFinished("1", "Bash", False, "", 1.0, False))
+    await p.handle(ToolCallFinished("nope", "Bash", True, "", 1.0, False))
     text = out.getvalue()
     assert "A\r\x1b[J" not in text and text.count("⎿") == 1  # only the result lines were printed
 
@@ -429,8 +429,8 @@ async def test_auto_allows_are_silent_and_auto_denials_show() -> None:
 async def test_finished_call_prints_its_duration_on_its_own_line() -> None:
     out = io.StringIO()
     p = Printer(out=out, color=True)
-    await p.handle(ToolCallStarted("1", "bash", {}, "sleep 1"))
-    await p.handle(ToolCallFinished("1", "bash", False, "", 1234.0, True))
+    await p.handle(ToolCallStarted("1", "Bash", {}, "sleep 1"))
+    await p.handle(ToolCallFinished("1", "Bash", False, "", 1234.0, True))
     assert out.getvalue().endswith(
         f"  ⎿ {DIM} · truncated\x1b[0m\n{DIM}    1.2s\x1b[0m\n\n"  # result, time, blank
     )
@@ -441,7 +441,7 @@ async def test_a_two_line_summary_is_two_rows_then_the_time() -> None:
     the time's column, the truncation note on the last of them."""
     out = io.StringIO()
     p = Printer(out=out, color=False)
-    await p.handle(ToolCallFinished("1", "bash", True, "out\n[stderr]", 300.0, True))
+    await p.handle(ToolCallFinished("1", "Bash", True, "out\n[stderr]", 300.0, True))
     assert out.getvalue() == "  ✗ out\n    [stderr] · truncated\n    0.3s\n\n"
 
 
@@ -470,8 +470,8 @@ async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.M
     out = io.StringIO()
     p = Printer(out=out, color=True)
     diff = "@@ -3,2 +3,2 @@\n keep\n-\x1b[35mold\n+new\n@@ -20 +20 @@\n-a\n+b"
-    await p.handle(ToolCallStarted("1", "update_file", {}, "a.py"))
-    await p.handle(ToolCallFinished("1", "update_file", False, "Updated a.py (2 replacements, +2 -2)", 5.0, False, diff=diff))
+    await p.handle(ToolCallStarted("1", "Update", {}, "a.py"))
+    await p.handle(ToolCallFinished("1", "Update", False, "Updated a.py (2 replacements, +2 -2)", 5.0, False, diff=diff))
     text = out.getvalue()
     rows = text[text.index("  ⎿") :].split("\n")
     plain = [_ANSI.sub("", r) for r in rows]
@@ -495,12 +495,12 @@ async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.M
     assert rows[9] == DIM + "    0.0s\x1b[0m" and rows[10] == ""
     out = io.StringIO()
     p = Printer(out=out, color=False)  # without colour the box is still the layout, in plain text
-    await p.handle(ToolCallFinished("1", "update_file", False, "Created a.py (1 line)", 5.0, False, diff=""))
+    await p.handle(ToolCallFinished("1", "Update", False, "Created a.py (1 line)", 5.0, False, diff=""))
     assert out.getvalue() == "  ⎿ Created a.py (1 line)\n    0.0s\n\n"  # no hunks: no box
     await p.handle(
         ToolCallFinished(
             "2",
-            "update_file",
+            "Update",
             False,
             "Updated a.py (+1 -1)",
             5.0,
@@ -527,7 +527,7 @@ async def test_clear_screen_scrolls_the_page_into_the_scrollback_and_restarts_th
     out = _Tty()
     p = Printer(out=out, color=True)
     await p.handle(TurnStarted(1))
-    await p.handle(ToolCallStarted("1", "bash", {}, "ls"))  # an open ● on the ledger
+    await p.handle(ToolCallStarted("1", "Bash", {}, "ls"))  # an open ● on the ledger
     assert p.calls_in_flight and p._rows == 1
     p.clear_screen()
     assert out.getvalue().endswith("\x1b[4;1H" + "\n" * 4 + "\x1b[H")

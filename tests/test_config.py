@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from metro.config import Config, ConfigError, apply_toml, load_config
+from metro.config import Config, ConfigError, ProviderConfig, apply_toml, load_config
 from metro.status import StatusTheme
 from metro.theme import MONOKAI, TERMINAL
 from metro.types import Prices
@@ -20,9 +20,9 @@ def test_defaults() -> None:
     assert pc.name == "zai" and pc.auth == "bearer" and pc.model == "glm-5.4"
     assert pc.cache_control is False and pc.fast_model == "glm-5.3-flash"
     assert pc.base_url == "https://api.z.ai/api/anthropic" and pc.context_limit == 1_000_000
-    assert cfg.permissions["allow_tools"][0] == "read_file" and "sudo " in cfg.permissions["deny_bash"]
+    assert cfg.permissions["allow_tools"][0] == "Read" and "sudo " in cfg.permissions["deny_bash"]
     assert cfg.permission_mode == "auto" and cfg.max_turns is None  # no cap by default
-    assert pc.auto_mode_model == ""  # empty = the main model classifies
+    assert cfg.providers["zai"].auto_mode_model == "" and pc.auto_mode_model == "glm-5.3-flash"  # resolved: the fast model classifies
 
 
 def test_toml_merge_and_expansion(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -291,6 +291,19 @@ def test_effort_per_provider_with_flag_override_and_validation() -> None:
         apply_toml(Config(), {"providers": {"zai": {"effort": "ultra"}}})
     with pytest.raises(ConfigError, match="effort must be one of"):
         apply_toml(Config(), {"effort": "ultra"})
+
+
+def test_classifier_model_top_level_per_provider_and_the_fast_fallback() -> None:
+    """The auto-mode classifier's model: a top-level `auto_mode_model` beats the provider's
+    `[providers.<name>] auto_mode_model`, which beats the provider's fast model (the default for
+    zai and anthropic alike), which beats the main model. `--auto-mode-model` is the top-level one."""
+    assert Config().active_provider().auto_mode_model == "glm-5.3-flash"
+    assert replace(Config(), provider="anthropic").active_provider().auto_mode_model == "claude-haiku-5-5"
+    cfg = apply_toml(Config(), {"auto_mode_model": "top", "providers": {"zai": {"auto_mode_model": "per-provider"}}})
+    assert cfg.active_provider().auto_mode_model == "top"
+    assert replace(cfg, auto_mode_model="").active_provider().auto_mode_model == "per-provider"
+    bare = replace(Config(), provider="p", providers={"p": ProviderConfig(name="p", model="only")})
+    assert bare.active_provider().auto_mode_model == "only"
 
 
 def test_editing_mode_is_vim_by_default_and_configurable() -> None:

@@ -152,25 +152,25 @@ class AskAlways(Policy):
 
 
 async def test_permission_ask_resolved_by_frontend(tmp_path: Path) -> None:
-    tool = FakeTool("bash")
+    tool = FakeTool("Bash")
     loop = make_loop(
-        FakeProvider([Call("bash", {"text": "ls"}), Say("ok")]),
+        FakeProvider([Call("Bash", {"text": "ls"}), Say("ok")]),
         tmp_path,
         tools=[tool],
         permissions=AskAlways(),
     )
     events = await collect(loop, "hi", answer=True)
     reqs = [e for e in events if isinstance(e, PermissionRequest)]
-    assert len(reqs) == 1 and reqs[0].preview == "bash preview" and reqs[0].future.done()
+    assert len(reqs) == 1 and reqs[0].preview == "Bash preview" and reqs[0].future.done()
     assert tool.calls == [{"text": "ls"}]
     rec = next(r for r in read_records(loop.session.path) if r["type"] == "tool_result")
     assert rec["permission"] == "asked"
 
 
 async def test_permission_ask_answered_no(tmp_path: Path) -> None:
-    tool = FakeTool("bash")
+    tool = FakeTool("Bash")
     loop = make_loop(
-        FakeProvider([Call("bash", {"text": "ls"}), Say("ok")]),
+        FakeProvider([Call("Bash", {"text": "ls"}), Say("ok")]),
         tmp_path,
         tools=[tool],
         permissions=AskAlways(),
@@ -398,8 +398,8 @@ async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path
     and never in the API's copy."""
     diff = "@@ -2 +2 @@\n-two\n+TWO"
     summary = "Updated a.py (1 replacement, +1 -1)"
-    tool = FakeTool("update_file", output=f"{summary}\n{diff}", summary=summary, diff=diff)
-    loop = make_loop(FakeProvider([Call("update_file", {"text": "x"}), Say("done")]), tmp_path, tools=[tool])
+    tool = FakeTool("Update", output=f"{summary}\n{diff}", summary=summary, diff=diff)
+    loop = make_loop(FakeProvider([Call("Update", {"text": "x"}), Say("done")]), tmp_path, tools=[tool])
     events = await collect(loop, "hi")
     done = next(e for e in events if isinstance(e, ToolCallFinished))
     assert done.preview == summary and done.diff == diff
@@ -411,8 +411,8 @@ async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path
     record = block_to_dict(block, for_wire=False)
     assert record["summary"] == summary and record["diff"] == diff
     assert Message.from_dict(loop.messages[2].to_dict()).tool_results()[0] == block  # replayed
-    plain = FakeTool("read_file", output="x\ny")
-    loop = make_loop(FakeProvider([Call("read_file", {"text": "x"}), Say("done")]), tmp_path, tools=[plain])
+    plain = FakeTool("Read", output="x\ny")
+    loop = make_loop(FakeProvider([Call("Read", {"text": "x"}), Say("done")]), tmp_path, tools=[plain])
     events = await collect(loop, "hi")
     done = next(e for e in events if isinstance(e, ToolCallFinished))
     assert done.preview == "x\ny" and done.diff == ""  # a tool that declares nothing

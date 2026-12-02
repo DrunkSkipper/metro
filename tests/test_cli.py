@@ -43,6 +43,14 @@ def test_resume_is_the_one_flag_and_takes_an_id_or_nothing() -> None:
             parse([gone])
 
 
+def test_auto_mode_model_flag_is_the_top_level_override() -> None:
+    """`--auto-mode-model` names the permission classifier's model for the run, like `--model`
+    names the main one; the config's top-level key is its persistent form."""
+    ns = build_parser().parse_args(["--auto-mode-model", "glm-5.4"])
+    assert ns.auto_mode_model == "glm-5.4" and apply_overrides(Config(), ns).active_provider().auto_mode_model == "glm-5.4"
+    assert apply_overrides(Config(), build_parser().parse_args([])).active_provider().auto_mode_model == "glm-5.3-flash"
+
+
 def test_unknown_verb_and_future_verbs(capsys: pytest.CaptureFixture[str]) -> None:
     assert main(["sessions"]) == 0
     assert "no sessions" in capsys.readouterr().out
@@ -52,10 +60,11 @@ def test_unknown_verb_and_future_verbs(capsys: pytest.CaptureFixture[str]) -> No
 async def test_one_shot_with_injected_runtime(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     fake = FakeProvider([Say("Hello from fake")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
-    assert rt.session.path.exists()
+    assert not rt.session.path.exists()  # a session is saved by its first record, not by starting
     code = await run_oneshot(rt.cfg, "hi", tmp_path, runtime=rt)
     out = capsys.readouterr().out
     assert code == 0 and "Hello from fake" in out and "api turn" in out
+    assert rt.session.path.exists()
     assert fake.requests[0]["system"].startswith("You are metro")
     assert f"Working directory: {tmp_path.resolve()}" in fake.requests[0]["system"]  # noqa: ASYNC240
 
@@ -81,7 +90,7 @@ async def test_printer_handles_events(tmp_path: Path) -> None:
     p = Printer(out=out, color=False, context_limit=1000)
     await p.handle(TextDelta("Hel"))
     await p.handle(TextDelta("lo\n"))
-    await p.handle(ToolCallFinished("1", "bash", True, "exit 1", 1200.0, False))
+    await p.handle(ToolCallFinished("1", "Bash", True, "exit 1", 1200.0, False))
     await p.handle(TurnFinished(StopReason.END_TURN, Usage(input_tokens=10, output_tokens=5), 0.0, 1, False, 15))
     text = out.getvalue()
     assert "Hello\n" in text and "exit 1" in text and "1.2s" in text and "in 10" in text and "ctx 15/1.0k" in text

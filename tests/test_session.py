@@ -234,9 +234,35 @@ def test_store_close_and_torn_line(tmp_path: Path) -> None:
     assert [r["type"] for r in read_records(path)] == ["x"]
 
 
+def test_a_session_that_recorded_nothing_is_never_saved(tmp_path: Path) -> None:
+    """`create` keeps the header in memory: the file appears with the first record, the header
+    first. No turn and no saved context — not even `session_end` (a `/clear` before any prompt) —
+    and nothing is on disk, in the listing or to find; a crash could not leave one behind either."""
+    root = tmp_path / "metro"
+    store = SessionStore.create(cwd=tmp_path, model="fake", provider="fake", system_prompt="sys", metro_root=root)
+    sid = store.id
+    assert store.path == root / "sessions" / f"{sid}.jsonl" and not store.started
+    assert store.append("session_end", reason="clear")["type"] == "session_end"
+    store.close()
+    assert not store.path.exists() and list_sessions(root) == []
+    with pytest.raises(SessionError, match="no sessions"):
+        find_session("latest", cwd=tmp_path, root=root)
+
+    store = SessionStore.create(cwd=tmp_path, model="fake", provider="fake", system_prompt="sys", metro_root=root, session_id=sid)
+    assert store.id == sid  # the id and the path are known before the file is: hooks, the status line
+    store.append("turn_start", turn=1)
+    store.append("session_end", reason="clear")
+    assert store.started
+    records = read_records(store.path)
+    assert [r["type"] for r in records] == ["session_start", "turn_start", "session_end"]
+    assert records[0]["id"] == sid and records[0]["cwd"] == str(tmp_path)
+    assert [m.id for m in list_sessions(root)] == [sid]
+    store.close()
+
+
 async def test_resume_runtime_restores_totals_and_context(tmp_path: Path) -> None:
     fake = FakeProvider([Call("echo", {"text": "x"}), Say("answer")])
-    cfg = replace(Config(), model="fake", prices={"fake": Prices(input=1.0)})
+    cfg = replace(Config(), model="fake", auto_mode_model="fake", prices={"fake": Prices(input=1.0)})  # the classifier priced too
     rt = build_runtime(cfg, tmp_path, provider=fake)
     rt.loop.tools.add(FakeTool("echo"))
     await collect(rt.loop, "q1")

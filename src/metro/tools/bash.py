@@ -116,7 +116,7 @@ def _outcome(reader: asyncio.Task) -> tuple[bytes, int]:
 
 
 class Bash:
-    name = "bash"
+    name = "Bash"
     is_read_only = False
     description = (
         "Run a shell command with zsh in the working directory and return stdout, stderr and the "

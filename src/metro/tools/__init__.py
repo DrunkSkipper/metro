@@ -21,7 +21,7 @@ _LINE = re.compile(r"[^\n\r]*\S[^\n\r]*")  # a non-blank line
 
 def summary_of(content: str, width: int = 160) -> str:
     """The first two non-blank lines of a tool's output for the frontends, one under the other,
-    dedented and with spaces for tabs (read_file's `N<TAB>line`), each cut to `width` — what a
+    dedented and with spaces for tabs (Read's `N<TAB>line`), each cut to `width` — what a
     tool leaves to the loop when it declares no `summary`. Found by a scan that stops at the
     second: a capture of a few MiB costs its first lines, not a split of the whole."""
     lines = [m.group().expandtabs(4) for m in islice(_LINE.finditer(content), 2)]
@@ -125,7 +125,7 @@ class ToolContext:
         return p if p.is_absolute() else (self.root / p)
 
     def resolve_write(self, arg: str) -> tuple[Path | None, str | None]:
-        """Confine writes to the write roots (cwd, the memory dir and metro's own checkout)."""
+        """Confine writes to the write roots (cwd, the memory dir, /tmp and metro's own checkout)."""
         p = Path(arg).expanduser()
         if not p.is_absolute():
             p = self.root / p

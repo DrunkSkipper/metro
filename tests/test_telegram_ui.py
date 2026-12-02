@@ -212,8 +212,8 @@ async def test_always_grants_for_the_session(tmp_path: Path) -> None:
 
 async def test_stop_cancels_a_running_turn(tmp_path: Path) -> None:
     gate = asyncio.Event()
-    slow = FakeTool("bash", block=gate)
-    h = await Harness(tmp_path, [Call("bash", {"text": "sleep 100"}), Say("never")], tools=[slow]).start()
+    slow = FakeTool("Bash", block=gate)
+    h = await Harness(tmp_path, [Call("Bash", {"text": "sleep 100"}), Say("never")], tools=[slow]).start()
     h.bus.push_message("run")
     await wait_until(lambda: bool(h.bus.asks))
     h.bus.push_callback("allow:" + h.bus.asks[-1][1][0][1].split(":", 1)[1])
@@ -254,6 +254,27 @@ async def test_commands_and_safety(tmp_path: Path) -> None:
     await wait_until(lambda: "answered" in h.bus.texts())
     assert h.fake.requests[-1]["messages"][-1].text == "line one\nline two"
     await h.stop()
+
+
+async def test_start_and_new_without_a_prompt_save_no_session(tmp_path: Path) -> None:
+    """/start and /new each prepare a session; without a prompt neither reaches the disk (the
+    binding names the live one; a restart finds it missing and starts fresh). The first prompt
+    saves the one that runs it."""
+    from metro.session import list_sessions
+
+    h = await Harness(tmp_path, [Say("saved now")]).start()
+    try:
+        h.bus.push_message("/start")
+        await wait_until(lambda: any(" ready · cwd" in t for t in h.bus.texts()))
+        h.bus.push_message("/new")
+        await wait_until(lambda: any(t.startswith("new session") for t in h.bus.texts()))
+        assert len(h.runtimes) == 2 and not h.runtimes[0].session.path.exists()
+        assert list_sessions() == []
+        h.bus.push_message("hi")
+        await wait_until(lambda: any("saved now" in t for t in h.bus.texts()))
+        assert [m.id for m in list_sessions()] == [h.runtimes[1].session.id]
+    finally:
+        await h.stop()
 
 
 async def test_queued_messages_run_in_order(tmp_path: Path) -> None:

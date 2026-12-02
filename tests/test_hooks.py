@@ -68,8 +68,8 @@ async def test_the_json_on_stdout_decides_and_the_input_is_claude_code_s(tmp_pat
     assert payload["transcript_path"] == str(tmp_path / "s1.jsonl") and payload["cwd"] == str(tmp_path)
     assert payload["tool_name"] == "rm" and payload["tool_input"] == {"path": "x"}
     assert not hooks.matching("PreToolUse", "ls") and hooks.matching("PreToolUse", "rm")  # the matcher
-    regex = _hooks(tmp_path, {"PreToolUse": (HookGroup("^(ba)?sh$", (deny,)),)})  # …or a regex
-    assert regex.matching("PreToolUse", "bash") and not regex.matching("PreToolUse", "cat")
+    regex = _hooks(tmp_path, {"PreToolUse": (HookGroup("^(Ba)?sh$", (deny,)),)})  # …or a regex
+    assert regex.matching("PreToolUse", "Bash") and not regex.matching("PreToolUse", "cat")
     assert not regex.matching("PreToolUse")  # a tool matcher never fires a tool-less event
 
 
@@ -85,7 +85,7 @@ async def test_a_timeout_or_a_crash_is_an_error_not_a_block(tmp_path: Path) -> N
     hooks = _hooks(
         tmp_path, {"PostToolUse": (HookGroup(None, (_sh("sleep 5", 0.3), _sh("exit 3"), _sh("no-such-command-xyz 2>/dev/null"))),)}
     )
-    outcome = await hooks.run("PostToolUse", {"tool_name": "bash", "tool_response": "ok"})
+    outcome = await hooks.run("PostToolUse", {"tool_name": "Bash", "tool_response": "ok"})
     assert not outcome.blocked and len(outcome.errors) == 3
     assert "timed out after 0.3s" in outcome.errors[0] and "exit 3" in outcome.errors[1]
 
@@ -122,7 +122,7 @@ def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path
             {
                 "hooks": {
                     "PreToolUse": [
-                        {"matcher": "bash", "hooks": [{"type": "command", "command": "echo project", "timeout": 3}, {"type": "prompt"}]},
+                        {"matcher": "Bash", "hooks": [{"type": "command", "command": "echo project", "timeout": 3}, {"type": "prompt"}]},
                         {"hooks": "nope"},
                     ]
                 }
@@ -133,7 +133,7 @@ def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(home / ".claude"))
     hooks = Hooks.load(project, "s1", project / "s1.jsonl")
     groups = hooks.groups["PreToolUse"]
-    assert [g.matcher for g in groups] == [None, "bash"] and groups[1].hooks[0].timeout == 3.0
+    assert [g.matcher for g in groups] == [None, "Bash"] and groups[1].hooks[0].timeout == 3.0
     assert [h.command for g in groups for h in g.hooks] == ["echo user", "echo project"]  # in order
     assert "StopFailure" not in hooks.groups
     assert len(hooks.problems) == 2 and "prompt" in hooks.problems[0] and "nope" in hooks.problems[1]
@@ -229,16 +229,16 @@ async def test_permission_ask_fires_notification_and_permission_request(tmp_path
     hook = _sh(f"cat >> {log}")  # each payload is one line of JSON
     hooks = _hooks(tmp_path, {e: (HookGroup(None, (hook,)),) for e in ("Notification", "PermissionRequest")})
     loop = make_loop(
-        FakeProvider([Call("bash", {"text": "rm x"}), Say("done")]),
+        FakeProvider([Call("Bash", {"text": "rm x"}), Say("done")]),
         tmp_path,
-        tools=[FakeTool("bash")],
+        tools=[FakeTool("Bash")],
         permissions=PermissionPolicy(mode="ask"),
     )
     loop.hooks = hooks
     await collect(loop, "clean", answer=False)
     fired = [json.loads(line)["hook_event_name"] for line in log.read_text().splitlines()]
     assert fired == ["PermissionRequest", "Notification"]
-    assert json.loads(log.read_text().splitlines()[1])["message"] == "metro needs your permission to use bash"
+    assert json.loads(log.read_text().splitlines()[1])["message"] == "metro needs your permission to use Bash"
 
 
 async def test_session_start_context_reaches_the_first_turn_only(tmp_path: Path) -> None:

@@ -38,7 +38,7 @@ Write code that reads like the surrounding code: match its comment density, nami
 - Be concise and direct. Lead with the answer or the result; explain only what is not obvious.
 - Use tools for anything you cannot know from the conversation (file contents, command output,
   current state). Never invent file contents or command results.
-- Change existing files with `update_file`; `write_file` replaces the whole file and is for new
+- Change existing files with `Update`; `write_file` replaces the whole file and is for new
   ones. Never edit through a shell script instead (`sed -i`, `python - <<EOF` with `write_text`):
   the file tools' read-before-write check and diff are the audit trail, and a frozen build has no
   source tree to run such a script against.
@@ -86,8 +86,8 @@ Each memory file looks like:
 - Before saving, check for an existing file that covers it; update rather than duplicate; delete
   memories that turn out to be wrong. Do not save what the repo already records or what only
   matters to this conversation.
-- Read individual memory files with `read_file` when they look relevant; write them with
-  `write_file`/`update_file` — the memory directory never triggers permission prompts.
+- Read individual memory files with `Read` when they look relevant; write them with
+  `write_file`/`Update` — the memory directory never triggers permission prompts.
 """
 
 # a prompt the user sent while the turn ran rides along with the step's tool results

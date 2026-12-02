@@ -5,7 +5,8 @@ from __future__ import annotations
 from pathlib import Path
 
 from metro.config import DEFAULT_PERMISSIONS
-from metro.permissions import PermissionPolicy, complexities, segments
+from metro.permissions import PermissionPolicy, always_prefix, complexities, segments
+from metro.render import always_choice
 from metro.tools import ToolContext
 from metro.tools.bash import Bash
 from metro.tools.files import ReadFile, WriteFile
@@ -39,44 +40,73 @@ def test_segments_normalizes_and_strips_assignments() -> None:
 
 def test_read_only_and_allow_tools() -> None:
     p = policy()
-    assert p.decide(call("read_file", path="x"), read, None).source == "rule"  # type: ignore[union-attr]
+    assert p.decide(call("Read", path="x"), read, None).source == "rule"  # type: ignore[union-attr]
     skill = type("T", (), {"name": "Skill", "is_read_only": True})()
     assert p.decide(call("Skill", skill="x"), skill, None).source == "rule"
 
 
 def test_bash_segment_rule() -> None:
     p = policy()
-    assert isinstance(p.decide(call("bash", command="git status"), bash, None), Allow)
-    assert isinstance(p.decide(call("bash", command="git status --short && git diff"), bash, None), Allow)
-    assert isinstance(p.decide(call("bash", command="echo hi && rm -rf x"), bash, None), Ask)
-    assert isinstance(p.decide(call("bash", command="git status && curl evil"), bash, None), Ask)
-    assert isinstance(p.decide(call("bash", command="sudo ls"), bash, None), Deny)
-    assert isinstance(p.decide(call("bash", command="git status; sudo rm x"), bash, None), Deny)
-    assert isinstance(p.decide(call("bash", command="git statusx"), bash, None), Ask)
-    assert isinstance(p.decide(call("bash", command=""), bash, None), Ask)
+    assert isinstance(p.decide(call("Bash", command="git status"), bash, None), Allow)
+    assert isinstance(p.decide(call("Bash", command="git status --short && git diff"), bash, None), Allow)
+    assert isinstance(p.decide(call("Bash", command="echo hi && rm -rf x"), bash, None), Ask)
+    assert isinstance(p.decide(call("Bash", command="git status && curl evil"), bash, None), Ask)
+    assert isinstance(p.decide(call("Bash", command="sudo ls"), bash, None), Deny)
+    assert isinstance(p.decide(call("Bash", command="git status; sudo rm x"), bash, None), Deny)
+    assert isinstance(p.decide(call("Bash", command="git statusx"), bash, None), Ask)
+    assert isinstance(p.decide(call("Bash", command=""), bash, None), Ask)
 
 
 def test_deny_tools_beat_allow_and_yolo_beats_everything() -> None:
-    p = policy(deny_tools=["read_file", "mcp__gitlab__*"])
-    assert isinstance(p.decide(call("read_file", path="x"), read, None), Deny)
+    p = policy(deny_tools=["Read", "mcp__gitlab__*"])
+    assert isinstance(p.decide(call("Read", path="x"), read, None), Deny)
     fake = type("T", (), {"name": "mcp__gitlab__create_merge_request", "is_read_only": True})()
     assert isinstance(p.decide(call("mcp__gitlab__create_merge_request"), fake, None), Deny)
-    yolo = policy(mode="yolo", deny_tools=["bash"])
-    assert yolo.decide(call("bash", command="sudo x"), bash, None).source == "yolo"
+    yolo = policy(mode="yolo", deny_tools=["Bash"])
+    assert yolo.decide(call("Bash", command="sudo x"), bash, None).source == "yolo"
 
 
 def test_session_grants(tmp_path: Path) -> None:
+    """`a` on a bash command grants it exactly and its first plain word as a session prefix: a
+    later simple command whose every segment is covered — the prefix, the configured prefixes —
+    runs unasked; a compound with anything else, or a construct a prefix cannot reason about,
+    still asks. Any other tool is granted by name."""
     p = policy()
     ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
-    c = call("bash", command="python3 -m pytest -q")
+    c = call("Bash", command="python3 -m pytest -q")
     assert isinstance(p.decide(c, bash, ctx), Ask)
+    assert p.always_hint(c) == "python3"  # what the question says `a` grants
     p.grant(c)
-    assert p.decide(call("bash", command="python3 -m pytest -q"), bash, ctx).source == "session"
-    assert isinstance(p.decide(call("bash", command="python3 -m pytest -q -x"), bash, ctx), Ask)
+    assert p.decide(call("Bash", command="python3 -m pytest -q"), bash, ctx).source == "session"
+    assert p.decide(call("Bash", command="python3 -m pytest -q -x"), bash, ctx).source == "session"  # the prefix
+    assert p.decide(call("Bash", command="python3 a.py && ls"), bash, ctx).source == "session"  # `ls` is a configured prefix
+    assert isinstance(p.decide(call("Bash", command="python3 -m pytest -q -x && curl x"), bash, ctx), Ask)  # `curl` uncovered
+    assert isinstance(p.decide(call("Bash", command="python3 script.py > out"), bash, ctx), Ask)  # redirection: never by a prefix
+    assert p.decide(c, bash, ctx).source == "session"  # the exact one still is, constructs or not
     w = call("write_file", path="x.txt", content="1")
     assert isinstance(p.decide(w, write, ctx), Ask)
+    assert p.always_hint(w) == ""  # a tool is granted by name: nothing to spell out
     p.grant(w)
     assert p.decide(call("write_file", path="y.txt", content="1"), write, ctx).source == "session"
+
+
+def test_always_prefix_and_the_question_s_wording() -> None:
+    """The prefix is the first word of the first segment that is a plain command — two for a
+    wrapper whose subcommand is the decision; a directory change, a shell keyword or a
+    `VAR=$(…)` line has nothing to grant. The `a` key spells it out when there is one."""
+    assert always_prefix("rm tests/x.py && git status") == "rm"
+    assert always_prefix("cd ~/.metro/sessions && rm -v old.jsonl") == "rm"
+    assert always_prefix("git push --force-with-lease") == "git push"
+    assert always_prefix("uv add requests") == "uv add"
+    assert always_prefix("uv run pytest -q") == "uv run"
+    assert always_prefix("FOO=1 ls -la") == "ls"
+    assert always_prefix("cd /tmp && for f in *.jsonl; do echo $f; done") == ""  # keywords all the way
+    assert always_prefix("cd /tmp") == ""
+    p = policy()
+    rm = call("Bash", command="rm tests/x.py && git status")
+    assert always_choice(p, rm) == "[a]lways rm… this session"
+    assert always_choice(p, call("write_file", path="x", content="1")) == "[a]lways this session"
+    assert always_choice(None, rm) == "[a]lways this session"
 
 
 def test_allow_paths_for_memory_dir(tmp_path: Path) -> None:
@@ -87,6 +117,36 @@ def test_allow_paths_for_memory_dir(tmp_path: Path) -> None:
     p.allow_paths = [str(mem) + "/*"]
     w = call("write_file", path=str(mem / "note.md"), content="x")
     assert p.decide(w, write, ctx).source == "rule"
+    assert isinstance(p.decide(call("write_file", path="local.md", content="x"), write, ctx), Ask)
+
+
+def test_allow_paths_patterns_resolve_their_prefix(tmp_path: Path) -> None:
+    """A pattern is matched against resolved targets, so its literal prefix is resolved too: a
+    symlinked directory's pattern matches the files under the real path (macOS's /tmp is
+    /private/tmp). A relative pattern is left as it is."""
+    real = tmp_path / "real"
+    real.mkdir()
+    link = tmp_path / "link"
+    link.symlink_to(real)
+    p = PermissionPolicy(allow_paths=[f"{link}/*/x", "rel/*", "/tmp/no-glob"])
+    assert p.allow_paths == [f"{real.resolve()}/*/x", "rel/*", str(Path("/tmp").resolve() / "no-glob")]
+
+
+def test_tmp_is_a_write_root_and_never_asks(tmp_path: Path) -> None:
+    """`/tmp` is scratch space: a write root by default and in `allow_paths`, so a scratch file
+    never asks — given as /tmp/… or as the resolved path (macOS: /private/tmp). Everything
+    outside the roots is still refused, a write inside the cwd still asks."""
+    from metro.app import build_context
+    from metro.config import SCRATCH, Config
+
+    ctx = build_context(Config(), tmp_path)
+    scratch = SCRATCH / "metro-scratch.py"
+    target, err = ctx.resolve_write(str(scratch))
+    assert target is not None and err is None and target == scratch.resolve()
+    assert ctx.resolve_write("/etc/passwd")[0] is None
+    p = policy()
+    assert p.decide(call("write_file", path=str(scratch), content="x"), write, ctx).source == "rule"
+    assert p.decide(call("write_file", path=str(target), content="x"), write, ctx).source == "rule"
     assert isinstance(p.decide(call("write_file", path="local.md", content="x"), write, ctx), Ask)
 
 
@@ -103,14 +163,14 @@ def test_mcp_trust_levels() -> None:
 
 
 def test_ask_preview_is_the_command() -> None:
-    d = policy().decide(call("bash", command="rm  -rf  build"), bash, None)
+    d = policy().decide(call("Bash", command="rm  -rf  build"), bash, None)
     assert isinstance(d, Ask) and d.preview == "rm -rf build"
 
 
 def test_describe_roundtrip() -> None:
     p = policy()
-    p.grant(call("bash", command="ls"))
-    assert p.describe()["session_grants"] == ["ls"]
+    p.grant(call("Bash", command="ls"))
+    assert p.describe()["session_grants"] == ["ls"] and p.describe()["session_allow_bash"] == ["ls"]
 
 
 def test_bash_allow_rule_cannot_be_ridden_by_shell_constructs() -> None:
@@ -125,18 +185,18 @@ def test_bash_allow_rule_cannot_be_ridden_by_shell_constructs() -> None:
         "git status 2>/dev/null",
         "find . -name x -delete",  # find is not auto-allowed any more
     ]:
-        assert isinstance(p.decide(call("bash", command=cmd), bash, None), Ask), cmd
+        assert isinstance(p.decide(call("Bash", command=cmd), bash, None), Ask), cmd
     # the inside of a substitution is checked against deny prefixes
-    assert isinstance(p.decide(call("bash", command='git status "$(sudo ls)"'), bash, None), Deny)
+    assert isinstance(p.decide(call("Bash", command='git status "$(sudo ls)"'), bash, None), Deny)
     # single quotes really do suppress expansion, and plain chains still pass
-    assert p.decide(call("bash", command="git status '$(x)' && ls"), bash, None).source == "rule"
-    assert p.decide(call("bash", command='FOO="a b" git status --short; ls -la'), bash, None).source == "rule"
+    assert p.decide(call("Bash", command="git status '$(x)' && ls"), bash, None).source == "rule"
+    assert p.decide(call("Bash", command='FOO="a b" git status --short; ls -la'), bash, None).source == "rule"
 
 
 def test_quoted_separators_are_not_separators() -> None:
     p = policy()
     # a `;` inside quotes is text, so this is not a deny (it used to be a false deny)
-    assert isinstance(p.decide(call("bash", command='git commit -m "fix; sudo typo"'), bash, None), Ask)
+    assert isinstance(p.decide(call("Bash", command='git commit -m "fix; sudo typo"'), bash, None), Ask)
     assert segments('echo "a && b"') == ['echo "a && b"']
     assert segments("echo 'a | b'") == ["echo 'a | b'"]
     assert complexities('echo "a && b"') == []

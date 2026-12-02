@@ -28,6 +28,7 @@ from metro.telegram_api import TelegramError, read_chat_id, resolve_token
 from metro.types import (
     LoopError,
     PermissionRequest,
+    StepUsage,
     TextDelta,
     TurnFinished,
     TurnStep,
@@ -444,6 +445,9 @@ class TelegramFrontend:
             async for ev in loop.run_turn(text):
                 if isinstance(ev, TurnStep):
                     model.api_turn = ev.api_turn
+                    model.step_started(ev.context_used)
+                elif isinstance(ev, StepUsage):
+                    model.step_usage(ev.usage, done=ev.done, chars=loop.streamed_chars)
                 elif isinstance(ev, TextDelta):
                     pieces.append(ev.text)
                 elif isinstance(ev, PermissionRequest):
@@ -461,6 +465,7 @@ class TelegramFrontend:
                     error = ev.message
         finally:
             ticker.cancel()
+            model.end_turn()
             model.set_activity(None)
         answer = "".join(pieces).strip()
         if answer:
@@ -482,7 +487,9 @@ class TelegramFrontend:
         while True:
             await asyncio.sleep(self.status_interval)
             if status_id:
-                await self._swallow(lambda: self.bus.edit(status_id, "⏳ " + render_telegram(state.model)))
+                chars = state.runtime.loop.streamed_chars if state.runtime else 0
+                text = "⏳ " + render_telegram(state.model, chars=chars)
+                await self._swallow(lambda text=text: self.bus.edit(status_id, text))
 
     async def _permission(self, state: ChatState, req: PermissionRequest) -> None:
         assert state.runtime is not None
@@ -490,15 +497,17 @@ class TelegramFrontend:
         if state.mode == "yolo":
             req.future.set_result(True)
             return
+        hint = policy.always_hint(req.call)
         buttons = [
             ("Allow", f"allow:{req.call.id}"),
             ("Deny", f"deny:{req.call.id}"),
-            ("Always (session)", f"always:{req.call.id}"),
+            (f"Always {hint}… (session)" if hint else "Always (session)", f"always:{req.call.id}"),
         ]
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[str] = loop.create_future()
+        why = f"\nauto-check: {_escape(req.reason)}" if req.reason else ""
         msg_id = await self._swallow(
-            lambda: self.bus.ask(f"⚠ <b>{req.call.name}</b>\n<code>{_escape(req.preview)}</code>\nAllow?", buttons)
+            lambda: self.bus.ask(f"⚠ <b>{req.call.name}</b>\n<code>{_escape(req.preview)}</code>{why}\nAllow?", buttons)
         )
         if msg_id is None:
             req.future.set_result(False)  # no TTY equivalent here: a chat we cannot reach cannot allow

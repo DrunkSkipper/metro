@@ -1156,3 +1156,81 @@ One entry per work session. Format:
   working rules; the file tools only, a cosmetic fix included — the next one is `update_file`
   with the exact text, dashes counted first.
 - next: `/theme <path>` to try a theme file without installing it — not asked for, proposed.
+
+## 2026-12-01 — sessions that recorded nothing are never saved; /tmp writes without the ask (metro's turn)
+- did: the user: "sessions w/o turns/context should not be saved". `SessionStore.create` keeps the
+  id, the path and the `session_start` header in memory; the file is opened by the first
+  `append`, the header first; `session_end` alone does not start it (a `/clear` before any
+  prompt leaves nothing). `SessionStore.started` gates the REPL's exit line. Mid-work the user
+  asked: "allow writes in /tmp automatically" — `config.SCRATCH` is a write root
+  (`app.project_roots`) and in the default `allow_paths`; `permissions._resolved_pattern`
+  resolves a pattern's literal prefix (macOS: `/tmp/*` → `/private/tmp/*`). Tests: 365.
+- learned: 25 of the user's 58 transcripts were one-line `session_start` files — the write-through
+  store created the file at `build_runtime`, so a REPL opened for `/help` was "a session".
+  Lazy creation beats a delete on close: nothing survives a crash, nothing is listed while the
+  REPL idles, no file is ever removed. The `allow_paths` default `/tmp/*` would have matched
+  nothing on macOS: the targets are `Path.resolve()`d (`/private/tmp/…`), the pattern was not —
+  and the first cut of the resolver split *at* the glob, so `…/link/*` lost its slash
+  (`…/real*`); the unit test with a symlinked dir caught it. Two `update_file` calls went out
+  without `path` again (the tool drops them): every call, every time.
+- broke: nothing; four tests assumed the file exists right after `build_runtime` (`path.exists()`,
+  `read_records(path)`, `/sessions` listing the live empty session) and now assert the opposite
+  or run a turn first.
+- next: the 25 old empty transcripts under `~/.metro/sessions` are untouched — a one-liner
+  removes them if the user wants it; `$TMPDIR` on macOS (`/var/folders/…`) is not `/tmp` and
+  stays outside the roots.
+
+## 2026-12-01 — the turn's row above the thinking line: activity + the turn's tokens; the toolbar keeps the rest (metro's turn)
+- did: the user: "move in/out token count one line above running thoughts block, show the current
+  rate, not the totals, remove total from status bar" ("rate" = count), then "move 'executing
+  tool'/'streaming' from statusbar to this new block with token count". The prompt block's first
+  row is now `… streaming… 12s · ↓ 16.8k · ↑ 768` / `⏵ executing bash 3s · ↓ 34.0k · ↑ 191`
+  (`Repl._prompt_message`, `status.split_activity`), the toolbar loses the activity and the
+  session totals. New `StepUsage` UI event (the loop yields the API's usage at `message_start`
+  and `message_done`), `TurnStep.context_used`, `AgentLoop.streamed_chars` (the turn's step:
+  text, thinking, tool input), `StatusModel.step_started/step_usage/turn_counts/end_turn` with
+  a per-step chars-per-token calibration; `render_telegram(chars=)` shows the turn's count too.
+  `activity_text` drops its `N chars` (the estimate says it better); `text.cut` is public. Tests:
+  368. Validated in a tmux pane against the live endpoint.
+- learned: Z.ai's `message_start` carries `Usage(input_tokens=0, …)` — the input is known only
+  at `message_delta` — so "the request's input as the API reports it" would read `↓ 0` for the
+  whole first step: the context the prompt carried (`TurnStep.context_used`) stands in until a
+  report arrives, and a count not yet known is left out rather than shown as 0. Output cannot be
+  counted live from an API stream at all: the estimate is chars/cpt, re-measured on each finished
+  step (text, code and tool JSON differ; samples under 32 tokens are noise). The estimate must
+  switch off the moment the step is done — `st.chars` reset after the `done` yield, or the
+  finished step counted twice (exact + its chars). The counter lives on `_TurnState` (per turn):
+  a `/btw` beside the turn runs its own `_stream` on the same loop, and a loop-level counter
+  would have mixed the two. The running metro in a tmux pane is the *old* code — a capture after
+  an edit shows the old rendering until the REPL restarts.
+- broke: nothing; `test_toolbar_has_every_segment` asserted the totals and the activity in the
+  bar and now asserts their absence; `render_toolbar`/`segments` lost their unused `now`.
+- next: the toolbar's `turn N · api` progress could join the row; `↓` for a first-ever request
+  is unknown until `message_delta` (no tokenizer client-side) — left out, not estimated.
+
+## 2026-12-01 — the cut bullet; the classifier's model as a knob; `a` grants a prefix; Read/Update/Bash (metro's turn)
+- did: the user, in order: "input is cut on line screen end" → rich wraps the markdown itself
+  (`soft_wrap` off in `_render_markdown` and `_markdown_lines`, rich's plain pads stripped);
+  "which model is used for classifier?" → the main one (glm-5.4); "make classifier model
+  customizable from config, switch it to glm-5.3-flash" → top-level `auto_mode_model` +
+  `--auto-mode-model`, the chain top-level → provider → fast_model → model (`active_provider`
+  resolves it; `/model` shows it); "for auto mode — go with option a, also add reason" →
+  `a` on a Bash command grants `always_prefix` as a session allow-prefix (every-segment and
+  constructs rules intact), the question spells it out (`always rm… this session`), and the
+  classifier's own ask carries its reason (`Ask.reason` → `auto-check: …`); "rename read_file to
+  Read, update_file to Update, bash to Bash" → done across tools, defaults, prompt, docs, tests.
+  Tests: 372. Live: a one-shot on glm-5.3-flash-as-classifier ran `Bash` + `Read` unasked.
+- learned: rich draws list items through `render_lines`, which *crops* to the width — under
+  `soft_wrap=True` paragraphs went out whole (the terminal wrapped them) and bullets lost their
+  tails, for as long as metro has had the REPL; the pty fixture's `--wide 60` mode shows it in
+  one run. Wrapping by rich pads every line (left-justified paragraphs): the pads must be
+  stripped or every answer row carries 60+ trailing spaces into a pipe. "Why does always keep
+  asking" was answerable from the transcript alone — `permission: asked` on three `rm`/`$()`
+  commands — but not *why* the classifier asked: a verdict-less `ask` and a dead classifier
+  looked the same. `_answer` takes "always", not "a" (the key binding maps it); tools sort by
+  name for the cache prefix, so `Read` now precedes `Skill`.
+- broke: nothing in the tree; three tests assumed unpadded lines, one priced the classifier at
+  the main model, one matched a `^(ba)?sh$` hook regex, one indexed the first char of `bash`.
+- next: `write_file` → `Write` for a consistent set if the user wants it; option B (a
+  "this tool, this session" key) is unneeded now that `a` grants a prefix; the classifier's
+  verdict quality on glm-5.3-flash is unmeasured — worth a look if asks multiply.

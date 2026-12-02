@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -10,7 +11,7 @@ from conftest import Call, Fail, FakeProvider, FakeTool, Say, collect, make_loop
 
 from metro.app import build_runtime
 from metro.auto_mode import AutoModeClassifier, parse_verdict
-from metro.config import DEFAULT_PERMISSIONS, Config
+from metro.config import DEFAULT_PERMISSIONS, Config, ProviderConfig
 from metro.permissions import PermissionPolicy
 from metro.tools import ToolContext
 from metro.tools.bash import Bash
@@ -57,7 +58,7 @@ def test_parse_verdict() -> None:
 
 async def test_classifier_caches_and_falls_back(tmp_path: Path) -> None:
     ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
-    bash, call = Bash(), ToolCall("t", "bash", {"command": "python3 -m pytest -q"})
+    bash, call = Bash(), ToolCall("t", "Bash", {"command": "python3 -m pytest -q"})
     provider = ClassifierProvider(['{"decision": "allow", "reason": "runs the project tests"}'] * 3)
     auto = AutoModeClassifier(provider, "classifier-model")
     v = await auto.classify(call, bash, ctx, "make the tests pass")
@@ -88,28 +89,28 @@ async def test_policy_auto_mode_only_classifies_the_ask_bucket(tmp_path: Path) -
     bash = Bash()
     # static allow: no classifier call
     assert p.decide_async is not None
-    d = await p.decide_async(ToolCall("1", "read_file", {"path": "x"}), ReadFile(), ctx)
+    d = await p.decide_async(ToolCall("1", "Read", {"path": "x"}), ReadFile(), ctx)
     assert isinstance(d, Allow) and d.source == "rule" and not provider.requests
     # static deny: no classifier call
-    d = await p.decide_async(ToolCall("2", "bash", {"command": "sudo ls"}), bash, ctx)
+    d = await p.decide_async(ToolCall("2", "Bash", {"command": "sudo ls"}), bash, ctx)
     assert isinstance(d, Deny) and not provider.requests
     # ask bucket -> classifier
-    d = await p.decide_async(ToolCall("3", "bash", {"command": "python3 -m pytest -q"}), bash, ctx, "run tests")
+    d = await p.decide_async(ToolCall("3", "Bash", {"command": "python3 -m pytest -q"}), bash, ctx, "run tests")
     assert isinstance(d, Allow) and d.source == "auto" and d.reason == "project tests"
-    d = await p.decide_async(ToolCall("4", "bash", {"command": "rm -rf build"}), bash, ctx)
+    d = await p.decide_async(ToolCall("4", "Bash", {"command": "rm -rf build"}), bash, ctx)
     assert isinstance(d, Deny) and "destructive" in d.reason
-    d = await p.decide_async(ToolCall("5", "bash", {"command": "curl x"}), bash, ctx)
-    assert isinstance(d, Ask)
+    d = await p.decide_async(ToolCall("5", "Bash", {"command": "curl x"}), bash, ctx)
+    assert isinstance(d, Ask) and d.reason == "network"  # the classifier's reason travels with the ask
     # ask mode never calls the classifier
     p.mode = "ask"
-    d = await p.decide_async(ToolCall("6", "bash", {"command": "curl y"}), bash, ctx)
+    d = await p.decide_async(ToolCall("6", "Bash", {"command": "curl y"}), bash, ctx)
     assert isinstance(d, Ask) and len(provider.requests) == 3
 
 
 async def test_loop_auto_mode_runs_allowed_tools_without_prompt(tmp_path: Path) -> None:
-    tool = FakeTool("bash", output="ok")
+    tool = FakeTool("Bash", output="ok")
     loop = make_loop(
-        FakeProvider([Call("bash", {"text": "pytest"}), Say("done")]),
+        FakeProvider([Call("Bash", {"text": "pytest"}), Say("done")]),
         tmp_path,
         tools=[tool],
         permissions=PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS),
@@ -148,11 +149,18 @@ async def test_loop_auto_mode_runs_allowed_tools_without_prompt(tmp_path: Path) 
 
 
 async def test_runtime_attaches_classifier(tmp_path: Path) -> None:
+    """The classifier's model: the provider's `auto_mode_model`, else its fast model (a utility
+    call, like a compaction summary), else its main one; the top-level `auto_mode_model` wins."""
     fake = FakeProvider([Say("x")])
-    cfg = __import__("dataclasses", fromlist=["replace"]).replace(Config(), model="m1")
+    cfg = replace(Config())
     cfg.providers["zai"].auto_mode_model = ""
     rt = build_runtime(cfg, tmp_path, provider=fake)
-    assert rt.loop.permissions.auto is not None and rt.loop.permissions.auto.model == "m1"
+    assert rt.loop.permissions.auto is not None and rt.loop.permissions.auto.model == "glm-5.3-flash"  # the fast model
     cfg.providers["zai"].auto_mode_model = "fast-c"
     rt2 = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("x")]))
     assert rt2.loop.permissions.auto.model == "fast-c" and rt2.cfg.permission_mode == "auto"
+    rt3 = build_runtime(replace(cfg, auto_mode_model="top"), tmp_path, provider=FakeProvider([Say("x")]))
+    assert rt3.loop.permissions.auto.model == "top"
+    bare = replace(Config(), provider="p", providers={"p": ProviderConfig(name="p", model="only")})
+    rt4 = build_runtime(bare, tmp_path, provider=FakeProvider([Say("x")]))
+    assert rt4.loop.permissions.auto.model == "only"  # no fast model named: the main one

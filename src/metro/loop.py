@@ -38,11 +38,13 @@ from metro.types import (
     LoopError,
     Message,
     MessageDone,
+    MessageStart,
     PermissionDecided,
     PermissionRequest,
     Prices,
     RetryScheduled,
     Role,
+    StepUsage,
     StopReason,
     TextBlock,
     TextDelta,
@@ -111,6 +113,7 @@ class _TurnState:
     usage: Usage = field(default_factory=Usage)
     api_turns: int = 0
     stop: StopReason = StopReason.UNKNOWN
+    chars: int = 0  # what the current step streamed: text, thinking, tool input — the frontends' estimate of its output
     extra_usage: Usage = field(default_factory=Usage)  # not this loop's own requests:
     # compaction summaries, sub-agents (the Agent tool's `ToolOutput.usage`)
     extra_cost: float = 0.0
@@ -123,7 +126,7 @@ MAX_TURNS_REACHED = "max turns reached"  # the LoopError's opening words; tools.
 
 def _result_preview(content: str, summary: str = "", width: int = 160) -> str:
     """A tool's result for the REPL, a line or two: the tool's own `summary` when it declared one
-    (the write tools' summary line, bash's two lines without its timing), else the content's first
+    (the write tools' summary line, Bash's two lines without its timing), else the content's first
     lines (`tools.summary_of`). The loop never parses a result by tool name — a tool says what
     its result is (`summary`, `diff`), the frontends read it."""
     return summary if summary else summary_of(content, width)
@@ -186,8 +189,17 @@ class AgentLoop:
         self._gate = resume_gate  # None for the session's own loop: it is never paused
         self.hooks = hooks
         self.hook_context = ""  # what SessionStart's hooks printed: context for the first turn
+        self._turn_st: _TurnState | None = None  # the running turn's state (`run_turn`): `streamed_chars` reads it
 
     # -- plumbing -------------------------------------------------------------------
+
+    @property
+    def streamed_chars(self) -> int:
+        """What the running turn's current step has streamed so far (text, thinking, tool input):
+        the frontends' live estimate of the step's output, which the API counts only when the
+        message is done (`StepUsage`). A side question's stream (`ask`) runs beside the turn and
+        is not this."""
+        return self._turn_st.chars if self._turn_st is not None else 0
 
     @property
     def on_activity(self) -> Callable[[str | None], None] | None:
@@ -263,6 +275,7 @@ class AgentLoop:
         self.session.append("turn_start", turn=self.turn)
         yield TurnStarted(self.turn)
         st = _TurnState()
+        self._turn_st = st  # `streamed_chars` reads the turn's, never a side question's
         cancelled = False
         try:
             blocked = False
@@ -318,6 +331,7 @@ class AgentLoop:
             self._close_open_tool_uses(
                 "Interrupted: the turn was cancelled" if cancelled else "Interrupted: the turn ended before this tool call completed"
             )
+            self._turn_st = None
         self.running = False
         total = st.usage + st.extra_usage
         cost = st.usage.cost_usd(self.prices_for(self.model)) + st.extra_cost
@@ -372,7 +386,7 @@ class AgentLoop:
                 raise MaxTurnsReached
             assert_pairing(self.messages)
             st.api_turns = api_turn
-            yield TurnStep(api_turn)
+            yield TurnStep(api_turn, self.context_used)
             async for ev in self._stream(st):
                 yield ev
             msg = st.final
@@ -449,6 +463,7 @@ class AgentLoop:
         activity: bool = True,  # ask() beside a turn: the toolbar stays the turn's
     ) -> AsyncIterator[UIEvent]:
         attempt = 0
+        st.chars = 0  # counted per step; a retry restarts a stream that showed nothing
         while True:
             shown = False
             try:
@@ -461,12 +476,18 @@ class AgentLoop:
                     tools=self.tools.specs() if tools is None else tools,
                     max_tokens=self.max_tokens,
                 ):
-                    if isinstance(ev, (TextDelta, ThinkingDelta, ToolInputDelta)):
-                        shown = True
-                    if isinstance(ev, MessageDone):
+                    if isinstance(ev, MessageStart):
+                        yield StepUsage(ev.usage, done=False)
+                    elif isinstance(ev, MessageDone):
                         st.final = ev.message
-                    elif isinstance(ev, (TextDelta, ThinkingDelta)):
-                        yield ev
+                        yield StepUsage(ev.message.usage or Usage(), done=True)
+                        st.chars = 0  # the step's output is the API's count now, no longer an estimate
+                    else:
+                        if isinstance(ev, (TextDelta, ThinkingDelta, ToolInputDelta)):
+                            shown = True
+                            st.chars += len(ev.text if isinstance(ev, (TextDelta, ThinkingDelta)) else ev.partial_json)
+                        if isinstance(ev, (TextDelta, ThinkingDelta)):
+                            yield ev
                 return
             except ProviderError as e:
                 err = wrap_stream_error(e, shown)
@@ -512,7 +533,7 @@ class AgentLoop:
                         for notice in _hook_notices(outcome):
                             yield notice
                 try:
-                    yield PermissionRequest(call, d.preview, fut)
+                    yield PermissionRequest(call, d.preview, fut, d.reason)
                     allowed = await fut
                 finally:
                     self._activity(None)

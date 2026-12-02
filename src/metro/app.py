@@ -12,7 +12,7 @@ from pathlib import Path
 from metro import __version__
 from metro.auto_mode import AutoModeClassifier
 from metro.compact import Compactor
-from metro.config import Config, ProviderConfig, metro_dir
+from metro.config import SCRATCH, Config, ProviderConfig, metro_dir
 from metro.hooks import Hooks
 from metro.instructions import (
     load_instructions,
@@ -98,10 +98,11 @@ def build_provider(cfg: Config, pc: ProviderConfig | None = None) -> AnthropicPr
 
 
 def project_roots(cfg: Config, cwd: Path) -> list[Path]:
-    """Where the write tools may write: the working directory, the memory directory, the
+    """Where the write tools may write: the working directory, the memory directory, `/tmp`
+    (scratch files; `allow_paths` lets both it and the memory dir through without the ask), the
     configured roots — and metro's own checkout when it runs from one, so it can change itself
     from any directory (the permission ask is unchanged)."""
-    roots = [cwd.resolve(), memory_dir(cwd).resolve(), *[p.resolve() for p in cfg.write_roots]]
+    roots = [cwd.resolve(), memory_dir(cwd).resolve(), SCRATCH.resolve(), *[p.resolve() for p in cfg.write_roots]]
     own = own_checkout()
     if own is not None and own not in roots:
         roots.append(own)
@@ -196,7 +197,7 @@ def build_runtime(
     ctx = build_context(cfg, cwd)
     agents = AgentRegistry()  # before the tools: the Agent tool registers its sub-agents here
     permissions = build_permissions(cfg)
-    permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model or pc.model)
+    permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model)  # resolved by `active_provider`
     mcp: MCPManager | None = None
     notes: list[str] = []
     if not cfg.no_mcp:

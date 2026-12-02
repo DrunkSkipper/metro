@@ -2,6 +2,8 @@
 
 One JSON object per line, `ts` everywhere. Every message appended to the loop's list is persisted
 (full blocks, thinking included), so a transcript is both the audit log and the resume source.
+A new session's file is created by its first record: one that ran no turn and saved no context
+is never saved.
 """
 
 from __future__ import annotations
@@ -50,11 +52,26 @@ class NullSession:
         return None
 
 
+def _record(type: str, **rec: Any) -> dict[str, Any]:
+    return {"ts": dt.datetime.now().isoformat(timespec="milliseconds"), "type": type, **rec}
+
+
+def _line(record: dict[str, Any]) -> str:
+    return json.dumps(record, ensure_ascii=False, default=str) + "\n"
+
+
 class SessionStore:
-    def __init__(self, path: Path, fh: TextIO | None = None) -> None:
+    """One transcript file. `create` prepares a new one — id, path and the `session_start` header
+    in memory — and the file is opened by the first record (`append`), the header first: a session
+    that ran no turn and saved no context is never on disk, not in `metro sessions`, not behind
+    a crash either. `session_end` alone does not start it. Opened on an existing path (a resume),
+    the file is held open at once."""
+
+    def __init__(self, path: Path, fh: TextIO | None = None, *, header: dict[str, Any] | None = None) -> None:
         self.path = path
         self.id = path.stem
-        self._fh = fh or path.open("a", encoding="utf-8")
+        self._header = header
+        self._fh = fh if fh is not None else (None if header is not None else path.open("a", encoding="utf-8"))
 
     @classmethod
     def create(
@@ -71,23 +88,35 @@ class SessionStore:
     ) -> SessionStore:
         sid = session_id or new_session_id()
         path = sessions_dir(metro_root) / f"{sid}.jsonl"
-        store = cls(path)
-        store.append(
-            "session_start",
-            id=sid,
-            cwd=str(cwd),
-            model=model,
-            provider=provider,
-            metro_version=__version__,
-            frontend=frontend,
-            chat_id=chat_id,
-            system_prompt=system_prompt,
+        return cls(
+            path,
+            header=_record(
+                "session_start",
+                id=sid,
+                cwd=str(cwd),
+                model=model,
+                provider=provider,
+                metro_version=__version__,
+                frontend=frontend,
+                chat_id=chat_id,
+                system_prompt=system_prompt,
+            ),
         )
-        return store
+
+    @property
+    def started(self) -> bool:
+        """The file is on disk: a record was written, or the store opened an existing transcript."""
+        return self._fh is not None
 
     def append(self, type: str, **rec: Any) -> dict[str, Any]:
-        record = {"ts": dt.datetime.now().isoformat(timespec="milliseconds"), "type": type, **rec}
-        self._fh.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+        record = _record(type, **rec)
+        if self._fh is None:
+            if type == "session_end":
+                return record  # the end of a session that never started keeps nothing
+            assert self._header is not None
+            self._fh = self.path.open("a", encoding="utf-8")
+            self._fh.write(_line(self._header))
+        self._fh.write(_line(record))
         self._fh.flush()
         return record
 
@@ -95,7 +124,7 @@ class SessionStore:
         self.append("message", **message.to_dict())
 
     def close(self) -> None:
-        if not self._fh.closed:
+        if self._fh is not None and not self._fh.closed:
             self._fh.close()
 
     def __enter__(self) -> SessionStore:
