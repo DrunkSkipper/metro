@@ -12,15 +12,24 @@ from metro.render import Printer
 from metro.theme import MONOKAI
 from metro.types import (
     LoopError,
+    Message,
+    Prices,
+    Role,
     StopReason,
+    TextBlock,
     TextDelta,
+    ThinkingBlock,
     ThinkingDelta,
     ToolCallFinished,
     ToolCallStarted,
+    ToolResultBlock,
+    ToolUseBlock,
     TurnFinished,
     TurnStarted,
     TurnStep,
     Usage,
+    summary_message,
+    user_message,
 )
 
 END = TurnFinished(StopReason.END_TURN, Usage(), 0.0, 1, False, 0)
@@ -458,6 +467,67 @@ def test_shell_result_is_a_whole_result_block() -> None:
     out = io.StringIO()
     Printer(out=out, color=False).shell_result("", is_error=False, duration_ms=10.0, truncated=True)
     assert out.getvalue() == "  ⎿ (no output) · truncated\n    0.0s\n\n"
+
+
+def test_replay_draws_a_loaded_transcript_as_the_live_repl_did(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`Printer.replay` — `metro --resume` into a fresh screen: each prompt its `> ` line, each message
+    its text, its calls as finished `●` lines (green or red at once, never bold: nothing to recolour),
+    the results under them with their duration rows and diffs, the usage line summing the turn's steps
+    and timed by the timestamps; no thinking. A result without a duration (a denial, a record from
+    before the field) has no time row; a compaction's summary is a `⚙` note and its text."""
+    monkeypatch.setenv("COLUMNS", "60")
+    t0 = 1_000.0
+
+    def at(m: Message, ts: float) -> Message:
+        m.ts = ts
+        return m
+
+    def said(blocks: list, ts: float, used: Usage, turn: int) -> Message:
+        return Message(Role.ASSISTANT, blocks, ts=ts, usage=used, api_turn=turn)
+
+    u1 = at(user_message("first"), t0)
+    a1 = said(
+        [
+            ThinkingBlock("a plan"),
+            TextBlock("Working on it."),
+            ToolUseBlock("a", "Bash", {"command": "echo ok"}),
+            ToolUseBlock("b", "Bash", {"command": "false"}),
+        ],
+        t0 + 2,
+        Usage(input_tokens=100, output_tokens=5),
+        1,
+    )
+    u2 = at(
+        user_message(
+            blocks=[
+                ToolResultBlock("a", "ok", False, "ok", duration_ms=1200.0),
+                ToolResultBlock("b", "Permission denied: nope", True),
+            ]
+        ),
+        t0 + 3,
+    )
+    a2 = said([TextBlock("All done.")], t0 + 12, Usage(input_tokens=50, output_tokens=10), 2)
+    u3 = at(user_message("second"), t0 + 20)
+    a3 = said([ToolUseBlock("c", "Write", {"file_path": "f"})], t0 + 21, Usage(input_tokens=10, output_tokens=2), 1)
+    u4 = at(
+        user_message(blocks=[ToolResultBlock("c", "Created f\n+hello", False, "Created f (1 line)", "@@ -0,0 +1 @@\n+hello\n", 5.0)]),
+        t0 + 22,
+    )
+    a4 = said([TextBlock("Written.")], t0 + 25, Usage(input_tokens=10, output_tokens=3), 2)
+    out = io.StringIO()
+    Printer(out=out, color=True).replay(
+        [summary_message("Earlier: the setup."), u1, a1, u2, a2, u3, a3, u4, a4], prices=Prices(input=1_000_000.0)
+    )
+    text = out.getvalue()
+    plain = "\n".join(r.rstrip() for r in _ANSI.sub("", text).split("\n"))  # the prompt bar pads its rows
+    assert plain.startswith("⚙ compacted — the summary the context carries:\nEarlier: the setup.\n> first\nWorking on it.\n")
+    assert f"{OK}●" in text and f"{ERR}●" in text and "\x1b[1m●" not in text  # finished at once, never bold
+    assert "● Bash(echo ok)\n● Bash(false)\n  ⎿ ok\n    1.2s\n  ✗ Permission denied: nope\n\n" in plain
+    assert "All done.\nin 150  · out 15  · ctx 60/1.0M  · 2 api turns  · 12.0s  · $150.0000\n> second\n" in plain
+    rows = plain[plain.index("● Write(") :].split("\n")
+    assert rows[1] == "  ⎿ Created f (1 line)" and rows[2].startswith("  ╭") and "│" in rows[3]  # the diff as its box
+    assert plain.endswith("    0.0s\n\nWritten.\nin 20  · out 5  · ctx 13/1.0M  · 2 api turns  · 5.0s  · $20.0000\n")
+    assert "a plan" not in plain  # the thinking is Ctrl-O's
 
 
 async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -68,6 +68,8 @@ class ToolResultBlock:
     is_error: bool = False
     summary: str = ""  # the tool's one line for the frontends ("" = the content's first lines)
     diff: str = ""  # a write tool's hunks for display; the content carries them for the model
+    duration_ms: float | None = None  # how long the call took; the frontends' row under its result
+    truncated: bool = False  # the content shown to the model was cut: the `· truncated` note
 
 
 @dataclass(slots=True)
@@ -93,7 +95,7 @@ def block_to_dict(b: Block, *, for_wire: bool = True) -> dict[str, Any]:
             return {"type": "thinking", "thinking": t, "signature": s}
         case ToolUseBlock(id=i, name=n, input=inp):
             return {"type": "tool_use", "id": i, "name": n, "input": inp}
-        case ToolResultBlock(tool_use_id=tid, content=c, is_error=err, summary=s, diff=d):
+        case ToolResultBlock(tool_use_id=tid, content=c, is_error=err, summary=s, diff=d, duration_ms=ms, truncated=cut):
             out: dict[str, Any] = {"type": "tool_result", "tool_use_id": tid, "content": c}
             if err:
                 out["is_error"] = True
@@ -102,6 +104,10 @@ def block_to_dict(b: Block, *, for_wire: bool = True) -> dict[str, Any]:
                     out["summary"] = s
                 if d:
                     out["diff"] = d
+                if ms is not None:
+                    out["duration_ms"] = ms
+                if cut:
+                    out["truncated"] = True
             return out
     return {"type": "text", "text": ""}
 
@@ -128,6 +134,8 @@ def block_from_dict(d: dict[str, Any]) -> Block:
                 bool(d.get("is_error", False)),
                 d.get("summary", ""),
                 d.get("diff", ""),
+                float(d["duration_ms"]) if d.get("duration_ms") is not None else None,
+                bool(d.get("truncated", False)),
             )
         case other:
             return RawBlock(other or "unknown", dict(d))

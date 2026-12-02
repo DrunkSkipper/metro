@@ -165,7 +165,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **Sessions** are append-only JSONL under `$METRO_DIR/sessions/` (default `~/.metro`): records
   `session_start`, `turn_start`, `message`, `tool_result`, `turn_end`, `compaction`,
   `session_resume`. `replay()` rebuilds the message list (applying compaction records); the
-  transcript is also the audit log (`metro sessions <id> --dump`). A new session's file is
+  transcript is also the audit log (`metro sessions <id> --dump`). A `tool_result` block records its
+  `duration_ms` and `truncated` with the message, as it does `summary` and `diff` — the frontends'
+  rows, never on the wire. A new session's file is
   created by its first record (`SessionStore.create` keeps the header in memory; `session_end`
   alone does not start it): one that ran no turn and saved no context is never saved — not in
   `metro sessions`, and the REPL's exit line names no way back.
@@ -301,6 +303,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`metro --resume <id>`, `metro --resume` for the latest of this directory, `metro sessions`
   for all; `cli._run` resumes before the prompt or the one-shot — `--resume [ID]` is the one
   flag, the id before a one-shot prompt would be read as the id, so the prompt goes first).
+  The loaded transcript is drawn into the scrollback as the live REPL drew it (`Printer.replay`,
+  from `Repl._replay`: at the start of a resumed run, and on `/resume <id>` for a session this
+  screen has not shown — `Repl._drawn`, so a reload or a bare `/resume` back onto live rows draws
+  nothing twice): prompts as `> ` lines, text as markdown, calls as finished `●` lines coloured at
+  once (nothing to recolour), the `⎿` previews with their duration rows and diffs, the usage line
+  per turn (the steps' usage summed, seconds from the timestamps, cost from the loop's prices); no
+  thinking — the REPL never prints it, Ctrl-O has it — and a compaction's summary as a `⚙` note and
+  its text. A resumed run's rows are the terminal's to scroll (or the wheel's: Ctrl-O).
   `/sessions` lists this directory's sessions (the id `/resume` takes), `/sessions all` every one.
   The run opens with `Printer.clear_screen()` (`[repl] clear_screen`, `--no-clear`): a *soft*
   clear — the cursor to the bottom row, a newline per screen row, home — so the shell's page

@@ -17,7 +17,7 @@ import os
 import shutil
 import sys
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
 from typing import Any, TextIO
 
@@ -26,23 +26,35 @@ from rich.console import Console
 from metro.status import human_tokens
 from metro.text import ANSI, CONTROL, cwidth, diff_box, model_markdown, paragraph_end, rich_theme, safe_text, terminal_size, thinking_lines
 from metro.theme import Theme, default_theme
+from metro.tools import summary_of
 from metro.types import (
+    SUMMARY_OPEN,
     CompactionFinished,
     CompactionStarted,
     HookNotice,
     LoopError,
+    Message,
     PermissionDecided,
     PermissionRequest,
+    Prices,
     RetryScheduled,
+    Role,
     StepUsage,
+    StopReason,
+    TextBlock,
     TextDelta,
     ThinkingDelta,
     ToolCallFinished,
     ToolCallStarted,
+    ToolResultBlock,
+    ToolUseBlock,
     TurnFinished,
     TurnStarted,
     TurnStep,
     UIEvent,
+    Usage,
+    is_summary,
+    preview_of,
 )
 
 _RESET = "\x1b[0m"
@@ -449,6 +461,62 @@ class Printer:
 
     def _duration_row(self, duration_ms: float) -> None:
         self._line(self._c(self.theme.dim_code, f"    {duration_ms / 1000:.1f}s"))  # its own line, under
+
+    # -- a transcript into the scrollback ---------------------------------------------------
+
+    def replay(self, messages: Sequence[Message], *, prices: Prices | None = None) -> None:
+        """A transcript loaded into a fresh screen (`metro --resume`, `/resume <id>`) drawn into the
+        scrollback the way the live REPL drew it, so the terminal can scroll it: each prompt its `> `
+        line, each assistant message its text as markdown and its calls as finished `●` lines
+        (coloured at once — nothing to recolour, the rows may be many screens up by the end), the
+        results under the calls as the `⎿` previews with their diffs and durations, the usage line
+        closing each turn — its seconds the timestamps', its cost from `prices`. Thinking is not
+        printed: the REPL never prints it, Ctrl-O has it. A compaction's summary is a `⚙` note and
+        its text, as the model reads it."""
+        results = {r.tool_use_id: r for m in messages for r in m.tool_results()}
+        started, turns, last = 0.0, 0, None
+        total = Usage()
+
+        def close_turn() -> None:
+            if last is not None and last.usage is not None:  # the turn's steps summed, as `TurnFinished` sums them
+                cost = total.cost_usd(prices) if prices else 0.0
+                ev = TurnFinished(last.stop_reason or StopReason.UNKNOWN, total, cost, turns, False, last.usage.next_context)
+                self._line(self._c(self.theme.dim_code, self._usage_line(ev, max(0.0, last.ts - started))))
+
+        for m in messages:
+            if m.role is Role.USER:
+                for r in m.tool_results():
+                    self._result(r)
+                if m.tool_results():
+                    self._line("")  # the execution stands alone
+                if is_summary(m):
+                    self._line(self._c(self.theme.dim_code, "⚙ compacted — the summary the context carries:"))
+                    self.block(safe_text(m.text.strip().removeprefix(SUMMARY_OPEN).removesuffix("</summary>"), tabs=False))
+                elif m.text.strip() and not m.tool_results():  # a prompt of the user's own: the turn before closes here
+                    close_turn()
+                    self.prompt(m.text)
+                    started, turns, last, total = m.ts, 0, None, Usage()
+                elif m.text.strip():  # a prompt injected into the running turn rides on its results message
+                    self.prompt(m.text)
+                continue
+            turns += 1
+            last = m
+            total = total + (m.usage or Usage())
+            for b in m.content:
+                if isinstance(b, TextBlock) and b.text.strip():
+                    self.block(safe_text(b.text, tabs=False))
+                elif isinstance(b, ToolUseBlock):
+                    r = results.get(b.id)
+                    bullet = _BOLD if r is None else self.theme.error_code if r.is_error else self.theme.ok_code
+                    self._line(self._call_line(safe_text(b.name), safe_text(preview_of(b.name, b.input)), bullet))
+        close_turn()
+
+    def _result(self, r: ToolResultBlock) -> None:
+        """A call's result rows as `ToolCallFinished` draws them, from the block alone."""
+        self._result_rows(safe_text(r.summary or summary_of(r.content)).split("\n"), r.is_error, r.truncated)
+        self._diff_block(safe_text(r.diff))
+        if r.duration_ms is not None:
+            self._duration_row(r.duration_ms)
 
     # -- finished calls: the ● in place ------------------------------------------------
 

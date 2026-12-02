@@ -1375,3 +1375,35 @@ One entry per work session. Format:
 - next: the README's phase "scrolling by metro" (the transcript region above the prompt) is the
   fuller answer — the wheel now already lands in metro's own scroller; a `--no-mouse` user keeps
   tmux's copy mode by choice.
+
+## 2026-12-02 — `--resume` draws the transcript into the scrollback (metro's turn)
+- did: the user: "--resume should load context into current buffers, so user can scroll it".
+  `Printer.replay(messages, prices=)`: a loaded transcript drawn with the live path's own row
+  vocabulary in its finished state — `> ` prompts, text as markdown, calls as finished `●` lines
+  (coloured at once), the `⎿` previews with their duration rows and diffs, the usage line per turn
+  (steps summed, seconds from `ts`, cost from the loop's prices), no thinking, a compaction's
+  summary as a `⚙` note and its text; a prompt injected mid-turn rides its results message without
+  closing the turn. `Repl._replay` at a resumed start and on `/resume <id>` for a session the
+  screen has not shown (`Repl._drawn`, seeded with the start's session, grown by `_swap`).
+  `ToolResultBlock.duration_ms`/`truncated`, recorded with the message (`block_to_dict`,
+  `for_wire=False`) and read back, so the rows have what the live `ToolCallFinished` had. Tests:
+  `test_replay_draws_a_loaded_transcript_as_the_live_repl_did`, the resumed start and `/resume`
+  in `ScriptedRepl`, `run_resume` in the pty (a session recorded by one process and resumed by
+  another; the fixture's `_Pty` takes `tmp=`/`keep=` for it). Docs: README (the command list, the
+  REPL paragraph, the decisions log), CLAUDE.md (Sessions, REPL). Tests: 394.
+- learned: the live path is event-shaped (`ToolCallStarted` → `ToolCallFinished` recolours the ●
+  in place), and replaying it as events would leave every ● whose row scrolled off uncoloured
+  (`_recolor` skips when `up >= lines`), so a replay draws finished rows directly — `_call_line`
+  with the final bullet colour, `_result_rows`/`_diff_block`/`_duration_row` from the block. The
+  usage line's facts are all on the messages: each step's `usage`, `api_turn` restarting per
+  `_steps`, the user message's `ts` at dispatch and the assistant's at `message_done` — seconds
+  come out of the two. What is not on the block — duration, truncation — was only in the
+  `tool_result` record; carrying it on the block (like `summary`/`diff`) is the one source the
+  viewer, the replay and `/resume <name>`'s in-memory checkpoints all read. The pty test needs
+  two processes over one METRO_DIR: `_Pty.close` rmtree'd the first run's session before the
+  second could find it — `keep=True` and a `finally` that removes it. pytest's `-l` showed
+  `shots = {'shots': {...}}`: the test forgot the `["shots"]`, not the fixture.
+- broke: nothing in the code; the README edit dropped half a sentence (an anchor that spanned
+  two thoughts) and was rewritten whole.
+- next: the viewer could show the duration row now that the block carries it; a `--resume` of a
+  huge session is 0.7 s per 800 messages — fine, until it is not.

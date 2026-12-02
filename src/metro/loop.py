@@ -626,7 +626,7 @@ class AgentLoop:
                 st.extra_usage = st.extra_usage + out.usage
                 st.extra_cost += out.usage.cost_usd(self.prices_for(self.model))
             st.extra_api_turns += out.api_turns
-            results[i] = ToolResultBlock(calls[i].id, out.content, out.is_error, out.summary, out.diff)
+            results[i] = ToolResultBlock(calls[i].id, out.content, out.is_error, out.summary, out.diff, ms, out.truncated)
             d = decisions[i]
             self.session.append(
                 "tool_result",

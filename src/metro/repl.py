@@ -153,6 +153,7 @@ class Repl:
         self.effort_pick: int | None = None  # index into EFFORT_LEVELS while the slider is open
         self.agents_pick: int | None = None  # index into the sub-agents in flight while the menu is
         self._agent_history: SubAgent | None = None  # the one Enter opened, for the detour
+        self._drawn = {self.rt.session.id}  # sessions whose rows this screen shows (live or replayed)
         self.rt.agents.on_change = self._agents_changed  # the bar, the menu: redraw on every change
         self.theme = cfg.status  # the toolbar's [status] theme; the colours' theme is printer.theme
         self._input_control: BufferControl | None = None  # set once the prompt exists
@@ -1157,6 +1158,14 @@ class Repl:
         loop = self.rt.loop
         if loop.messages or loop.turn:  # `metro --resume`: a transcript came along — say which, the screen is fresh
             self.printer.note(f"resumed session {self.rt.session.id} · {loop.turn} turns · {len(loop.messages)} messages")
+            self._replay()
+
+    def _replay(self) -> None:
+        """The loaded transcript into the scrollback as the live REPL drew it (`Printer.replay`): a fresh
+        screen knows nothing of it, and the terminal's scrollback is where the user scrolls — the wheel
+        and Ctrl-O have the thinking."""
+        loop = self.rt.loop
+        self.printer.replay(loop.messages, prices=loop.prices_for(loop.model))
 
     def _echo(self, text: str) -> None:
         """A dispatched input becomes a `> ` transcript line on the theme's prompt bar: an idle
@@ -1359,8 +1368,11 @@ class Repl:
         except SessionError as e:
             self.printer.message(f"cannot resume: {e}")
             return False
+        fresh = meta.id not in self._drawn  # a transcript this screen has not shown: draw it below
         await self._rebuild(resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity))
         self.printer.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
+        if fresh:
+            self._replay()
         return False
 
     async def _cmd_retry(self, args: str) -> bool:
@@ -1517,6 +1529,7 @@ class Repl:
         self.rt = runtime
         self.last_prompt = None
         self._sessions = None  # a new or resumed session changes /resume's list
+        self._drawn.add(self.rt.session.id)  # its rows are this screen's from here on
         self.model.session_id = self.rt.session.id
         self.model.tokens_in = self.model.tokens_out = self.model.cache_read = 0
         self.model.cost_usd = 0.0

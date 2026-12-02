@@ -6,6 +6,7 @@
     uv run python tests/fixtures/_pty.py --transcript [WIDTH HEIGHT]  # Ctrl-O viewer (80x18)
     uv run python tests/fixtures/_pty.py --transcript-keys [WIDTH HEIGHT]  # its vim keys (80x12)
     uv run python tests/fixtures/_pty.py --wheel [WIDTH HEIGHT]  # the mouse wheel: opens, scrolls, closes (80x12)
+    uv run python tests/fixtures/_pty.py --resume [WIDTH HEIGHT]  # `--resume` draws the transcript into the scrollback (80x24)
     uv run python tests/fixtures/_pty.py --inject [WIDTH HEIGHT]  # a prompt during a turn (80x14)
     uv run python tests/fixtures/_pty.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
     uv run python tests/fixtures/_pty.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
@@ -71,9 +72,10 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
     sys.path.insert(0, str(ROOT))
     import asyncio
 
-    from metro.app import build_runtime
+    from metro.app import build_runtime, resume_runtime
     from metro.config import Config
     from metro.repl import Repl
+    from metro.session import find_session
 
     c = _conftest()
     script = [
@@ -115,6 +117,12 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
         script = [c.Call("Agent", {"description": "hold the line", "prompt": "anything at all"}), c.Say("turn done")]
     cfg = Config(permission_mode="yolo", no_mcp=True)
     work = Path(cwd)
+    if mode == "resume":
+        # `metro --resume`'s path: the transcript-mode run's session (the same METRO_DIR), loaded into
+        # a fresh screen; the model is never asked — the script says so
+        meta = find_session("latest", cwd=work)
+        rt = resume_runtime(cfg, meta, cwd=work, provider=c.FakeProvider([c.Say("never asked")]))
+        return asyncio.run(Repl(cfg, work, runtime=rt).run())
     rt = build_runtime(cfg, work, provider=c.FakeProvider(script))
     if mode == "agents":
         add = rt.agents.add
@@ -135,10 +143,11 @@ def dump(screen: pyte.Screen, label: str) -> str:
 
 
 class _Pty:
-    def __init__(self, width: int, height: int, *, mode: str = "", history: int = 0) -> None:
+    def __init__(self, width: int, height: int, *, mode: str = "", history: int = 0, tmp: Path | None = None, keep: bool = False) -> None:
         self.mode = mode
-        self.tmp = Path(tempfile.mkdtemp(prefix="metro-pty-"))
-        (self.tmp / "work").mkdir()
+        self.tmp = tmp or Path(tempfile.mkdtemp(prefix="metro-pty-"))  # a given one: `--resume` reads the first run's session
+        self.keep = keep  # `close` leaves the dirs: the session file for the run that resumes it
+        (self.tmp / "work").mkdir(exist_ok=True)
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         self.proc = subprocess.Popen(  # a session of its own: no controlling tty needed
@@ -240,7 +249,8 @@ class _Pty:
             if self.master >= 0:
                 os.close(self.master)
                 self.master = -1
-            shutil.rmtree(self.tmp, ignore_errors=True)
+            if not self.keep:
+                shutil.rmtree(self.tmp, ignore_errors=True)
 
 
 def run_repl(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> tuple[pyte.Screen, dict[str, pyte.Screen]]:
@@ -552,6 +562,41 @@ def run_wheel(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
     return {"shots": t.shots, "mouse_asked": t.mouse_asked}
 
 
+def run_resume(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> dict[str, Any]:
+    """`metro --resume` over the real path: the transcript-mode run (a call, a markdown answer) is
+    made to record its session first; the next process resumes it into a fresh screen (`replayed`):
+    the banner says which session, then the turn is in the scrollback as the live REPL drew it — the
+    `> ` prompt, the `●` green at once, `⎿ ok` with its duration row, the answer with its code block,
+    the usage line — and not the thinking (Ctrl-O has it: `viewer`). Snapshots: replayed, viewer."""
+    first = _Pty(width, height, mode="transcript", keep=True)
+    t: _Pty | None = None
+    try:
+        first.wait("startup", "/help", timeout=timeout)
+        first.type("run the command")
+        first.wait("turn", "api turn", timeout=timeout)
+        first.type("/exit")
+        code = first.close()
+        if code != 0:
+            raise RuntimeError(f"the first REPL exited with {code}")
+        t = _Pty(width, height, mode="resume", tmp=first.tmp)
+        t.wait("replayed", "api turns", timeout=timeout)
+        t.key(b"\x0f")  # Ctrl-O: the viewer still has the thinking
+        t.wait("viewer", "Plan first.", timeout=timeout)
+        t.key(b"q")
+        t.wait("closed", "Shift+Tab", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the resumed REPL exited with {code}")
+    finally:
+        first.close()
+        if t is not None:
+            t.close()
+        shutil.rmtree(first.tmp, ignore_errors=True)
+    assert t is not None
+    return {"shots": t.shots}
+
+
 def run_escape(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, Any]:
     """Esc at an idle vim prompt (`escape`): normal mode at once — the words must be on screen
     within 0.4 s, inside both of prompt_toolkit's default timers: the half second its input layer
@@ -708,6 +753,12 @@ def main(argv: list[str]) -> int:
         r = run_wheel(width, height)
         print(f"=== mouse reporting asked: {r['mouse_asked']} ===")
         for label, screen in r["shots"].items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] == ["--resume"]:
+        width = int(argv[1]) if len(argv) > 1 else 80
+        height = int(argv[2]) if len(argv) > 2 else 24
+        for label, screen in run_resume(width, height)["shots"].items():
             print(dump(screen, label))
         return 0
     if argv[:1] == ["--completion"]:

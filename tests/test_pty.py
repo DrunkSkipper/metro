@@ -309,6 +309,26 @@ def test_the_wheel_opens_scrolls_and_closes_the_viewer_and_a_click_moves_the_inp
 
 
 @pytest.mark.slow
+def test_resume_draws_the_transcript_into_the_scrollback() -> None:
+    """`metro --resume` over the real path (the fixture records a session first, then resumes it in a
+    fresh process): the banner names the session, then the turn is in the scrollback as the live REPL
+    drew it — the `> ` prompt, `● Bash(echo ok)` green at once, `⎿ ok` with its duration row, the
+    answer with its code block, the usage line — and not the thinking (Ctrl-O has it: `viewer`). The
+    fake provider's only line is "never asked": the resume asked nothing."""
+    shots: dict[str, Any] = _fixture().run_resume(80, 24)["shots"]
+    screen = shots["replayed"]
+    rows = [r.rstrip() for r in screen.display]
+    y = next(i for i, r in enumerate(rows) if r == "> run the command")
+    assert "resumed session" in rows[y - 1]
+    assert rows[y + 1 : y + 5] == ["● Bash(echo ok)", "  ⎿ ok", "    0.0s", ""]
+    assert screen.buffer[y + 1][0].fg == "a6e22e"  # the ● finished (ok green), never bold
+    text = "\n".join(rows)
+    assert "All good." in text and "x = 1" in text and "2 api turns" in text
+    assert "Plan first." not in text and "never asked" not in text
+    assert "Plan first." in "\n".join(shots["viewer"].display)
+
+
+@pytest.mark.slow
 def test_a_prompt_typed_during_a_turn_joins_it() -> None:
     """The real key path: Enter on a plain prompt during a turn echoes it at once with
     "(joins the running turn)" — nothing is queued, the toolbar does not count it — and the

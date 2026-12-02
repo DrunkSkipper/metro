@@ -2057,8 +2057,9 @@ async def test_hooks_command_lists_them(tmp_path: Path) -> None:
 
 
 async def test_a_resumed_start_says_so_and_a_fresh_one_does_not(tmp_path: Path) -> None:
-    """`metro --resume` opens on a fresh page with only a banner: the line under it names the
-    session, its turns and its messages; a fresh session prints no such line."""
+    """`metro --resume` opens on a fresh page with the banner, the line under it naming the session,
+    its turns and its messages — and then the transcript itself in the scrollback, as the live REPL
+    drew it, for the terminal to scroll; a fresh session prints no such line and no rows."""
     from conftest import collect
 
     from metro.app import resume_runtime
@@ -2072,8 +2073,29 @@ async def test_a_resumed_start_says_so_and_a_fresh_one_does_not(tmp_path: Path) 
     out = io.StringIO()
     await ScriptedRepl(Config(), tmp_path, script=["/exit"], runtime=resumed, out=out, history=None).run()
     n = len(resumed.loop.messages)  # the prompt and the answer
-    assert f"resumed session {meta.id} · 1 turns · {n} messages" in out.getvalue() and n == 2
+    text = out.getvalue()
+    assert f"resumed session {meta.id} · 1 turns · {n} messages" in text and n == 2
+    assert "> first\ndone\n" in text and "in 150  · out 5  · ctx 155/1.0M  · cache 50  · 1 api turn" in text  # `Printer.replay`
     fresh = io.StringIO()
     rt2 = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     await ScriptedRepl(Config(), tmp_path, script=["/exit"], runtime=rt2, out=fresh, history=None).run()
-    assert "resumed session" not in fresh.getvalue()
+    assert "resumed session" not in fresh.getvalue() and "api turn" not in fresh.getvalue()
+
+
+async def test_resume_by_id_draws_a_transcript_this_screen_has_not_shown(tmp_path: Path) -> None:
+    """/resume <id>: the other session's transcript is drawn under the `resumed` line, as `--resume`
+    draws it at the start; a session this screen already shows — reloaded by id, or bare /resume
+    landing on the one whose rows were printed live — is not drawn twice."""
+    from conftest import Say, collect
+
+    a = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("one")]))
+    await collect(a.loop, "hi")
+    await a.aclose()
+    b = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("two")]))
+    out = io.StringIO()
+    script = ["hey", f"/resume {a.session.id}", f"/resume {a.session.id}", "/resume", "/exit"]
+    repl = ScriptedRepl(Config(), tmp_path, script=script, runtime=b, out=out, history=None)
+    assert await repl.run() == 0
+    text = out.getvalue()
+    assert f"resumed {a.session.id} (2 messages)\n> hi\none\n" in text
+    assert text.count("> hi\n") == 1 and text.count("> hey\n") == 1  # the reloads of what is on screen add nothing
