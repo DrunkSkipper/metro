@@ -10,8 +10,10 @@ dispatches it; `! command` runs in the shell at once — the output in whole und
 line — and the command with its output go to the model as the next prompt; during a turn it
 queues like a command; Ctrl-C cancels the running turn; permission asks are answered with
 y / n / a at the same prompt. Accepted prompts are echoed as bold `> ` lines (prompt_toolkit
-erases the input block on accept); Ctrl-O — or a notch of the wheel up, the prompt asking the
-terminal for mouse reporting (`mouse.py`) — opens the full transcript on the alternate screen
+erases the input block on accept — under `scroll = metro`, the default, the conversation is a
+window over the message list instead, and the wheel and the scrolling keys are metro's; under
+`--scroll terminal` the prompt never asks for mouse reporting and the wheel is the terminal's,
+scrolling its own scrollback); Ctrl-O opens the full transcript on the alternate screen
 (`transcript.py`); Ctrl-T floats the effort slider (`widgets.py`) over the input block — modal
 while open: h / l / arrows move, Enter sets, Esc cancels, every other key is swallowed. Typing
 `/` completes commands, skills and argument values (`commands.py`, `completion.py`): a list of up
@@ -23,16 +25,19 @@ scrolled output up while it is open; Tab / arrows pick, Enter runs what is in th
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
+import subprocess
 import sys
 import time
 from collections import deque
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
 from pathlib import Path
 from typing import Any, TextIO
 
 from prompt_toolkit.application import get_app
+from prompt_toolkit.data_structures import Point
 from prompt_toolkit.enums import EditingMode
 from prompt_toolkit.filters import Condition, has_completions, is_done, vi_navigation_mode
 from prompt_toolkit.formatted_text import StyleAndTextTuples
@@ -58,7 +63,8 @@ from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, metro_dir
 from metro.hooks import DEFAULT_TIMEOUT
 from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, file_history
-from metro.mouse import dispatch, wheel
+from metro.mouse import WHEEL_ROWS, dispatch, wheel
+from metro.prompts import own_checkout
 from metro.render import Printer, always_choice
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
@@ -66,9 +72,18 @@ from metro.text import cut, cwidth, safe_text
 from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
 from metro.tools.skill import SkillTool
-from metro.transcript import render_transcript_lines, rich_color_system, show_transcript, ui_color_depth
+from metro.transcript import (
+    echo_lines,
+    note_lines,
+    render_transcript_lines,
+    rich_color_system,
+    show_transcript,
+    ui_color_depth,
+    viewer_style,
+)
 from metro.types import (
     LoopError,
+    Message,
     PermissionRequest,
     RetryScheduled,
     Role,
@@ -76,15 +91,72 @@ from metro.types import (
     TextBlock,
     TextDelta,
     TurnFinished,
+    TurnStarted,
     TurnStep,
+    UserInjected,
 )
 from metro.widgets import agents_menu, effort_slider
 
 _EXIT = object()
 _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
 _AGENT_HISTORY = object()  # Enter in the sub-agent menu: open that sub-agent's transcript
+_RESTART = object()  # the turn task's end: the sources changed, the prompt returns this to restart
 _QUIT_AGAIN_S = 3.0  # Ctrl-C or Ctrl-D on an empty prompt warns once; the second press within this quits
 COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
+RESTART_ENV = "METRO_RESTART"  # set by a restarting metro for its successor: it skips drawing the transcript again
+RESTART_DRAFT_ENV = "METRO_RESTART_DRAFT"  # … and the draft that was on the line, seeded into the successor's buffer
+VIEWER_TAIL = 40  # messages whose viewer rows (thinking included) stay rendered: the end it opens at, a few screens past it
+
+
+def source_fingerprint(sources: Path | None) -> dict[str, tuple[int, int]] | None:
+    """The `.py` files under metro's package by (mtime, size) — what a turn that edited the sources
+    changes; None with no checkout to read (a frozen or plain install: never restarts itself)."""
+    if sources is None or not sources.is_dir():
+        return None
+    out: dict[str, tuple[int, int]] = {}
+    for path in sorted(sources.rglob("*.py")):
+        st = path.stat()
+        out[str(path.relative_to(sources))] = (st.st_mtime_ns, st.st_size)
+    return out
+
+
+def startable(root: Path) -> str | None:
+    """None when the sources import — `python -c 'import …'` from the checkout, this interpreter, in a
+    subprocess — else the error's last line: a tree that does not import would die on arrival, so a
+    restart into it is refused. Every module the REPL pulls in lazily (`cli.py` imports them on the
+    verb) is named: `metro.cli` alone would pass a syntax error in `repl.py`, the file self-changes
+    touch most."""
+    modules = ("cli", "repl", "layout", "commands", "completion", "widgets", "mouse", "transcript", "render", "doctor", "telegram_ui")
+    code = "import " + ", ".join(f"metro.{m}" for m in modules)
+    try:
+        done = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=120)
+    except (OSError, subprocess.TimeoutExpired) as e:
+        return f"{type(e).__name__}: {e}"
+    if done.returncode == 0:
+        return None
+    return (done.stderr.strip().splitlines() or ["import failed"])[-1]
+
+
+def restart_argv(resume: str | None) -> list[str]:
+    """The command that starts metro again as it was started, for `os.execve`: this interpreter,
+    `-m metro` (a frozen build re-execs itself), this process's flags — any `--resume` dropped, the
+    session named afresh. A one-shot prompt has no REPL to restart from."""
+    args: list[str] = []
+    argv = sys.argv[1:]
+    i = 0
+    while i < len(argv):  # `--resume X` loses X with it; `--resume --no-mcp` (the id is "latest") loses the flag's word only
+        arg = argv[i]
+        if arg == "--resume":
+            i += 2 if i + 1 < len(argv) and not argv[i + 1].startswith("-") else 1
+            continue
+        if arg.startswith("--resume="):
+            i += 1
+            continue
+        args.append(arg)
+        i += 1
+    if resume is not None:
+        args += ["--resume", resume]
+    return [sys.executable, *args] if getattr(sys, "frozen", False) else [sys.executable, "-m", "metro", *args]
 
 
 class _ExitSignal(Exception):
@@ -101,6 +173,12 @@ class _AgentHistorySignal(Exception):
     pass
 
 
+class _RestartSignal(Exception):
+    """The prompt returned `_RESTART`: a `/restart`, or a turn changed the sources (`auto_restart`)."""
+
+    pass
+
+
 class Repl:
     def __init__(
         self,
@@ -110,12 +188,22 @@ class Repl:
         runtime: Runtime | None = None,
         out: TextIO | None = None,
         history: Any = None,
+        sources_dir: Path | None = None,
+        restart_command: list[str] | None = None,
     ) -> None:
         self.cfg = cfg
         self.cwd = cwd
         self.out = out
         self.rt = runtime or build_runtime(cfg, cwd, on_activity=self._on_activity)
         self.rt.loop.on_activity = self._on_activity  # an injected runtime (tests) reports too
+        self.restarted = bool(os.environ.pop(RESTART_ENV, None))  # a restart's successor: the transcript is on screen
+        self.restart_draft = os.environ.pop(RESTART_DRAFT_ENV, None)  # what was on the line when the predecessor exec'd
+        self.restart_command = restart_command  # what `os.execve` runs; None = `restart_argv` (the pty fixture names its own child)
+        own = own_checkout()
+        self._sources_dir = sources_dir if sources_dir is not None else (own / "src" / "metro" if own is not None else None)
+        self._sources = source_fingerprint(self._sources_dir)
+        self.restart_why: str | None = None  # set by /restart, or by a turn that changed the sources
+        self._runtime_closed = False
         pc = cfg.active_provider()
         self.model = StatusModel(
             cwd=cwd,
@@ -129,7 +217,26 @@ class Repl:
         # a resumed transcript already carries context, totals and turns: show them from the start
         self.model.resume_from(self.rt.loop)
         # The prompt's bottom toolbar is the status line; output must reach patch_stdout, so the
-        # printer writes to whatever sys.stdout is at call time.
+        # printer writes to whatever sys.stdout is at call time — unless metro scrolls (`scroll =
+        # metro`): then nothing is printed, the conversation window renders the message list and the
+        # printer keeps only metro's own rows (`Printer.lines`).
+        self.metro_scroll = cfg.scroll == "metro"
+        self.following = True  # under `metro`: the window is at the end and follows new output
+        self._convo_key: tuple[Any, ...] | None = None  # what the memoised conversation lines were built from
+        self._convo_lines: list[StyleAndTextTuples] = []
+        self._convo_first = 0  # scrolled under `metro`: the first line to show
+        self._convo_done: list[tuple[Message, list[StyleAndTextTuples]]] = []  # the finished messages' lines, kept across rebuilds
+        self._convo_down = False  # … after a scroll down: the cursor then goes on the last line that fits below it
+        self._convo_head = 0  # `Printer.lines` before the first message: the banner, said above the transcript
+        self._echoed: list[str] = []  # under `metro`: inputs echoed before their message is in the list
+        # the viewer's rows per message (thinking included), by message index, warmed in the background
+        # from the end backwards; only the last VIEWER_TAIL messages are kept (the rest renders while the
+        # viewer is open and is dropped again when it closes — 54 MB for one session otherwise)
+        self._viewer_done: dict[int, tuple[Message, list[StyleAndTextTuples]]] = {}
+        self._viewer_open = False
+        self._viewer_key: tuple[Any, ...] | None = None
+        self._viewer_memo: list[StyleAndTextTuples] = []
+        self._warm_task: asyncio.Task | None = None
         self.printer = Printer(
             out,
             ask=self._ask,
@@ -137,6 +244,7 @@ class Repl:
             code_theme=cfg.code_theme,
             theme=cfg.theme,
             ground=True,  # the theme's text colour and ground under every printed row
+            silent=self.metro_scroll,
         )
         self.pending: PermissionRequest | None = None
         self.turn_task: asyncio.Task | None = None
@@ -194,8 +302,15 @@ class Repl:
             complete_while_typing=self._slash_input(),
             reserve_space_for_menu=0,  # prompt_toolkit's menu is dropped; the popup is a block row
             enable_open_in_editor=False,
-            erase_when_done=True,  # accepted prompts become `> ` lines; the block never lingers
-            mouse_support=cfg.mouse,  # the wheel is metro's (`_wheel`), not the multiplexer's
+            # under `metro` the block is not erased on accept: the next prompt starts from the top row
+            # (`Printer.home`) and its first frame redraws the same rows — erasing them first is the blink
+            erase_when_done=not self.metro_scroll,  # accepted prompts become `> ` lines; the block never lingers
+            # the wheel is metro's only under `scroll = metro` (the conversation window takes the
+            # notches); otherwise the prompt never asks for mouse reporting and the wheel is the
+            # terminal's, scrolling its own scrollback
+            mouse_support=Condition(lambda: self.metro_scroll),
+            conversation=self._conversation_lines if self.metro_scroll else None,  # the rows above the block, read per frame
+            conversation_cursor=self._conversation_cursor,  # the Window scrolls to keep this line visible: the bottom row we want
         )
         # the slider covers the input row: no cursor blinking beside the box while it is open
         control = self.pt.app.layout.current_control
@@ -205,6 +320,32 @@ class Repl:
         # any edit disarms the quit warning (Ctrl-C, Ctrl-D): the exit takes two presses with
         # nothing typed between them, also when what was typed was deleted again
         self.pt.default_buffer.on_text_changed += self._disarm_quit
+        if self.restart_draft:  # a restart carried the draft across: it is on the line again, never dispatched
+            self.pt.default_buffer.insert_text(self.restart_draft)
+        self._last_screen: Any = None  # under `metro`: the frame the previous prompt ended on, with its size
+        if self.metro_scroll:
+            # Each prompt is a new `Application.run`, and two things in prompt_toolkit's exit path
+            # would move the screen under the conversation window. The done-state redraw moves the
+            # cursor below the layout with `\r\n` — on the last row that scrolls the page up one
+            # row per Enter; it is skipped (the block is not erased either, and the next prompt's
+            # first frame redraws the input row in place). And the renderer resets after the run, so
+            # its next first frame has no previous screen and erases from the cursor down — with
+            # the cursor at the top row, the whole conversation, for a frame (the blink). Keep the
+            # last screen across the reset and give it back before the next prompt: a diff render.
+            app = self.pt.app
+            renderer = app.renderer
+            orig_reset = renderer.reset
+            orig_redraw = app._redraw
+
+            def stashing_reset(*args: Any, **kwargs: Any) -> None:
+                self._last_screen = (renderer._last_screen, renderer._last_size)
+                orig_reset(*args, **kwargs)
+
+            def redraw(render_as_done: bool = False) -> None:
+                orig_redraw(render_as_done=False)  # the done-state cursor move below the layout scrolls the page
+
+            renderer.reset = stashing_reset  # type: ignore[method-assign]
+            app._redraw = redraw  # type: ignore[method-assign]
 
     # -- bindings -----------------------------------------------------------------------
 
@@ -233,7 +374,14 @@ class Repl:
         def _newline(event: Any) -> None:
             event.app.current_buffer.insert_text("\n")
 
-        @kb.add("c-d", filter=plain)
+        # Ctrl-D quits — except under `scroll = metro` in vim's normal mode, where it is vim's
+        # half-page and the scroll bindings below take it
+        metro = Condition(lambda: self.metro_scroll)
+        vi_nav = vi_navigation_mode & metro
+        # scrolled, with nothing on the line: `q` follows from insert mode too (the footer says so)
+        scrolled_empty = metro & Condition(lambda: not self.following and not self.pt.default_buffer.text)
+
+        @kb.add("c-d", filter=plain & ~vi_nav)
         def _ctrl_d(event: Any) -> None:
             self._ctrl_d(event.app.current_buffer, event.app)
 
@@ -245,19 +393,41 @@ class Repl:
         def _ctrl_o(event: Any) -> None:
             event.app.exit(result=_TRANSCRIPT)  # the loop shows the transcript, then re-prompts
 
-        # the wheel is metro's: the prompt asks for mouse reporting (`mouse_support`), so a
-        # multiplexer forwards the notches here instead of scrolling its own history (tmux would
-        # enter copy mode over the block). A notch up opens the transcript like Ctrl-O; down has
-        # nothing to scroll to — the prompt is the end. Clicks and drags stay prompt_toolkit's.
-        @kb.add(Keys.Vt100MouseEvent, filter=plain)
+        # under `scroll = metro` the conversation window above the block is scrolled by metro: the
+        # wheel (a notch is `mouse.WHEEL_ROWS` lines, as in the viewer), PgUp/PgDn in both modes, and
+        # vim's scrolling keys in normal mode — j/k stay the history there. `q`, `G` or a notch down
+        # at the end follow again: the window goes back to the end and tracks new output.
+        @kb.add("pageup", filter=plain & metro)
+        @kb.add("c-u", filter=plain & vi_nav)
+        @kb.add("c-b", filter=plain & vi_nav)
+        def _scroll_up(event: Any) -> None:
+            self._scroll_conversation(-self._half_page())
+
+        @kb.add("pagedown", filter=plain & metro)
+        @kb.add("c-d", filter=plain & vi_nav)
+        @kb.add("c-f", filter=plain & vi_nav)
+        def _scroll_down(event: Any) -> None:
+            self._scroll_conversation(self._half_page())
+
+        @kb.add("q", filter=plain & vi_nav)
+        @kb.add("q", filter=plain & scrolled_empty & ~vi_nav)
+        @kb.add("G", filter=plain & vi_nav)
+        @kb.add("end", filter=plain & metro)
+        def _follow_again(event: Any) -> None:
+            self._follow_conversation()
+
+        @kb.add("g", "g", filter=plain & vi_nav)
+        @kb.add("home", filter=plain & metro)
+        def _to_top(event: Any) -> None:
+            self._scroll_conversation(-(10**6))
+
+        @kb.add(Keys.Vt100MouseEvent, filter=plain & metro)
         def _wheel(event: Any) -> Any:
             notch = wheel(event.data)
-            if notch > 0:
-                event.app.exit(result=_TRANSCRIPT)
+            if notch:
+                self._scroll_conversation(-notch * WHEEL_ROWS)
                 return None
-            if notch < 0:
-                return NotImplemented
-            return dispatch(event)
+            return dispatch(event)  # clicks and drags stay prompt_toolkit's
 
         # the effort slider, a popup over the input: Ctrl-T opens it (again: closes, nothing
         # applied); h / l / arrows move the pick, Enter sets it, Esc and Ctrl-C leave the level
@@ -398,7 +568,10 @@ class Repl:
         assigns the result to `app.style`; the app reads its style per render, so the swap is live."""
         t = self.printer.theme
         # a style dict's keys are bare class names; the style strings say `class:<name>`
-        return self.theme.toolbar_style(fg=t.fg, bg=t.bg, rules={SHELL.removeprefix("class:"): t.shell} if t.shell else None)
+        rules: dict[str, str] = {SHELL.removeprefix("class:"): t.shell} if t.shell else {}
+        if self.metro_scroll:  # the conversation window wears the viewer's block classes (its base rule is toolbar_style's own)
+            rules = {**{k: v for k, v in viewer_style(t).items() if k}, **rules}
+        return self.theme.toolbar_style(fg=t.fg, bg=t.bg, rules=rules or None)
 
     def _prompt_message(self) -> Any:
         """The prompt glyph, preceded by layout rows that must stay right above the input: what
@@ -456,7 +629,11 @@ class Repl:
             "yolo": "⏵ yolo mode · nothing asks",
         }.get(mode, f"⏵ {mode} mode")
         colour = {"auto": self.theme.pt_style("yellow"), "yolo": "ansibrightred"}.get(mode, dim)
+        rows: StyleAndTextTuples = []
+        if self.metro_scroll and not self.following:
+            rows += [(self.theme.pt_style("yellow"), " ↑ scrolled · q to follow"), (dim, " ·")]
         return [
+            *rows,
             ("", "  "),
             (colour, text),
             (dim, " · Shift+Tab cycles · Ctrl-O transcript · Ctrl-T effort · /help"),
@@ -722,10 +899,138 @@ class Repl:
     def _invalidate(self) -> None:
         app = getattr(self.pt, "app", None)
         if app is not None:
+            if self.metro_scroll and self.following:
+                self._follow_conversation()
             try:
                 app.invalidate()
             except Exception:
                 pass
+
+    # -- the conversation window (`scroll = metro`) ------------------------------------------------
+
+    def _conversation(self) -> StyleAndTextTuples:
+        """What the rows above the block show under `scroll = metro`: the transcript as the viewer
+        renders it — no thinking: the block has the live tail, Ctrl-O the rest — the answer streaming
+        so far, then metro's own rows (`Printer.lines`): those before the first message (the banner,
+        the resumed line) above it, the rest (the usage line, a `! command`'s output, a note) under
+        it. One formatted text with newlines, as the control wants; memoised on what can change it
+        (the message count, the live buffer's length, the notes' count, the theme), since the control
+        asks on every frame — and the finished messages' lines are kept across rebuilds (`_convo_done`):
+        a streaming delta changes the live text alone, and re-rendering 500 messages per delta was
+        half of the slow frames (32 ms; the control's per-frame split was the other). While following,
+        the cursor line — what the Window scrolls to — is the last one, whatever the rows do."""
+        printer = self.printer
+        messages = self.rt.loop.messages
+        key = (len(messages), len(printer.live_text), len(printer.lines), len(self._echoed), printer.code_theme, id(printer.theme))
+        if key != self._convo_key:
+            notes = printer.lines
+            loop = self.rt.loop
+            usage = printer.turn_usage_lines(messages, loop.prices_for(loop.model))
+            if loop.running and usage:
+                usage.pop(len(messages) - 1, None)  # the open turn gets its line when it closes, as the printed one
+            done = self._convo_done
+            keep = 0  # the prefix that is still the same objects, all but the last message (the live one)
+            while keep < len(done) and keep < len(messages) - 1 and messages[keep] is done[keep][0]:
+                keep += 1
+            done = done[:keep]
+            for i in range(keep, len(messages) - 1):  # message by message: each turn's usage line closes it
+                done.append((messages[i], self._message_lines(messages[i], usage.get(i))))
+            self._convo_done = done
+            body = [line for _, lines in done for line in lines]
+            if messages:
+                body += self._message_lines(messages[-1], usage.get(len(messages) - 1), live=printer.live_text)
+            lines = [*note_lines(notes[: self._convo_head]), *body, *echo_lines(self._echoed), *note_lines(notes[self._convo_head :])]
+            self._convo_lines = lines
+            self._convo_key = key
+
+    def _conversation_lines(self) -> list[StyleAndTextTuples]:
+        """The conversation window's lines for the control (`_conversation`, memoised): read per frame,
+        handed to the Window as they are — no joined text to split again, no copy."""
+        self._conversation()
+        return self._convo_lines
+
+    def _message_lines(self, m: Message, usage_line: str | None, *, live: str = "") -> list[StyleAndTextTuples]:
+        """One message as the conversation window shows it: the viewer's rows (no thinking), the turn's
+        usage line under the message that closed it, the live answer text under the last one."""
+        lines = render_transcript_lines(
+            [m],
+            live_text=live,
+            color=rich_color_system(),
+            code_theme=self.printer.code_theme,
+            theme=self.printer.theme,
+            thinking=False,
+        )
+        return [*lines, *note_lines([(usage_line, True)])] if usage_line else lines
+
+    def _conversation_cursor(self) -> Point:
+        """The Window's cursor line: the row the window must have at its bottom. A Window with line
+        wrapping scrolls only to keep its cursor visible (`_scroll_when_linewrapping` ignores
+        `get_vertical_scroll`), and in one direction per cursor line: the offset is raised to what
+        keeps a cursor *below* the window visible (the cursor's line becomes the last whole row) and
+        lowered only as far as a cursor *above* it (the cursor's line becomes the first). So the
+        cursor sits on the first line to show after a scroll up, on the last line that fits below it
+        after a scroll down (`_cursor_line`), and on the very last line while following."""
+        return Point(0, self._cursor_line())
+
+    def _cursor_line(self) -> int:
+        """The cursor's line for the window as the REPL wants it: the last line while following; the
+        first line to show after a scroll up (`_convo_first`: the offset comes down to it); the last
+        line that fits in the window below `_convo_first` after a scroll down — counted with the last
+        render's line heights (a wrapped line is two rows), the row count when a line is not known."""
+        total = len(self._convo_lines)
+        if self.following:
+            return max(0, total - 1)
+        first = min(self._convo_first, max(0, total - 1))
+        if not self._convo_down:
+            return first
+        window = self.pt.conversation_window
+        info = window.render_info if window is not None else None
+        if info is None:
+            return max(0, total - 1)
+        used, last = 0, first
+        for lineno in range(first, total):
+            try:
+                height = info.get_height_for_line(lineno)
+            except Exception:
+                height = 1
+            if used + height > info.window_height:
+                break
+            used += height
+            last = lineno
+        return last
+
+    def _follow_conversation(self) -> None:
+        """The window to the end, and following from here on: the cursor line is the last one, whatever
+        the rows do."""
+        self.following = True
+        self._conversation()
+
+    def _scroll_conversation(self, lines: int) -> None:
+        """The window up (`lines` negative) or down from where it is; down past the end follows again.
+        Where it is comes from the REPL's own state, not the last render: notches arrive in batches
+        (three packets before any frame), and each would otherwise move from the same stale
+        `displayed_lines`. Counted in lines, not screen rows: a wrapped one costs a row more, and
+        the next notch takes up the difference."""
+        window = self.pt.conversation_window
+        info = window.render_info if window is not None else None
+        if info is None or not info.displayed_lines:
+            return  # nothing rendered yet
+        self._conversation()
+        total, visible = len(self._convo_lines), len(info.displayed_lines)
+        current = max(0, total - visible) if self.following else self._convo_first  # the end's first line, or the one shown
+        new = max(0, current + lines)
+        if new + visible >= total:
+            self._follow_conversation()
+        else:
+            self.following = False
+            self._convo_down = lines > 0
+            self._convo_first = new
+        self._invalidate()
+
+    def _half_page(self) -> int:
+        window = self.pt.conversation_window
+        info = window.render_info if window is not None else None
+        return max(1, len(info.displayed_lines) // 2) if info is not None and info.displayed_lines else 10
 
     def _on_activity(self, text: str | None) -> None:
         self.model.set_activity(text)
@@ -816,15 +1121,26 @@ class Repl:
     # -- lifecycle ------------------------------------------------------------------------
 
     async def run(self) -> int:
-        if self.cfg.clear_screen:  # the shell's page into the scrollback: the screen is metro's from here
+        if self.restarted and self.metro_scroll:
+            self.printer.hard_clear()  # the window has the whole transcript: the predecessor's last frame is not worth the scrollback
+        elif (
+            self.cfg.clear_screen and not self.restarted
+        ):  # a restart's successor under `terminal` keeps the page on screen: it is the context
             self.printer.clear_screen()
-        self._banner()
+        if not self.restarted:  # a restart's successor prints no banner: it says `restarted metro …` instead
+            self._banner()
+        self._welcome()
         try:
             for note in await self.rt.connect_mcp():
                 self.printer.note(f"metro: {note}")
             for note in await self.rt.session_start():
                 self.printer.note(f"metro: {note}")
             self._refresh_mcp_status()
+            # under `metro`: everything said so far — the banner, the resumed or restarted line, the MCP
+            # and hook notes — sits above the transcript and scrolls away with it; a tail note would
+            # stand under every output for the rest of the session
+            self._convo_head = len(self.printer.lines)
+            self._schedule_warm()  # the viewer's rows, rendered before the first Ctrl-O
             while not self.exiting:
                 if self.serialize_prompts:
                     await self._wait_idle()
@@ -836,6 +1152,11 @@ class Repl:
                 try:
                     text = await self._prompt()
                 except _ExitSignal:
+                    break
+                except _RestartSignal:
+                    if not await self._restart(self.restart_why or "requested"):
+                        self._draft = self.pt.default_buffer.text  # refused: the prompt returns, the line with it
+                        continue
                     break
                 except _TranscriptSignal:
                     await self._show_transcript()
@@ -852,23 +1173,50 @@ class Repl:
                 self._echo(text)
                 if await self._run_input(text, drain=False):
                     break
+                if self.restart_why is not None and not self._running():  # /restart at an idle prompt
+                    if await self._restart(self.restart_why):
+                        break
+                    continue  # refused: the REPL goes on
         finally:
             self.exiting = True
+            if self._warm_task is not None:
+                self._warm_task.cancel()  # the viewer's background render: not needed on the way out
             if self._running():
                 self._cancel()
             await self._wait_idle()
-            await self.rt.session_end()
-            await self.rt.aclose()
+            if not self._runtime_closed:  # a restart closed it on its way out (SessionEnd's reason: "restart")
+                await self.rt.session_end()
+                await self.rt.aclose()
             # the prompt block is gone: the last line says how to come back to this conversation
             # (a session that recorded nothing was never saved — there is no way back)
             if self.rt.session.started:
                 sid = self.rt.session.id
-                self.printer.note(f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions")
+                resume = f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions"
+                if self.metro_scroll:  # the block stays drawn: it gives way to the line, and the shell's prompt follows it
+                    self.printer.erase_bottom(self._block_rows())
+                    self.printer.announce(resume)
+                else:
+                    self.printer.note(resume)
         return self.exit_code
+
+    def _block_rows(self) -> int:
+        """The prompt block's height in rows as last laid out — what the exit line replaces under `metro`."""
+        try:
+            size = self.pt.app.output.get_size()
+            return max(1, self.pt.app.layout.container.children[1].preferred_height(size.columns, size.rows).preferred)
+        except Exception:
+            return 5
 
     async def _prompt(self) -> str:
         if self.effort_pick is not None:
             self._cancel_effort_slider()  # the prompt ended under an open slider (a queued /exit)
+        if self.metro_scroll:
+            self.printer.home()  # the layout owns the whole screen: it starts at the top row, not where the block left the cursor
+            renderer = self.pt.app.renderer
+            if self._last_screen is not None:
+                # a diff against the last frame, no erase — with its size: the renderer drops the
+                # screen when the size differs, and the reset had nulled the size too
+                renderer._last_screen, renderer._last_size = self._last_screen
         try:
             # raw=True: the proxy's default goes through Vt100_Output.write, which replaces every
             # ESC with '?', so the Printer's own ANSI printed as `?[2m…?[0m` (untrusted text is
@@ -880,6 +1228,8 @@ class Repl:
         self._draft = ""
         if result is _EXIT:
             raise _ExitSignal
+        if result is _RESTART:
+            raise _RestartSignal from None
         if result is _TRANSCRIPT:
             self._draft = self.pt.default_buffer.text  # what was typed survives the detour
             raise _TranscriptSignal from None
@@ -891,31 +1241,206 @@ class Repl:
     async def _show_transcript(self) -> None:
         """Ctrl-O: everything so far — prompts, full thinking, calls with results, the live turn,
         refreshed while the viewer is open. The Printer's writes wait behind it (`suspend`): the
-        viewer owns the terminal, and a row written now would land on it."""
-
-        def lines_now() -> list[StyleAndTextTuples]:
-            return render_transcript_lines(
-                self.rt.loop.messages,
-                live_thinking=self.printer.uncommitted_thinking,
-                live_text=self.printer.live_text,
-                color=rich_color_system(),
-                code_theme=self.printer.code_theme,  # `/theme` may have changed it since startup
-                theme=self.printer.theme,
-            )
-
+        viewer owns the terminal, and a row written now would land on it. The lines come from the
+        per-message cache the warm-up fills (`_viewer_lines`): a cold open rendered every thinking
+        block through rich at once — 1.3 s on a 777-message session — and the 0.4 s poll re-rendered
+        the lot each time; now the first frame joins the warmed tail, the rest renders in the
+        background while the viewer is open (a dim row says how much is still coming), and the poll is
+        a key compare."""
+        self._viewer_open = True  # the warm-up may render past the tail until the viewer closes
+        self._schedule_warm()
         self.printer.suspend()
         try:
             await show_transcript(
-                lines_now(),
+                self._viewer_lines(),
                 title=f" transcript · session {self.rt.session.id[:8]} ",
                 theme=self.printer.theme,
-                refresh=lines_now,
+                refresh=self._viewer_lines,
             )
         finally:
             self.printer.resume()
+            self._viewer_closed()
+
+    def _render_viewer_message(self, m: Message) -> list[StyleAndTextTuples]:
+        return render_transcript_lines(
+            [m],
+            color=rich_color_system(),
+            code_theme=self.printer.code_theme,  # `/theme` may have changed it since startup
+            theme=self.printer.theme,
+            thinking=True,
+        )
+
+    def _viewer_lines(self) -> list[StyleAndTextTuples]:
+        """The viewer's lines — thinking included — from the per-message cache (`_viewer_done`, by
+        message index), the live turn on top, memoised on the key and the cache's size. The end is
+        warmed first; what is not rendered yet is one dim row saying how much is still coming, filled
+        in by `_warm_viewer` while the viewer is open (the refresh poll picks it up)."""
+        printer = self.printer
+        messages = self.rt.loop.messages
+        key = (
+            len(messages),
+            len(printer.live_text),
+            len(printer.uncommitted_thinking),
+            printer.code_theme,
+            id(printer.theme),
+            len(self._viewer_done),
+        )
+        if key != self._viewer_key:
+            have = self._viewer_done
+            # rows of another list (a /resume, a /clear, a compaction) are not this one's: an index
+            # holds its message, or nothing
+            for i, (m, _) in list(have.items()):
+                if i >= len(messages) or messages[i] is not m:
+                    del have[i]
+            first = min(have) if have else len(messages)
+            body: list[StyleAndTextTuples] = []
+            if first > 0:
+                body += note_lines([(f"… {first} earlier messages are still rendering — the end is shown first", True)])
+            for i in range(first, len(messages)):
+                entry = have.get(i)
+                if entry is None:
+                    entry = (messages[i], self._render_viewer_message(messages[i]))
+                    have[i] = entry
+                body += entry[1]
+            body += render_transcript_lines(
+                [],
+                live_thinking=printer.uncommitted_thinking,
+                live_text=printer.live_text,
+                color=rich_color_system(),
+                code_theme=printer.code_theme,
+                theme=printer.theme,
+            )
+            self._viewer_memo = body
+            # the key as the cache stands after the fill, not as it was found: the rows rendered on
+            # demand changed its size, and the next ask must find the memo
+            self._viewer_key = (*key[:-1], len(have))
+        return self._viewer_memo
+
+    def _schedule_warm(self) -> None:
+        """Render the messages the viewer will show (thinking through rich) in the background, one
+        message per thread hop, newest first — the end it opens at; only the last VIEWER_TAIL while
+        the viewer is closed, the rest while it is open. Both scroll modes: the viewer is the same."""
+        task = self._warm_task
+        if task is None or task.done():
+            self._warm_task = asyncio.create_task(self._warm_viewer())
+
+    async def _warm_viewer(self) -> None:
+        color = rich_color_system()
+        while not self.exiting:
+            messages = self.rt.loop.messages
+            have = self._viewer_done
+            limit = 0 if self._viewer_open else max(0, len(messages) - VIEWER_TAIL)
+            index = next(
+                (i for i in range(len(messages) - 1, limit - 1, -1) if i not in have or have[i][0] is not messages[i]),
+                None,
+            )
+            if index is None:
+                return
+            m = messages[index]
+            lines = await asyncio.to_thread(
+                render_transcript_lines, [m], color=color, code_theme=self.printer.code_theme, theme=self.printer.theme, thinking=True
+            )
+            if (
+                index < len(self.rt.loop.messages)
+                and self.rt.loop.messages[index] is m
+                and self._viewer_done.get(index, (None,))[0] is not m
+            ):
+                self._viewer_done[index] = (m, lines)  # nobody rendered it meanwhile: take it
+            await asyncio.sleep(0.005)  # rich holds the GIL: spread the warm-up so the UI keeps its frames
+
+    def _viewer_closed(self) -> None:
+        """The viewer is gone: the rows rendered for it beyond the tail go too — the memo with them, it
+        held every line — and the lru keeps the blocks it can (the rest renders again next time)."""
+        self._viewer_open = False
+        self._viewer_memo = []
+        self._viewer_key = None
+        keep_from = max(0, len(self.rt.loop.messages) - VIEWER_TAIL)
+        self._viewer_done = {i: entry for i, entry in self._viewer_done.items() if i >= keep_from}
+
+    def _reset_caches(self) -> None:
+        """Another message list is in place (a swapped runtime, a resumed context): the rows rendered
+        for the old one go — the caches check identity too, but holding another session's rows is
+        memory for nothing."""
+        self._viewer_done = {}
+        self._viewer_key = None
+        self._viewer_memo = []
+        self._convo_key = None
+        self._convo_done = []
+        self._echoed.clear()
+
+    # -- restart: the sources are live in a new process, the session kept ---------------------------------
+
+    def _sources_changed(self) -> bool:
+        """The fingerprint moved since the last look (a turn edited metro's own `.py` files — by a
+        write tool, a shell command, a checkout); remembered, so a refused restart is not retried
+        every turn until the tree changes again."""
+        now = source_fingerprint(self._sources_dir)
+        changed = now is not None and now != self._sources
+        self._sources = now
+        return changed
+
+    def _restart_if_due(self) -> None:
+        """The turn task's end: a `/restart` queued behind the turn, or (`auto_restart`) a turn that
+        changed the sources, restarts now — `app.exit(_RESTART)` from here, as a queued `/exit` does,
+        so it runs between prompts with the terminal restored by prompt_toolkit (an `execve` under a
+        live prompt would leave the tty in raw mode). A draft on the line does not hold it back: the
+        text is carried to the successor (`RESTART_DRAFT_ENV`), which puts it on the line again."""
+        if self.restart_why is None and self.cfg.auto_restart and self._sources_changed():
+            self.restart_why = "the sources changed"
+        app = self.pt.app
+        if self.restart_why is None or self.exiting or self._running() or not app.is_running:
+            return
+        app.exit(result=_RESTART)
+
+    async def _restart(self, why: str) -> bool:
+        """Replace this process by `metro --resume <id>` (`restart_argv`, this start's flags): the
+        session is closed as an exit closes it — SessionEnd hooks with the reason, MCP down — the
+        terminal is left as it is: under `scroll = terminal` the page on screen is the context the
+        successor keeps (it finds `RESTART_ENV`, clears nothing, prints no banner, and says
+        `restarted metro …` under this note); under `scroll = metro` the successor clears like a
+        fresh start and its conversation window has the list. A draft on the line goes along
+        (`RESTART_DRAFT_ENV`). `os.execve` hands over the same tty. The sources are import-checked
+        first: a tree that does not import is refused — said on the terminal, whatever the scroll
+        mode (under `metro` the window may not get another frame) — and False comes back: the REPL
+        goes on. True when the process is on its way out (the exec, or its failure). Between prompts
+        only: the prompt_toolkit app is not running."""
+        root = own_checkout()
+        if root is not None and (error := await asyncio.to_thread(startable, root)) is not None:
+            self._say_now(f"not restarting: the sources do not import — {error}")
+            self.restart_why = None
+            return False
+        sid = self.rt.session.id if self.rt.session.started else None  # nothing recorded: a fresh session, nothing to resume
+        self.exiting = True
+        await self.rt.session_end(reason="restart")
+        await self.rt.aclose()
+        self._runtime_closed = True
+        self.restart_draft = self.pt.default_buffer.text or None  # what was on the line: it goes along
+        self.printer.note(f"restarting metro ({why})" + (f" · session {sid}" if sid else ""))
+        argv = list(self.restart_command) if self.restart_command is not None else restart_argv(sid)
+        carry = {RESTART_ENV: "1", **({RESTART_DRAFT_ENV: self.restart_draft} if self.restart_draft else {})}
+        try:
+            os.execve(argv[0], argv, {**os.environ, **carry})
+        except OSError as e:
+            self._say_now(f"restart failed: {e} · metro exits here; `metro --resume {sid or ''}` starts it again")
+            self.exit_code = 1
+        return True
+
+    def _say_now(self, text: str) -> None:
+        """A line between prompts that must reach the terminal whatever the scroll mode: under `metro`
+        the window may not get another frame (a refused restart, an exit)."""
+        if self.metro_scroll:
+            self.printer.announce(text)
+        else:
+            self.printer.message(text)
 
     def _start_turn(self, text: str) -> None:
-        self.turn_task = asyncio.create_task(self._drain(text))
+        self._spawn_turn(self._drain(text))
+
+    def _spawn_turn(self, run: Coroutine[Any, Any, None]) -> None:
+        """The turn task, watched: its end is when a `/restart` queued behind the turn or a turn that
+        changed the sources restarts (`_restart_if_due`)."""
+        self.turn_task = asyncio.create_task(run)
+        self.turn_task.add_done_callback(lambda _: self._restart_if_due())
 
     def _enqueue(self, text: str) -> None:
         """Enter during a turn: a command waits behind it — silently. The toolbar counts it; its
@@ -971,6 +1496,7 @@ class Repl:
                 self._echo(item)
                 if await self._run_input(item, drain=True):
                     self.exiting = True
+                self._echoed.clear()  # dispatched: its output (or its turn's message) says it now
                 progress = True
             if not progress:
                 break
@@ -1008,10 +1534,11 @@ class Repl:
         if text is None:
             self.printer.message(f"unknown command or skill: {raw.split()[0]} — /help")
             return
-        self._echo(raw)
+        self._echo(raw, self._injection_note())
         self.rt.loop.inject(text)
         self._injected_raw[text] = raw  # what /queue shows: the typed form, not a skill's body
-        self.printer.note(f"  ({self._injection_note()})")
+        if not self.metro_scroll:  # under `metro` the echo row carries the note
+            self.printer.note(f"  ({self._injection_note()})")
 
     def _injection_note(self) -> str:
         if self.rt.loop.running:
@@ -1083,6 +1610,14 @@ class Repl:
                         self.exit_code = 130
                 elif isinstance(ev, LoopError):
                     self.exit_code = 1
+                if isinstance(ev, UserInjected):  # its message is in the list now: its pending echo goes, the others stay
+                    raw = self._injected_raw.pop(ev.text, None)
+                    if raw is not None:
+                        self._echoed = [row for row in self._echoed if not row.startswith(f"{raw}  (")]
+                elif isinstance(ev, TurnStarted):
+                    self._echoed.clear()
+                if isinstance(ev, (TurnStarted, TurnStep)):
+                    self._schedule_warm()  # a message landed: its thinking renders in the background
                 await self.printer.handle(ev)
                 self._invalidate()
         finally:
@@ -1144,6 +1679,8 @@ class Repl:
         self._invalidate()
 
     def _banner(self) -> None:
+        """The chrome at the top of a fresh screen: the version, the model, the directory, the mode —
+        a restart's successor prints none of it (`run`): the predecessor's page is what the user sees."""
         pc = self.cfg.active_provider()
         self.printer.message(f"metro {__version__} · {pc.model} via {pc.name} · {self.cwd} · /help")
         if self.cfg.permission_mode == "yolo":
@@ -1152,25 +1689,44 @@ class Repl:
                 self.printer.colorize("\x1b[1m" + t.error_code + t.diff_remove_bg_code, " yolo mode ")
                 + self.printer.colorize(t.error_code, " every tool call runs without asking")
             )
+
+    def _welcome(self) -> None:
+        """What the loaded session has to say: the skills, the resumed or restarted line, the replay."""
         loaded = len(self.rt.skills)
         if loaded:
             self.printer.note(f"{loaded} skill(s) loaded (/skills)")
         loop = self.rt.loop
         if loop.messages or loop.turn:  # `metro --resume`: a transcript came along — say which, the screen is fresh
-            self.printer.note(f"resumed session {self.rt.session.id} · {loop.turn} turns · {len(loop.messages)} messages")
-            self._replay()
+            if self.restarted:  # the predecessor's screen stays: its transcript rows are the context, the note says what happened
+                self.printer.note(
+                    f"restarted metro {__version__} · session {self.rt.session.id} · {loop.turn} turns · {len(loop.messages)} messages"
+                )
+            else:
+                self.printer.note(f"resumed session {self.rt.session.id} · {loop.turn} turns · {len(loop.messages)} messages")
+                self._replay()
 
     def _replay(self) -> None:
         """The loaded transcript into the scrollback as the live REPL drew it (`Printer.replay`): a fresh
         screen knows nothing of it, and the terminal's scrollback is where the user scrolls — the wheel
-        and Ctrl-O have the thinking."""
+        and Ctrl-O have the thinking. Under `scroll = metro` there is nothing to replay: the conversation
+        window renders the message list itself."""
+        if self.metro_scroll:
+            return
         loop = self.rt.loop
         self.printer.replay(loop.messages, prices=loop.prices_for(loop.model))
 
-    def _echo(self, text: str) -> None:
+    def _echo(self, text: str, note: str = "") -> None:
         """A dispatched input becomes a `> ` transcript line on the theme's prompt bar: an idle
         one at once, an injected prompt when it is sent, a queued command when the drain picks
-        it up — never while it merely waits, so a dropped command leaves nothing behind."""
+        it up — never while it merely waits, so a dropped command leaves nothing behind. Under
+        `scroll = metro` nothing is printed: an idle prompt is in the message list at once (the
+        window renders it), while an injected prompt or a dispatched command is a pending row of
+        the window (`_echoed`) until its message lands there."""
+        if self.metro_scroll:
+            if note:
+                self._echoed.append(f"{text}  ({note})")
+                self._invalidate()  # shown at once: the next event may be the step's end, which clears it
+            return
         self.printer.prompt(text)
 
     # -- commands --------------------------------------------------------------------------
@@ -1183,6 +1739,12 @@ class Repl:
     async def _cmd_exit(self, args: str) -> bool:
         self.exiting = True
         return True
+
+    async def _cmd_restart(self, args: str) -> bool:
+        """Between prompts the loop restarts at once (`run`); behind a turn, when it ends and the
+        line is empty (`_restart_if_due`). The sources are import-checked there."""
+        self.restart_why = "requested"
+        return False
 
     async def _cmd_help(self, args: str) -> bool:
         self.printer.message(help_text())
@@ -1360,6 +1922,7 @@ class Repl:
             n = len(self.rt.loop.messages)
             self.model.ctx_used = self.rt.loop.context_used
             self.model.cached = self.rt.loop.last_cached_input  # the restored branch's, not the abandoned one's
+            self._reset_caches()
             self._invalidate()
             self.printer.message(f"resumed the context {args} ({n} messages)")
             return False
@@ -1447,7 +2010,7 @@ class Repl:
         if self.turn_task is asyncio.current_task():
             await run()
         else:
-            self.turn_task = asyncio.create_task(self._then_drain(run))
+            self._spawn_turn(self._then_drain(run))
 
     async def _then_drain(self, run: Callable[[], Awaitable[None]]) -> None:
         await self._run_then_drain(run())
@@ -1457,6 +2020,7 @@ class Repl:
         task = asyncio.create_task(self._btw_beside(question))
         self.btw_tasks.add(task)
         task.add_done_callback(self.btw_tasks.discard)
+        task.add_done_callback(lambda _: self._restart_if_due())  # a restart that waited for it
 
     async def _btw_beside(self, question: str) -> None:
         """The side question beside a turn: sent at once, rendered apart. Nothing of the turn's
@@ -1527,6 +2091,7 @@ class Repl:
             await self._wait_idle()
         await self.rt.aclose()
         self.rt = runtime
+        self._reset_caches()
         self.last_prompt = None
         self._sessions = None  # a new or resumed session changes /resume's list
         self._drawn.add(self.rt.session.id)  # its rows are this screen's from here on
@@ -1565,6 +2130,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "mcp": Repl._cmd_mcp,
     "exit": Repl._cmd_exit,
     "quit": Repl._cmd_exit,
+    "restart": Repl._cmd_restart,
     "clear": Repl._cmd_clear,
     "usage": Repl._cmd_usage,
     "skills": Repl._cmd_skills,

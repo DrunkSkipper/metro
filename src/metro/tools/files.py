@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import difflib
 import os
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -141,22 +142,39 @@ class UpdateFile:
     name = "Update"
     is_read_only = False
     description = (
-        "Exact string replacement in an existing file. old_string must match the file text "
-        "exactly (whitespace included) and be unique unless replace_all is true. The file must "
-        "have been read in this session and unchanged since. The result is a summary line and a "
-        "unified diff of the change."
+        "Exact string replacement in an existing file: one old_string/new_string pair, or `edits`, "
+        "a list of pairs applied in one pass — every change you can see now in this file goes in "
+        "one call, and the answer is one diff. Each old_string must match the file text exactly "
+        "(whitespace included) and be unique unless replace_all is true. The file must have been "
+        "read in this session and unchanged since. The result is a summary line and a unified "
+        "diff; an anchor that is not found comes back with the nearest lines, so the retry needs no Read."
     )
     input_schema = schema(
         {
             "path": _PATH,
-            "old_string": {"type": "string", "description": "exact text to replace"},
+            "old_string": {"type": "string", "description": "exact text to replace (the single-pair form)"},
             "new_string": {"type": "string", "description": "replacement text"},
+            "edits": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "old_string": {"type": "string", "description": "exact text to replace"},
+                        "new_string": {"type": "string", "description": "replacement text"},
+                        "replace_all": {"type": "boolean", "description": "replace every occurrence (default false)"},
+                    },
+                    "required": ["old_string", "new_string"],
+                    "additionalProperties": False,
+                },
+                "description": "several replacements in this file, applied in one pass",
+            },
             "replace_all": {
                 "type": "boolean",
-                "description": "replace every occurrence (default false)",
+                "description": "replace every occurrence (default false; the single-pair form)",
             },
         },
-        ["path", "old_string", "new_string"],
+        ["path"],
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
@@ -164,28 +182,112 @@ class UpdateFile:
             target, _ = await _writable(str(args["path"]), ctx, "update", must_exist=True)
         except _Refused as e:
             return ToolOutput(str(e), True)
-        old, new = str(args["old_string"]), str(args["new_string"])
-        if old == new:
-            return ToolOutput("old_string and new_string are identical", True)
+        edits = _edits(args)
+        if isinstance(edits, str):
+            return ToolOutput(edits, True)
         text = await asyncio.to_thread(target.read_text, encoding="utf-8")
-        count = text.count(old)
-        if count == 0:
-            return ToolOutput(f"old_string not found in {target}; re-read the file and copy the exact text", True)
-        replace_all = bool(args.get("replace_all", False))
-        if count > 1 and not replace_all:
-            return ToolOutput(
-                f"found {count} matches of old_string; include more surrounding lines to make it unique, or set replace_all",
-                True,
-            )
-        updated = text.replace(old, new) if replace_all else text.replace(old, new, 1)
+        name = _display(target, ctx)
+        spans, problem = _locate(text, edits, name)
+        if problem:
+            return ToolOutput(problem, True)
+        updated = _splice(text, spans)
         await asyncio.to_thread(target.write_text, updated, encoding="utf-8")
         ctx.read_files[target] = (await probe(target)).mtime
-        n = _plural(count if replace_all else 1, "replacement")
-        return await _changed(target, ctx, text, updated, f"{n}, ")
+        note = f"{_plural(len(edits), 'edit')}, " if len(edits) > 1 else f"{_plural(len(spans), 'replacement')}, "
+        return await _changed(target, ctx, text, updated, note)
 
 
 class _Refused(Exception):
     """A write the context refuses; the message is the tool's error output."""
+
+
+def _edits(args: dict[str, Any]) -> list[tuple[str, str, bool]] | str:
+    """The replacements asked for — the single pair, or `edits`, never both — as (old, new, every);
+    a message instead when the arguments are neither."""
+    single = "old_string" in args or "new_string" in args
+    if single and "edits" in args:
+        return "give old_string/new_string or edits, not both"
+    if single:
+        items = [{"old_string": args.get("old_string"), "new_string": args.get("new_string"), "replace_all": args.get("replace_all")}]
+    else:
+        items = args.get("edits") or []
+        if not items:
+            return "give old_string/new_string, or edits: a list of {old_string, new_string} pairs"
+    edits = []
+    for i, item in enumerate(items):
+        label = "" if single else f"edits[{i}]: "
+        if not isinstance(item, dict):
+            return f"edits[{i}]: each edit is an object with old_string and new_string"
+        every = item.get("replace_all")
+        if every is None:
+            every = False  # absent, or null: the default
+        if not isinstance(every, bool):
+            return f"{label}replace_all must be true or false"
+        old, new = item.get("old_string"), item.get("new_string")
+        if not isinstance(old, str) or not isinstance(new, str):
+            return f"{label}old_string and new_string must be strings"
+        if old == new:
+            return f"{label}old_string and new_string are identical"
+        edits.append((old, new, every))
+    return edits
+
+
+def _locate(text: str, edits: list[tuple[str, str, bool]], name: str) -> tuple[list[tuple[int, int, str]], str]:
+    """Where every edit lands in the text — all found first, so one miss writes nothing — as
+    (start, end, new) spans in file order; or the error naming the edit that missed."""
+    spans = []
+    for i, (old, new, every) in enumerate(edits):
+        count = text.count(old)
+        label = f"edits[{i}] " if len(edits) > 1 else ""
+        if count == 0:
+            return [], f"{label}old_string not found in {name}{_nearest(text, old)}"
+        if count > 1 and not every:
+            where = _at_lines(text, old, count)
+            hint = "include more surrounding lines to make it unique, or set replace_all"
+            return [], f"{label}found {count} matches of old_string ({where}); {hint}"
+        start = 0
+        for _ in range(count if every else 1):
+            at = text.find(old, start)
+            spans.append((at, at + len(old), new))
+            start = at + len(old)
+    spans.sort()
+    for (_, end, _), (start, _, _) in pairwise(spans):
+        if start < end:
+            return [], "edits overlap; merge them into one"
+    return spans, ""
+
+
+def _at_lines(text: str, old: str, count: int) -> str:
+    """`lines 12, 340` for the first matches — a larger anchor can be chosen without a Read."""
+    lines, start = [], 0
+    for _ in range(min(count, 5)):
+        start = text.find(old, start)
+        lines.append(str(text.count("\n", 0, start) + 1))
+        start += len(old)
+    return f"lines {', '.join(lines)}" + (f", … {count - 5} more" if count > 5 else "")
+
+
+def _nearest(text: str, old: str) -> str:
+    """The lines around the file's best match for a missing anchor: the retry copies the exact
+    text without a Read (turn-stats: 75 of phase 1's 156 tool errors were failed anchors)."""
+    lines = text.split("\n")
+    anchor = next((ln.strip() for ln in old.split("\n") if ln.strip()), "")
+    if not anchor or len(lines) > 5000:
+        return "; re-read the file and copy the exact text"
+    stripped = [ln.strip() for ln in lines]
+    match = difflib.get_close_matches(anchor, stripped, n=1, cutoff=0.5)
+    if not match:
+        return "; re-read the file and copy the exact text"
+    n = stripped.index(match[0]) + 1
+    excerpt = "".join(f"{i:>6}\t{lines[i - 1]}\n" for i in range(max(1, n - 2), min(len(lines), n + 2) + 1))
+    return f"; the closest line is {n} — copy the exact text:\n{excerpt}"
+
+
+def _splice(text: str, spans: list[tuple[int, int, str]]) -> str:
+    """The spans replaced, last first, so the earlier ones keep their offsets."""
+    for start, end, new in reversed(spans):
+        text = text[:start] + new + text[end:]
+    return text
 
 
 async def _writable(path_arg: str, ctx: ToolContext, verb: str, *, must_exist: bool) -> tuple[Path, Probe]:

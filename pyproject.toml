@@ -26,6 +26,7 @@ dev = [
     "pyte>=0.8.2",
     "pytest>=8",
     "pytest-asyncio>=1",
+    "pytest-xdist>=3.8.0",
     "ruff>=0.6",
 ]
 
@@ -44,6 +45,10 @@ target-version = "py312"
 select = ["E", "F", "I", "B", "UP", "ASYNC", "RUF"]
 
 [tool.pytest.ini_options]
+# pytest-xdist: the 17 pty scenarios (2–7 s each) run side by side — checks were 56 % of tool time (turn-stats).
+# --dist worksteal, not the default load: the pty tests sit together in the collection order, and load
+# hands them to two workers in the initial split while nine idle (38 s); stealing gets the suite to 17 s.
+addopts = "-n auto --dist worksteal"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]

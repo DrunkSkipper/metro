@@ -1,12 +1,13 @@
 """The mouse wheel, read by metro before prompt_toolkit's own mouse handling.
 
-The prompt asks the terminal for mouse reporting while it runs (`mouse_support`; the Ctrl-O viewer
-always has): a multiplexer then forwards the wheel to the pane instead of scrolling its own
-history — tmux with `mouse on` enters copy mode on every notch over a pane that did not ask, and
-the prompt block redraws under it. The packets arrive as `Keys.Vt100MouseEvent` key presses, one
-binding per app (`repl.py`, `transcript.py`), and both read them here first: `wheel` says which
-way a notch went, `dispatch` hands everything else (clicks, drags) to prompt_toolkit's binding —
-the one parser of the three encodings and the dispatch to the window under the pointer.
+The Ctrl-O viewer (`transcript.py`) asks the terminal for mouse reporting while it runs, and so does
+the REPL's prompt under `scroll = metro` (the default: the conversation window above the block takes
+the notches). Under `--scroll terminal` the prompt does not ask: there the wheel is the terminal's own
+and scrolls its scrollback (tmux with `mouse on` scrolls the pane's history), and selecting text
+needs no bypass modifier. The packets arrive as `Keys.Vt100MouseEvent` key presses, read here first:
+`wheel` says which way a notch went, `dispatch` hands everything else (clicks, drags) to
+prompt_toolkit's binding — the one parser of the three encodings and the dispatch to the window under
+the pointer.
 """
 
 from __future__ import annotations

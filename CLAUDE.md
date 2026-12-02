@@ -18,12 +18,13 @@ Python 3.12 + uv. The code uses PEP 695 generics (`def f[T]`), which macOS syste
 
 ```
 make bootstrap                                  # uv sync
-make test                                       # uv run python -m pytest -q  (~7 s, no network)
-uv run pytest tests/test_loop.py -k pairing     # one file / one test by keyword
+make test                                       # uv run python -m pytest -q  (~18 s under xdist, no network)
+make fast                                       # lint + the non-slow suite (~7 s) — the edit loop's check
+uv run pytest tests/test_loop.py -k pairing     # one file / one test by keyword (`-n 0` to debug: addopts runs workers)
 uv run pytest -m "not slow"                     # skip tests that spawn real subprocesses/servers
 make lint                                       # ruff check + ruff format --check
 make format                                     # ruff format + ruff check --fix
-make check                                      # lint + test — run before committing
+make check                                      # lint + test (~20 s: the pty scenarios in parallel) — once before done
 make build                                      # pyinstaller (metro.spec) → dist/metro, one file per OS/arch — only when asked for a binary; metro itself runs from the sources via uv
 make install [PREFIX=~/.local]                  # build + install -m755 into $(PREFIX)/bin (sudo … PREFIX=/usr/local)
 make run P="prompt" | make repl | make doctor | make telegram
@@ -73,12 +74,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 
 - **Module sizes say what goes where.** `repl.py` is the `Repl` (state, dispatch, the command
   handlers `_cmd_*` behind `_HANDLERS`); `layout.py` is the prompt_toolkit prompt block
-  (`BottomPromptSession`, `painted`, `SHOWMODE`) and nothing else; `commands.py` is the slash
+  (`BottomPromptSession`, `ConversationControl`, `painted`, `SHOWMODE`) and nothing else; `commands.py` is the slash
   table (`COMMANDS`, `ARG_HINTS`, `COMMAND_HELP`, `help_text`) and the parsers (`parse_slash`,
   `parse_shell`, `shell_body`); `text.py` is pure text geometry (sanitising, widths, wrapping,
   the diff box rows, rich's markdown in the theme) with no terminal writes; `render.py` is the
-  `Printer` alone; `mouse.py` is the wheel (`wheel`, `dispatch`) the REPL and the viewer read
-  before prompt_toolkit's mouse handling. `status.py` is the toolbar fragments and the Telegram
+  `Printer` alone; `mouse.py` is the wheel (`wheel`, `dispatch`) the viewer — and, under `scroll =
+  metro`, the REPL's conversation window — reads before prompt_toolkit's mouse handling; otherwise
+  the prompt never asks for mouse reporting and the wheel is the terminal's. `status.py` is the
+  toolbar fragments and the Telegram
   status text (the old scratch-row `StatusBar` is gone: no frontend attached it).
 
 - **`types.py` is the only shared vocabulary.** Loop, session, compaction and UI never import
@@ -212,8 +215,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   stalls. `Write`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`)
   and then a unified diff (`_changed`, worked out in a thread, cut at `MAX_DIFF_LINES`); the
   output carries both apart as well (`ToolOutput.summary`/`.diff`, kept on the result block and
-  in the session record, never on the wire): a tool declares its one line, the loop and the
-  frontends read it — no result is parsed by tool name. The call line is `● name(args)` in both
+  in the session record, never on the wire; `Update` takes one pair or `edits: [{old_string,
+  new_string}, …]` — every change to a file in one call, all anchors located first so one miss writes
+  nothing, and a failed anchor's error carries the nearest lines (`_nearest`) so the retry needs no
+  Read): a tool declares its one line, the loop and the
+  frontends read it — no result is parsed by tool name. The call line is `● name (args)` in both
   (`Printer._call_line`, the viewer's tool row). The REPL prints the summary and the
   diff as a box (`text.diff_box`: a rounded frame — top, bottom and the side `│` cells are the
   frame's, dim; the ground paints only the inside — `-`/`+` rows on the theme's red/green grounds;
@@ -302,7 +308,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   that means "clear" never leaves the REPL. The last line of a run says how to come back
   (`metro --resume <id>`, `metro --resume` for the latest of this directory, `metro sessions`
   for all; `cli._run` resumes before the prompt or the one-shot — `--resume [ID]` is the one
-  flag, the id before a one-shot prompt would be read as the id, so the prompt goes first).
+  flag, the id before a one-shot prompt would be read as the id, so the prompt goes first.
+  `--sessions [all]` lists this directory's sessions (`all`: every one) and exits before the
+  config is read — the verb's table, `_sessions_table`; the parser is `allow_abbrev=False` so
+  the removed `--session` stays gone next to it).
   The loaded transcript is drawn into the scrollback as the live REPL drew it (`Printer.replay`,
   from `Repl._replay`: at the start of a resumed run, and on `/resume <id>` for a session this
   screen has not shown — `Repl._drawn`, so a reload or a bare `/resume` back onto live rows draws
@@ -310,7 +319,25 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   once (nothing to recolour), the `⎿` previews with their duration rows and diffs, the usage line
   per turn (the steps' usage summed, seconds from the timestamps, cost from the loop's prices); no
   thinking — the REPL never prints it, Ctrl-O has it — and a compaction's summary as a `⚙` note and
-  its text. A resumed run's rows are the terminal's to scroll (or the wheel's: Ctrl-O).
+  its text. A resumed run's rows are the terminal's to scroll.
+  `/restart` replaces the process by `metro --resume <id>` (`restart_argv`: this interpreter,
+  `-m metro`, this start's flags minus any `--resume`; a frozen build re-execs itself) —
+  `Repl._restart`: between prompts only (the prompt_toolkit app not running, or the exec would
+  leave the tty in its raw mode), the runtime closed as an exit closes it (`session_end` with the
+  reason `restart`, MCP down, `_runtime_closed` so `run`'s finally does not close twice), the
+  sources import-checked first (`startable`: `python -c 'import metro.cli'` in a subprocess —
+  refused and said so otherwise), `os.execve` with `RESTART_ENV` (`METRO_RESTART`) in the
+  environment for the successor, which pops it, clears nothing and prints no banner — the
+  predecessor's page stays on screen as the context (`run`: `clear_screen` and `_banner` are
+  skipped; prompt_toolkit places the block below the cursor it finds) — and says
+  `restarted metro <version> · session …` (`_welcome`) without drawing the transcript again. The same happens by itself (`[repl] auto_restart`, default on;
+  `--no-auto-restart`) at the end of a turn that changed the package's `.py` files
+  (`source_fingerprint` of `src/metro`, by mtime and size, read at the turn task's end —
+  `_spawn_turn` adds `_restart_if_due` as its done callback): the prompt app is told to return
+  the `_RESTART` sentinel as a queued `/exit` is, at once — a draft on the line does not wait:
+  `_restart` reads it off the buffer and the successor gets it back on the line
+  (`RESTART_DRAFT_ENV`, seeded in `__init__`); something still running waits for its end. The
+  fixture's child names its own `restart_command` and `sources_dir` for the pty test.
   `/sessions` lists this directory's sessions (the id `/resume` takes), `/sessions all` every one.
   The run opens with `Printer.clear_screen()` (`[repl] clear_screen`, `--no-clear`): a *soft*
   clear — the cursor to the bottom row, a newline per screen row, home — so the shell's page
@@ -334,7 +361,19 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   prompt_toolkit fragments — model text and thinking rendered by rich in colour (cached per
   block, `color` = `rich_color_system()` from prompt_toolkit's colour depth), prompts, calls
   and results plain with a marker class; the buffer holds their text and `_LineLexer` hands the
-  fragments back per line. The live thinking it adds is `Printer.uncommitted_thinking` (blocks
+  fragments back per line. The lines come from `Repl._viewer_lines` — per message, thinking
+  included, kept in `_viewer_done` by message index and warmed in the background, newest first
+  (`_warm_viewer`, a thread hop per message, 5 ms apart: rich holds the GIL): only the last
+  `VIEWER_TAIL` (40) messages while the viewer is closed — the end it opens at, a few screens — and
+  the rest while it is open, where a dim row (`… N earlier messages are still rendering`) stands
+  for what is not there yet and the 0.4 s poll (a key compare; it re-rendered the lot each time)
+  picks up the growth; on close the rows past the tail and the memo go (`_viewer_closed`). A cold
+  open rendered every thought block at once — 1.3 s on a 777-message session — and the per-message
+  copies of the cached rows held 54 MB for one session; now the steady state is the window's caches
+  (~8 MB) and the viewer's tail, a full open peaks at ~26 MB and is released. rich emits a fragment
+  per token (one per character in a highlighted code block), so `_markdown_lines` merges neighbours
+  of one style (a tenth of the fragments, a fifth of the memory) and is `lru_cache`d per block at 128.
+  The live thinking it adds is `Printer.uncommitted_thinking` (blocks
   the loop has not appended yet — cleared on `TurnStep`), never `thinking_all`: the pane's copy
   would show the last block twice. One-shot (`thinking="expanded"`) prints `✻ ` markdown
   paragraphs instead, rendered like the answer. The viewer's keys are vim's normal mode
@@ -345,18 +384,67 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   heights, so a wrapped line counts as its rows; the cursor keeps its line unless it would leave
   the window, and is moved *before* the scroll offset is set — the next render clamps the offset
   to what keeps the cursor's line whole and visible, which would otherwise undo the scroll.
-  The wheel is metro's too (`mouse.py`): the prompt asks the terminal for mouse reporting
-  (`mouse_support`, `Config.mouse`, `[repl] mouse` / `--no-mouse`; the viewer always has), so a
-  multiplexer forwards the notches to the pane instead of scrolling its own history — tmux with
-  `mouse on` enters copy mode over a pane that did not ask (a real pane: `mouse_any_flag` 1 from
-  the first frame, `pane_in_mode` 0 through the whole gesture; the same packet over `cat` is
-  copy mode). `Keys.Vt100MouseEvent` is bound in the REPL and the viewer, ahead of prompt_toolkit's
+  Under `--scroll terminal` the wheel is the terminal's while the prompt runs: the prompt never asks
+  for mouse reporting
+  (the earlier `mouse_support` / `Config.mouse` / `[repl] mouse` / `--no-mouse` are gone), so a notch
+  scrolls the terminal's own scrollback — tmux with `mouse on` scrolls the pane's history — and text
+  selects without a bypass modifier. The viewer (`transcript.py`, alternate screen) asks
+  (`mouse_support=True`), and `Keys.Vt100MouseEvent` is bound there ahead of prompt_toolkit's
   own mouse binding (the app's bindings win there): `mouse.wheel(data)` names the notch's direction
   (+1 / −1; SGR, urxvt and the legacy encoding, 0 for anything else) and `mouse.dispatch(event)`
-  is prompt_toolkit's handler for the rest — a click moves the input's cursor, a drag selects. A
-  notch up opens the viewer like Ctrl-O (the `_TRANSCRIPT` sentinel, the draft kept), down has
-  nothing to scroll to; in the viewer a notch moves `mouse.WHEEL_ROWS` (3, vim's `mousescroll`)
-  rows and a notch down at the end (`_Pager.at_end`) closes it — tmux's `copy-mode -e`.
+  is prompt_toolkit's handler for the rest — a click focuses, a drag selects. In the viewer a notch
+  moves `mouse.WHEEL_ROWS` (3, vim's `mousescroll`) rows and a notch down at the end
+  (`_Pager.at_end`) closes it — tmux's `copy-mode -e`.
+  **`scroll = metro`** (`[repl] scroll`, `--scroll`; the default — `terminal` is the above) is phase
+  2's "scrolling by metro", live: the conversation is a window, not the terminal's
+  scrollback. `Printer(silent=True)` writes nothing (every write to a sink; `live_text`, the thinking
+  and the bullets kept as ever) and keeps what the message list does not hold in `lines` (`_keep`:
+  the banner, notes, a `! command`'s output, a `btw` answer, hook notices — never the turn's own
+  rows); `layout.BottomPromptSession(conversation=…, conversation_cursor=…)` builds the filler as a
+  `Window(ConversationControl)` over the rows above the block, and `Repl._conversation` renders them
+  — memoised on (messages, live text, notes, theme) — message by message through
+  `render_transcript_lines([m], thinking=False)` (the viewer's rows; the block's pane keeps the live
+  thinking tail, Ctrl-O the rest; each hook's context under a prompt is one dim `⚙ <event> hook: …`
+  row, `_split_hook_note` — a SessionStart note follows the UserPromptSubmit one after a restart —
+  the printed REPL echoed the typed words alone), the finished messages'
+  lines kept across rebuilds (`_convo_done`: a streaming delta re-renders the live message alone;
+  re-rendering 500 messages per delta was 32 ms), and `ConversationControl` (a `UIControl`) reads
+  the lines per frame as they are (`conversation=_conversation_lines`: no joined text to split —
+  `FormattedTextControl` split on every render, 60k fragments, ~40 ms a frame, every wheel notch a
+  visible step — and the joined copy was another 8 MB), each
+  turn closed by `Printer.turn_usage_lines`, the head notes
+  (`_convo_head`: the banner, the resumed line) above and the rest under. **A Window with line
+  wrapping scrolls only to its cursor, one direction per cursor line** (`_scroll_when_linewrapping`
+  ignores `get_vertical_scroll`; the offset is raised until a cursor *below* the window is the last
+  whole row, and lowered only as far as a cursor *above* it): `conversation_cursor` is
+  `Point(0, _cursor_line())` — the last line while following, `_convo_first` after a scroll up, the
+  last line that fits below `_convo_first` after a scroll down (`_convo_down`, heights from the last
+  render). `_scroll_conversation` counts lines from the REPL's own state, not the last render —
+  notches arrive in batches — and the footer says `↑ scrolled · q to follow`; the wheel (`WHEEL_ROWS`
+  a notch), PgUp/PgDn, Home/End, vim's `c-d c-u c-f c-b g g G q` in normal mode (Ctrl-D quits only
+  outside that combination) scroll it, `q` follows from insert mode too while scrolled with the line
+  empty, down past the end follows again. The call line is `● name (args)` in both renderers: the
+  name in the tool colour, the arguments plain. Mouse reporting is asked
+  for only in this mode (`mouse_support=Condition(…)`); `--resume` replays nothing (`_replay` is a
+  no-op: the window has the list) and a restart's successor hard-clears like a fresh start (the
+  window has the list too); the viewer's block classes ride the app style (`_ui_style` merges
+  `viewer_style`). **What the window shows besides the list**: the startup notes — banner, the
+  resumed/restarted line, the MCP and hook notes — are head notes (`_convo_head`, set after the last
+  of them): above the transcript, gone with the scroll (as tail notes they stood under every output);
+  a prompt typed during a turn is a pending `> … (joins the running turn)` row at once (`_echoed`,
+  `echo_lines`; cleared when its message lands — the printed REPL echoed it, the window renders the
+  list, where it lands a step later); each hook's context under a prompt is one dim `⚙ <event> hook: …`
+  row. **Enter must not move the screen**: the layout owns the whole screen, so before every prompt
+  `Printer.home()` puts the cursor on the top row (`erase_when_done` off: the block is not erased),
+  the app's done-state redraw is skipped (its `\r\n` below the layout scrolls the page up one row
+  per Enter), and the renderer's last screen is kept across its per-run reset and handed back
+  (`_last_screen` through a wrapped `renderer.reset`) so the next first frame diffs instead of
+  erasing the screen (which flashed the terminal's background for a frame). At exit the block's rows
+  are erased in place (`erase_bottom(_block_rows())`) and the `resume:` line announced on the real
+  stream. The scripted
+  unit tests and the older pty scenarios pin `scroll = "terminal"` (they read printed rows);
+  `run_metro`, `run_metro_resume` and `run_metro_restart` cover the default — porting the rest of the
+  pty suite to the viewer's row geometry is the open step.
   The prompt sits at the screen bottom just above the toolbar (`layout.BottomPromptSession`: a filler
   `Window` above, painted like the block so the theme's ground covers the whole screen from the
   first frame — the output that scrolls in takes its rows; the input capped at its own height,
@@ -462,5 +550,8 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   the *why* with its evidence ("doctor, 2026-11-29").
 - `notes/00-learning-log.md` gets one entry per work session (`did / learned / broke / next`);
   design decisions go to the README's "Decisions log" table, progress to its "Phases" list.
+  `notes/turn-stats.py` measures turn economy over `~/.metro/sessions` (steps, calls by tool,
+  re-reads, edits per file, check time) — the numbers behind README "Product phase 2 → Turn
+  economy", re-run after a cut lands; read-only, not linted by `make lint`.
 - Secrets policy: keys only via `${VAR}` / key files; `~/.config/metro/config.toml` is
   user-local and never committed.

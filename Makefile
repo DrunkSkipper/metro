@@ -1,7 +1,7 @@
 PY := uv run python
 PREFIX ?= $(HOME)/.local
 
-.PHONY: bootstrap run repl telegram doctor test lint format check clean build install
+.PHONY: bootstrap run repl telegram doctor test fast lint format check clean build install
 
 bootstrap:
 	uv sync
@@ -21,6 +21,10 @@ doctor:
 
 test:
 	$(PY) -m pytest -q
+
+# the edit loop's check — lint + everything that spawns nothing (seconds); `check` once before done
+fast: lint
+	$(PY) -m pytest -q -m "not slow"
 
 lint:
 	uv run ruff check src tests && uv run ruff format --check src tests

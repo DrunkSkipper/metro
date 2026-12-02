@@ -11,6 +11,7 @@ import pytest
 from metro.render import Printer
 from metro.theme import MONOKAI
 from metro.types import (
+    HookNotice,
     LoopError,
     Message,
     Prices,
@@ -336,8 +337,8 @@ async def test_the_ground_survives_the_recolour(monkeypatch: pytest.MonkeyPatch)
 
 # --- finished calls: the ● is recoloured where it was printed ------------------------------------
 
-WHITE_BULLET = f"\x1b[1m●\x1b[0m {TOOL}Bash\x1b[0m(true)\n"
-GREEN_BULLET = f"{OK}●\x1b[0m {TOOL}Bash\x1b[0m(true)\n"
+WHITE_BULLET = f"\x1b[1m●\x1b[0m {TOOL}Bash\x1b[0m (true)\n"
+GREEN_BULLET = f"{OK}●\x1b[0m {TOOL}Bash\x1b[0m (true)\n"
 
 
 async def test_finished_call_recolors_its_bullet_one_row_up(
@@ -362,14 +363,14 @@ async def test_a_grounded_recolor_pads_the_call_line_by_its_visible_width(monkey
     padding and wraps under the row ledger (`_count`), and the next recolour lands short."""
     monkeypatch.setenv("COLUMNS", "80")
     ansi = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
-    for preview, pad in (("x" * 150, 2), ("true", 68)):  # a line past the width, to its last row's edge; one of 12 cells
+    for preview, pad in (("x" * 150, 1), ("true", 67)):  # a line past the width, to its last row's edge; one of 12 cells
         out = io.StringIO()
         p = Printer(out=out, color=True, ground=True)
         await p.handle(ToolCallStarted("1", "Bash", {}, preview))
         await p.handle(ToolCallFinished("1", "Bash", False, "", 1.0, False))
         plain = ansi.sub("", out.getvalue())
         row = plain[plain.index("\r") + 1 :].split("\n", 1)[0]  # the recolour's write: `␍` then its row
-        assert row == f"● Bash({preview})" + " " * pad
+        assert row == f"● Bash ({preview})" + " " * pad
 
 
 async def test_a_grounded_result_row_with_a_tab_is_one_row(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -396,7 +397,7 @@ async def test_recolor_reprints_the_sibling_bullets_below_unchanged(
     await p.handle(ToolCallStarted("2", "Bash", {}, "false"))
     await p.handle(ToolCallFinished("1", "Bash", False, "", 1.0, False))
     text = out.getvalue()
-    second = f"\x1b[1m●\x1b[0m {TOOL}Bash\x1b[0m(false)\n"
+    second = f"\x1b[1m●\x1b[0m {TOOL}Bash\x1b[0m (false)\n"
     # two rows up (the cursor sits below both ● lines), then the sibling reprinted as it was
     assert text.count("\x1b[2A\r\x1b[J" + GREEN_BULLET + second) == 1
     await p.handle(ToolCallFinished("2", "Bash", True, "exit 1", 1.0, False))
@@ -522,9 +523,9 @@ def test_replay_draws_a_loaded_transcript_as_the_live_repl_did(monkeypatch: pyte
     plain = "\n".join(r.rstrip() for r in _ANSI.sub("", text).split("\n"))  # the prompt bar pads its rows
     assert plain.startswith("⚙ compacted — the summary the context carries:\nEarlier: the setup.\n> first\nWorking on it.\n")
     assert f"{OK}●" in text and f"{ERR}●" in text and "\x1b[1m●" not in text  # finished at once, never bold
-    assert "● Bash(echo ok)\n● Bash(false)\n  ⎿ ok\n    1.2s\n  ✗ Permission denied: nope\n\n" in plain
+    assert "● Bash (echo ok)\n● Bash (false)\n  ⎿ ok\n    1.2s\n  ✗ Permission denied: nope\n\n" in plain
     assert "All done.\nin 150  · out 15  · ctx 60/1.0M  · 2 api turns  · 12.0s  · $150.0000\n> second\n" in plain
-    rows = plain[plain.index("● Write(") :].split("\n")
+    rows = plain[plain.index("● Write (") :].split("\n")
     assert rows[1] == "  ⎿ Created f (1 line)" and rows[2].startswith("  ╭") and "│" in rows[3]  # the diff as its box
     assert plain.endswith("    0.0s\n\nWritten.\nin 20  · out 5  · ctx 13/1.0M  · 2 api turns  · 5.0s  · $20.0000\n")
     assert "a plan" not in plain  # the thinking is Ctrl-O's
@@ -618,3 +619,51 @@ async def test_clear_screen_scrolls_the_page_into_the_scrollback_and_restarts_th
     head = text[: text.index("\n")]
     assert "\x1b[4;1H" in head and " " not in head
     assert text.count("\n") == 5 and "after" in text
+
+
+# --- `silent`: the conversation window renders, `lines` keeps what the list does not hold ------------------
+
+
+async def test_a_silent_printer_writes_nothing_and_keeps_metro_s_own_rows() -> None:
+    """`scroll = metro`: the turn's rows — the prompt echo, a call, its result, the answer — are the
+    conversation window's to render from the message list: nothing reaches the stream and none of
+    them is kept. The banner, a note, a hook notice, a `! command`'s output and a `btw` answer are
+    not in the list: kept in `lines`, plainly (no SGR), in order, a note dim."""
+    out = io.StringIO()
+    p = Printer(out=out, color=True, silent=True)
+    p.message("metro 0.1.0 · glm")
+    p.note("resumed session abc")
+    await p.handle(TurnStarted(1))
+    await p.handle(TextDelta("the answer"))
+    assert p.live_text == "the answer"  # the window renders it while the message is not in the list yet
+    await p.handle(ToolCallStarted("1", "Bash", {"command": "echo ok"}, "echo ok"))
+    await p.handle(ToolCallFinished("1", "Bash", False, "ok", 1.0, False))
+    await p.handle(TurnFinished(StopReason.END_TURN, Usage(input_tokens=10, output_tokens=2), 0.0, 1, False, 12))
+    await p.handle(HookNotice("hook says hi"))
+    p.shell_result("first\nsecond\n", is_error=False, duration_ms=12.0, truncated=False)
+    p.side_answer("side answer", END, 0.5)
+    assert out.getvalue() == "" and p.live_text == ""  # the turn's end hands the text to the message list
+    assert p.lines[:6] == [
+        ("metro 0.1.0 · glm", False),
+        ("resumed session abc", True),
+        ("  ⚠ hook says hi", False),
+        ("  ⎿ first", False),
+        ("    second", False),
+        ("    0.0s", True),
+    ]
+    assert [text for text, _ in p.lines[6:8]] == ["  btw", "side answer"] and p.lines[8][0].startswith("  btw · ")
+    # not silent: the same rows go to the stream, nothing is kept
+    plain = Printer(out=out, color=False)
+    plain.note("a note")
+    assert "a note" in out.getvalue() and plain.lines == []
+
+
+def test_turn_usage_lines_close_each_turn_by_its_last_message() -> None:
+    """The usage line of each turn — its steps summed — by the index of its last assistant message; a
+    turn whose last message carries no usage has none."""
+    p = Printer(out=io.StringIO(), color=False)
+    a1 = Message(Role.ASSISTANT, [TextBlock("one")], usage=Usage(input_tokens=10, output_tokens=1))
+    a2 = Message(Role.ASSISTANT, [TextBlock("two")], usage=Usage(input_tokens=20, output_tokens=2))
+    lines = p.turn_usage_lines([user_message("first"), a1, user_message("second"), a2])
+    assert list(lines) == [1, 3] and lines[1].startswith("in 10") and lines[3].startswith("in 20")
+    assert p.turn_usage_lines([user_message("first"), Message(Role.ASSISTANT, [TextBlock("x")])]) == {}

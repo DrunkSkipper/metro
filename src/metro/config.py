@@ -206,6 +206,7 @@ DEFAULT_PERMISSIONS: dict[str, list[str]] = {
         "grep",
         "which",
         "make test",
+        "make fast",
         "uv run pytest",
         "uv run ruff",
     ],
@@ -274,7 +275,8 @@ class Config:
     code_theme: str = "monokai"  # markdown code blocks: the theme's unless [markdown] sets one
     editing_mode: str = "vi"  # REPL keys: vi (Esc → normal mode, j/k history) or emacs
     clear_screen: bool = True  # REPL: the shell's page into the scrollback at start, the screen metro's
-    mouse: bool = True  # REPL: mouse reporting while the prompt runs — the wheel is metro's, not the multiplexer's
+    auto_restart: bool = True  # REPL: restart itself (`--resume`, the session kept) after a turn that changed its own sources
+    scroll: str = "metro"  # REPL: who scrolls the conversation — metro (a window over the message list), or the terminal's scrollback
     config_paths: list[Path] = field(default_factory=list)
 
     def active_provider(self) -> ProviderConfig:
@@ -423,7 +425,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         repl = data["repl"] or {}
         if not isinstance(repl, dict):
             raise ConfigError("[repl] must be a table")
-        if unknown := set(repl) - {"editing_mode", "clear_screen", "mouse"}:
+        if unknown := set(repl) - {"editing_mode", "clear_screen", "auto_restart", "scroll"}:
             raise ConfigError(f"[repl] unknown keys: {', '.join(sorted(unknown))}")
         mode = repl.get("editing_mode", cfg.editing_mode)
         if mode not in ("vi", "emacs"):
@@ -431,10 +433,13 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         clear = repl.get("clear_screen", cfg.clear_screen)
         if not isinstance(clear, bool):
             raise ConfigError("[repl] clear_screen must be true or false")
-        mouse = repl.get("mouse", cfg.mouse)
-        if not isinstance(mouse, bool):
-            raise ConfigError("[repl] mouse must be true or false")
-        cfg = replace(cfg, editing_mode=str(mode), clear_screen=clear, mouse=mouse)
+        auto = repl.get("auto_restart", cfg.auto_restart)
+        if not isinstance(auto, bool):
+            raise ConfigError("[repl] auto_restart must be true or false")
+        scroll = repl.get("scroll", cfg.scroll)
+        if scroll not in ("metro", "terminal"):
+            raise ConfigError("[repl] scroll must be metro or terminal")
+        cfg = replace(cfg, editing_mode=str(mode), clear_screen=clear, auto_restart=auto, scroll=str(scroll))
     if "status" in data:
         section = data["status"] or {}
         if not isinstance(section, dict):

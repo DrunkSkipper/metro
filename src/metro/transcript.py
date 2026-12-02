@@ -52,21 +52,23 @@ from rich.console import Console
 
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
-from metro.text import diff_box, model_markdown, rich_theme
+from metro.text import diff_box, model_markdown, rich_theme, safe_text
 from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
+    SUMMARY_OPEN,
     Message,
     Role,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
+    is_summary,
     preview_of,
 )
 
 MAX_RESULT_LINES = 12
 QUIT = " q / Ctrl-O closes "  # the footer's one row: the title, then this; the keys are not listed
-USER, THINK, TOOL, RESULT, ERROR = "user", "thinking", "tool", "result", "error"
+USER, THINK, TOOL, RESULT, ERROR, NOTE, HOOK = "user", "thinking", "tool", "result", "error", "note", "hook"
 # an OSC sequence (BEL- or ST-terminated): rich's hyperlinks, dropped before prompt_toolkit's lexer
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # a write tool's diff (`diff_box`): the frame, the code block's ground, a `-` and a `+` row, and
@@ -107,6 +109,8 @@ def viewer_style(theme: Theme) -> dict[str, str]:
         f"transcript.{TOOL}": theme.tool or theme.accent,
         f"transcript.{RESULT}": "",
         f"transcript.{ERROR}": theme.error,
+        f"transcript.{NOTE}": theme.dim or "",
+        f"transcript.{HOOK}": theme.dim or "",
         f"transcript.{DIFF_FRAME}": theme.diff_frame,
         f"transcript.{DIFF_CTX}": f"bg:{theme.diff_ctx_bg}",
         f"transcript.{DIFF_REMOVE}": f"bg:{theme.diff_remove_bg}",
@@ -131,7 +135,7 @@ def _rstrip_plain(line: StyleAndTextTuples) -> StyleAndTextTuples:
     return out or [("", "")]
 
 
-@lru_cache(maxsize=512)
+@lru_cache(maxsize=128)
 def _markdown_lines(
     text: str, color: str | None, code_theme: str, width: int, questions: bool, theme: Theme, thinking: bool
 ) -> tuple[StyleAndTextTuples, ...]:
@@ -154,11 +158,24 @@ def _markdown_lines(
         markup=False,
         highlight=False,
     )
-    lines = [_rstrip_plain(list(line)) for line in split_lines(to_formatted_text(ANSI(_OSC.sub("", buf.getvalue()))))]
+    # rich emits a fragment per token under its own SGR run — one per character in a highlighted
+    # code block: 12k fragments, 0.8 MB for a 12k-char thought. Neighbours with one style are one
+    # fragment (a tenth of them, a fifth of the memory), and the Window styles a row in fewer steps.
+    lines = [_rstrip_plain(_merge(list(line))) for line in split_lines(to_formatted_text(ANSI(_OSC.sub("", buf.getvalue()))))]
     # trailing rows that are blank or only padding (a styled code block keeps its spaces) go
     while lines and not fragment_list_to_text(lines[-1]).strip():
         lines.pop()
     return tuple(tuple(line) for line in lines)
+
+
+def _merge(line: StyleAndTextTuples) -> StyleAndTextTuples:
+    merged: StyleAndTextTuples = []
+    for frag in line:
+        if merged and merged[-1][0] == frag[0]:
+            merged[-1] = (frag[0], merged[-1][1] + frag[1], *frag[2:])
+        else:
+            merged.append(frag)
+    return merged
 
 
 def markdown_lines(
@@ -175,7 +192,9 @@ def markdown_lines(
     them in the theme's markdown rules; `color=None` is structure without colour, `thinking` the
     block's text in the theme's dim."""
     width = width or shutil.get_terminal_size().columns
-    return [list(line) for line in _markdown_lines(text, color, code_theme, width, questions, theme or default_theme(), thinking)]
+    # the cached lines themselves, not copies: the window's and the viewer's per-message caches hold
+    # these for a long session, and a fresh list per line per call doubled them (53 MB for one)
+    return list(_markdown_lines(text, color, code_theme, width, questions, theme or default_theme(), thinking))
 
 
 def _marked(lines: Sequence[StyleAndTextTuples], marker: str, cls: str) -> list[StyleAndTextTuples]:
@@ -192,6 +211,23 @@ def _plain(lines: Sequence[str], cls: str) -> list[StyleAndTextTuples]:
     # spaces for tabs: prompt_toolkit counts a tab as nothing and the terminal jumps it to its
     # stop, so every repaint of the row lands at the wrong column (Read's `N<TAB>line`)
     return [[(_class(cls), line.expandtabs(4))] for line in lines]
+
+
+_HOOK_NOTE = re.compile(r"\n\nContext from a (\w+) hook, not typed by the user:\n")
+
+
+def _split_hook_note(text: str) -> tuple[str, list[str]]:
+    """A user message with the hooks' context under it (`HOOK_CONTEXT_NOTE`, what the model reads —
+    a SessionStart note follows the UserPromptSubmit one in the first message after a restart): the
+    typed words, and each context as its own row — `<event> hook: <text>` — so the viewer and the
+    conversation window do not show the plumbing as the user's prompt (the printed REPL echoed the
+    typed words alone; the window renders the message)."""
+    parts = _HOOK_NOTE.split(text)  # the typed words, then event, context, event, context…
+    notes = []
+    for i in range(1, len(parts), 2):
+        context = " ".join(part.strip() for part in parts[i + 1].split("\n") if part.strip())
+        notes.append(f"{parts[i]} hook: {context}")
+    return parts[0], notes
 
 
 def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTextTuples]:
@@ -233,9 +269,12 @@ def render_transcript_lines(
     color: str | None = None,
     code_theme: str = "ansi_dark",
     theme: Theme | None = None,
+    thinking: bool = True,
 ) -> list[StyleAndTextTuples]:
     """The transcript as fragment lines; `live_*` is the turn in progress, `color` rich's colour
-    system for the markdown (None = structure without colour), `theme` the one its rules wear."""
+    system for the markdown (None = structure without colour), `theme` the one its rules wear;
+    `thinking=False` leaves the thought entries out (the REPL's conversation window: its block has
+    the live tail, Ctrl-O the rest)."""
     md = markdown_lines
     out: list[StyleAndTextTuples] = []
     for m in messages:
@@ -252,15 +291,22 @@ def render_transcript_lines(
             if any(isinstance(b, ToolResultBlock) for b in m.content):
                 out.append([("", "")])  # the execution stands alone
             text = "\n".join(b.text for b in m.content if isinstance(b, TextBlock))
-            if text.strip():
+            if is_summary(m):  # a compaction's summary, as the printed REPL shows it: a dim note, then the text
+                body = text.strip().removeprefix(SUMMARY_OPEN).removesuffix("</summary>").strip()
+                out += _plain(["⚙ compacted — the summary the context carries:", *body.split("\n")], NOTE)
+                out.append([("", "")])
+            elif text.strip():
+                typed, hooks = _split_hook_note(text)
                 out += [
                     [("", "")],
-                    *_marked(_plain(text.strip().split("\n"), USER), "> ", USER),
-                    [("", "")],
+                    *_marked(_plain(typed.strip().split("\n"), USER), "> ", USER),
                 ]
+                for note in hooks:  # each hook's context rides on the message: one dim row, not the user's words
+                    out += _marked(_plain([note], HOOK), "⚙ ", HOOK)
+                out.append([("", "")])
             continue
         for b in m.content:
-            if isinstance(b, ThinkingBlock) and b.thinking.strip():
+            if thinking and isinstance(b, ThinkingBlock) and b.thinking.strip():
                 out += _marked(md(b.thinking, color=color, code_theme=code_theme, theme=theme, thinking=True), "✻ ", THINK)
                 out.append([("", "")])  # the thought entry stands alone
             elif isinstance(b, TextBlock) and b.text.strip():
@@ -271,14 +317,35 @@ def render_transcript_lines(
                     [
                         (head, "● "),
                         (f"{head} bold", b.name),
-                        (head, "(" + preview_of(b.name, b.input) + ")"),  # as the printed call line
+                        ("", " (" + preview_of(b.name, b.input) + ")"),  # a space, then the arguments plain, as the printed call line
                     ]
                 )
-    if live_thinking.strip():
+    if thinking and live_thinking.strip():
         out += _marked(md(live_thinking, color=color, code_theme=code_theme, theme=theme, thinking=True), "✻ ", THINK)
     if live_text.strip():
         out += md(live_text, color=color, code_theme=code_theme, questions=True, theme=theme)
-    return out
+    return _safe(out)
+
+
+def _safe(lines: list[StyleAndTextTuples]) -> list[StyleAndTextTuples]:
+    """Every fragment's text through `safe_text`: these rows are the terminal's now (the conversation
+    window under `scroll = metro`, the viewer), and prompt_toolkit gives a control character no width
+    and writes it raw — an ESC in a tool's output or an edited file would be executed. The printed
+    path sanitises the same data in `Printer.handle`; the styles are class names, untouched."""
+    return [[(style, safe_text(text), *rest) for style, text, *rest in line] for line in lines]
+
+
+def note_lines(notes: Sequence[tuple[str, bool]]) -> list[StyleAndTextTuples]:
+    """The REPL's own rows under `scroll = metro` (`Printer.lines`: the banner, notes, a usage line,
+    a `! command`'s output) as fragment lines after the transcript — a note dim, the rest plain."""
+    return _safe([[(_class(NOTE), text)] if dim else [("", text)] for text, dim in notes])
+
+
+def echo_lines(echoes: Sequence[str]) -> list[StyleAndTextTuples]:
+    """Pending echoes under `scroll = metro` — a prompt that joined a running turn, a command the
+    drain is dispatching — as `> ` rows in the prompt's style until the message itself is in the
+    list (the printed REPL echoed them at once; the window renders the list, where they land later)."""
+    return _safe([[("class:transcript.user", "> " + text)] for text in echoes])
 
 
 def render_transcript(

@@ -10,18 +10,20 @@ construction, not silently at render.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
 from prompt_toolkit import PromptSession
 from prompt_toolkit.application import get_app
+from prompt_toolkit.data_structures import Point
 from prompt_toolkit.filters import Condition, renderer_height_is_known, to_filter
+from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding.vi_state import InputMode
 from prompt_toolkit.layout import ConditionalContainer, Float, FloatContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.containers import AnyContainer
-from prompt_toolkit.layout.controls import FormattedTextControl
+from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
 from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
 from prompt_toolkit.renderer import CPR_Support
 
@@ -58,6 +60,23 @@ def painted(container: AnyContainer, style: str | Callable[[], str]) -> None:
         window.style = style
 
 
+class ConversationControl(UIControl):
+    """The conversation window's content (`scroll = metro`): the REPL's fragment lines, read per
+    frame (`Repl._conversation_lines`, memoised) and handed to the Window as they are. A
+    `FormattedTextControl` would join them into one text and split it again on every render — 60k
+    fragments on a 500-message session, ~40 ms before a single row is painted, and then hash them all
+    for its content cache — which made every wheel notch a visible step, and the joined copy was
+    another 8 MB; here a frame costs the visible rows."""
+
+    def __init__(self, lines: Callable[[], Sequence[StyleAndTextTuples]], get_cursor_position: Callable[[], Point]) -> None:
+        self.lines = lines
+        self.get_cursor_position = get_cursor_position
+
+    def create_content(self, width: int, height: int | None) -> UIContent:
+        lines = self.lines()
+        return UIContent(get_line=lambda i: lines[i], line_count=len(lines), show_cursor=False, cursor_position=self.get_cursor_position())
+
+
 class BottomPromptSession[T](PromptSession[T]):
     """A prompt whose line sits just above the toolbar, at the bottom of the screen.
 
@@ -85,6 +104,8 @@ class BottomPromptSession[T](PromptSession[T]):
         menu: AnyContainer | None = None,
         agents_bar: AnyContainer | None = None,
         label: Any = None,
+        conversation: Callable[[], Sequence[StyleAndTextTuples]] | None = None,
+        conversation_cursor: Callable[[], Point] | None = None,
         **kwargs: Any,
     ) -> None:
         self.rule_style = rule_style  # read by _create_layout, which PromptSession.__init__ runs
@@ -93,6 +114,9 @@ class BottomPromptSession[T](PromptSession[T]):
         self.menu = menu  # the completion popup, a row of the block above the upper rule
         self.agents_bar = agents_bar  # a row under the hint row, while sub-agents are in flight
         self.label = label  # formatted-text callable: the words over the lower rule, at its left
+        self.conversation = conversation  # `scroll = metro`: the rows above the block, read per frame
+        self.conversation_cursor = conversation_cursor  # the line kept visible: a Window scrolls to its cursor
+        self.conversation_window: Window | None = None  # that region's Window: the REPL reads what it shows
         super().__init__(*args, **kwargs)
         self.app.timeoutlen, self.app.ttimeoutlen = KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT
 
@@ -172,7 +196,27 @@ class BottomPromptSession[T](PromptSession[T]):
         # background, which showed as a plain band between the banner and the block until enough
         # output had scrolled in. Every erase of the layout (each patched write, each accepted
         # prompt) is followed by its redraw in the same loop turn, so the painted rows do not flash.
-        return Layout(HSplit([Window(height=filler_rows, style=BLOCK), block]), layout.current_window)
+        #
+        # Under `scroll = metro` the filler is the conversation instead: nothing is written through
+        # `patch_stdout`, the region renders the message list per frame (`conversation`, the
+        # viewer's fragment lines) and prompt_toolkit's Window scrolls it — to its cursor line, as any
+        # Window does (`conversation_cursor`: the bottom row the REPL wants, the last line while
+        # following). With line wrapping that is the only lever: `get_vertical_scroll` is honoured
+        # without wrapping alone, and a cursor inside the window moves nothing — up pulls the window
+        # up to it, down pushes it down until the cursor's line is the last whole row; its ground is
+        # the block's, like the filler's was.
+        if self.conversation is not None:
+            self.conversation_window = Window(
+                ConversationControl(self.conversation, self.conversation_cursor),
+                height=filler_rows,
+                style=BLOCK,
+                wrap_lines=True,
+                always_hide_cursor=True,
+            )
+            top: AnyContainer = self.conversation_window
+        else:
+            top = Window(height=filler_rows, style=BLOCK)
+        return Layout(HSplit([top, block]), layout.current_window)
 
 
 def file_history(path: str) -> Any:

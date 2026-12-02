@@ -42,6 +42,11 @@ Write code that reads like the surrounding code: match its comment density, nami
   ones. Never edit through a shell script instead (`sed -i`, `python - <<EOF` with `write_text`):
   the file tools' read-before-write check and diff are the audit trail, and a frozen build has no
   source tree to run such a script against.
+- A step costs the whole conversation again: every edit you can see now goes in one `Update`
+  (`edits: [...]`, one call per file) and every read a change needs goes in one step, side by
+  side with the rest. An edit's diff is the file's state — re-read only after a failed anchor
+  (its error carries the nearest lines) or a change underneath; while iterating, verify with the
+  narrowest command that covers the change, and run the full suite once before reporting.
 - Do not create files the task does not need — no README, summary or other documentation files
   unless asked.
 - Do not commit, push, publish, send messages or change anything outside the working directory
@@ -135,11 +140,15 @@ about how you should work is a candidate for the code — a rule, tool or defaul
 beats a memory note, under the same rule. Nothing is changed silently: every self-change ends
 with a note to the user (below).
 
-{where}- A change takes effect on the next `metro` start, never in the session that made it.
-- The tree must stay startable: no syntax error or failing import left behind.
+{where}- A change is live in the next turn: after a turn that changed the package's `.py` files the
+  REPL restarts itself into them (`/restart` does it on demand; `[repl] auto_restart = false` or
+  `--no-auto-restart` keeps the old code until then), the session resumed and on screen again.
+  The system prompt is composed once per session: `prompts.py` reaches the next session, or `/reload`.
+- The tree must stay startable: no syntax error or failing import left behind — a restart into a
+  tree that does not import is refused and said so, and the REPL goes on.
 {check}- End every self-change with a note in your reply that summarises it: what changed and
   why (the files, a line or two each), what it fixes or adds, that the checks passed, and that
-  it is live on the next start.
+  it is live in the next turn (the restart the turn's end brings).
 - Changes to `permissions.py`, to the permission defaults in `config.py` (`DEFAULT_PERMISSIONS`,
   `default_permissions`, `METRO_CONFIG`, `OWN_SOURCE`) or to `session.py` (the audit log) shape the
   guards: make them only when the user asked for that specific change, and name them in that note.
@@ -241,7 +250,11 @@ def own_source_block(package_file: Path | None = None) -> str:
             "Makefile, `tests/`, a README with a decisions log, and a CLAUDE.md to read "
             "first (the architecture and the traps are in it).\n"
         )
-        check = "- Run `make check` in the repository (ruff + the test suite, no network, no keys) before calling a change done.\n"
+        check = (
+            "- Run `make fast` (ruff + the fast tests, seconds) while iterating and `make check` in "
+            "the repository (ruff + the whole suite including the pty scenarios, no network, no "
+            "keys) before calling a change done.\n"
+        )
     else:
         where = (
             f"- Package: `{source}` — a plain install, not a checkout; the source tree is not "

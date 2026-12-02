@@ -119,11 +119,12 @@ class Bash:
     name = "Bash"
     is_read_only = False
     description = (
-        "Run a shell command with zsh in the working directory and return stdout, stderr and the "
-        "exit code. Each call is independent (no persistent cwd or state): chain with && or "
-        "`cd x && ...`. `timeout` is in seconds (max 600); the whole process group is killed on "
-        "timeout or cancellation. For searching use the `Grep` tool, or `rg` (ripgrep) in the "
-        "shell when it is installed — not `grep`."
+        "Run a shell command with zsh in the working directory — a command starts there, so no "
+        "`cd` into it is needed — and return stdout, stderr and the exit code. Each call is "
+        "independent (no persistent cwd or state): chain with && or `cd x && ...`. `timeout` is "
+        "in seconds (max 600); the whole process group is killed on timeout or cancellation. For "
+        "searching use the `Grep` tool, or `rg` (ripgrep) in the shell when it is installed — not "
+        "`grep`."
     )
     input_schema = schema(
         {

@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import io
+import os
 import re
 import shutil
+import sys
 from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
@@ -17,6 +19,7 @@ from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.layout import ConditionalContainer
 
+from metro import __version__
 from metro.app import build_runtime, resume_runtime
 from metro.commands import parse_shell, parse_slash, shell_body
 from metro.config import Config, load_config
@@ -127,7 +130,11 @@ async def test_bang_cancel_is_130_and_a_tool_fault_is_a_line(tmp_path: Path) -> 
 
 
 class ScriptedRepl(Repl):
-    def __init__(self, *args, script: list[str], **kw) -> None:
+    def __init__(self, *args, script: list[str], scroll: str = "terminal", **kw) -> None:
+        # the scripted tests read printed rows (`out`): they run the terminal's scroll unless a test
+        # says `scroll="metro"` (the default) and reads the conversation window instead
+        if args and isinstance(args[0], Config):
+            args = (replace(args[0], scroll=scroll), *args[1:])
         super().__init__(*args, **kw)
         self._script = list(script)
         self.serialize_prompts = True
@@ -694,7 +701,7 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
 
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
-        repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
+        repl = Repl(replace(Config(), scroll="terminal"), tmp_path, runtime=rt, out=io.StringIO(), history=None)
         layout = repl.pt.app.layout
         assert layout.current_window.dont_extend_height()  # the input takes only its own rows
         filler, block = layout.container.children
@@ -783,7 +790,7 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, mon
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
         out = io.StringIO()
-        repl = Repl(Config(), tmp_path, runtime=rt, out=out, history=None)
+        repl = Repl(replace(Config(), scroll="terminal"), tmp_path, runtime=rt, out=out, history=None)
         dim = repl.theme.pt_style("dim")
         assert repl._prompt_message() == "› "  # noqa: RUF001 — the prompt glyph
         await repl.printer.handle(ThinkingDelta("first part\n\nsecond part"))
@@ -1426,7 +1433,7 @@ async def test_ctrl_t_opens_the_effort_slider_popup_enter_sets_esc_cancels(tmp_p
     try:
         out = io.StringIO()
         rt.provider.effort = "high"  # the real provider starts with the config's level
-        repl = Repl(Config(), tmp_path, runtime=rt, out=out, history=None)
+        repl = Repl(replace(Config(), scroll="terminal"), tmp_path, runtime=rt, out=out, history=None)
         assert repl.model.effort == "high" and repl.effort_pick is None
         popup = repl.pt.app.layout.container.children[1].floats[0].content  # a ConditionalContainer
         assert not popup.filter()
@@ -1467,7 +1474,7 @@ async def test_vim_keys_by_default_j_k_walk_history_and_keys_command(tmp_path: P
 
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
-        repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
+        repl = Repl(replace(Config(), scroll="terminal"), tmp_path, runtime=rt, out=io.StringIO(), history=None)
         app = repl.pt.app
         assert app.editing_mode == EditingMode.VI
         # the history bindings, not the sub-agent menu's j / k (active only while it is open)
@@ -1497,7 +1504,7 @@ async def test_lower_rule_carries_vim_s_mode_in_vim_s_words(tmp_path: Path) -> N
 
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
-        repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
+        repl = Repl(replace(Config(), scroll="terminal"), tmp_path, runtime=rt, out=io.StringIO(), history=None)
         app = repl.pt.app
         app.editing_mode = EditingMode.VI
 
@@ -1520,7 +1527,7 @@ async def test_lower_rule_carries_vim_s_mode_in_vim_s_words(tmp_path: Path) -> N
 async def test_footer_shows_the_permission_mode_and_its_keys(tmp_path: Path) -> None:
     rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     try:
-        repl = Repl(Config(), tmp_path, runtime=rt, out=io.StringIO(), history=None)
+        repl = Repl(replace(Config(), scroll="terminal"), tmp_path, runtime=rt, out=io.StringIO(), history=None)
 
         def footer() -> str:
             return "".join(t for _, t in repl._footer())
@@ -2099,3 +2106,214 @@ async def test_resume_by_id_draws_a_transcript_this_screen_has_not_shown(tmp_pat
     text = out.getvalue()
     assert f"resumed {a.session.id} (2 messages)\n> hi\none\n" in text
     assert text.count("> hi\n") == 1 and text.count("> hey\n") == 1  # the reloads of what is on screen add nothing
+
+
+def test_restart_argv_names_the_session_afresh_and_keeps_the_flags(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`os.execve`'s command: this interpreter, `-m metro`, the start's flags — any `--resume` (with
+    its id, as `--resume=id`, or bare before another flag) dropped — and the session named afresh
+    at the end; None resumes nothing (a session that recorded nothing)."""
+    from metro.repl import restart_argv
+
+    monkeypatch.setattr(sys, "argv", ["metro", "--no-mcp", "--resume", "abc", "--model", "m"])
+    assert restart_argv("sid") == [sys.executable, "-m", "metro", "--no-mcp", "--model", "m", "--resume", "sid"]
+    monkeypatch.setattr(sys, "argv", ["metro", "--resume=abc", "--no-hooks"])
+    assert restart_argv(None) == [sys.executable, "-m", "metro", "--no-hooks"]
+    monkeypatch.setattr(sys, "argv", ["metro", "--resume", "--no-mcp"])
+    assert restart_argv("sid") == [sys.executable, "-m", "metro", "--no-mcp", "--resume", "sid"]
+    monkeypatch.setattr(sys, "argv", ["metro"])
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    assert restart_argv("sid") == [sys.executable, "--resume", "sid"]
+
+
+def test_source_fingerprint_reads_the_package_and_nothing_without_a_dir(tmp_path: Path) -> None:
+    from metro.repl import source_fingerprint
+
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "a.py").write_text("x = 1\n")
+    (tmp_path / "src" / "notes.txt").write_text("not code\n")
+    assert source_fingerprint(tmp_path / "src") == {"a.py": ((tmp_path / "src" / "a.py").stat().st_mtime_ns, 6)}
+    assert source_fingerprint(tmp_path / "elsewhere") is None and source_fingerprint(None) is None
+
+
+async def test_restart_execs_the_successor_with_the_session_and_closes_the_runtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """/restart at an idle prompt: the runtime is closed as an exit closes it (MCP down, the SessionEnd
+    hooks with the reason "restart"), the note names the session, and `os.execve` replaces the
+    process by `python -m metro --resume <id>` with `RESTART_ENV` set for the successor. When the
+    sources do not import, the restart is refused and said so, nothing is closed, and the REPL
+    goes on to its `/exit`."""
+    import metro.repl as repl_mod
+
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+
+    def fake_execve(path: str, argv: list[str], env: dict[str, str]) -> None:
+        calls.append((path, argv, env))
+        raise OSError("no exec in a test")
+
+    monkeypatch.setattr(os, "execve", fake_execve)
+    monkeypatch.setattr(sys, "argv", ["metro", "--no-mcp"])
+    monkeypatch.setattr(repl_mod, "startable", lambda root: None)
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("one")]))
+    rt.mcp = FakeMCP()
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=["hi", "/restart", "/exit"], runtime=rt, out=out, history=None)
+    assert await repl.run() == 1  # the exec failed in the test: the REPL exits, saying how to come back
+    sid = rt.session.id
+    path, argv, env = calls[0]
+    assert len(calls) == 1 and path == sys.executable
+    assert argv == [sys.executable, "-m", "metro", "--no-mcp", "--resume", sid]
+    assert env == {**os.environ, repl_mod.RESTART_ENV: "1"}
+    assert rt.mcp.closes == 1
+    text = out.getvalue()
+    assert f"restarting metro (requested) · session {sid}" in text and "restart failed" in text
+    assert f"resume: metro --resume {sid}" in text
+
+    monkeypatch.setattr(repl_mod, "startable", lambda root: "SyntaxError: the tree is broken")
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("two")]))
+    rt.mcp = FakeMCP()
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=["hey", "/restart", "/exit"], runtime=rt, out=out, history=None)
+    assert await repl.run() == 0
+    assert "not restarting: the sources do not import — SyntaxError: the tree is broken" in out.getvalue()
+    assert repl.restart_why is None and rt.mcp.closes == 1  # closed by the exit, once
+    assert repl._script == []  # the REPL went on to its /exit — a refusal never ends the session
+
+
+async def test_a_turn_that_changed_the_sources_restarts_at_once_carrying_a_draft(tmp_path: Path) -> None:
+    """The turn task's end is when `auto_restart` looks at the fingerprint: it moved → `restart_why`
+    is set and the prompt app is told to return `_RESTART` — a draft on the line does not hold it
+    back (`_restart` reads it off the buffer and the successor gets it back on the line), something
+    still running does; `[repl] auto_restart = false` never looks. A refused restart is not retried
+    until the tree moves again."""
+    from types import SimpleNamespace
+
+    import metro.repl as repl_mod
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.py").write_text("x = 1\n")
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None, sources_dir=src)
+    exits: list[object] = []
+    repl.pt = SimpleNamespace(  # type: ignore[assignment]
+        app=SimpleNamespace(is_running=True, exit=lambda **kw: exits.append(kw["result"])), default_buffer=SimpleNamespace(text="")
+    )
+    repl._restart_if_due()
+    assert repl.restart_why is None and not exits  # nothing moved
+    (src / "b.py").write_text("y = 2\n")
+    repl.pt.default_buffer.text = "half a prompt"
+    repl._restart_if_due()
+    assert repl.restart_why == "the sources changed" and exits == [repl_mod._RESTART]  # the draft does not wait
+    assert "once the line is empty" not in out.getvalue()
+    # something still running holds it
+    exits.clear()
+    repl.turn_task = SimpleNamespace(done=lambda: False)
+    repl._restart_if_due()
+    assert not exits
+    repl.turn_task = None
+    # refused: the flag cleared, the fingerprint already taken — the same tree does not ask again
+    repl.restart_why = None
+    repl._restart_if_due()
+    assert repl.restart_why is None
+    # off by config: never looks
+    repl.cfg = replace(repl.cfg, auto_restart=False)
+    (src / "c.py").write_text("z = 3\n")
+    repl._restart_if_due()
+    assert repl.restart_why is None
+
+
+async def test_a_restarted_successor_keeps_the_screen_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`RESTART_ENV` in the environment marks the successor of a restart: no clear, no banner — the
+    predecessor's page stays as the context — the note says `restarted metro <version> · session …`
+    instead of `resumed session …`, the transcript is not drawn again (its rows are on screen), and
+    the marker is consumed — nothing this process spawns sees it."""
+    from metro.types import Role, TextBlock, Usage, user_message
+
+    messages = [user_message("first"), Message(Role.ASSISTANT, [TextBlock("one")], usage=Usage(input_tokens=5, output_tokens=1))]
+    rt = build_runtime(replace(Config(), no_hooks=True), tmp_path, provider=FakeProvider([]), messages=messages)
+    monkeypatch.setenv("METRO_RESTART", "1")
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=["/exit"], runtime=rt, out=out, history=None)
+    await repl.run()
+    text = out.getvalue()
+    assert repl.restarted and "METRO_RESTART" not in os.environ
+    assert f"restarted metro {__version__} · session {rt.session.id} · 0 turns · 2 messages" in text
+    assert "resumed session" not in text and " via " not in text  # no resume, no banner
+    assert "> first" not in text and "api turn" not in text
+
+
+async def test_under_scroll_metro_the_stream_stays_empty_and_the_window_holds_the_transcript(tmp_path: Path) -> None:
+    """`scroll = metro`: the Printer is silent — the stream gets nothing, not the banner — and the
+    conversation window's text is the transcript as the viewer renders it (the `> ` prompt, the call,
+    the answer, the usage line) under the banner (`_convo_head`), following at its end; a resumed
+    session replays nothing: the window has it from the list."""
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
+    provider = FakeProvider([Call("Bash", {"command": "echo hi"}), Say("hello there")])
+    rt = build_runtime(cfg, tmp_path, provider=provider)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=["hi", "/exit"], scroll="metro", runtime=rt, out=out, history=None)
+    await repl.run()
+    assert out.getvalue() == ""
+    rows = "\n".join(fragment_list_to_text(line) for line in repl._conversation_lines()).split("\n")
+    assert rows[0].startswith("metro 0.1.0") and rows[1].startswith(" yolo mode") and repl._convo_head == 2
+    assert "> hi" in rows and "● Bash (echo hi)" in rows and "hello there" in rows and any(r.startswith("in ") for r in rows)
+    assert repl.following and repl._cursor_line() == len(repl._convo_lines) - 1
+    resumed = build_runtime(cfg, tmp_path, provider=FakeProvider([]), messages=rt.loop.messages)
+    repl2 = ScriptedRepl(cfg, tmp_path, script=["/exit"], scroll="metro", runtime=resumed, out=out, history=None)
+    repl2._replay()
+    assert out.getvalue() == "" and "> hi" in "\n".join(fragment_list_to_text(line) for line in repl2._conversation_lines())
+
+
+async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
+    """The viewer's lines are rendered per message in the background (`_warm_viewer`): newest first,
+    and only the last VIEWER_TAIL messages while the viewer is closed — a few screens, not the
+    session; the rest renders while it is open and is dropped when it closes. What the viewer shows
+    is exactly `render_transcript_lines` over the whole list with the thinking (the gaps render on
+    demand, under a dim row saying how much is still coming), and the open poll (0.4 s) is a key
+    compare, not a re-render."""
+    from metro.repl import VIEWER_TAIL
+    from metro.transcript import render_transcript_lines, rich_color_system
+    from metro.types import Role, TextBlock, Usage, user_message
+
+    # a resumed session past the tail: the warm-up renders the newest VIEWER_TAIL, nothing older
+    many = [user_message(f"q{i}") for i in range(VIEWER_TAIL + 10)]
+    many += [Message(Role.ASSISTANT, [TextBlock(f"a{i}")], usage=Usage(input_tokens=1, output_tokens=1)) for i in range(VIEWER_TAIL + 10)]
+    many = [line for pair in zip(many[: VIEWER_TAIL + 10], many[VIEWER_TAIL + 10 :], strict=True) for line in pair]
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]), messages=many)
+    repl = Repl(replace(cfg, scroll="terminal"), tmp_path, runtime=rt, out=io.StringIO(), history=None)
+    repl._schedule_warm()
+    await repl._warm_task
+    n = len(many)
+    assert sorted(repl._viewer_done) == list(range(n - VIEWER_TAIL, n))  # the end, newest first; nothing older
+    lines = repl._viewer_lines()
+    color = rich_color_system()
+    assert fragment_list_to_text(lines[0]).startswith(f"… {n - VIEWER_TAIL} earlier messages are still rendering")
+    tail = render_transcript_lines(many[n - VIEWER_TAIL :], color=color, code_theme=repl.printer.code_theme, theme=repl.printer.theme)
+    assert lines[1:] == tail  # the warmed tail under the row, as the whole-list render would show it
+    repl._viewer_open = True  # the viewer is up: the rest renders in the background
+    repl._schedule_warm()
+    await repl._warm_task
+    whole = render_transcript_lines(many, color=color, code_theme=repl.printer.code_theme, theme=repl.printer.theme)
+    assert repl._viewer_lines() == whole  # the row is gone, everything is there
+    repl._viewer_closed()
+    assert sorted(repl._viewer_done) == list(range(n - VIEWER_TAIL, n)) and repl._viewer_memo == []  # back to the tail, the memo gone
+
+    # a live turn: the warmed rows are what the viewer shows, thinking included
+    rt = build_runtime(
+        cfg, tmp_path, provider=FakeProvider([Call("Bash", {"command": "echo hi"}, think="let me think"), Say("hello there")])
+    )
+    live = ScriptedRepl(cfg, tmp_path, script=["hi", "/exit"], runtime=rt, out=io.StringIO(), history=None)
+    await live.run()
+    lines = live._viewer_lines()
+    first = min(live._viewer_done) if live._viewer_done else len(rt.loop.messages)  # the warm-up stopped at exit
+    shown = lines[1:] if first else lines
+    whole = render_transcript_lines(
+        rt.loop.messages[first:], color=rich_color_system(), code_theme=live.printer.code_theme, theme=live.printer.theme
+    )
+    assert shown == whole and (not first or "earlier messages are still rendering" in fragment_list_to_text(lines[0]))
+    text = "\n".join(fragment_list_to_text(line) for line in lines)
+    assert "✻ let me think" in text and "hello there" in text
+    assert live._viewer_lines() is lines  # memoised: the poll compares the key, not the rows

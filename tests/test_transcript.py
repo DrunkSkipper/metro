@@ -26,6 +26,7 @@ from metro.types import (
     ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
+    summary_message,
     user_message,
 )
 
@@ -68,7 +69,7 @@ def test_render_marks_prompts_thinking_calls_and_results() -> None:
     assert "> fix the bug" in lines
     # one paragraph, so markdown joins its two source lines; the block keeps its marker
     assert "✻ look at the test first then the source" in lines
-    assert "● Bash(pytest -q)" in lines
+    assert "● Bash (pytest -q)" in lines
     assert "⎿ 1 failed" in lines and "  traceback…" in lines
     assert "✗ boom" in lines
     assert lines[-2:] == ["✻ checking", "partial answer"]  # the live turn at the end
@@ -96,10 +97,10 @@ def test_lines_carry_markers_as_classes_and_the_rest_plain_without_colour() -> N
         ("class:transcript.user", "> "),
         ("class:transcript.user", "fix the bug"),
     ]
-    assert by_text["● Bash(pytest -q)"] == [
+    assert by_text["● Bash (pytest -q)"] == [
         ("class:transcript.tool", "● "),
         ("class:transcript.tool bold", "Bash"),  # the name bold, like the printed call line
-        ("class:transcript.tool", "(pytest -q)"),  # the call in parentheses, as printed
+        ("", " (pytest -q)"),  # the call in parentheses, plain like the printed one: the command is not the tool
     ]
     assert by_text["✗ boom"] == [
         ("class:transcript.error", "✗ "),
@@ -159,7 +160,7 @@ def test_markdown_rules_follow_the_theme() -> None:
     assert _styles(by_text["Plan"]) == {"#123456 underline"}  # h2 underlined in the accent
     assert any(s.startswith("#123456 underline") for s in _styles(by_text["See docs and x."]))
     assert any(s.startswith("#a6e22e") for s in _styles(by_text["See docs and x."]))  # inline code in ok
-    assert by_text["● Bash()"][1] == ("class:transcript.tool bold", "Bash")
+    assert by_text["● Bash ()"][1] == ("class:transcript.tool bold", "Bash")
     style = viewer_style(theme)
     assert style["transcript.tool"] == "#654321" and style[""] == "#eeeeee bg:#101010"
     assert viewer_style(MONOKAI)["transcript.tool"] == "#a6e22e" and MONOKAI.markdown_styles()["markdown.h3"] == "bold #66d9ef"
@@ -468,3 +469,32 @@ def test_window_motions_do_nothing_before_a_render() -> None:
     pager.window_line("top")
     pager.scroll_cursor("bottom")
     assert view.scroll == 0 and _at(pager) == (0, 0)
+
+
+def test_a_hook_note_under_a_prompt_is_one_dim_row() -> None:
+    """The UserPromptSubmit hook's context rides on the user's message (`HOOK_CONTEXT_NOTE`, what the
+    model reads): the viewer — and the conversation window — show the typed words as the prompt and the
+    context as one `⚙ <event> hook: …` row, not as the user's own words (the window renders the message,
+    where the printed REPL echoed the typed words alone)."""
+    text = "scroll is not smooth\n\nContext from a UserPromptSubmit hook, not typed by the user:\nSession status updated.\n"
+    lines = render_transcript([user_message(text)])
+    assert "> scroll is not smooth" in lines and "⚙ UserPromptSubmit hook: Session status updated." in lines
+    assert "not typed by the user" not in lines and "⚙" not in render_transcript([user_message("plain")])
+
+
+def test_a_compaction_summary_is_a_note_not_a_prompt() -> None:
+    """A compaction's summary is a user message wrapping `<summary>…</summary>`: the printed REPL shows a
+    dim `⚙ compacted` note and the text; the window and the viewer used to show it as the user's own
+    `> <summary>` prompt."""
+    lines = render_transcript([summary_message("Earlier: the setup.\nWorking on it.")])
+    assert lines.startswith("⚙ compacted — the summary the context carries:\nEarlier: the setup.\nWorking on it.")
+    assert "<summary>" not in lines and "> " not in lines
+
+
+def test_untrusted_text_reaches_the_rows_sanitised() -> None:
+    """These rows are the terminal's (the conversation window, the viewer): a control sequence in a
+    tool's output or an edited file is stripped here as it is on the printed path, and a tab is
+    spaces — prompt_toolkit gives a control character no width and writes it raw."""
+    result = ToolResultBlock("t", "ok\x1b[2J wiped\tcode", False)
+    lines = render_transcript([user_message(blocks=[result])])
+    assert "\x1b" not in lines and "ok wiped" in lines and "\t" not in lines  # the sequence gone whole, the tab spaces

@@ -101,6 +101,17 @@ class _Bullet:
     size: tuple[int, int]
 
 
+class _Sink(io.TextIOBase):
+    """Where a `silent` Printer's writes go: counted and dropped. An unbounded `StringIO` kept every
+    result preview and width-padded diff box of the session for nothing."""
+
+    def write(self, s: str) -> int:
+        return len(s)
+
+    def isatty(self) -> bool:
+        return False
+
+
 class Printer:
     """Consumes UIEvents and prints them; permission asks go through `ask`.
 
@@ -115,6 +126,12 @@ class Printer:
     The theme's colours run through everything: its roles as SGR codes, its markdown rules where
     rich draws the model's text (`rich_theme`, in place of rich's ANSI defaults), and with
     `ground=True` (the real frontends) its text colour and ground under every row (`_ground`).
+
+    `silent=True` is the REPL under `scroll = metro`: nothing reaches the terminal — the rows above
+    the prompt block are a window that renders the message list (`Repl._conversation`) — so the
+    state is kept as ever (`live_text`, the thinking, the bullets) and every write goes to a sink;
+    what the message list does not hold (the banner, notes, a `! command`'s output, the usage line
+    of a turn, a `btw` answer, hook notices) is kept in `lines` for that window instead (`_keep`).
     """
 
     def __init__(
@@ -129,11 +146,15 @@ class Printer:
         code_theme: str | None = None,
         theme: Theme | None = None,
         ground: bool = False,
+        silent: bool = False,
     ) -> None:
         self.out = out  # None = whatever sys.stdout is at call time (patch_stdout in the REPL)
         stream = out or sys.stdout
         self.color = (stream.isatty() if color is None else color) and not _no_color()
         self.ask = ask
+        self.silent = silent  # `scroll = metro`: the conversation window renders; writes go to a sink
+        self._sink: TextIO = _Sink()
+        self.lines: list[tuple[str, bool]] = []  # under `silent`: metro's own rows, (text, dim), in order
         self.context_limit = context_limit
         self.show_thinking = show_thinking
         self.thinking_expanded = thinking == "expanded"
@@ -164,6 +185,16 @@ class Printer:
         if self.color:
             self._count(text)
 
+    def _keep(self, text: str, *, dim: bool) -> None:
+        """A row outside the conversation proper — a note, a banner, a usage line, a hook notice —
+        written as `_line` would, and under `silent` kept in `lines` for the conversation window
+        instead (the message list does not hold it). Its SGR codes go; a multi-row text is one entry
+        per row."""
+        if self.silent:
+            self.lines.extend((ANSI.sub("", row).rstrip(), dim) for row in text.split("\n") if row.strip())
+            return
+        self._line(text)
+
     def clear_screen(self) -> None:
         """A fresh page, nothing lost: the cursor to the bottom row and one newline per screen
         row scroll the page as it is into the scrollback (no blank padding, unlike a hard
@@ -193,6 +224,43 @@ class Printer:
         self._rows = self._partial = 0
         self._at_line_start = True
 
+    def _raw(self, seq: str) -> None:
+        """A cursor move to the real stream, whatever `silent` says (the sink is `_emit`'s): a
+        terminal only."""
+        stream = self.out or sys.stdout
+        if stream.isatty():
+            stream.write(seq)
+            stream.flush()
+
+    def home(self) -> None:
+        """The cursor to the top row before a prompt under `scroll = metro`: prompt_toolkit places its
+        layout below the cursor it finds, and the cursor a finished prompt leaves sits inside the
+        block — from there the layout is squeezed into the last rows and the conversation scrolls
+        into the terminal's scrollback on every Enter (the blink)."""
+        self._raw("\x1b[H")
+
+    def hard_clear(self) -> None:
+        """The screen emptied in place (`ESC [ 2 J`, home): nothing of it reaches the scrollback — a
+        restart's successor under `scroll = metro`, whose window redraws the whole transcript anyway
+        (the soft clear would push the predecessor's last frame into the scrollback as stale rows)."""
+        self._raw("\x1b[2J\x1b[H")
+
+    def erase_bottom(self, rows: int) -> None:
+        """The last `rows` rows emptied in place, the cursor on the first of them: at exit under
+        `scroll = metro` the block stays drawn (`erase_when_done` off), and the exit line takes its
+        place — the shell's prompt follows the line."""
+        stream = self.out or sys.stdout
+        lines = shutil.get_terminal_size().lines if not stream.isatty() else os.get_terminal_size(stream.fileno()).lines
+        self._raw(f"\x1b[{max(1, lines - max(0, rows) + 1)};1H\x1b[0J")
+
+    def announce(self, text: str) -> None:
+        """A dim line on the real stream, whatever `silent` says — between prompts, when the window
+        cannot show it in time: the exit's `resume:` line."""
+        stream = self.out or sys.stdout
+        if stream.isatty():
+            stream.write(self._c(self.theme.dim_code, text) + "\n")
+            stream.flush()
+
     def suspend(self) -> None:
         """Keep every write for later, in order: the transcript viewer owns the terminal (its app
         on the alternate screen), and a row written now would land on it. The row ledger still
@@ -210,7 +278,7 @@ class Printer:
         if self._held is not None:
             self._held.append((text, grounded))
             return
-        stream = self.out or sys.stdout
+        stream = self._sink if self.silent else (self.out or sys.stdout)
         if grounded and self.ground and self.color and self.theme.base_code:
             text = self._ground(text)
         stream.write(text)
@@ -271,8 +339,9 @@ class Printer:
 
     def block(self, text: str) -> None:
         """A finished assistant message as markdown — the live buffer's path, for text that did
-        not stream through it (`side_answer`)."""
-        if not text.strip():
+        not stream through it (`side_answer`). Under `silent` the conversation window renders the
+        message from the list: nothing to do."""
+        if self.silent or not text.strip():
             return
         self._newline()
         if self.render_markdown:
@@ -285,6 +354,11 @@ class Printer:
         """A side question answered beside a running turn: dim `btw` header, the answer as one
         block (it was not streamed — the live buffer is the turn's), the usage line under the
         same marker. Counted lines like any other: a ● recoloured later reprints the block."""
+        if self.silent:
+            self._keep("  btw", dim=True)
+            self._keep(f"  ✗ {safe_text(error)}" if error is not None else safe_text(text), dim=error is not None)
+            self._keep(f"  btw · {self._usage_line(ev, seconds)}", dim=True)
+            return
         self._line(self._c(self.theme.dim_code, "  btw"))
         if error is not None:
             self._line(self._c(self.theme.error_code, f"  ✗ {safe_text(error)}"))
@@ -333,7 +407,7 @@ class Printer:
         so no row relies on the terminal's wrapping and a wrapped item gets its hanging indent.
         `questions`: an answer, whose questions to the user are set bold (`model_markdown`); the
         thinking is not."""
-        probe = Console(file=self.out or sys.stdout, color_system="auto" if self.color else None)
+        probe = Console(file=self._sink if self.silent else (self.out or sys.stdout), color_system="auto" if self.color else None)
         buf = io.StringIO()
         Console(
             file=buf,
@@ -405,7 +479,7 @@ class Printer:
 
     def note(self, text: str) -> None:
         """A dim line outside any turn: metro's own notes (startup, a queued input, a cancellation)."""
-        self._line(self._c(self.theme.dim_code, text))
+        self._keep(self._c(self.theme.dim_code, text), dim=True)
 
     def _newline(self) -> None:
         if not self._at_line_start:
@@ -419,7 +493,7 @@ class Printer:
 
     def message(self, text: str) -> None:
         """Plain line outside any turn (slash-command output, banners)."""
-        self._line(text)
+        self._keep(text, dim=False)
 
     def prompt(self, text: str) -> None:
         """A dispatched prompt as a bold `> ` transcript line on the theme's prompt ground: the
@@ -444,6 +518,11 @@ class Printer:
             lines.pop(0)
         while lines and not lines[-1].strip():
             lines.pop()
+        if self.silent:  # a direct command is not a tool call: the message list does not hold its output
+            rows = [f"  {'✗' if is_error else '⎿'} {lines[0]}", *(f"    {ln}" for ln in lines[1:])] if lines else ["  ⎿ (no output)"]
+            self._keep("\n".join(rows), dim=is_error)
+            self._keep(f"    {duration_ms / 1000:.1f}s", dim=True)
+            return
         self._result_rows(lines or ["(no output)"], is_error, truncated)
         self._duration_row(duration_ms)
         self._line("")
@@ -463,6 +542,33 @@ class Printer:
         self._line(self._c(self.theme.dim_code, f"    {duration_ms / 1000:.1f}s"))  # its own line, under
 
     # -- a transcript into the scrollback ---------------------------------------------------
+
+    def turn_usage_lines(self, messages: Sequence[Message], prices: Prices | None = None) -> dict[int, str]:
+        """The usage line that closes each turn — the turn's steps summed, as `TurnFinished` sums them,
+        its seconds the timestamps', its cost from `prices` — by the index of the turn's last assistant
+        message. What `replay` prints under each turn, and the conversation window under `scroll =
+        metro` renders there (a loaded transcript has no `TurnFinished` to keep)."""
+        started, turns, last, total = 0.0, 0, None, Usage()
+        out: dict[int, str] = {}
+
+        def close_turn() -> None:
+            if last_i is not None and last is not None and last.usage is not None:
+                cost = total.cost_usd(prices) if prices else 0.0
+                ev = TurnFinished(last.stop_reason or StopReason.UNKNOWN, total, cost, turns, False, last.usage.next_context)
+                out[last_i] = self._usage_line(ev, max(0.0, last.ts - started))
+
+        last_i = None
+        for i, m in enumerate(messages):
+            if m.role is Role.USER:
+                if m.text.strip() and not m.tool_results() and not is_summary(m):  # a prompt of the user's own: the turn before closes here
+                    close_turn()
+                    started, turns, last, last_i, total = m.ts, 0, None, None, Usage()
+                continue
+            turns += 1
+            last, last_i = m, i
+            total = total + (m.usage or Usage())
+        close_turn()
+        return out
 
     def replay(self, messages: Sequence[Message], *, prices: Prices | None = None) -> None:
         """A transcript loaded into a fresh screen (`metro --resume`, `/resume <id>`) drawn into the
@@ -521,8 +627,10 @@ class Printer:
     # -- finished calls: the ● in place ------------------------------------------------
 
     def _call_line(self, name: str, preview: str, bullet: str) -> str:
+        """`● Bash (echo ok)`: the name in the tool colour, a space, the arguments plain in parentheses —
+        as the viewer's rows."""
         tool = self.theme.tool_code  # not dim: a call
-        return f"{self._c(bullet, '●')} {self._c(tool, name)}({preview})"  # Claude Code's shape
+        return f"{self._c(bullet, '●')} {self._c(tool, name)} ({preview})"
 
     def _diff_block(self, diff: str) -> None:
         """A write tool's diff under the `⎿` line: the box of `diff_box`, two cells in. The frame
@@ -625,9 +733,9 @@ class Printer:
                 ev.future.set_result(allowed)
         elif isinstance(ev, PermissionDecided):
             if ev.source == "auto" and not ev.allowed:  # an auto-allow is noise; a denial is news
-                self._line(self._c(self.theme.warn_code, f"  ⚡ auto-denied: {ev.reason}"))
+                self._keep(self._c(self.theme.warn_code, f"  ⚡ auto-denied: {ev.reason}"), dim=False)
             elif not ev.allowed:
-                self._line(self._c(self.theme.dim_code, f"  [denied] {ev.reason}"))
+                self._keep(self._c(self.theme.dim_code, f"  [denied] {ev.reason}"), dim=True)
         elif isinstance(ev, ToolCallFinished):
             self._recolor(ev.id, ev.is_error)
             self._result_rows(ev.preview.split("\n"), ev.is_error, ev.truncated)  # a summary of two lines: two rows
@@ -639,24 +747,25 @@ class Printer:
                 self._line("")
         elif isinstance(ev, RetryScheduled):
             self._flush_text()
-            self._line(self._c(self.theme.warn_code, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"))
+            self._keep(self._c(self.theme.warn_code, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"), dim=False)
         elif isinstance(ev, (CompactionStarted, CompactionFinished)):
             self._flush_text()
             if isinstance(ev, CompactionFinished):
-                self._line(
+                self._keep(
                     self._c(
                         self.theme.dim_code,
                         f"⚙ compacted {human_tokens(ev.before)} → {human_tokens(ev.after)} tokens",
-                    )
+                    ),
+                    dim=True,
                 )
             else:
-                self._line(self._c(self.theme.dim_code, "⚙ compacting context…"))
+                self._keep(self._c(self.theme.dim_code, "⚙ compacting context…"), dim=True)
         elif isinstance(ev, LoopError):
             self._flush_text()
-            self._line(self._c(self.theme.error_code, f"✗ {ev.message}"))
+            self._keep(self._c(self.theme.error_code, f"✗ {ev.message}"), dim=False)
         elif isinstance(ev, HookNotice):
             self._flush_text()
-            self._line(self._c(self.theme.warn_code, f"  ⚠ {safe_text(ev.text)}"))
+            self._keep(self._c(self.theme.warn_code, f"  ⚠ {safe_text(ev.text)}"), dim=False)
         elif isinstance(ev, TurnFinished):
             self._flush_text()
             self._bullets.clear()
@@ -666,7 +775,7 @@ class Printer:
             # above the input as a `✻ …` row that reads like a new one — it is Ctrl-O's now
             self._think_done.clear()
             self._think_open.clear()
-            self._line(self._c(self.theme.dim_code, self._usage_line(ev)))
+            self._line(self._c(self.theme.dim_code, self._usage_line(ev)))  # under `silent`: the window renders it from the list
 
 
 def _no_color() -> bool:

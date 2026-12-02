@@ -382,10 +382,26 @@ def test_clear_screen_by_default_and_configurable() -> None:
         apply_toml(Config(), {"repl": {"no_clear": True}})  # a typo'd key is an error, not a silent no-op
 
 
-def test_mouse_reporting_by_default_and_configurable() -> None:
-    """The prompt asks the terminal for mouse reporting unless `[repl] mouse` says not to — the
-    wheel is metro's (the transcript) rather than the multiplexer's, and the opt-out gives it back."""
-    assert Config().mouse
-    assert apply_toml(Config(), {"repl": {"mouse": False}}).mouse is False
-    with pytest.raises(ConfigError, match="mouse must be true or false"):
-        apply_toml(Config(), {"repl": {"mouse": "off"}})
+def test_mouse_reporting_is_no_longer_a_knob() -> None:
+    """The prompt never asks for mouse reporting (the wheel is the terminal's): a `[repl] mouse` left
+    in a config file is an unknown key, said so."""
+    with pytest.raises(ConfigError, match="unknown keys: mouse"):
+        apply_toml(Config(), {"repl": {"mouse": False}})
+
+
+def test_auto_restart_by_default_and_configurable() -> None:
+    """A turn that changed metro's own sources restarts the REPL into them unless `[repl] auto_restart`
+    says not to (`/restart` still does)."""
+    assert Config().auto_restart
+    assert apply_toml(Config(), {"repl": {"auto_restart": False}}).auto_restart is False
+    with pytest.raises(ConfigError, match="auto_restart must be true or false"):
+        apply_toml(Config(), {"repl": {"auto_restart": "never"}})
+
+
+def test_who_scrolls_by_default_and_configurable() -> None:
+    """metro's window scrolls by default; `[repl] scroll = "terminal"` gives the conversation back to the
+    terminal's scrollback (the wheel the terminal's); anything else is said so."""
+    assert Config().scroll == "metro"
+    assert apply_toml(Config(), {"repl": {"scroll": "terminal"}}).scroll == "terminal"
+    with pytest.raises(ConfigError, match="scroll must be metro or terminal"):
+        apply_toml(Config(), {"repl": {"scroll": "mouse"}})

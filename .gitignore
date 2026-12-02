@@ -10,3 +10,5 @@ dist/
 build/
 .pytest_cache/
 .ruff_cache/
+# scratch scripts for the auto-mode classifier to read (see the memory note); never committed
+notes/scratch/

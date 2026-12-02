@@ -58,6 +58,46 @@ def test_unknown_verb_and_future_verbs(capsys: pytest.CaptureFixture[str]) -> No
     assert main(["mcp"]) == 2 and "usage: metro mcp telegram" in capsys.readouterr().err
 
 
+async def test_sessions_flag_lists_without_starting_anything(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`metro --sessions` is the sessions table of this directory and an exit — no config read, no
+    provider, no REPL (`--sessions all`: every directory's; `--cwd` picks the directory), the
+    verb's table with the same shape; a session of another directory is not in the plain list."""
+    from conftest import FakeProvider, Say, collect
+
+    import metro.repl as repl_mod
+
+    started: list[Path] = []
+
+    class FakeRepl:
+        def __init__(self, cfg, cwd, **kw):
+            started.append(cwd)
+
+        async def run(self) -> int:
+            return 0
+
+    monkeypatch.setattr(repl_mod, "Repl", FakeRepl)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setenv("COLUMNS", "160")  # rich reads it: the table whole, the ids uncut
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("one")]))
+    await collect(rt.loop, "hi")
+    await rt.aclose()
+    sid = rt.session.id
+    assert main(["--cwd", str(tmp_path), "--sessions"]) == 0
+    out = capsys.readouterr().out
+    assert sid in out and "started" in out and "prompt" in out and "hi" in out  # the table: id, when, the first prompt
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    assert main(["--cwd", str(elsewhere), "--sessions"]) == 0
+    assert capsys.readouterr().out == "no sessions\n"
+    assert main(["--cwd", str(elsewhere), "--sessions", "all"]) == 0
+    assert sid[:18] in capsys.readouterr().out
+    assert main(["--sessions", "hi", "--resume"]) == 0  # a listing wins over a prompt or a resume
+    capsys.readouterr()
+    assert started == []
+
+
 async def test_one_shot_with_injected_runtime(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     fake = FakeProvider([Say("Hello from fake")])
     rt = build_runtime(Config(), tmp_path, provider=fake)
@@ -135,7 +175,12 @@ def test_no_clear_keeps_the_shell_page() -> None:
     assert not apply_overrides(Config(), build_parser().parse_args(["--no-clear"])).clear_screen
 
 
-def test_no_mouse_leaves_the_wheel_to_the_terminal() -> None:
-    assert apply_overrides(Config(), build_parser().parse_args(["hi"])).mouse
-    assert not apply_overrides(Config(), build_parser().parse_args(["--no-mouse"])).mouse
-    assert apply_overrides(replace(Config(), mouse=False), build_parser().parse_args(["hi"])).mouse is False
+def test_no_auto_restart_keeps_the_session_across_source_changes() -> None:
+    assert apply_overrides(Config(), build_parser().parse_args(["hi"])).auto_restart
+    assert not apply_overrides(Config(), build_parser().parse_args(["--no-auto-restart"])).auto_restart
+
+
+def test_scroll_flag_picks_who_scrolls() -> None:
+    assert apply_overrides(Config(), build_parser().parse_args(["hi"])).scroll == "metro"
+    assert apply_overrides(Config(), build_parser().parse_args(["--scroll", "terminal"])).scroll == "terminal"
+    assert apply_overrides(replace(Config(), scroll="terminal"), build_parser().parse_args(["hi"])).scroll == "terminal"

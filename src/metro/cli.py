@@ -25,6 +25,7 @@ def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="metro",
         description="A from-scratch LLM agent harness: a Claude-Code-style terminal coding agent.",
+        allow_abbrev=False,  # `--session` must stay gone: with --sessions here, argparse would take it for that
     )
     p.add_argument(
         "prompt",
@@ -65,7 +66,26 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-hooks", action="store_true", help="do not run the lifecycle hooks")
     p.add_argument("--no-status", action="store_true", help="hide the status line")
     p.add_argument("--no-clear", action="store_true", help="REPL: do not clear the screen at start")
-    p.add_argument("--no-mouse", action="store_true", help="REPL: do not ask for mouse reporting (the wheel stays the terminal's)")
+    p.add_argument(
+        "--scroll",
+        choices=("metro", "terminal"),
+        default=None,
+        help=(
+            "REPL: who scrolls the conversation — metro (a window over the message list: the wheel and the keys are metro's; default) "
+            "or the terminal's scrollback"
+        ),
+    )
+    p.add_argument(
+        "--no-auto-restart", action="store_true", help="REPL: no automatic restart after a turn that changed metro's own sources"
+    )
+    p.add_argument(
+        "--sessions",
+        nargs="?",
+        const="here",
+        default=None,
+        metavar="all",
+        help="list the sessions of this directory (`--sessions all`: every one) and exit — no REPL, no config, no provider",
+    )
     p.add_argument("--config", type=Path, help="extra config file (default: ~/.config/metro/config.toml)")
     p.add_argument("--version", action="version", version=f"metro {__version__}")
     return p
@@ -88,7 +108,8 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         no_hooks=cfg.no_hooks or args.no_hooks,
         no_status=cfg.no_status or args.no_status,
         clear_screen=cfg.clear_screen and not args.no_clear,
-        mouse=cfg.mouse and not args.no_mouse,
+        auto_restart=cfg.auto_restart and not args.no_auto_restart,
+        scroll=args.scroll or cfg.scroll,
     )
 
 
@@ -151,6 +172,8 @@ def main(argv: list[str] | None = None) -> int:
     if argv and argv[0] in VERBS:
         return _verb(argv)
     args = build_parser().parse_args(argv)
+    if args.sessions is not None:  # a listing before anything starts: no config read, no provider, no REPL
+        return _sessions_table(None if args.sessions == "all" else args.cwd)
     try:
         cfg = load_cfg(args)
     except ConfigError as e:
@@ -248,7 +271,6 @@ def _sessions(rest: list[str]) -> int:
     p.add_argument("--usage", action="store_true", help="print usage totals only")
     ns = p.parse_args(rest)
     from rich.console import Console
-    from rich.table import Table
 
     from metro.session import dump, format_usage, read_records
 
@@ -267,12 +289,22 @@ def _sessions(rest: list[str]) -> int:
             console.print(f"[bold]{meta.id}[/] · {meta.frontend} · {meta.model} · {meta.cwd}  (started {meta.started[:19]})")
         console.print(f"turns {meta.turns} · " + format_usage(meta.tokens_in, meta.tokens_out, meta.cache_read, meta.cost_usd))
         return 0
+    return _sessions_table(ns.cwd, ns.limit)
+
+
+def _sessions_table(cwd: Path | None, limit: int = 20) -> int:
+    """The sessions table — `metro sessions`, and `metro --sessions` (this directory's; `all`: every
+    one) without anything else starting."""
+    from rich.console import Console
+    from rich.table import Table
+
     from metro.session import list_sessions
 
-    metas = list_sessions(cwd=ns.cwd, limit=ns.limit)
+    metas = list_sessions(cwd=cwd, limit=limit)
     if not metas:
         print("no sessions")
         return 0
+    console = Console()
     table = Table(show_lines=False, pad_edge=False)
     for col in ("id", "started", "frontend", "turns", "in", "out", "cost", "prompt"):
         table.add_column(col, no_wrap=col != "prompt")

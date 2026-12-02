@@ -159,7 +159,7 @@ def test_own_source_block_names_the_running_checkout() -> None:
     block = own_source_block()
     running = Path(metro.__file__).resolve().parent
     assert f"Package: `{running}`" in block  # the tree the process was started from
-    assert "make check" in block and "next `metro` start" in block
+    assert "make check" in block and "live in the next turn" in block
     assert "Nothing is changed silently" in block  # every self-change is reported
     assert "propose first" in block  # …and a large one is proposed, not done, unasked
     assert "quote its new wording" in block  # the prompt is a self-change, but a quoted one

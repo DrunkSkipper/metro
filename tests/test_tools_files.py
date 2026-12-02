@@ -115,6 +115,35 @@ async def test_update_file_detects_staleness(ctx: ToolContext) -> None:
     assert "Cannot update" in (await UpdateFile().run({"path": "../x", "old_string": "a", "new_string": "b"}, ctx)).content
 
 
+async def test_update_file_edits_apply_in_one_pass(ctx: ToolContext) -> None:
+    (ctx.root / "d.txt").write_text("one\ntwo\nthree\nfour\n")
+    await ReadFile().run({"path": "d.txt"}, ctx)
+    edits = [{"old_string": "one", "new_string": "1"}, {"old_string": "four", "new_string": "4"}]
+    out = await UpdateFile().run({"path": "d.txt", "edits": edits}, ctx)
+    assert not out.is_error and out.content.startswith("Updated d.txt (2 edits, +2 -2)\n@@ -1,4 +1,4 @@\n")
+    assert "-one" in out.content and "+4" in out.content and (ctx.root / "d.txt").read_text() == "1\ntwo\nthree\n4\n"
+    # one miss writes nothing: the error names the edit and shows the nearest lines — no Read for the retry
+    edits = [{"old_string": "two", "new_string": "2"}, {"old_string": "thrae", "new_string": "3"}]
+    out = await UpdateFile().run({"path": "d.txt", "edits": edits}, ctx)
+    assert out.is_error and out.content.startswith("edits[1] old_string not found in d.txt; the closest line is 3")
+    assert "     2\ttwo\n     3\tthree\n" in out.content and (ctx.root / "d.txt").read_text() == "1\ntwo\nthree\n4\n"
+    out = await UpdateFile().run({"path": "d.txt", "edits": []}, ctx)
+    assert out.is_error and "edits" in out.content
+    out = await UpdateFile().run({"path": "d.txt", "old_string": "1", "new_string": "one", "edits": edits}, ctx)
+    assert out.is_error and "not both" in out.content
+    # the single form has the same error, with the nearest lines
+    out = await UpdateFile().run({"path": "d.txt", "old_string": "too", "new_string": "2"}, ctx)
+    assert out.is_error and "not found in d.txt; the closest line is 2" in out.content
+    # an ambiguous anchor names its lines; overlapping edits are refused
+    (ctx.root / "e.txt").write_text("a\nb\na\n")
+    await ReadFile().run({"path": "e.txt"}, ctx)
+    out = await UpdateFile().run({"path": "e.txt", "old_string": "a", "new_string": "x"}, ctx)
+    assert out.is_error and "found 2 matches of old_string (lines 1, 3)" in out.content
+    edits = [{"old_string": "a\nb", "new_string": "x"}, {"old_string": "b", "new_string": "y"}]
+    out = await UpdateFile().run({"path": "e.txt", "edits": edits}, ctx)
+    assert out.is_error and "overlap" in out.content and (ctx.root / "e.txt").read_text() == "a\nb\na\n"
+
+
 async def test_list_dir(ctx: ToolContext) -> None:
     out = await ListDir().run({}, ctx)
     assert out.content.splitlines() == ["a.txt", "bin.dat", "sub/"]

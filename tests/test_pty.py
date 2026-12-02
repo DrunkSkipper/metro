@@ -240,7 +240,7 @@ def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
     assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == "66d9ef"  # the accent, whole (24-bit)
     assert rows(top)[y + 2] == "   • check pytest" and rows(top)[y + 3] == "   • then run"
     assert top.buffer[y + 3][5].bold  # **then**
-    call = find(top, "● Bash(echo ok)")
+    call = find(top, "● Bash (echo ok)")
     name = top.buffer[call][2]
     assert name.data == "B" and name.fg == "a6e22e" and name.bold  # as printed: the tool colour, Monokai's functions
     assert top.buffer[find(top, "All good.")][4].bold  # **good**
@@ -289,14 +289,14 @@ def test_transcript_viewer_moves_with_vim_keys() -> None:
 
 
 @pytest.mark.slow
-def test_the_wheel_opens_scrolls_and_closes_the_viewer_and_a_click_moves_the_input_cursor() -> None:
-    """The real key path with the packets a multiplexer forwards (SGR): the prompt asked the
-    terminal for mouse reporting; a notch up opens the viewer at the end, the next moves the window
-    three rows (lines 5-15, then 2-12), a notch down brings the end back and one more, already at
-    the end, closes it (the prompt's hint row is back); a click on the input row moves its cursor
-    to the column clicked — `X` lands after `he`."""
+def test_the_wheel_is_the_terminals_and_the_viewers_once_open() -> None:
+    """The prompt never asks the terminal for mouse reporting (a notch is the terminal's to scroll its
+    own scrollback; text selects without a bypass modifier). Ctrl-O opens the viewer, which asks and
+    takes the packets a multiplexer forwards (SGR): a notch up moves the window three rows (lines
+    5-15, then 2-12), a notch down brings the end back and one more, already at the end, closes it
+    (the prompt's hint row is back)."""
     r: dict[str, Any] = _fixture().run_wheel(80, 12)
-    assert r["mouse_asked"]
+    assert r["mouse_asked"]  # the viewer's ask, seen once it opened — the prompt's frames never did
     shots = r["shots"]
 
     def rows(shot: Any) -> list[str]:
@@ -311,14 +311,50 @@ def test_the_wheel_opens_scrolls_and_closes_the_viewer_and_a_click_moves_the_inp
     assert rows(shots["back"]) == rows(opened)
     closed = shots["closed"]
     assert "closes" not in rows(closed)[-1] and "Shift+Tab" in rows(closed)[-1]  # the viewer is gone
-    assert "› heXllo world" in rows(shots["clicked"])  # noqa: RUF001 — X went in where the click was
+
+
+@pytest.mark.slow
+def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None:
+    """`scroll = metro` over the real path: the prompt asks for mouse reporting, the turn renders in the
+    conversation window above the block (the viewer's rows, no thinking) and nothing reaches the
+    terminal's scrollback; three notches up bring the banner back with `↑ scrolled · q to follow` in
+    the footer, notches down past the end follow again; Ctrl-O still has the thinking; and `--resume`
+    shows the loaded transcript the same way — nothing replayed, the model never asked."""
+    r: dict[str, Any] = _fixture().run_metro(80, 12)  # a 7-row window: three lines of scroll room past a notch
+    assert r["mouse_asked"] and not any(row.strip() for row in r["scrolled_rows"])
+
+    def rows(shot: Any) -> list[str]:
+        return [row.rstrip() for row in shot.display]
+
+    turn = rows(r["shots"]["turn"])
+    assert turn[-1].startswith("  ⏵ yolo mode") and turn[-4] == "›"  # noqa: RUF001 — the prompt glyph; the block at the bottom: rule, input, rule, toolbar, footer
+    assert " x = 1" in turn and "in 300" in "\n".join(turn) and "⎿ ok" not in turn  # the end, following
+    scrolled = rows(r["shots"]["scrolled"])
+    assert scrolled[0].startswith("metro 0.1.0") and "↑ scrolled · q to follow" in scrolled[-1]  # three notches up: the banner is back
+    assert "> run the command" in scrolled and "● Bash (echo ok && sleep 3)" in scrolled
+    down = rows(r["shots"]["down"])  # one notch down: three lines down, still scrolled
+    assert not any(row.startswith("metro 0.1.0") for row in down) and "> run the command" in down and "↑ scrolled · q to follow" in down[-1]
+    followed = rows(r["shots"]["followed"])
+    assert followed[:-1] == turn[:-1] and "scrolled" not in followed[-1]  # the end again, the hint gone
+    assert " x = 1" in followed
+    assert "Plan first." in "\n".join(r["shots"]["thinking"].display) and "q / Ctrl-O closes" in "\n".join(r["shots"]["viewer"].display)
+    resumed: dict[str, Any] = _fixture().run_metro_resume(80, 16)
+    rows_ = rows(resumed["shots"]["resumed"])
+    assert "> run the command" in rows_ and "⎿ ok" in rows_ and " x = 1" in rows_ and "2 api turns" in "\n".join(rows_)
+    # a restart under the default: the successor is a fresh screen whose window has the transcript, the
+    # `restarted` note under it, nothing in the scrollback
+    restarted: dict[str, Any] = _fixture().run_metro_restart(80, 16)
+    assert not any(row.strip() for row in restarted["scrolled_rows"])
+    again = rows(restarted["shots"]["restarted"])
+    assert "> edit the sources" in again and "● Bash (mkdir" in "\n".join(again)
+    assert any(row.startswith("restarted metro 0.1.0 · session ") for row in again) and "the sources changed" not in "\n".join(again)
 
 
 @pytest.mark.slow
 def test_resume_draws_the_transcript_into_the_scrollback() -> None:
     """`metro --resume` over the real path (the fixture records a session first, then resumes it in a
     fresh process): the banner names the session, then the turn is in the scrollback as the live REPL
-    drew it — the `> ` prompt, `● Bash(echo ok)` green at once, `⎿ ok` with its duration row, the
+    drew it — the `> ` prompt, `● Bash (echo ok)` green at once, `⎿ ok` with its duration row, the
     answer with its code block, the usage line — and not the thinking (Ctrl-O has it: `viewer`). The
     fake provider's only line is "never asked": the resume asked nothing."""
     shots: dict[str, Any] = _fixture().run_resume(80, 24)["shots"]
@@ -326,12 +362,29 @@ def test_resume_draws_the_transcript_into_the_scrollback() -> None:
     rows = [r.rstrip() for r in screen.display]
     y = next(i for i, r in enumerate(rows) if r == "> run the command")
     assert "resumed session" in rows[y - 1]
-    assert rows[y + 1 : y + 5] == ["● Bash(echo ok)", "  ⎿ ok", "    0.0s", ""]
+    assert rows[y + 1 : y + 5] == ["● Bash (echo ok)", "  ⎿ ok", "    0.0s", ""]
     assert screen.buffer[y + 1][0].fg == "a6e22e"  # the ● finished (ok green), never bold
     text = "\n".join(rows)
     assert "All good." in text and "x = 1" in text and "2 api turns" in text
     assert "Plan first." not in text and "never asked" not in text
     assert "Plan first." in "\n".join(shots["viewer"].display)
+
+
+@pytest.mark.slow
+def test_a_turn_that_changed_the_sources_restarts_the_repl_keeping_the_session() -> None:
+    """`auto_restart` over the real path: a turn whose Bash call touched "metro's sources" (the
+    fixture's stand-in dir) ends on `restarting metro (the sources changed) · session …`, the process
+    `os.execve`s itself away, and the successor keeps the predecessor's screen — nothing is cleared
+    or redrawn, the turn's rows are the context — and says `restarted metro 0.1.0 · session …` under
+    the note: the prompt is in the scrollback never and on screen once; `/exit` leaves it."""
+    r: dict[str, Any] = _fixture().run_restart(80, 24)
+    every = "\n".join([*r["scrolled"], *r["shots"]["restarted"].display])
+    assert "restarting metro (the sources changed) · session" in every and "done" in every
+    rows = [row.rstrip() for row in r["shots"]["restarted"].display]
+    assert any(row.startswith("restarted metro 0.1.0 · session ") and "1 turns · 4 messages" in row for row in rows)
+    assert "> edit the sources" in rows and "● Bash (mkdir" in "\n".join(rows)  # the predecessor's page, kept on screen
+    assert "> edit the sources" not in "\n".join(r["scrolled"]) and every.count("metro 0.1.0 · glm") == 1  # no clear, no second banner
+    assert "resumed session" not in every and every.count("> edit the sources") == 1
 
 
 @pytest.mark.slow

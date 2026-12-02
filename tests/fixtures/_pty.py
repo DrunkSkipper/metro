@@ -7,6 +7,7 @@
     uv run python tests/fixtures/_pty.py --transcript-keys [WIDTH HEIGHT]  # its vim keys (80x12)
     uv run python tests/fixtures/_pty.py --wheel [WIDTH HEIGHT]  # the mouse wheel: opens, scrolls, closes (80x12)
     uv run python tests/fixtures/_pty.py --resume [WIDTH HEIGHT]  # `--resume` draws the transcript into the scrollback (80x24)
+    uv run python tests/fixtures/_pty.py --restart [WIDTH HEIGHT]  # a turn changes "the sources": the REPL restarts itself (80x24)
     uv run python tests/fixtures/_pty.py --inject [WIDTH HEIGHT]  # a prompt during a turn (80x14)
     uv run python tests/fixtures/_pty.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
     uv run python tests/fixtures/_pty.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
@@ -91,6 +92,12 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
             ),
             c.Say("All **good**.\n\n```python\nx = 1\n```"),
         ]
+    if mode == "metro":  # the same turn under `scroll = metro`: the conversation window renders it
+        script = [
+            c.Call("Bash", {"command": "echo ok && sleep 3"}, think="Plan first."),
+            c.Say("All **good**.\n\n```python\nx = 1\n```"),
+            c.Say("second answer"),
+        ]
     if mode == "inject":
         script = [c.Call("Bash", {"command": "sleep 4"}), c.Say("first with the addition")]
     if mode == "wide":
@@ -115,9 +122,15 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
         # by the wrapped `add` below), so it stays in flight while the keys are tried; x in the
         # menu cancels it and the turn's answer follows the cancelled call
         script = [c.Call("Agent", {"description": "hold the line", "prompt": "anything at all"}), c.Say("turn done")]
-    cfg = Config(permission_mode="yolo", no_mcp=True)
+    sources = Path(cwd).parent / "src"  # `restart`: a stand-in for metro's package, so the real tree is never touched
+    if mode in ("restart", "metro-restart"):
+        # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
+        # exec'd command being this fixture's `resume` child (or, under `scroll = metro`, its
+        # `metro-resume` child) over the same session
+        script = [c.Call("Bash", {"command": f"mkdir -p {sources} && touch {sources}/new.py"}), c.Say("done")]
+    cfg = Config(permission_mode="yolo", no_mcp=True, scroll="metro" if mode in ("metro", "metro-resume", "metro-restart") else "terminal")
     work = Path(cwd)
-    if mode == "resume":
+    if mode in ("resume", "metro-resume"):
         # `metro --resume`'s path: the transcript-mode run's session (the same METRO_DIR), loaded into
         # a fresh screen; the model is never asked — the script says so
         meta = find_session("latest", cwd=work)
@@ -133,7 +146,24 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
             return rec
 
         rt.agents.add = held_add  # type: ignore[method-assign]
-    return asyncio.run(Repl(cfg, work, runtime=rt).run())
+    restart = (
+        dict(
+            sources_dir=sources,
+            restart_command=[
+                sys.executable,
+                "-u",
+                str(Path(__file__).resolve()),
+                "--child",
+                cwd,
+                metro_dir,
+                config_dir,
+                "metro-resume" if mode == "metro-restart" else "resume",
+            ],
+        )
+        if mode in ("restart", "metro-restart")
+        else {}
+    )
+    return asyncio.run(Repl(cfg, work, runtime=rt, **restart).run())
 
 
 def dump(screen: pyte.Screen, label: str) -> str:
@@ -173,6 +203,7 @@ class _Pty:
         self._decode = codecs.getincrementaldecoder("utf-8")("replace").decode
         self.shots: dict[str, pyte.Screen] = {}
         self.mouse_asked = False  # the child wrote the mouse-reporting escape: the wheel is its now
+        self._tail = ""  # the last bytes decoded: an escape may arrive split across two reads
 
     @property
     def args(self) -> tuple[Path, Path, Path]:
@@ -188,7 +219,8 @@ class _Pty:
         if not data:
             return None
         text = self._decode(data)
-        self.mouse_asked |= "\x1b[?1000h" in text  # pyte ignores the private modes; we only note the ask
+        self._tail = (self._tail + text)[-64:]  # the three enable sequences come in one write (24 chars)
+        self.mouse_asked |= "\x1b[?1000h" in text or "\x1b[?1000h" in self._tail  # pyte ignores the private modes; we only note the ask
         while DSR in text:  # answer with the position the cursor had when the query was written
             head, _, text = text.partition(DSR)
             self.stream.feed(head)
@@ -242,7 +274,21 @@ class _Pty:
 
     def close(self) -> int:
         try:
-            return self.proc.wait(timeout=10)
+            deadline = time.monotonic() + 10
+            while self.proc.poll() is None and time.monotonic() < deadline:
+                # keep reading — a final frame larger than the pty's buffer blocks the child's exit —
+                # but drain it, not feed it: the exit frames are not the scenario's (its last screen is
+                # the one before /exit)
+                ready, _, _ = select.select([self.master], [], [], 0.05)
+                if ready:
+                    try:
+                        os.read(self.master, 65536)
+                    except OSError:
+                        break
+                time.sleep(0.02)
+            if self.proc.poll() is None:  # a scenario that failed before its /exit: the child goes
+                self.proc.kill()
+            return self.proc.wait(timeout=1)
         finally:
             if self.proc.poll() is None:
                 self.proc.kill()
@@ -522,21 +568,23 @@ def run_vim_keys(width: int = 80, height: int = 12, *, timeout: float = 60.0) ->
 
 
 def run_wheel(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
-    """The wheel over the real prompt, as a multiplexer forwards it (SGR packets, a notch at row 5
-    column 10): the first frame asks the terminal for mouse reporting (`mouse_asked`); a notch up
-    opens the viewer at the end (`open`: the answer's last line is on screen), the next scrolls it
-    three rows (`scrolled`: that line gone, the viewer still up), a notch down brings the end back
-    (`back`) and one more, already at the end, closes it (`closed`: the prompt's hint row is back);
-    a click on the input row moves its cursor — `X` typed lands where it was clicked (`clicked`)."""
+    """The wheel is the terminal's while the prompt runs: the first frame does not ask for mouse
+    reporting (`mouse_asked` stays false — a notch scrolls the terminal's own scrollback, nothing
+    here takes it). Ctrl-O opens the viewer, which asks (SGR packets, as a multiplexer forwards
+    them: a notch at row 5 column 10) and scrolls on them: a notch up moves the window three rows
+    (`scrolled`: the answer's last line gone, the viewer still up), down brings the end back
+    (`back`) and one more, already at the end, closes it (`closed`: the prompt's hint row is back)."""
     t = _Pty(width, height, mode="transcript")
     up, down = b"\x1b[<64;10;5M", b"\x1b[<65;10;5M"
     try:
         t.wait("startup", "/help", timeout=timeout)
-        assert t.mouse_asked, "the prompt never asked the terminal for mouse reporting"
+        assert not t.mouse_asked, "the prompt asked the terminal for mouse reporting"
         t.type("run the command")
         t.wait("turn", "api turn", timeout=timeout)
-        t.key(up)
+        assert not t.mouse_asked, "the prompt asked the terminal for mouse reporting"
+        t.key(b"\x0f")  # Ctrl-O opens the viewer at the end
         t.wait("open", "closes", timeout=timeout)
+        assert t.mouse_asked, "the viewer never asked the terminal for mouse reporting"
         assert "x = 1" in "\n".join(t.screen.display)  # opens at the end
         t.key(up)
         t.gone("scrolled", "x = 1", timeout=timeout)
@@ -545,13 +593,6 @@ def run_wheel(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
         t.wait("back", "x = 1", timeout=timeout)
         t.key(down)
         t.wait("closed", "Shift+Tab", timeout=timeout)
-        t.raw("hello world")
-        t.wait("typed", "hello world", timeout=timeout)
-        y = next(i for i, r in enumerate(t.screen.display) if r.startswith("›"))  # noqa: RUF001 — the prompt glyph
-        t.key(f"\x1b[<0;5;{y + 1}M\x1b[<0;5;{y + 1}m".encode())  # a press and its release, column 5
-        t.raw("X")
-        t.wait("clicked", "heXllo world", timeout=timeout)
-        t.key(b"\x03")  # Ctrl-C clears the line
         t.type("/exit")
         code = t.close()
         if code != 0:
@@ -560,6 +601,123 @@ def run_wheel(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
         t.close()
         raise
     return {"shots": t.shots, "mouse_asked": t.mouse_asked}
+
+
+def run_metro(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
+    """`scroll = metro` over the real path: the prompt asks the terminal for mouse reporting, and the
+    turn is the conversation window's — `> run the command`, `● Bash (echo ok)`, `⎿ ok`, the answer,
+    the usage line — with nothing written to the terminal's scrollback. Three notches up bring the
+    banner back and the footer says `scrolled` (`scrolled`); one notch down moves three lines down,
+    still scrolled (`down`: the banner gone, the hint kept); notches down past the end follow again
+    (`followed`: the end, the hint gone). Ctrl-O still has the thinking. Snapshots: turn, scrolled,
+    down, followed; `scrolled_rows` is what the page left in the scrollback — nothing of the turn."""
+    t = _Pty(width, height, mode="metro", history=100)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("run the command")
+        time.sleep(0.5)  # the call is under way (it sleeps three seconds)
+        t.type("during the turn")  # joins the running turn: echoed at once as a pending row
+        t.wait("joined", "joins the running turn", timeout=timeout, settle=-1)  # mid-turn the block ticks: never quiet for the settle
+        t.wait("turn", "2 api turns", timeout=timeout)
+        assert t.mouse_asked, (
+            "the prompt never asked the terminal for mouse reporting"
+        )  # checked once the prompt app runs: the banner precedes its first frame
+        scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
+        assert not any(row.strip() for row in scrolled), "the conversation went into the terminal's scrollback"
+        rows = [row.rstrip() for row in t.screen.display]
+        assert " x = 1" in rows and "in 300" in "\n".join(rows) and "⎿ ok" not in rows  # the end, following
+        assert "joins the running turn" not in "\n".join(rows)  # the injected prompt is a message now
+        up, down = b"\x1b[<64;10;5M", b"\x1b[<65;10;5M"
+        t.key(up * 6)
+        t.wait("scrolled", "scrolled · q to follow", timeout=timeout)
+        assert any(row.startswith("metro 0.1.0") for row in t.screen.display)  # the banner is back
+        assert "> run the command" in "\n".join(t.screen.display)
+        t.key(down)  # one notch down: three lines, still scrolled — the window moves both ways
+        t.gone("down", "metro 0.1.0", timeout=timeout)
+        assert "> run the command" in "\n".join(t.screen.display) and "scrolled · q to follow" in "\n".join(t.screen.display)
+        t.key(down * 10)
+        t.wait("followed", "2 api turns", timeout=timeout)
+        t.gone("followed", "scrolled · q to follow", timeout=timeout)
+        t.key(b"\x0f")  # Ctrl-O: the viewer still has the thinking — it opens at the end, a notch up brings it
+        t.wait("viewer", "q / Ctrl-O closes", timeout=timeout)
+        t.key(up * 4)
+        t.wait("thinking", "Plan first.", timeout=timeout)
+        t.key(b"q")
+        t.wait("closed", "Shift+Tab", timeout=timeout)
+        t.type("second one")  # a second prompt: nothing scrolls into the terminal's scrollback on Enter
+        t.wait("second", "second answer", timeout=timeout)
+        scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
+        assert not any(row.strip() for row in scrolled), "Enter scrolled the page into the terminal's scrollback"
+        rows = [row.rstrip() for row in t.screen.display]
+        assert not any(row.startswith("metro 0.1.0") for row in rows)  # the startup notes are head notes: gone with the scroll
+        assert "> second one" in rows and "second answer" in rows
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "mouse_asked": t.mouse_asked, "scrolled_rows": scrolled}
+
+
+def run_metro_resume(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, Any]:
+    """`metro --resume` under `scroll = metro`: the transcript-mode run's session, loaded by a fresh
+    process — the conversation window simply shows it (the `> ` prompt, `⎿ ok`, the answer, the usage
+    line) with nothing replayed into the terminal's scrollback, and the model never asked."""
+    first = _Pty(width, height, mode="transcript", keep=True)
+    t: _Pty | None = None
+    try:
+        first.wait("startup", "/help", timeout=timeout)
+        first.type("run the command")
+        first.wait("turn", "api turn", timeout=timeout)
+        first.type("/exit")
+        code = first.close()
+        if code != 0:
+            raise RuntimeError(f"the first REPL exited with {code}")
+        t = _Pty(width, height, mode="metro-resume", tmp=first.tmp, history=100)
+        t.wait("resumed", "2 api turns", timeout=timeout)  # the end of the loaded transcript, following
+        scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
+        assert not any(row.strip() for row in scrolled), "the transcript was replayed into the scrollback"
+        rows = [row.rstrip() for row in t.screen.display]
+        assert "> run the command" in rows and "⎿ ok" in rows and " x = 1" in rows
+        assert "Plan first." not in "\n".join(rows) and "never asked" not in "\n".join(rows)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the resumed REPL exited with {code}")
+    finally:
+        first.close()
+        if t is not None:
+            t.close()
+        shutil.rmtree(first.tmp, ignore_errors=True)
+    assert t is not None
+    return {"shots": t.shots}
+
+
+def run_metro_restart(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, Any]:
+    """A restart under `scroll = metro` (the default): the turn that changed "metro's sources" ends on
+    `restarting metro …`, the process execs itself away, and the successor — a fresh screen, like a
+    fresh start — shows the transcript in its conversation window with `restarted metro 0.1.0 · session …`
+    under it (a tail note, where the eye is), nothing in the terminal's scrollback. Snapshots: restarted."""
+    t = _Pty(width, height, mode="metro-restart", history=100)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("edit the sources")
+        t.wait("restarted", "restarted metro 0.1.0 · session", timeout=timeout)
+        scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
+        assert not any(row.strip() for row in scrolled), "the conversation went into the terminal's scrollback"
+        rows = [row.rstrip() for row in t.screen.display]
+        assert "> edit the sources" in rows and "● Bash (mkdir" in "\n".join(rows) and "restarted metro 0.1.0" in "\n".join(rows)
+        assert any("the sources changed" in row for row in rows) is False  # the predecessor's note went with its process
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the restarted REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "scrolled_rows": scrolled}
 
 
 def run_resume(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> dict[str, Any]:
@@ -595,6 +753,32 @@ def run_resume(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> d
         shutil.rmtree(first.tmp, ignore_errors=True)
     assert t is not None
     return {"shots": t.shots}
+
+
+def run_restart(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> dict[str, Any]:
+    """A turn that changed "metro's sources" (the fixture's stand-in dir, `child(mode="restart")`):
+    at the turn's end the REPL says it restarts and `os.execve`s itself away — the successor (the
+    fixture's `resume` child) keeps the screen as the predecessor left it and says `restarted metro 0.1.0 ·
+    session …` under the note: nothing cleared, no banner, the transcript not drawn again (`restarted`).
+    Snapshots: turn (the answer, the note), restarted; `scrolled` is what the page left in the
+    scrollback — nothing of the turn: the page stayed on screen, so the prompt is counted once in all."""
+    t = _Pty(width, height, mode="restart", history=200)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("edit the sources")
+        t.wait("restarted", "restarted metro 0.1.0 · session", timeout=timeout)
+        scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
+        every = "\n".join([*scrolled, *t.screen.display])
+        assert "restarting metro (the sources changed) · session" in every
+        assert every.count("> edit the sources") == 1  # the successor did not draw the transcript again
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the restarted REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "scrolled": scrolled}
 
 
 def run_escape(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, Any]:
@@ -759,6 +943,13 @@ def main(argv: list[str]) -> int:
         width = int(argv[1]) if len(argv) > 1 else 80
         height = int(argv[2]) if len(argv) > 2 else 24
         for label, screen in run_resume(width, height)["shots"].items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] == ["--restart"]:
+        r = run_restart(int(argv[1]) if len(argv) > 1 else 80, int(argv[2]) if len(argv) > 2 else 24)
+        print("=== scrolled ===")
+        print("\n".join(r["scrolled"]))
+        for label, screen in r["shots"].items():
             print(dump(screen, label))
         return 0
     if argv[:1] == ["--completion"]:

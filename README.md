@@ -55,6 +55,7 @@ metro                              REPL when stdin is a TTY — on a fresh page 
 metro --resume [ID|"prompt"]        resume a session (id or prefix); no id = the latest for this cwd
                                    (the REPL's last line names the session; `metro sessions` lists them);
                                    the REPL draws the transcript into the scrollback as it was drawn live
+metro --sessions [all]               list this directory's sessions (`all`: every one) and exit — no REPL, no config
 metro sessions [--cwd] [--limit N] [<id> [--dump|--usage]]
 metro doctor                       live provider compatibility report
 metro mcp telegram [--poll]        the Telegram MCP server (register in Claude Code without --poll)
@@ -62,8 +63,9 @@ metro telegram [--cwd DIR] [--allow CHAT_ID]…   headless, driven from Telegram
 ```
 
 Flags: `--provider` `--model` `--base-url` `--max-tokens` `--effort low|medium|high|xhigh|max`
-`--max-turns` `-p/--permission-mode auto|ask|yolo`
-`--no-mcp` `--no-hooks` `--no-status` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
+`--max-turns` `-p/--permission-mode auto|ask|yolo` `--scroll metro|terminal` (metro by default)
+`--sessions [all]` `--no-auto-restart`
+`--no-mcp` `--no-hooks` `--no-status` `--no-clear` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
 same parser (`--resume` and a prompt are ignored there). Hooks — Claude Code's format, from
 `~/.metro/settings.json` and the project's — are a section below.
 
@@ -75,7 +77,7 @@ turn ends first it runs as the next turn; a command queues behind the turn, in o
 the toolbar shows `N queued`, the bold `> ` line comes when the drain dispatches it, so a command
 dropped with the queue never was in the transcript;
 `/queue` lists both kinds and `/queue clear` drops them — both act at once, even mid-turn — and Ctrl-C cancels the turn together with the queue and the pending prompts. `/help /exit /quit /clear /compact [focus] /usage
-/skills /permissions /model <id> /effort [level] /theme [name] /agents /reload /retry /sessions /resume [id] /mcp
+/skills /permissions /model <id> /effort [level] /theme [name] /agents /reload /retry /sessions /resume [id] /restart /mcp
 /queue [clear] /btw <question>` and `/<skill-name> args` load a skill. `/btw <question>` asks a
 side question outside the session — the same instructions and model, no tools, no transcript: the
 answer prints like a turn's and nothing is kept (its one usage line is the only record). Typing `/`
@@ -104,7 +106,7 @@ style name); a line of the answer ending in `?` — the question to you — is b
 to rich's parsed markdown, so no `**` in the text clashes; Telegram gets one `<b>`). The model's
 thinking is a pane above the prompt, not output: one dim line with its latest text, which stays
 after the turn and is never printed. Tool call lines and their results are printed in the normal
-colour, the call as `● name(args)` — Claude Code's shape, the name in the theme's tool colour, in the
+colour, the call as `● name (args)` — the name in the theme's tool colour, the arguments plain, in the
 Ctrl-O transcript too — its duration
 on its own dim line under the result and a blank line after the execution (after each `✻` thought
 entry too, in one-shot and the transcript); only notes like `⚡ auto-denied` or `· truncated`
@@ -118,13 +120,18 @@ each call with its result, the turn in progress; model text and thinking are ren
 in colour, like the answers — moved with vim's normal-mode keys: `j k h l`, `gg` / `G`, `{ }`
 between the blocks, `Ctrl-D/U`, `Ctrl-F/B`, `H M L`, `zt zz zb`, counts (`5j`) — or the wheel, three
 rows a notch — the footer is the title and the quit hint, no key list; `q` / Ctrl-O — or a notch down
-at the end — returns to the prompt with whatever was typed intact. The wheel is metro's: the prompt
-asks the terminal for mouse reporting, so under tmux a notch goes to the pane (a notch up opens this
-viewer) instead of into tmux's copy mode; `[repl] mouse = false` / `--no-mouse` give it back.
+at the end — returns to the prompt with whatever was typed intact. The conversation itself is a window
+metro renders and scrolls by default (`[repl] scroll = "metro"`): the viewer's rows above the prompt
+block, the wheel, PgUp/PgDn and vim's scrolling keys metro's, `q` back to the end, nothing written to
+the terminal's scrollback, and `--resume` needs no replay — the window has the list. `--scroll terminal`
+(`[repl] scroll = "terminal"`) is the older mode: the rows are printed under `patch_stdout` into the
+terminal's scrollback, the prompt never asks for mouse reporting there (a notch scrolls the terminal's
+own scrollback — tmux with `mouse on`, the pane's history — and text selects without a bypass
+modifier); the viewer takes the wheel once it is open.
 `--resume` (and `/resume <id>` for a session this screen has not shown) draws the loaded transcript
 into the scrollback first, as the live REPL drew it — `> ` prompts, answers as markdown, calls as
 finished `●` lines, their `⎿` previews with durations and diffs, the usage line per turn — without
-the thinking (Ctrl-O has it): the terminal's scrollback, or the wheel, scrolls it. A permission question
+the thinking (Ctrl-O has it): the terminal's scrollback scrolls it. A permission question
 is a yellow row directly above the input, never a printed line, so it is always the last thing
 before the prompt.
 
@@ -270,13 +277,23 @@ driver. Phase 2 is three things the harness leans on others for:
 - [ ] **Scrolling by metro, not by the terminal.** Today history is the terminal's scrollback: output
       is written under `patch_stdout`, and what the user can scroll back through, with what keys, with a
       mouse or not, depends on the terminal's own capabilities (scrollback size, alternate screen,
-      mouse reporting). metro owns the scroll instead: the transcript viewer's engine (`transcript._Pager`:
-      vim keys, counts, page and half-page scrolls, the search) becomes the primary view of the
-      conversation — a metro-rendered, metro-scrolled region above the prompt block, SGR mouse wheel
-      events included, the terminal asked only for a plain grid. The REPL's layout grows that region
-      where the filler Window is; the printed `> `/`●`/`⎿` rows are the same `text`/`render` geometry
-      the viewer already shows. Accepted when a long turn can be scrolled with `j/k`, PgUp/PgDn and the
-      wheel in a terminal with a 0-line scrollback.
+      mouse reporting). metro owns the scroll instead: the rows above the prompt block are a window
+      over the message list, rendered by the viewer's engine — a metro-rendered, metro-scrolled region,
+      SGR mouse wheel events included, the terminal asked only for a plain grid. The design:
+      `Printer(silent=True)` writes nothing and keeps metro's own rows; `BottomPromptSession` builds the
+      region as a `Window` that scrolls to a cursor line (the end while following, the first line to
+      show once scrolled); the wheel, PgUp/PgDn and vim's scrolling keys move it, down past the end
+      follows again; `--resume` and the restart successor need no replay — the window has the list; the
+      transcript goes into the real scrollback on exit and a `/export` covers copying. Accepted when a
+      long turn can be scrolled with the keys and the wheel in a terminal with a 0-line scrollback, and
+      the pty suite passes under it.
+      *Landed 2026-12-02, and the default since the same day (`[repl] scroll = "terminal"` /
+      `--scroll terminal` is the older mode):* the
+      silent printer, the window and its cursor-based scrolling, follow and scrolled state with the
+      footer hint, the keys and the wheel, resume without replay, the per-turn usage lines
+      (`Printer.turn_usage_lines`), a pty scenario (`run_metro`, `run_metro_resume`, `run_metro_restart`).
+      *Open:* the exit replay and `/export`, the pty suite's port to the viewer's row geometry (the older
+      scenarios pin `terminal`).
 - [ ] **metro's own API client.** `provider/` is the one module that imports `anthropic`, and the SDK
       decides a lot metro then works around: the `[1m]`-suffix alias quirk, the `[1m]`-less ids Z.ai
       wants, the buffered tool-input streaming Z.ai does, the parsed-event names (`message_start` vs
@@ -289,6 +306,49 @@ driver. Phase 2 is three things the harness leans on others for:
       and the `anthropic` dependency dropped; an OpenAI-compatible provider becomes a second
       `provider/` module on the same client. Accepted when `metro doctor` reports the same findings
       against zai and anthropic with the SDK uninstalled.
+- [ ] **Turn economy — what the phase-1 transcripts show, and the cuts.** `notes/turn-stats.py` over the 40
+      sessions of phase 1 (95 user turns, ~3.1k API steps, ~3.7k tool calls, 23 h wall): a turn costs its
+      steps, not its output — every step re-sends the whole context (median 144k tokens, p90 432k; ~780M
+      cached against 10M uncached and 2.2M output), and the 37 turns of ≥ 20 steps hold ~94 % of the steps
+      and ~95 % of the context. Where the steps went, and what to cut:
+      - *One edit per step.* 807 steps (26 %) carry a single `Update` and nothing else, 119 carry several;
+        897 of the 1 204 edits land in files edited 3+ times in the same turn (370 file-turns). Plan a
+        file's changes after one read and send them together: an `Update` that takes a list of `(old, new)`
+        pairs (one call, one diff), and the prompt rule "every edit you can see now goes in this step".
+        Target: single-edit steps under 10 %.
+      - *The check ratchet.* 399 check runs (296 bare pytest, 53 `make check`, 47 ruff) take 2.0 h — 56 %
+        of all tool time — and the heaviest turns run 15–30 each (274 steps / 30 checks for a colour
+        change, 174 / 20 for the effort slider). The suite is ~80 s of pty scenarios run one after another
+        (17 of them, 2–7.4 s each). Cuts: `pytest-xdist -n auto` for the pty tests (wall ≈ the longest
+        scenario), a `make fast` (lint + the non-slow suite, ~13 s) for the edit loop with `make check`
+        once before "done" (the prompt says so), ruff on the changed files only. Target: check time under
+        25 % of tool time, `make check` under 20 s.
+      - *Reads that repeat.* ~360 re-reads of a file already read in the turn, ~180 reads right after an
+        edit of that file (the result carries the diff); 437 steps (14 %) hold one `Read`/`Grep` and
+        nothing else; 210 Bash calls were `rg`/`ls`/`cat`/`sed -n` — a sequential step each, where the
+        read-only tools run side by side in one step. Cuts: the prompt rules "the diff is the file;
+        re-read only after a failed anchor or a change underneath" and "every read a change needs goes
+        in one step"; Grep with context over Read for a region; a failed `Update` returns the nearest
+        lines so the retry needs no `Read` (75 of the 156 errors are failed anchors). Target: re-reads and
+        reads-after-edit under 1 per turn of ≥ 20 steps.
+      - *Bash as the Swiss knife.* 958 steps (31 %) are one Bash call: 109 `git status`/`diff` (a step of
+        context for a glance — it could ride the next edit's call), 619 commands prefixed `cd <repo> &&`
+        (the shell starts there: noise, not steps). Target: git-status steps under 5 %.
+      - *Thinking.* 5.3M chars of it against 0.2M of text — ~65 % of the output tokens. Not a cut by
+        itself: mechanical turns (a rename, a colour) do not need `effort high`, and the prompt should
+        say when to lower it.
+      - *The loop's own scripts.* `tests/fixtures/_pty.py` settles 0.4 s after every wait (~80 waits a
+        run) and boots a Python child per scenario (~1 s each, the whole app imported); with xdist the
+        two overlap, alone they are the second-order cut.
+      Accepted when a re-run of `notes/turn-stats.py` over the sessions after these land shows:
+      single-edit steps < 10 %, check time < 25 % of tool time, reads-after-edit < 1 per turn of ≥ 20
+      steps, and the median steps of a "small UI change" turn under 40 (phase 1: 147–274).
+      *Landed 2026-12-02:* `make fast` (7 s), `pytest-xdist --dist worksteal` (`make check` 95 s → 19 s —
+      the default `load` left nine workers idle while two ran the pty tests, 38 s), the multi-edit
+      `Update` with nearest-lines errors and line numbers on an ambiguous anchor, the prompt rules
+      (`prompts.py`: one `Update` per file per step, reads side by side, no re-read after an edit, the
+      narrowest check while iterating), the Bash description's "no `cd` into the working directory".
+      *Open:* ruff on the changed files only, the pty fixture's settle and boot, the effort note.
 
 ## Decisions log
 
@@ -395,6 +455,13 @@ driver. Phase 2 is three things the harness leans on others for:
 | 2026-12-02 | The wheel is metro's: the prompt asks the terminal for mouse reporting (`PromptSession(mouse_support=Config.mouse)`, `[repl] mouse` / `--no-mouse`; the viewer always has), so a multiplexer forwards the notches to the pane instead of scrolling its own history. `Keys.Vt100MouseEvent` is bound in the REPL and the viewer ahead of prompt_toolkit's mouse binding: `mouse.wheel(data)` reads the notch's direction (SGR, urxvt, legacy), `mouse.dispatch(event)` is prompt_toolkit's handler for the rest (a click moves the input's cursor). A notch up opens the transcript like Ctrl-O, down is swallowed; in the viewer a notch moves 3 rows (vim's `mousescroll`) and a notch down at the end (`_Pager.at_end`) closes it — tmux's `copy-mode -e` | the user: "scroll up, scroll down should not be passed to tmux" — tmux with `mouse on` enters copy mode on every notch over a pane that did not ask (`copy-mode -e` on `WheelUpPane` when `mouse_any_flag` is 0), and the prompt block redraws under it; the viewer already had the mouse, the REPL never asked. Verified in a real tmux 3.8 pane (`mouse on`): `mouse_any_flag` 1 from the first frame and `pane_in_mode` 0 through open → scroll → close, while the same packet over a `cat` pane is copy mode; and in the pty (`run_wheel`: the ask, open, three rows up, back, close, a click on the input row). The cost is the usual one of mouse reporting — selecting text takes the terminal's bypass modifier (Option in iTerm2, Shift in kitty/tmux) — hence the opt-out |
 | 2026-12-02 | `--resume` draws the loaded transcript into the scrollback (`Printer.replay`, from `Repl._replay`: at the start of a resumed run and on `/resume <id>` for a session this screen has not shown — `Repl._drawn`): each prompt its `> ` line, each assistant message its text as markdown and its calls as finished `●` lines coloured at once (nothing to recolour: the rows may be screens up by the end), the `⎿` previews with their duration rows and diffs, the usage line per turn (the steps' usage summed, seconds from the messages' timestamps, cost from the loop's prices); no thinking (the REPL never prints it, Ctrl-O has it), a compaction's summary as a `⚙` note and its text. `ToolResultBlock` carries `duration_ms` and `truncated` now, recorded with the message as `summary`/`diff` are and never on the wire — a resumed transcript has the rows the live one had | the user: "--resume should load context into current buffers, so user can scroll it" — the banner said "resumed session … N messages" over an empty screen: the model had the context, the terminal had nothing to scroll, and the viewer was the only way to it. Claude Code's `--resume` re-renders the conversation into the new terminal; the Printer's row vocabulary is the same one the live path used, so the rows are drawn in their finished state rather than replayed as events (a `●` whose row is off the screen cannot be recoloured). 800 messages (400 markdown blocks) replay in 0.7 s. Driven in the pty (`run_resume`: a session recorded by one process, resumed by another — the banner, the turn's rows, the ● green, the duration row, the usage line, no thinking, the viewer still has it) and in `ScriptedRepl` (a resumed start; `/resume <id>` once, a reload and a bare `/resume` onto shown rows draw nothing twice) |
 | 2026-12-02 | The `/` popup's Window and the hint row's are painted with the block's ground (`painted(…, BLOCK)` in `_create_layout`, like the thinking, search and input rows; the agents bar already carried it) | the user: "helper menu on / is not drawing bg color to end of screen" — the menu was inserted into the block's HSplit on its own line, outside the loop that paints the other rows, and the hint row's Window was built after it: an unstyled Window leaves every cell right of its text unwritten, and on a terminal without back-color erase (tmux) a short popup row — `low`, `max` — showed the terminal's own background to the edge. Verified in the bytes tmux sends a client: 110 default cells per popup row at 120 columns before, none after; the completion pty test now asserts every cell of the popup and hint rows on the ground |
+| 2026-12-02 | `/restart` replaces the process by `metro --resume <id>` (`restart_argv`: this interpreter, `-m metro`, the start's flags minus any `--resume`; `os.execve` between prompts, the runtime closed as an exit closes it, the sources import-checked first — `startable`, refused and said so otherwise; `METRO_RESTART` in the environment for the successor, which says `restarted · session …` and does not draw the transcript again). And by itself: `[repl] auto_restart` (default on; `--no-auto-restart`) restarts at the end of a turn that changed the package's `.py` files — `source_fingerprint` of `src/metro` by mtime and size, read in the turn task's done callback (`_restart_if_due`), the prompt app told to return `_RESTART` once the line is empty; a draft waits for the next dispatch, with a note. The self-modification prompt says a change is live in the next turn now | the user: "is there a way to hot reload your python changes w/o restart?" → no: importers bind names at import time and the live objects are instances of the old classes, so in-process reload is a restart with extra risk; "yes [to /restart], and call it automatically on your changes". A process-level restart keeping the session is the honest version — `--resume` draws the transcript back since the morning, so the screen survives too (the successor skips that: its rows are in the scrollback). Between prompts only: an exec under a live prompt_toolkit app leaves the tty in raw mode. Driven in the pty (`run_restart`: a turn's Bash call touches a stand-in sources dir, the note, the exec into the fixture's resume child, `restarted · session …`, the prompt once in scrollback and screen) and in `ScriptedRepl` (argv, the exec with `METRO_RESTART`, the refusal, the done-callback path with a draft, the successor's banner) |
+| 2026-12-02 | `metro --sessions [all]`: the sessions table of this directory (`all`: every one) and an exit, before the config is read — no provider, no REPL; the verb's table (`_sessions_table`, shared with `metro sessions`). The parser is `allow_abbrev=False`: with `--sessions` present, argparse would have taken the removed `--session` for it | the user: "add --sessions command to list sessions w/o starting metro" — `metro sessions` was a verb beside the REPL's flags; `--sessions` is where the eye looks for it next to `--resume`, whose id it lists |
+| 2026-12-02 | The wheel is the terminal's while the prompt runs: `PromptSession(mouse_support=…)` is gone from the REPL with `Config.mouse`, `[repl] mouse` (an unknown key now) and `--no-mouse`; only the viewer asks (`transcript.py`). A notch over the prompt scrolls the terminal's own scrollback (tmux with `mouse on`: the pane's history), text selects without a bypass modifier; the viewer's wheel is as before. A restart's successor keeps the predecessor's screen: `run` skips `clear_screen` and `_banner` when `RESTART_ENV` is set, `_welcome` (split out of `_banner`) says `restarted metro <version> · session …` under the predecessor's note, and prompt_toolkit places the block below the cursor it finds — the page on screen is the context | the user: "scrollback should not open transcript instead, scroll back the current repl buffer"; "on session load - load repl buffer with context, not the empty screen" — the successor's soft clear pushed the page into the scrollback and left a band of erased-block rows and a second banner above an empty screen (pty dump: 11 blank rows between `restarting metro …` and the new banner). `--resume` from the shell replays as before. Driven in the pty (`run_wheel`: no ask before Ctrl-O, the viewer's ask, scroll/back/close; `run_restart`: the turn's rows on the successor's screen, the scrollback untouched) |
+| 2026-12-02 | `scroll = metro` (`[repl] scroll`, `--scroll`; default `terminal`): the conversation is a `Window` over the message list where the filler was, rendered per frame by `Repl._conversation` through the viewer's `render_transcript_lines` (no thinking; each turn closed by `Printer.turn_usage_lines`), the `Printer` silent with `_keep` collecting metro's own rows into `lines` (the head — banner, resumed line — above the transcript). The Window scrolls to a cursor line (`conversation_cursor` → `Point(0, line)`), not to a `vertical_scroll` set by hand: prompt_toolkit recomputes the offset from the cursor every render, and a cursor at 0 pulls it back to the top — the first attempt showed the first rows, never the end. Following = the cursor on the last line, moved inside `_conversation` as the rows grow; scrolled = the first line to show, the footer's `↑ scrolled · q to follow`; the wheel, PgUp/PgDn, Home/End, vim's `c-d c-u c-f c-b gg G q` scroll; mouse reporting only in this mode; `--resume` and the restart replay nothing | the user: "explain scrolling - it must be done by metro itself, not terminal or tmux, capture scroll & render accordingly - just like transcript" — the phase-2 item, built behind its flag so the terminal mode stays reachable while the pty suite (which reads the terminal's rows) is ported. In the pty (`run_metro`: nothing in the scrollback, the end following, three notches up bring the banner and the hint, down past the end follows; `run_metro_resume`: the loaded transcript in the window, nothing replayed) and in `ScriptedRepl`/`Printer` units |
+| 2026-12-02 | `scroll = metro` is the default (`--scroll terminal` / `[repl] scroll = "terminal"` is the older mode: printed rows, the terminal's scrollback, no mouse reporting); a restart's successor under `metro` clears like a fresh start (the window has the list; its `restarted metro …` note is a tail note, under the transcript). The automatic restart no longer waits for an empty line: `_restart` reads the draft off the buffer, `RESTART_DRAFT_ENV` carries it, the successor seeds its buffer — the user typed while metro worked, and the restart sat behind the draft | the user: "set scroll to metro by default, switch should be used for terminal scroll"; "on metro changes, call /restart automatically" — the restart was automatic already (end of the turn that changed `src/metro`), but a draft on the line held it until the next dispatch. The scripted unit tests and the older pty scenarios pin `terminal` (`ScriptedRepl(scroll=…)`, the fixture's `Config(scroll="terminal")`): they read printed rows; the default is covered by `run_metro`, `run_metro_resume`, `run_metro_restart` (a fresh screen with the transcript in the window and the note under it) |
+| 2026-12-03 | The conversation window's day-two fixes under `scroll = metro` (the default): scrolling down (a wrapped `Window` scrolls one direction per cursor line — the cursor sits on the first line after a scroll up, on the last that fits after a scroll down; a batch of notches moves from the REPL's state, not the last frame), `q` follows from insert mode while scrolled with the line empty, the call line is `● name (args)` with plain arguments in both renderers, frames cost the visible rows (`ConversationControl` keeps its split per version; `_convo_done` keeps the finished messages' lines), a hook's context under a prompt is one dim `⚙ <event> hook: …` row, the startup notes are head notes, a prompt typed during a turn is a pending row at once, Enter does not move the screen (home before the prompt, no done-state redraw, the renderer's last screen kept across its reset — the erase-down flashed the terminal's background, the `\r\n` below the layout scrolled a row per Enter), a restart's successor hard-clears, the exit line replaces the block | the user, in one sitting: "scroll works only backwards", "q to follow does not work - it just prints in terminal", "tool invocation command should not be colored as tool", "scroll is not smooth ideas?", "got garbage output when entered prompt" (the hook's context shown as their words), "this banner is shown after every output" (tail notes), "entered queued prompt is not visible" (no echo under `metro`), "screen blinks on prompt enter", "add a space between tool name & (". Measured on this session (551 messages): `FormattedTextControl` re-split 60k fragments per frame, 39 ms; the rebuild re-rendered every message per delta, 32 ms. In the pty (`run_metro`: the pending echo, three notches up, one down, the end, Ctrl-O with the thinking, a second prompt with nothing scrolled into the terminal's scrollback and the head notes gone) |
+| 2026-12-03 | The viewer renders a few screens, not the session: its rows are kept per message for the last `VIEWER_TAIL` (40) only, warmed newest first; the rest renders in the background while it is open under a dim `… N earlier messages are still rendering` row and is dropped on close. The cached rows are no longer copied per call (`markdown_lines` hands out the cached tuples), rich's per-token fragments are merged per style (a tenth of them, a fifth of the memory), the block lru is 128, and `ConversationControl` is a `UIControl` reading the window's lines as they are (no joined text, no split). Measured on this session (945 messages): steady state +9 MB (the window's caches ~8 MB, the viewer's tail 0.3 MB) against +69 MB before; a full open peaks at +26 MB and is released. Each hook's context under a prompt is its own `⚙ <event> hook: …` row (a SessionStart note follows the UserPromptSubmit one after a restart — they were run together into one) | the user: "how big is the cache? probably should not render more that a few screens", "why am i still seeing this?" (the merged hook rows), and "stop writing scripts in /tmp directory, so auto classifier can inspect them" — scratch scripts now go to `notes/scratch/` (gitignored). `notes/scratch/cache_size.py` re-measures |
 
 ## Home (`~/.metro`)
 
