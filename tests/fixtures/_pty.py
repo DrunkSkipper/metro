@@ -5,6 +5,7 @@
     uv run python tests/fixtures/_pty.py --completion [WIDTH HEIGHT]  # the /command popup (80x10)
     uv run python tests/fixtures/_pty.py --transcript [WIDTH HEIGHT]  # Ctrl-O viewer (80x18)
     uv run python tests/fixtures/_pty.py --transcript-keys [WIDTH HEIGHT]  # its vim keys (80x12)
+    uv run python tests/fixtures/_pty.py --wheel [WIDTH HEIGHT]  # the mouse wheel: opens, scrolls, closes (80x12)
     uv run python tests/fixtures/_pty.py --inject [WIDTH HEIGHT]  # a prompt during a turn (80x14)
     uv run python tests/fixtures/_pty.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
     uv run python tests/fixtures/_pty.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
@@ -162,6 +163,7 @@ class _Pty:
         self.stream = pyte.Stream(self.screen)
         self._decode = codecs.getincrementaldecoder("utf-8")("replace").decode
         self.shots: dict[str, pyte.Screen] = {}
+        self.mouse_asked = False  # the child wrote the mouse-reporting escape: the wheel is its now
 
     @property
     def args(self) -> tuple[Path, Path, Path]:
@@ -177,6 +179,7 @@ class _Pty:
         if not data:
             return None
         text = self._decode(data)
+        self.mouse_asked |= "\x1b[?1000h" in text  # pyte ignores the private modes; we only note the ask
         while DSR in text:  # answer with the position the cursor had when the query was written
             head, _, text = text.partition(DSR)
             self.stream.feed(head)
@@ -508,6 +511,47 @@ def run_vim_keys(width: int = 80, height: int = 12, *, timeout: float = 60.0) ->
         raise
 
 
+def run_wheel(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
+    """The wheel over the real prompt, as a multiplexer forwards it (SGR packets, a notch at row 5
+    column 10): the first frame asks the terminal for mouse reporting (`mouse_asked`); a notch up
+    opens the viewer at the end (`open`: the answer's last line is on screen), the next scrolls it
+    three rows (`scrolled`: that line gone, the viewer still up), a notch down brings the end back
+    (`back`) and one more, already at the end, closes it (`closed`: the prompt's hint row is back);
+    a click on the input row moves its cursor — `X` typed lands where it was clicked (`clicked`)."""
+    t = _Pty(width, height, mode="transcript")
+    up, down = b"\x1b[<64;10;5M", b"\x1b[<65;10;5M"
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        assert t.mouse_asked, "the prompt never asked the terminal for mouse reporting"
+        t.type("run the command")
+        t.wait("turn", "api turn", timeout=timeout)
+        t.key(up)
+        t.wait("open", "closes", timeout=timeout)
+        assert "x = 1" in "\n".join(t.screen.display)  # opens at the end
+        t.key(up)
+        t.gone("scrolled", "x = 1", timeout=timeout)
+        assert "closes" in "\n".join(t.screen.display)  # scrolled, not closed
+        t.key(down)
+        t.wait("back", "x = 1", timeout=timeout)
+        t.key(down)
+        t.wait("closed", "Shift+Tab", timeout=timeout)
+        t.raw("hello world")
+        t.wait("typed", "hello world", timeout=timeout)
+        y = next(i for i, r in enumerate(t.screen.display) if r.startswith("›"))  # noqa: RUF001 — the prompt glyph
+        t.key(f"\x1b[<0;5;{y + 1}M\x1b[<0;5;{y + 1}m".encode())  # a press and its release, column 5
+        t.raw("X")
+        t.wait("clicked", "heXllo world", timeout=timeout)
+        t.key(b"\x03")  # Ctrl-C clears the line
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "mouse_asked": t.mouse_asked}
+
+
 def run_escape(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, Any]:
     """Esc at an idle vim prompt (`escape`): normal mode at once — the words must be on screen
     within 0.4 s, inside both of prompt_toolkit's default timers: the half second its input layer
@@ -656,6 +700,14 @@ def main(argv: list[str]) -> int:
         width = int(argv[1]) if len(argv) > 1 else 80
         height = int(argv[2]) if len(argv) > 2 else (12 if run is run_vim_keys else 18)
         for label, screen in run(width, height).items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] == ["--wheel"]:
+        width = int(argv[1]) if len(argv) > 1 else 80
+        height = int(argv[2]) if len(argv) > 2 else 12
+        r = run_wheel(width, height)
+        print(f"=== mouse reporting asked: {r['mouse_asked']} ===")
+        for label, screen in r["shots"].items():
             print(dump(screen, label))
         return 0
     if argv[:1] == ["--completion"]:

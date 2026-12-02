@@ -77,8 +77,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   table (`COMMANDS`, `ARG_HINTS`, `COMMAND_HELP`, `help_text`) and the parsers (`parse_slash`,
   `parse_shell`, `shell_body`); `text.py` is pure text geometry (sanitising, widths, wrapping,
   the diff box rows, rich's markdown in the theme) with no terminal writes; `render.py` is the
-  `Printer` alone. `status.py` is the toolbar fragments and the Telegram status text (the old
-  scratch-row `StatusBar` is gone: no frontend attached it).
+  `Printer` alone; `mouse.py` is the wheel (`wheel`, `dispatch`) the REPL and the viewer read
+  before prompt_toolkit's mouse handling. `status.py` is the toolbar fragments and the Telegram
+  status text (the old scratch-row `StatusBar` is gone: no frontend attached it).
 
 - **`types.py` is the only shared vocabulary.** Loop, session, compaction and UI never import
   `anthropic`; the wire format lives in `provider/` alone (`block_to_dict` / `block_from_dict`,
@@ -334,6 +335,18 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   heights, so a wrapped line counts as its rows; the cursor keeps its line unless it would leave
   the window, and is moved *before* the scroll offset is set — the next render clamps the offset
   to what keeps the cursor's line whole and visible, which would otherwise undo the scroll.
+  The wheel is metro's too (`mouse.py`): the prompt asks the terminal for mouse reporting
+  (`mouse_support`, `Config.mouse`, `[repl] mouse` / `--no-mouse`; the viewer always has), so a
+  multiplexer forwards the notches to the pane instead of scrolling its own history — tmux with
+  `mouse on` enters copy mode over a pane that did not ask (a real pane: `mouse_any_flag` 1 from
+  the first frame, `pane_in_mode` 0 through the whole gesture; the same packet over `cat` is
+  copy mode). `Keys.Vt100MouseEvent` is bound in the REPL and the viewer, ahead of prompt_toolkit's
+  own mouse binding (the app's bindings win there): `mouse.wheel(data)` names the notch's direction
+  (+1 / −1; SGR, urxvt and the legacy encoding, 0 for anything else) and `mouse.dispatch(event)`
+  is prompt_toolkit's handler for the rest — a click moves the input's cursor, a drag selects. A
+  notch up opens the viewer like Ctrl-O (the `_TRANSCRIPT` sentinel, the draft kept), down has
+  nothing to scroll to; in the viewer a notch moves `mouse.WHEEL_ROWS` (3, vim's `mousescroll`)
+  rows and a notch down at the end (`_Pager.at_end`) closes it — tmux's `copy-mode -e`.
   The prompt sits at the screen bottom just above the toolbar (`layout.BottomPromptSession`: a filler
   `Window` above, painted like the block so the theme's ground covers the whole screen from the
   first frame — the output that scrolls in takes its rows; the input capped at its own height,

@@ -380,3 +380,12 @@ def test_clear_screen_by_default_and_configurable() -> None:
         apply_toml(Config(), {"repl": "vi"})
     with pytest.raises(ConfigError, match=r"\[repl\] unknown keys: no_clear"):
         apply_toml(Config(), {"repl": {"no_clear": True}})  # a typo'd key is an error, not a silent no-op
+
+
+def test_mouse_reporting_by_default_and_configurable() -> None:
+    """The prompt asks the terminal for mouse reporting unless `[repl] mouse` says not to — the
+    wheel is metro's (the transcript) rather than the multiplexer's, and the opt-out gives it back."""
+    assert Config().mouse
+    assert apply_toml(Config(), {"repl": {"mouse": False}}).mouse is False
+    with pytest.raises(ConfigError, match="mouse must be true or false"):
+        apply_toml(Config(), {"repl": {"mouse": "off"}})

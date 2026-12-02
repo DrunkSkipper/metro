@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -123,8 +124,6 @@ def test_bare_metro_on_a_tty_reaches_the_repl(capsys: pytest.CaptureFixture[str]
 
 def test_max_agents_zero_is_a_value_not_unset() -> None:
     """`--max-agents 0` turns sub-agents off; it must not read as "not given" and fall back to 4."""
-    from dataclasses import replace
-
     ns = build_parser().parse_args(["hi", "--max-agents", "0"])
     assert apply_overrides(Config(), ns).max_agents == 0
     assert apply_overrides(Config(), build_parser().parse_args(["hi"])).max_agents == 4
@@ -134,3 +133,9 @@ def test_max_agents_zero_is_a_value_not_unset() -> None:
 def test_no_clear_keeps_the_shell_page() -> None:
     assert apply_overrides(Config(), build_parser().parse_args(["hi"])).clear_screen
     assert not apply_overrides(Config(), build_parser().parse_args(["--no-clear"])).clear_screen
+
+
+def test_no_mouse_leaves_the_wheel_to_the_terminal() -> None:
+    assert apply_overrides(Config(), build_parser().parse_args(["hi"])).mouse
+    assert not apply_overrides(Config(), build_parser().parse_args(["--no-mouse"])).mouse
+    assert apply_overrides(replace(Config(), mouse=False), build_parser().parse_args(["hi"])).mouse is False

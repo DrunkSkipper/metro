@@ -10,7 +10,8 @@ dispatches it; `! command` runs in the shell at once — the output in whole und
 line — and the command with its output go to the model as the next prompt; during a turn it
 queues like a command; Ctrl-C cancels the running turn; permission asks are answered with
 y / n / a at the same prompt. Accepted prompts are echoed as bold `> ` lines (prompt_toolkit
-erases the input block on accept); Ctrl-O opens the full transcript on the alternate screen
+erases the input block on accept); Ctrl-O — or a notch of the wheel up, the prompt asking the
+terminal for mouse reporting (`mouse.py`) — opens the full transcript on the alternate screen
 (`transcript.py`); Ctrl-T floats the effort slider (`widgets.py`) over the input block — modal
 while open: h / l / arrows move, Enter sets, Esc cancels, every other key is swallowed. Typing
 `/` completes commands, skills and argument values (`commands.py`, `completion.py`): a list of up
@@ -57,6 +58,7 @@ from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, metro_dir
 from metro.hooks import DEFAULT_TIMEOUT
 from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, file_history
+from metro.mouse import dispatch, wheel
 from metro.render import Printer, always_choice
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
@@ -192,6 +194,7 @@ class Repl:
             reserve_space_for_menu=0,  # prompt_toolkit's menu is dropped; the popup is a block row
             enable_open_in_editor=False,
             erase_when_done=True,  # accepted prompts become `> ` lines; the block never lingers
+            mouse_support=cfg.mouse,  # the wheel is metro's (`_wheel`), not the multiplexer's
         )
         # the slider covers the input row: no cursor blinking beside the box while it is open
         control = self.pt.app.layout.current_control
@@ -240,6 +243,20 @@ class Repl:
         @kb.add("c-o", filter=plain)
         def _ctrl_o(event: Any) -> None:
             event.app.exit(result=_TRANSCRIPT)  # the loop shows the transcript, then re-prompts
+
+        # the wheel is metro's: the prompt asks for mouse reporting (`mouse_support`), so a
+        # multiplexer forwards the notches here instead of scrolling its own history (tmux would
+        # enter copy mode over the block). A notch up opens the transcript like Ctrl-O; down has
+        # nothing to scroll to — the prompt is the end. Clicks and drags stay prompt_toolkit's.
+        @kb.add(Keys.Vt100MouseEvent, filter=plain)
+        def _wheel(event: Any) -> Any:
+            notch = wheel(event.data)
+            if notch > 0:
+                event.app.exit(result=_TRANSCRIPT)
+                return None
+            if notch < 0:
+                return NotImplemented
+            return dispatch(event)
 
         # the effort slider, a popup over the input: Ctrl-T opens it (again: closes, nothing
         # applied); h / l / arrows move the pick, Enter sets it, Esc and Ctrl-C leave the level

@@ -15,7 +15,9 @@ their plain text.
 The keys are vim's normal mode (`_Pager`): `j k h l`, `gg` / `G`, `0 ^ $`, `w b e`, `{ }` across
 the blank lines between blocks, all with a count (`5j`); the scrolling ones — `Ctrl-D/U`,
 `Ctrl-F/B`, `Ctrl-E/Y`, `H M L`, `zt zz zb` — move the window and read the last render's line
-heights, so a wrapped line counts for what it takes on screen.
+heights, so a wrapped line counts for what it takes on screen. The wheel moves the window
+`mouse.WHEEL_ROWS` a notch, and a notch down at the end closes — tmux's `copy-mode -e`: back at
+the bottom is back at the prompt (the REPL opens this viewer on a notch up).
 """
 
 from __future__ import annotations
@@ -40,6 +42,7 @@ from prompt_toolkit.formatted_text import (
     to_formatted_text,
 )
 from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import HSplit, Layout, Window
 from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
 from prompt_toolkit.lexers import Lexer
@@ -48,6 +51,7 @@ from prompt_toolkit.styles import Style
 from rich.console import Console
 
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
+from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.text import diff_box, model_markdown, rich_theme
 from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
@@ -473,6 +477,12 @@ class _Pager:
             row = self._middle(top)
         self.goto(row)
 
+    @property
+    def at_end(self) -> bool:
+        """The window shows the document's last row: nothing to scroll down to. A document that
+        fits is at its end from its first row; before a render (`rows` 0) nothing is."""
+        return bool(self.view.rows) and self.view.first >= self._topmost()
+
     def scroll(self, rows: int) -> None:
         """`Ctrl-D/U/F/B/E/Y`: the window moves `rows` screen rows, down when positive; nothing
         moves when there is nothing to scroll (the document fits, or the end is reached). The
@@ -727,6 +737,20 @@ async def show_transcript(
     @kb.add("z", "-")
     def _zb(event: Any) -> None:
         pager.scroll_cursor("bottom")
+
+    # the wheel moves the window WHEEL_ROWS a notch; a notch down at the end closes — tmux's
+    # `copy-mode -e`: back at the bottom is back at the prompt (the REPL opens this viewer on a
+    # notch up). A click is prompt_toolkit's: the cursor follows it.
+    @kb.add(Keys.Vt100MouseEvent)
+    def _wheel(event: Any) -> Any:
+        notch = wheel(event.data)
+        if not notch:
+            return dispatch(event)
+        if notch < 0 and pager.at_end:
+            event.app.exit()
+        else:
+            pager.scroll(-notch * WHEEL_ROWS)
+        return None
 
     layout = Layout(
         HSplit(

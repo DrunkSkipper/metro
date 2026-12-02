@@ -448,6 +448,19 @@ def test_z_commands_put_the_cursor_line_top_middle_or_bottom() -> None:
     assert view.scroll == 0  # near the top: as far as it goes
 
 
+def test_at_end_is_the_last_first_line_or_a_document_that_fits() -> None:
+    """The wheel's notch down closes on it: the last possible first line, a document that fits
+    from its first row — and never before a render."""
+    pager, view = _pager("\n".join(f"l{i}" for i in range(12)), rows=6)
+    assert not pager.at_end
+    view.scroll = 6  # the last first line (see the scrolling test)
+    assert pager.at_end
+    pager, _ = _pager("a\nb", rows=6)
+    assert pager.at_end
+    pager, _ = _pager("a\nb\nc", rows=0)
+    assert not pager.at_end
+
+
 def test_window_motions_do_nothing_before_a_render() -> None:
     """`render_info` is None until the first draw; the motions that need it wait for it."""
     pager, view = _pager("a\nb\nc", rows=0)

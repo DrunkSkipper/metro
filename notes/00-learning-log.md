@@ -1336,3 +1336,42 @@ One entry per work session. Format:
   machine would start bare); the `telegram` MCP entry in `mcp.json` names the venv's python
   by absolute path — `[mcp.servers.telegram]` in `config.toml` would be the sturdier home;
   per-repo `.claude/` → `.metro/` migration is the user's call, one repo at a time.
+
+## 2026-12-02 — the wheel is metro's, not tmux's (metro's turn)
+- did: the user: "scroll up, scroll down should not be passed to tmux". The REPL's prompt now asks
+  the terminal for mouse reporting (`PromptSession(mouse_support=Config.mouse)`, `[repl] mouse`,
+  `--no-mouse`), as the Ctrl-O viewer always has: a multiplexer forwards the notches to the pane
+  then instead of scrolling its own history. `mouse.py` (`wheel(data)` → ±1 for a notch in SGR,
+  urxvt or the legacy encoding; `dispatch(event)` = prompt_toolkit's own `Vt100MouseEvent` handler
+  for clicks and drags); `Keys.Vt100MouseEvent` is bound in the REPL (a notch up opens the
+  transcript like Ctrl-O, down is swallowed) and in the viewer (3 rows a notch — vim's
+  `mousescroll` — and a notch down at the end, `_Pager.at_end`, closes it: tmux's `copy-mode -e`).
+  Tests: `test_mouse.py` (the three encodings), `at_end`, the knob in `test_config`/`test_cli`, and
+  `run_wheel` in the pty (the ask, open, three rows up, back, close, a click on the input row).
+  Docs: README's REPL paragraph and decisions log, CLAUDE.md's module list and REPL paragraph,
+  `/help`. Tests: 391.
+- learned: how tmux decides whose the wheel is — `tty_keys_mouse` looks at the pane's mouse mode
+  bits (set by the pane's own `\x1b[?1000h`/`1003h`/`1015h`/`1006h`, which tmux passes to the outer
+  terminal whatever its `mouse` option says); `mouse_any_flag` 1 → `send-keys -M` forwards, 0 → the
+  default `WheelUpPane` binding runs `copy-mode -e`. So the fix is the pane asking, and a real
+  tmux pane is the only honest check: a detached session (`mouse on`), metro as the pty fixture's
+  child in it, a client attached through a pty (`pty.openpty` + `Popen(["tmux", "attach", …])`,
+  its window size set with `TIOCSWINSZ`, a thread draining the master), the SGR packet written to
+  the master — `#{pane_in_mode}` 0 and `#{mouse_any_flag}` 1 on metro's pane through the whole
+  gesture, 1 and 0 on a `cat` pane with the same bytes. prompt_toolkit facts used: mouse support
+  is the Renderer's (`render()` enables it per the `mouse_support` filter, `reset()` disables —
+  `PromptSession` takes a `dyncond`, so it can flip live); `Application._create_key_bindings`
+  reverses the registries and the key processor calls `matches[-1]`, so the app's bindings outrank
+  `load_mouse_bindings()` — and a binding's `NotImplemented` means "no repaint", never "next
+  binding": ours parses the wheel itself and hands the rest to prompt_toolkit's handler object
+  (`load_mouse_bindings().bindings[i].handler`); the REPL's layout covers the whole screen (the
+  filler Window), so a click over the scrolled output lands on the filler, never on a wrapped
+  negative row. pyte ignores `\x1b[?1000h` (private modes it does not know are dropped), so the
+  pty fixture only notes the ask.
+- broke: nothing in the code. `tests/test_cli.py` used `replace` in a local import inside one
+  test — hoisted to the module import for the new test beside it. The first pty run showed rows
+  of the viewer above the prompt after it closed and I took them for a leak — the Ctrl-O path's
+  `closed` snapshot shows the same rows (pyte's alternate-screen handling), not the wheel's.
+- next: the README's phase "scrolling by metro" (the transcript region above the prompt) is the
+  fuller answer — the wheel now already lands in metro's own scroller; a `--no-mouse` user keeps
+  tmux's copy mode by choice.

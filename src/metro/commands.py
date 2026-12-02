@@ -95,7 +95,7 @@ def help_text() -> str:
         "here and /resume <name> goes back to it (a session id resumes that session); "
         "Ctrl-C cancels the turn together with the queue, or clears the typed line, and on an "
         "empty prompt warns first like Ctrl-D (the second press quits); "
-        "Ctrl-O opens the full transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim "
+        "Ctrl-O (or the wheel up) opens the full transcript; Ctrl-T opens the effort slider (h/l, Enter, Esc); vim "
         "keys by default (Esc → normal mode, j/k history; /keys emacs); Ctrl-D exits"
     )
 

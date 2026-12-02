@@ -283,6 +283,32 @@ def test_transcript_viewer_moves_with_vim_keys() -> None:
 
 
 @pytest.mark.slow
+def test_the_wheel_opens_scrolls_and_closes_the_viewer_and_a_click_moves_the_input_cursor() -> None:
+    """The real key path with the packets a multiplexer forwards (SGR): the prompt asked the
+    terminal for mouse reporting; a notch up opens the viewer at the end, the next moves the window
+    three rows (lines 5-15, then 2-12), a notch down brings the end back and one more, already at
+    the end, closes it (the prompt's hint row is back); a click on the input row moves its cursor
+    to the column clicked — `X` lands after `he`."""
+    r: dict[str, Any] = _fixture().run_wheel(80, 12)
+    assert r["mouse_asked"]
+    shots = r["shots"]
+
+    def rows(shot: Any) -> list[str]:
+        return [row.rstrip() for row in shot.display]
+
+    opened = shots["open"]
+    assert rows(opened)[0] == "   • check pytest" and rows(opened)[10] == " x = 1"  # lines 5-15: the end
+    assert "closes" in rows(opened)[-1]
+    scrolled = shots["scrolled"]
+    assert rows(scrolled)[1] == "✻ Plan first." and rows(scrolled)[7] == "⎿ ok"  # lines 2-12: three rows up
+    assert "closes" in rows(scrolled)[-1]  # scrolled, not closed
+    assert rows(shots["back"]) == rows(opened)
+    closed = shots["closed"]
+    assert "closes" not in rows(closed)[-1] and "Shift+Tab" in rows(closed)[-1]  # the viewer is gone
+    assert "› heXllo world" in rows(shots["clicked"])  # noqa: RUF001 — X went in where the click was
+
+
+@pytest.mark.slow
 def test_a_prompt_typed_during_a_turn_joins_it() -> None:
     """The real key path: Enter on a plain prompt during a turn echoes it at once with
     "(joins the running turn)" — nothing is queued, the toolbar does not count it — and the
