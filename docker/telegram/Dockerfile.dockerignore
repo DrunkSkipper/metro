@@ -1,0 +1,15 @@
+# What the image must never carry: the token and the state (telegram.env is mounted at run time,
+# never built in), the builds, the sessions and the scratch of the checkout.
+telegram.env
+docker/telegram/.env
+.metro/
+.git/
+.venv/
+dist/
+build/
+notes/scratch/
+.codegraph/
+.pytest_cache/
+.ruff_cache/
+**/__pycache__
+*.swp
