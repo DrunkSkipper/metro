@@ -223,7 +223,7 @@ def _plain(lines: Sequence[str], cls: str) -> list[StyleAndTextTuples]:
     return [[(_class(cls), line.expandtabs(4))] for line in lines]
 
 
-def _diff_block(r: ToolResultBlock, width: int | None = None, *, path: str = "", code_theme: str = "monokai") -> list[StyleAndTextTuples]:
+def _diff_block(r: ToolResultBlock, width: int | None = None, *, path: str = "", code_theme: str = "ansi_dark") -> list[StyleAndTextTuples]:
     """A write tool's result whole (`ToolResultBlock.diff` — never cut at MAX_RESULT_LINES, the
     change is the point): the summary as the `⎿` line, then the box of `diff_box` like the
     REPL's, two cells in — every row painted to the width on its ground (a class per kind), the
@@ -394,6 +394,21 @@ class ViewerCache:
             self._task.cancel()
 
 
+def tool_paths(messages: Sequence[Message]) -> dict[str, str]:
+    """A tool call's id → the file it edited: a diff's code is tokenised in its language. Over the
+    whole list — the conversation window renders one message at a time, and a result rendered alone
+    would never find its call (`render_transcript_lines(paths=…)`)."""
+    out: dict[str, str] = {}
+    for m in messages:
+        if m.role is Role.ASSISTANT:
+            for b in m.content:
+                if isinstance(b, ToolUseBlock):
+                    arg = b.input.get("path") or b.input.get("file_path")
+                    if isinstance(arg, str):
+                        out[b.id] = arg
+    return out
+
+
 def render_transcript_lines(
     messages: Sequence[Message],
     *,
@@ -405,6 +420,7 @@ def render_transcript_lines(
     thinking: bool = True,
     shell_output: bool = True,
     tool_names: frozenset[str] = frozenset(),
+    paths: dict[str, str] | None = None,
 ) -> list[StyleAndTextTuples]:
     """The transcript as fragment lines; `live_*` is the turn in progress, `color` rich's colour
     system for the markdown (None = structure without colour), `theme` the one its rules wear;
@@ -413,18 +429,14 @@ def render_transcript_lines(
     reads; the iTerm status hook answers every prompt, and its row stood under each one).
     A `! command`'s prompt is shown as what the user typed, `> ! command`, never the note's
     wording (`commands.shell_echo`); `shell_output=False` leaves its output out too — the
-    conversation window has it as metro's own rows, where it ran (`Repl._convo_pins`)."""
+    conversation window has it as metro's own rows, where it ran (`Repl._convo_pins`). `paths`:
+    `tool_paths(messages)` — the calls' files, when the list is a slice of a longer one."""
     md = markdown_lines
     out: list[StyleAndTextTuples] = []
     names = tool_names  # every block's rendering knows the registry: `Bash` in prose is a tool
-    paths: dict[str, str] = {}  # a tool call's id → the file it edited: a diff's code is tokenised in its language
+    paths = dict(paths or {})
+    paths.update(tool_paths(messages))  # a call in this list wins over a stale given one
     for m in messages:
-        if m.role is Role.ASSISTANT:
-            for b in m.content:
-                if isinstance(b, ToolUseBlock):
-                    arg = b.input.get("path") or b.input.get("file_path")
-                    if isinstance(arg, str):
-                        paths[b.id] = arg
         if m.role is Role.USER:
             for r in (b for b in m.content if isinstance(b, ToolResultBlock)):
                 lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]

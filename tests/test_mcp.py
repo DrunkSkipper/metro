@@ -196,6 +196,15 @@ async def test_real_http_server(tmp_path: Path) -> None:
         assert proc.stdout is not None
         port = (await asyncio.wait_for(proc.stdout.readline(), 10)).decode().strip()
         assert port.isdigit(), f"the fixture printed no port: {port!r}"
+        # the port is printed before uvicorn binds: under xdist load the manager could connect first
+        # and read a refused socket as a failed server. Wait for the listener, not just the number.
+        for _ in range(100):
+            try:
+                _, w = await asyncio.open_connection("127.0.0.1", int(port))
+                w.close()
+                break
+            except OSError:
+                await asyncio.sleep(0.05)
         good = ServerSpec("http", url=f"http://127.0.0.1:{port}/mcp", headers={"Authorization": "Bearer tok"}, startup_timeout=10)
         bad = ServerSpec("down", url="http://127.0.0.1:9/mcp", startup_timeout=2)
         manager = MCPManager([good, bad], log_dir=tmp_path / "logs", warn=warnings.append)

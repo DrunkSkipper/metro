@@ -18,6 +18,7 @@ from metro.transcript import (
     _Pager,
     render_transcript,
     render_transcript_lines,
+    tool_paths,
     viewer_style,
 )
 from metro.types import (
@@ -385,6 +386,20 @@ def test_the_diff_s_code_is_tokenised_in_its_file_s_language(monkeypatch: pytest
         plain[4][0] == add and plain[4][1].rstrip() == " def g(x):" and plain[5][0] == "class:transcript.diff.frame"
     )  # one fragment: nothing to colour
     assert rows("a.py", theme_code="ansi_dark")[4][4][0] == add  # the terminal's palette: no tokens
+    # the conversation window renders one message at a time: a result alone finds its call's file
+    # only through `paths` (the whole list's `tool_paths`) — the user's "still no coloring" (2026-12-03)
+    whole = [
+        Message(role=Role.ASSISTANT, content=[call]),
+        user_message(blocks=[ToolResultBlock("t", f"{summary}\n{diff}", summary=summary, diff=diff)]),
+    ]
+
+    def plus_row(lines: list[StyleAndTextTuples]) -> StyleAndTextTuples:
+        return next(row for row in lines if any(f[1] == "+" and "add-mark" in f[0] for f in row))
+
+    lone = plus_row(render_transcript_lines([whole[1]], theme=MONOKAI, code_theme="monokai", paths=tool_paths(whole)))
+    assert (f"{add} {fn}", "g") in lone  # tokenised: the path came from the list, not the slice
+    bare = plus_row(render_transcript_lines([whole[1]], theme=MONOKAI, code_theme="monokai"))
+    assert bare[4][0] == add and "(" in bare[4][1] and len(bare) == 6  # without it: plain, one fragment for the code and its pad
 
 
 # -- the viewer's vim motions -------------------------------------------------------------------

@@ -80,6 +80,7 @@ from metro.transcript import (
     render_transcript_lines,
     rich_color_system,
     show_transcript,
+    tool_paths,
     ui_color_depth,
     viewer_style,
 )
@@ -979,8 +980,9 @@ class Repl:
             while keep < len(done) and keep < len(messages) - 1 and messages[keep] is done[keep][0] and done[keep][2] == (keep in pinned):
                 keep += 1
             done = done[:keep]
+            paths = tool_paths(messages)  # once per rebuild: a result rendered alone finds its call's file
             for i in range(keep, len(messages) - 1):  # message by message: each turn's usage line closes it
-                done.append((messages[i], self._message_lines(messages[i], usage.get(i), pinned=i in pinned), i in pinned))
+                done.append((messages[i], self._message_lines(messages[i], usage.get(i), pinned=i in pinned, paths=paths), i in pinned))
             self._convo_done = done
             body: list[StyleAndTextTuples] = []
             for i in range(len(messages)):
@@ -990,7 +992,7 @@ class Repl:
                 body += (
                     done[i][1]
                     if i < len(done)
-                    else self._message_lines(messages[i], usage.get(i), live=printer.live_text, pinned=i in pinned)
+                    else self._message_lines(messages[i], usage.get(i), live=printer.live_text, pinned=i in pinned, paths=paths)
                 )
             taken = {n for ns in at.values() for n in ns}
             # the rest under it: a note kept while nothing ran, since the head
@@ -1005,11 +1007,16 @@ class Repl:
         self._conversation()
         return self._convo_lines
 
-    def _message_lines(self, m: Message, usage_line: str | None, *, live: str = "", pinned: bool = False) -> list[StyleAndTextTuples]:
+    def _message_lines(
+        self, m: Message, usage_line: str | None, *, live: str = "", pinned: bool = False, paths: dict[str, str] | None = None
+    ) -> list[StyleAndTextTuples]:
         """One message as the conversation window shows it: the viewer's rows (no thinking), the turn's
         usage line under the message that closed it, the live answer text under the last one. `pinned`:
         a `! command`'s run whose output the window has as metro's own rows above it — the dim copy
-        the viewer carries is left out, so it is not shown twice."""
+        the viewer carries is left out, so it is not shown twice. `paths`: the whole list's
+        `tool_paths` — rendered alone, a result would never find the call whose file it edited, and
+        a diff's code would go untokenised (2026-12-03, the user: "still no coloring of code in diff
+        parts")."""
         lines = render_transcript_lines(
             [m],
             live_text=live,
@@ -1019,6 +1026,7 @@ class Repl:
             thinking=False,
             shell_output=not pinned,
             tool_names=self._tool_names(self.rt.loop),
+            paths=paths if paths is not None else tool_paths(self.rt.loop.messages),
         )
         return [*lines, *note_lines([(usage_line, True)])] if usage_line else lines
 
