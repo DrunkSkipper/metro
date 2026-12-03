@@ -266,12 +266,22 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `compact_at` / `keep_turns` the compactor's. The classifier's model is `auto_mode_model` —
   top-level (also `--auto-mode-model`), then the provider's, then its `fast_model`, then the main
   model (`Config.active_provider` resolves it; `/model` and `/permissions` show it).
-- **Telegram is MCP end to end.** `telegram_mcp.py` is the stdio MCP server (`send_telegram`
-  keeps the schema of the older hand-rolled server so Claude Code keeps working; `--poll` adds the
-  receive side and is for metro's own `METRO_BOT_TOKEN` only — one long-poller per token).
-  `telegram_ui.py` talks to Telegram *only* through that private server (`MCPBus`), one runtime
-  per chat — launched as `sys.executable -m metro.telegram_mcp --poll`, or as
-  `metro mcp telegram --poll` when `sys.frozen`.
+- **Telegram is MCP end to end — one dockerised daemon for every client.** `docker/telegram/`
+  (`server.py`, `Dockerfile`, `compose.yaml`): the SDK's `MCPServer` over streamable HTTP on
+  `127.0.0.1:8765`, its tools over a `Daemon` (`TelegramState` subclass, `telegram_mcp.py` — the
+  tool bodies are the state's methods, so the stdio server `metro mcp telegram` shares them), and
+  **the one long-poller** in the lifespan (`getUpdates`; Telegram answers a second with 409 — the
+  old bridge ran beside it for an hour). Routing by reply-to (`sent: {message_id → session}`), else
+  the chat's default session (`/sessions`, an inline keyboard; a tap sets it), callbacks by the
+  session in their data; a whitelist of Telegram *users* (`whitelist.json` on the volume;
+  `/allow`, `/revoke` the admin's); the first line of every message is the instance's name
+  (`config.session_label`, plain text — `split_parts` bolds it). Secrets: `~/.metro/mcp/telegram.env`
+  (`load_env_file`: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_HTTP_PROXY`, `ALLOWED_TELEGRAM_USER_IDS`),
+  mounted read-only; **the URL carries the token, so no log may quote it** (`TelegramError` names
+  the method and the error type only; `redact`; httpx2 at WARNING; a 409 is said, not hidden).
+  Clients: metro (`[telegram] url` / `TELEGRAM_MCP_URL` → `MCPBus(url=…)`; `run_telegram` then starts
+  no poller and needs no token) and Claude Code (the same http URL). Without a url, the private
+  stdio child is the server and `metro telegram` polls through it.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
   the mode, the effort — Ctrl-T's slider or `/effort [level]`), and the prompt block's first row
@@ -308,7 +318,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the rows from `Repl._conversation` (per message through `render_transcript_lines([m],
   thinking=False)`, finished messages' lines kept across rebuilds, the startup notes as head notes
   above). Traps: a Window with line wrapping scrolls only to its cursor — `conversation_cursor`
-  drives it (the last line while following, `_convo_first` after a scroll up); mouse reporting is
+  drives it (the last line while following, `_convo_first` after a scroll up — re-anchored to the
+  top row's text on every rebuild while scrolled (`_keep_top`): rows landing *above* the viewport
+  (a usage line, a `[denied]`) moved the transcript under the reader); mouse reporting is
   asked for only in this mode; **Enter must not move the screen** (`Printer.home()` before each
   prompt, the done-state redraw skipped, the renderer's last screen kept across its reset); a
   restart's successor hard-clears. The pty suite runs under the default: every scenario's child is
@@ -339,7 +351,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the runtime closed as an exit closes it, the sources import-checked first (`startable`),
   `os.execve` with `RESTART_ENV`; the successor clears nothing, prints no banner, carries a draft
   over (`RESTART_DRAFT_ENV`). The same happens by itself (`[repl] auto_restart`) at the end of a
-  turn that changed the package's `.py` files (`source_fingerprint`, `_restart_if_due`). `/btw` is
+  turn that changed the package's `.py` files (`source_fingerprint`, `_restart_if_due`). A refused
+  restart (the tree does not import) is a kept row under `metro` — a raw line was painted over, and
+  a REPL went a day on an old tree without saying so. `/btw` is
   `AgentLoop.ask` — the session prompt plus `SIDE_QUESTION_PROMPT`, no tools, nothing recorded.
   `/help` is generated from `COMMANDS` in `commands.py`: add a command there — the name (with its
   `ARG_HINTS` entry), its `COMMAND_HELP` line and `Repl._cmd_<name>` in `_HANDLERS`; the

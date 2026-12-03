@@ -1936,3 +1936,28 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   sees; a `ctx._mark_read(...) if False else …` line I wrote and removed; an `eval` in a lookup.
   And the race, again: the formatter reflowed a file between my read and the write — caught by the
   tool, every time; the rule is now the user's: format once after all edits, copy anchors verbatim.
+
+## 2026-12-03 — the Telegram daemon, the old bridge, and a day on an old tree
+- did: the plan (architecture pass first, the user's rule for medium and big features, memorised),
+  then five steps: `TelegramState` (the tool bodies out of the stdio closures), the daemon
+  (`docker/telegram/server.py`: Router, Whitelist, Sessions, the bot's own `/sessions` `/allow`
+  `/revoke`, the poller in the lifespan), `MCPBus(url)` + `run_telegram` without a poller, the env
+  file (`~/.metro/mcp/telegram.env`, the old bridge's format) and the proxy, the image (metro
+  non-editable in the venv; `.dockerignore`). Live: compose up, healthy; metro's MCPManager → six
+  tools over HTTP; a message from the user routed to the probe session with the offset on the
+  volume; one send back with the instance name as the first line.
+- learned: **the competing poller was a 20-day `~/git/claude-tg` process** (reparented to launchd,
+  `Python.app` in `ps`, no LaunchAgent), not Claude's MCP child — and the daemon hid it: a 409 in a
+  silent backoff for an hour. `docker logs` printed the bot token in httpx2's request lines
+  (`/bot<token>/getUpdates`): a URL-carried secret needs `TelegramError` without URLs, `redact`, httpx2
+  at WARNING, a bounded log — and the classifier was right to refuse my reading the log. An
+  editable install is a `.pth` into `/src`: the runtime image needs `--no-editable`. The user's
+  "I still see the whole thoughts" was **my own session**: a day on the tree before `f061a9e`, the
+  auto-restart refused while the tree did not import and said so through a raw line the next frame
+  painted over; a refused restart is a kept row now. And `_convo_first` was an absolute index into
+  a list that grows above the viewport — re-anchored to the top row's text.
+- broke: a `_IN_PRE` module flag and an `eval` in a token lookup; `self.printer` before it existed
+  (100 pty children dead); `cfg.metro_dir`/`cwd_trusted` are functions; six missing imports; two
+  heredoc rewrites (`sed -i` on a test, a `.env.example`) and four probe heredocs against the rule.
+  The classifier refused six commands that were right to refuse (secrets files, `docker logs`,
+  `~/.claude.json`) — each time the right outcome was the user's one-liner, not a way around.
