@@ -53,6 +53,14 @@ def project_slug(path: Path) -> str:
     return str(Path(path).expanduser().resolve()).replace("/", "-").replace(".", "-")
 
 
+def session_label(cwd: Path, session_id: str) -> str:
+    """What a Telegram reader sees as the instance's name (the first line of every message the
+    container sends, and the `/sessions` list): the project's directory name, a middle dot, the
+    session id's first eight — `metro · 20261203T1`, two instances of one project told apart by
+    the id. Plain text; the container bolds it."""
+    return f"{Path(cwd).resolve().name} · {session_id[:13]}"
+
+
 def trust_file(cwd: Path, home: Path | None = None) -> Path:
     """The marker that a project directory is trusted (`/trust`): what lets its own executable
     config load — `<cwd>/.mcp.json` servers and the project's settings hooks, which no permission

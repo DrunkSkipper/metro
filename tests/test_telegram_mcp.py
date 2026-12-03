@@ -38,6 +38,16 @@ def test_markdown_to_html_bolds_questions_to_the_user() -> None:
     assert markdown_to_html("```sh\necho hi?\n```") == '<pre><code class="language-sh">echo hi?</code></pre>'
 
 
+def test_markdown_to_html_renders_tables_as_aligned_pre_blocks() -> None:
+    """A GFM table (the model writes them; Telegram has none) is one `<pre>` of aligned rows — cells
+    padded to the widest — with the markdown around it still converted; a `|` row without a rule is
+    text, as before."""
+    text = "before **x**\n| a | longer |\n|---|---|\n| 1 | 22 |\nafter"
+    assert markdown_to_html(text) == "before <b>x</b>\n<pre>  a       longer\n  1       22</pre>\nafter"
+    assert markdown_to_html("| 1 | 2 |\nno rule") == "| 1 | 2 |\nno rule"
+    assert markdown_to_html("a | b\n---") == "a | b\n---"  # not a table: no pipes on the rule
+
+
 def test_split_parts_header_and_numbering() -> None:
     assert split_parts("short", "H") == ["<b>H</b>\nshort"]
     paras = "\n\n".join(f"paragraph {i} " + "word " * 400 for i in range(6))

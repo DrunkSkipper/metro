@@ -52,17 +52,55 @@ def read_chat_id(path: Path | None) -> str | None:
 # --- markdown -> Telegram HTML --------------------------------------------------------
 
 
+_TABLE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
+_TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+
+
+def _tables(segment: str) -> str:
+    """GFM tables to one `<pre>` each: Telegram has no tables, and a wide one wrapped into soup.
+    A table is a `| a | b |` row, a `|---|---|` rule, then rows; cells are padded to the widest so
+    the rows line up in a monospace block. Lines that are not a table pass through."""
+    lines = segment.split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if i + 1 < len(lines) and _TABLE_ROW.match(lines[i]) and _TABLE_RULE.match(lines[i + 1]):
+            rows = [lines[i]]
+            j = i + 2
+            while j < len(lines) and _TABLE_ROW.match(lines[j]):
+                rows.append(lines[j])
+                j += 1
+            cells = [[c.strip() for c in _TABLE_ROW.match(r).group(1).split("|")] for r in rows]
+            width = max(len(c) for r in cells for c in r)
+            body = "\n".join("  " + "  ".join(c.ljust(width) for c in r).rstrip() for r in cells)
+            out.append(f"<pre>{html.escape(body)}</pre>")
+            i = j
+        else:
+            out.append(lines[i])
+            i += 1
+    return "\n".join(out)
+
+
 def markdown_to_html(text: str) -> str:
-    """Fenced blocks become <pre><code class="language-…">; everything else is inline markdown."""
+    """Fenced blocks become <pre><code class="language-…">; GFM tables one <pre> of aligned rows
+    (`_tables`); everything else is inline markdown."""
     out: list[str] = []
     for i, segment in enumerate(text.split("```")):
         if i % 2 == 0:
-            out.append("\n".join(_inline(line) for line in segment.split("\n")))
+            lines: list[str] = []
+            in_pre = False  # inside a table's `<pre>` (`_tables`): already HTML, escaped once
+            for line in _tables(segment).split("\n"):
+                if in_pre or line.startswith("<pre>"):
+                    lines.append(line)
+                    in_pre = "</pre>" not in line
+                else:
+                    lines.append(_inline(line))
+            out.append("\n".join(lines))
         else:
             lang, _, code = segment.partition("\n")
             lang = html.escape(lang.strip())
             open_tag = f'<pre><code class="language-{lang}">' if lang else "<pre><code>"
-            out.append(f"{open_tag}{html.escape(code.rstrip('\n'))}</code></pre>")
+            out.append(f"{open_tag}{html.escape(code.rstrip(chr(10)))}</code></pre>")
     return "".join(out)
 
 

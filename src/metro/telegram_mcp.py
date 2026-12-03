@@ -1,8 +1,12 @@
-"""`metro mcp telegram [--poll]`: the Telegram MCP server over stdio.
+"""The Telegram MCP server: the tools over stdio (`metro mcp telegram [--poll]`) and, through
+`TelegramState`, the bodies the dockerised HTTP server (`docker/telegram/server.py`) reuses.
 
-`send_telegram` keeps the exact schema and reply text of ~/.claude/telegram-mcp/server.py, so Claude
-Code sessions (and the CLAUDE.md instructions that mention the tool) keep working. `--poll` adds the
-receive side used only by `metro telegram` — Telegram allows one long-poller per bot token.
+`send_telegram` keeps the exact schema and reply text of the old ~/.claude/telegram-mcp/server.py, so
+Claude Code sessions (and the CLAUDE.md instructions that mention the tool) keep working. `--poll`
+adds the receive side used only by `metro telegram` — Telegram allows one long-poller per bot token,
+and where the container runs, its poller is the one.
+
+The tool bodies are `TelegramState`'s methods: a server is the state plus a transport.
 """
 
 from __future__ import annotations
@@ -95,6 +99,10 @@ def combined_header(user_header: str | None) -> str | None:
 
 
 class TelegramState:
+    """The tools' one shared fact — which chat is the user's — and the tool bodies over `api`.
+    The stdio server and the dockerised HTTP server both build on it; a subclass decides who
+    the user is (`_allow`) and where the chat id comes from."""
+
     def __init__(
         self,
         api: TelegramAPI,
@@ -133,6 +141,118 @@ class TelegramState:
             return chat_id == self.current_chat_id()
         return False
 
+    # -- the tool bodies ----------------------------------------------------------------------
+
+    def header_for(self, user_header: str | None) -> str | None:
+        return combined_header(user_header)
+
+    async def send(self, text: str, header: str | None = None) -> str:
+        text = (text or "").strip()
+        if not text:
+            raise ToolError("error: empty text")
+        chat_id = self.current_chat_id()
+        if not chat_id:
+            raise ToolError(
+                "error: no Telegram chat known yet — message the bot once from Telegram so it can "
+                "learn the chat id (~/.metro/telegram_chat_id)"
+            )
+        parts = split_parts(text, self.header_for(header))
+        sent, errors = 0, []
+        for part in parts:
+            try:
+                await self.api.send_message(chat_id, part)
+                sent += 1
+            except TelegramError as e:
+                errors.append(str(e))
+        summary = f"sent {sent}/{len(parts)} part(s)" + ("; " + "; ".join(errors) if errors else "")
+        if errors:
+            raise ToolError(summary)
+        return summary
+
+    async def edit(self, message_id: int, text: str, header: str | None = None) -> str:
+        chat_id = self.current_chat_id()
+        if not chat_id:
+            raise ToolError("error: no Telegram chat known yet")
+        try:
+            await self.api.edit_message_text(chat_id, int(message_id), split_parts(text, self.header_for(header))[0])
+        except TelegramError as e:
+            if "message is not modified" in str(e):
+                return "unchanged"  # a status ticker may rewrite the same line
+            raise ToolError(f"error: {e}") from e
+        return f"edited message {message_id}"
+
+    async def poll(self, poll_seconds: int = 50) -> list[dict[str, Any]]:
+        """The next updates from the wire, filtered; the offset advances past everything received."""
+        try:
+            updates = await self.api.get_updates(self.offset, max(1, min(int(poll_seconds), 50)))
+        except TelegramError as e:
+            raise ToolError(f"error: {e}") from e
+        out: list[dict[str, Any]] = []
+        for upd in updates:
+            self.offset = int(upd["update_id"]) + 1
+            out += self.shape(upd)
+        return out
+
+    def shape(self, upd: dict[str, Any]) -> list[dict[str, Any]]:
+        """One wire update as the bridge's record, or nothing: not allowed, or nothing in it."""
+        msg = upd.get("message") or upd.get("edited_message")
+        cb = upd.get("callback_query")
+        if msg:
+            chat = str(msg["chat"]["id"])
+            if not self._allow(chat):
+                return []
+            return [
+                {
+                    "kind": "message",
+                    "chat_id": chat,
+                    "message_id": msg["message_id"],
+                    "text": msg.get("text") or "",
+                    "date": msg.get("date"),
+                }
+            ]
+        if cb:
+            chat = str((cb.get("message") or {}).get("chat", {}).get("id", ""))
+            if chat and not self._allow(chat):
+                return []
+            return [
+                {
+                    "kind": "callback",
+                    "callback_id": str(cb["id"]),
+                    "chat_id": chat,
+                    "message_id": (cb.get("message") or {}).get("message_id"),
+                    "data": cb.get("data") or "",
+                }
+            ]
+        return []
+
+    async def post_status(self, text: str) -> str:
+        chat_id = self.current_chat_id()
+        if not chat_id:
+            raise ToolError("error: no Telegram chat known yet")
+        try:
+            msg = await self.api.send_message(chat_id, text)
+        except TelegramError as e:
+            raise ToolError(f"error: {e}") from e
+        return str(msg.get("message_id"))
+
+    async def ask(self, text: str, buttons: list[list[str]]) -> str:
+        chat_id = self.current_chat_id()
+        if not chat_id:
+            raise ToolError("error: no Telegram chat known yet")
+        keyboard = {"inline_keyboard": [{"text": str(b[0]), "callback_data": str(b[1])} for b in buttons]}
+        try:
+            msg = await self.api.send_message(chat_id, text, reply_markup=keyboard)
+        except TelegramError as e:
+            raise ToolError(f"error: {e}") from e
+        return str(msg.get("message_id"))
+
+    async def answer(self, callback_id: str, text: str | None = None) -> str:
+        try:
+            await self.api.answer_callback_query(str(callback_id), text)
+        except TelegramError as e:
+            raise ToolError(f"error: {e}") from e
+        return "ok"
+
 
 def build_server(
     *,
@@ -155,124 +275,41 @@ def build_server(
 
     @mcp.tool(name="send_telegram", description=SEND_DESCRIPTION)
     async def send_telegram(text: str, header: str | None = None) -> str:
-        text = (text or "").strip()
-        if not text:
-            raise ToolError("error: empty text")
-        chat_id = state.current_chat_id()
-        if not chat_id:
-            raise ToolError(
-                "error: no Telegram chat known yet — message the bot once from Telegram so it can "
-                "learn the chat id (~/.metro/telegram_chat_id)"
-            )
-        parts = split_parts(text, combined_header(header))
-        sent, errors = 0, []
-        for part in parts:
-            try:
-                await api.send_message(chat_id, part)
-                sent += 1
-            except TelegramError as e:
-                errors.append(str(e))
-        summary = f"sent {sent}/{len(parts)} part(s)" + ("; " + "; ".join(errors) if errors else "")
-        if errors:
-            raise ToolError(summary)
-        return summary
+        return await state.send(text, header)
 
     @mcp.tool(
         name="edit_telegram",
         description="Edit a sent Telegram message in place (one part, same markdown handling).",
     )
     async def edit_telegram(message_id: int, text: str, header: str | None = None) -> str:
-        chat_id = state.current_chat_id()
-        if not chat_id:
-            raise ToolError("error: no Telegram chat known yet")
-        try:
-            await api.edit_message_text(chat_id, int(message_id), split_parts(text, combined_header(header))[0])
-        except TelegramError as e:
-            if "message is not modified" in str(e):
-                return "unchanged"  # a status ticker may rewrite the same line
-            raise ToolError(f"error: {e}") from e
-        return f"edited message {message_id}"
+        return await state.edit(message_id, text, header)
 
     if poll:
 
         @mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
         async def poll_telegram(poll_seconds: int = 50) -> str:
-            try:
-                updates = await api.get_updates(state.offset, max(1, min(int(poll_seconds), 50)))
-            except TelegramError as e:
-                raise ToolError(f"error: {e}") from e
-            out: list[dict[str, Any]] = []
-            for upd in updates:
-                state.offset = int(upd["update_id"]) + 1
-                msg = upd.get("message") or upd.get("edited_message")
-                cb = upd.get("callback_query")
-                if msg:
-                    chat = str(msg["chat"]["id"])
-                    if not state._allow(chat):
-                        continue
-                    out.append(
-                        {
-                            "kind": "message",
-                            "chat_id": chat,
-                            "message_id": msg["message_id"],
-                            "text": msg.get("text") or "",
-                            "date": msg.get("date"),
-                        }
-                    )
-                elif cb:
-                    chat = str((cb.get("message") or {}).get("chat", {}).get("id", ""))
-                    if chat and not state._allow(chat):
-                        continue
-                    out.append(
-                        {
-                            "kind": "callback",
-                            "callback_id": str(cb["id"]),
-                            "chat_id": chat,
-                            "message_id": (cb.get("message") or {}).get("message_id"),
-                            "data": cb.get("data") or "",
-                        }
-                    )
-            return json.dumps(out, ensure_ascii=False)
+            return json.dumps(await state.poll(poll_seconds), ensure_ascii=False)
 
         @mcp.tool(
             name="post_status",
             description="Post a plain status line (HTML, no header stamp); returns its message id.",
         )
         async def post_status(text: str) -> str:
-            chat_id = state.current_chat_id()
-            if not chat_id:
-                raise ToolError("error: no Telegram chat known yet")
-            try:
-                msg = await api.send_message(chat_id, text)
-            except TelegramError as e:
-                raise ToolError(f"error: {e}") from e
-            return str(msg.get("message_id"))
+            return await state.post_status(text)
 
         @mcp.tool(
             name="ask_permission",
-            description=("Post a permission question with inline buttons ([[label, callback_data], ...]); returns its message id."),
+            description="Post a permission question with inline buttons ([[label, callback_data], ...]); returns its message id.",
         )
         async def ask_permission(text: str, buttons: list[list[str]]) -> str:
-            chat_id = state.current_chat_id()
-            if not chat_id:
-                raise ToolError("error: no Telegram chat known yet")
-            keyboard = {"inline_keyboard": [{"text": str(b[0]), "callback_data": str(b[1])} for b in buttons]}
-            try:
-                msg = await api.send_message(chat_id, text, reply_markup=keyboard)
-            except TelegramError as e:
-                raise ToolError(f"error: {e}") from e
-            return str(msg.get("message_id"))
+            return await state.ask(text, buttons)
 
         @mcp.tool(
             name="answer_callback",
             description="Acknowledge an inline-keyboard press (stops the spinner); optional text.",
         )
         async def answer_callback(callback_id: str, text: str | None = None) -> str:
-            try:
-                await api.answer_callback_query(str(callback_id), text)
-            except TelegramError as e:
-                raise ToolError(f"error: {e}") from e
-            return "ok"
+            return await state.answer(callback_id, text)
 
     return mcp, state
 
