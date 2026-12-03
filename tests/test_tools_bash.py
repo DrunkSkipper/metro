@@ -51,7 +51,10 @@ async def test_independent_calls_have_no_shared_state(ctx: ToolContext) -> None:
 
 async def test_truncation(ctx: ToolContext) -> None:
     out = await Bash().run({"command": "python3 -c \"print('x' * 100000)\""}, ctx)
-    assert out.truncated and "chars truncated" in out.content and len(out.content) < 31_000
+    assert out.truncated and "chars truncated" in out.content and len(out.content) < 11_000
+    assert out.content.endswith("[narrow the command, or read a file with Read (offset, limit)]")  # the cut says the way out
+    small = await Bash().run({"command": "echo ok"}, ctx)
+    assert "narrow" not in small.content
 
 
 async def test_read_capped_keeps_the_head_and_the_tail() -> None:
@@ -75,7 +78,7 @@ async def test_read_capped_keeps_the_head_and_the_tail() -> None:
 async def test_a_firehose_is_capped(ctx: ToolContext) -> None:
     out = await Bash().run({"command": "seq 1 600000"}, ctx)  # ~4 MiB: past the head and the tail
     assert out.truncated and "bytes of output not captured" in out.content
-    assert not out.is_error and len(out.content) < 31_000  # the model's copy is cut like any other
+    assert not out.is_error and len(out.content) < 11_000  # the model's copy is cut like any other
     assert out.summary == "1\n2"  # the first two lines, as before the cap
     assert out.content.startswith("1\n2\n3\n") and "599999\n600000\n[" in out.content  # head and tail
 

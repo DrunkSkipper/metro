@@ -9,14 +9,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Call, Calls, FakeProvider, ProviderEvent, Say
+from conftest import Call, Calls, Fail, FakeProvider, ProviderEvent, Say
 
 from metro.app import build_runtime, build_tools
 from metro.config import Config, apply_toml
 from metro.permissions import PermissionPolicy
+from metro.provider import ProviderError
 from metro.skills import SkillRegistry
 from metro.tools import ToolContext
-from metro.tools.agent import CANCELLED, AgentRegistry
+from metro.tools.agent import CANCELLED, WRAP_UP_NOTE, AgentRegistry
 from metro.types import Message, ToolUseBlock, TurnFinished
 
 OUTER = "survey the code for me"
@@ -195,8 +196,9 @@ async def test_no_more_sub_agents_than_max_agents_at_a_time(tmp_path: Path) -> N
 
 async def test_a_sub_agent_cannot_ask_and_stops_at_its_step_limit(tmp_path: Path) -> None:
     """A sub-agent whose tool is denied gets the denial as its result and goes on — it cannot
-    ask, nothing is there to answer; one that reaches `max_turns` mid-task reports what it has
-    with a note, as an error, in its own wording rather than the parent's `--max-turns`."""
+    ask, nothing is there to answer; one that reaches `max_turns` mid-task gets one last step without
+    tools and its answer is its result with a note, not an error — in the sub-agent's own wording
+    rather than the parent's `--max-turns`."""
     fake = ByPrompt(
         [
             Calls(
@@ -219,9 +221,13 @@ async def test_a_sub_agent_cannot_ask_and_stops_at_its_step_limit(tmp_path: Path
     denied = results[uses["denied"].id]
     assert denied.content == "I was refused, so no findings." and not denied.is_error
     capped = results[uses["endless"].id]
-    assert capped.is_error and "stopped after 1 steps without finishing" in capped.content
-    assert "raise --max-turns" not in capped.content
-    assert "or a higher max_turns" in capped.content  # one step asked for, the cap 60: a higher ask is possible
+    # at the cap one last step without tools writes the answer down: the result is that answer and
+    # the note, not an error — an error made the parent ask again (4 of 18 sub-agents, 2026-11-28..12-03)
+    assert not capped.is_error and capped.content.endswith(
+        "\n\n[stopped after 1 steps without finishing; ask again with a narrower prompt or a higher max_turns]"
+    )
+    assert capped.content.startswith("I was refused, so no findings.")  # the wrap-up's text, the shared `after`
+    assert "raise --max-turns" not in capped.content  # one step asked for, the cap 60: a higher ask is possible
     # the first sub-agent saw its denial as a tool result, never as a question
     assert any("Permission denied" in r.content for req in fake.inner_requests for m in req["messages"] for r in m.tool_results())
 
@@ -239,8 +245,55 @@ async def test_a_sub_agent_that_ran_out_at_the_cap_is_told_so(tmp_path: Path) ->
     await _run(rt)
     uses = _uses(rt.loop.messages[1])
     capped = {r.tool_use_id: r for r in rt.loop.messages[2].tool_results()}[uses["endless"].id]
-    assert capped.is_error and "narrower prompt (it ran at the cap, 1: `max_agent_turns` in the config lifts it)" in capped.content
+    note = "[stopped after 1 steps without finishing; ask again with a narrower prompt"
+    note += " (it ran at the cap, 1: `max_agent_turns` in the config lifts it)]"
+    assert not capped.is_error and capped.content == "not done yet\n\n" + note
     assert "higher max_turns" not in capped.content
+
+
+async def test_a_capped_sub_agent_gets_one_last_step_without_tools_to_write_its_findings_down(tmp_path: Path) -> None:
+    """At the cap the last message carried the tool calls, so its text is narration, not an answer:
+    `AgentLoop.wrap_up` sends one more request — no tools, the note as the next user message — and
+    that answer is the call's result with the note after it, not an error (an error made the parent
+    ask again and the work was done twice: 4 of 18 sub-agents, 2026-11-28..12-03). The answer and its
+    note are in the sub-agent's history; the extra request is counted on the record."""
+    note = "[stopped after 1 steps without finishing; ask again with a narrower prompt or a higher max_turns]"
+    fake = ByPrompt(
+        [Calls(("Agent", {"description": "survey", "prompt": "look around", "max_turns": 1})), Say("done")],
+        {"look around": Call("Read", {"path": "y"}, text="Let me look at y.")},
+        after=Say("Found: a.py:1 is the entry point", think="gathering"),
+    )
+    rt = _runtime(tmp_path, fake)
+    await _run(rt)
+    uses = _uses(rt.loop.messages[1])
+    found = {r.tool_use_id: r for r in rt.loop.messages[2].tool_results()}[uses["survey"].id]
+    assert not found.is_error and found.content == "Found: a.py:1 is the entry point\n\n" + note
+    assert found.summary.startswith("Found: a.py:1") and "stopped after" in found.summary  # the call line shows both
+    wrap = fake.inner_requests[-1]
+    assert wrap["tools"] == [] and wrap["messages"][-1].text == WRAP_UP_NOTE
+    assert "Let me look at y." in "\n".join(m.text for m in wrap["messages"][1:-1])  # the transcript is there, the narration included
+    rec = rt.agents.records[0]
+    assert rec.api_turns == 2 and [m.text for m in rec.loop.messages[-2:]] == [WRAP_UP_NOTE, "Found: a.py:1 is the entry point"]
+
+
+async def test_a_capped_sub_agent_whose_wrap_up_fails_is_still_an_error(tmp_path: Path) -> None:
+    """The wrap-up is one request like any other: when it fails, the result is the old one — the
+    narration and the note, an error — and the note says why there are no findings."""
+    fake = ByPrompt(
+        [Calls(("Agent", {"description": "survey", "prompt": "look around", "max_turns": 1})), Say("done")],
+        {"look around": Call("Read", {"path": "y"}, text="Let me look at y.")},
+        after=Fail(ProviderError("the endpoint went away")),
+    )
+    rt = _runtime(tmp_path, fake)
+    await _run(rt)
+    uses = _uses(rt.loop.messages[1])
+    found = {r.tool_use_id: r for r in rt.loop.messages[2].tool_results()}[uses["survey"].id]
+    assert found.is_error
+    assert found.content == (
+        "Let me look at y.\n\n[stopped after 1 steps without finishing; ask again with a narrower prompt"
+        " or a higher max_turns; its last step failed: the endpoint went away]"
+    )
+    assert rt.agents.records[0].api_turns == 1  # the failed request is not counted
 
 
 async def test_cancelling_the_turn_cancels_the_sub_agents(tmp_path: Path) -> None:

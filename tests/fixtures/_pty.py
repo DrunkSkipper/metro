@@ -364,10 +364,10 @@ def run_fresh_page(width: int = 80, height: int = 10, *, timeout: float = 60.0) 
 
 
 def run_slider(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
-    """Ctrl-T's effort popup, end to end: opened at `high`, one → moves the knob, Esc closes it
-    (the toolbar is still at high), Ctrl-T + ← + Enter sets `medium`, then /exit.
-    The popup covers the toolbar, so the waits follow the knob's cell (stop 27 is xhigh, 9 is
-    medium on the 37-cell track). Snapshots: `open`, `moved`, `reverted`, `picked`, `kept`."""
+    """Ctrl-T's effort popup, end to end: opened at `medium` (the default), one → moves the knob, Esc
+    closes it (the toolbar is still at medium), Ctrl-T + ← + Enter sets `low`, then /exit.
+    The popup covers the toolbar, so the waits follow the knob's cell (stop 18 is high, 0 is low on
+    the 37-cell track). Snapshots: `open`, `moved`, `reverted`, `picked`, `kept`."""
     t = _Pty(width, height)
     hint = "esc cancel"
     try:
@@ -375,13 +375,13 @@ def run_slider(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> d
         t.key(b"\x14")  # Ctrl-T
         t.wait("open", hint, timeout=timeout)
         t.key(b"\x1b[C")  # →
-        t.wait("moved", "━" * 27 + "●", timeout=timeout)
+        t.wait("moved", "━" * 18 + "●", timeout=timeout)
         t.key(b"\x1b")  # Esc: a lone escape is flushed by prompt_toolkit after a short delay
         t.gone("reverted", hint, timeout=timeout)
         t.key(b"\x14")
         t.wait("picked-open", hint, timeout=timeout)
         t.key(b"\x1b[D")  # ←
-        t.wait("picked", "━" * 9 + "●", timeout=timeout)
+        t.wait("picked", "●" + "─" * 36, timeout=timeout)
         t.key(b"\r")  # Enter: keep
         t.gone("kept", hint, timeout=timeout)
         t.type("/exit")

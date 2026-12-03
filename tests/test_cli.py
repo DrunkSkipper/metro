@@ -170,6 +170,16 @@ def test_max_agents_zero_is_a_value_not_unset() -> None:
     assert apply_overrides(replace(Config(), max_agents=2), build_parser().parse_args(["hi"])).max_agents == 2
 
 
+def test_keep_turns_flags_are_values_not_unset() -> None:
+    """`--keep-thinking-turns 0` sends every turn's thinking; it must not read as "not given"."""
+    ns = build_parser().parse_args(["hi", "--keep-thinking-turns", "0", "--keep-results-turns", "5"])
+    assert apply_overrides(Config(), ns).keep_thinking_turns == 0
+    assert apply_overrides(Config(), ns).keep_results_turns == 5
+    assert apply_overrides(Config(), build_parser().parse_args(["hi"])).keep_thinking_turns == 1  # the default
+    kept = apply_overrides(replace(Config(), keep_results_turns=4), build_parser().parse_args(["hi"]))
+    assert kept.keep_results_turns == 4  # the config's, with the flag absent
+
+
 def test_no_clear_keeps_the_shell_page() -> None:
     assert apply_overrides(Config(), build_parser().parse_args(["hi"])).clear_screen
     assert not apply_overrides(Config(), build_parser().parse_args(["--no-clear"])).clear_screen

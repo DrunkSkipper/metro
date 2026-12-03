@@ -67,7 +67,7 @@ class ToolResultBlock:
     content: str
     is_error: bool = False
     summary: str = ""  # the tool's one line for the frontends ("" = the content's first lines)
-    diff: str = ""  # a write tool's hunks for display; the content carries them for the model
+    diff: str = ""  # a write tool's hunks for display; the model's content carries their ranges
     duration_ms: float | None = None  # how long the call took; the frontends' row under its result
     truncated: bool = False  # the content shown to the model was cut: the `· truncated` note
 
@@ -305,7 +305,7 @@ class ToolOutput:
     is_error: bool = False
     truncated: bool = False
     summary: str = ""  # one line for the frontends; "" = the content's first lines
-    diff: str = ""  # a write tool's hunks for display; the content carries them for the model
+    diff: str = ""  # a write tool's hunks for display; the model's content carries their ranges
     usage: Usage | None = None  # what the tool spent on the model itself (the Agent tool's
     # sub-agent): added to the turn's totals, since the loop never sees those requests
     api_turns: int = 0  # …and how many requests that was

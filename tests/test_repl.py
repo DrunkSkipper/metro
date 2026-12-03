@@ -1463,11 +1463,12 @@ async def test_cancel_during_a_runtime_swap_still_completes_it(tmp_path: Path) -
 async def test_ctrl_t_opens_the_effort_slider_popup_enter_sets_esc_cancels(tmp_path: Path) -> None:
     """The slider is a Float over the input block, never a prompt row; h / l move the pick,
     Enter sets it, Esc / Ctrl-C close with the level untouched, and nothing is printed."""
-    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    cfg = replace(Config(), effort="high")
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
     try:
         out = io.StringIO()
         rt.provider.effort = "high"  # the real provider starts with the config's level
-        repl = Repl(replace(Config(), scroll="terminal"), tmp_path, runtime=rt, out=out, history=None)
+        repl = Repl(replace(cfg, scroll="terminal"), tmp_path, runtime=rt, out=out, history=None)
         assert repl.model.effort == "high" and repl.effort_pick is None
         popup = repl.pt.app.layout.container.children[1].floats[0].content  # a ConditionalContainer
         assert not popup.filter()

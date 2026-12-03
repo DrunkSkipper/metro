@@ -30,7 +30,7 @@ from metro.skills import SkillRegistry
 from metro.tools import ToolContext, ToolRegistry
 from metro.tools.agent import Agent, AgentRegistry
 from metro.tools.bash import Bash
-from metro.tools.files import builtin_tools
+from metro.tools.files import builtin_tools, seed_read_files
 from metro.tools.search import search_tools
 from metro.tools.skill import SkillTool
 from metro.types import Message, Usage
@@ -252,6 +252,8 @@ def build_runtime(
         on_activity=on_activity,
         hooks=hooks,
         checkpoints=checkpoints,
+        keep_thinking_turns=cfg.keep_thinking_turns,
+        keep_results_turns=cfg.keep_results_turns,
     )
     attach_agent(loop.tools, loop)
     return Runtime(
@@ -280,7 +282,8 @@ def resume_runtime(
     frontend: str = "terminal",
     on_activity: Callable[[str | None], None] | None = None,
 ) -> Runtime:
-    """Continue an existing transcript: same file (append), same frozen prompt, repaired tail."""
+    """Continue an existing transcript: same file (append), same frozen prompt, repaired tail, and the
+    read-before-write guard seeded from the transcript (`tools.files.seed_read_files`)."""
     cwd = (cwd or Path(meta.cwd)).resolve()
     saved: dict[str, list[Message]] = {}  # the transcript's checkpoints, for /resume <name>
     messages = load_session(meta, saved)
@@ -309,6 +312,7 @@ def resume_runtime(
         output_tokens=meta.tokens_out,
     )
     rt.loop.cost_usd = meta.cost_usd
+    seed_read_files(rt.loop.ctx, messages)
     return rt
 
 

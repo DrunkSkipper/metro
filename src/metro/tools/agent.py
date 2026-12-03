@@ -22,6 +22,7 @@ from typing import Any
 from metro.config import DEFAULT_MAX_TURNS
 from metro.loop import MAX_TURNS_REACHED, AgentLoop
 from metro.prompts import SUBAGENT_PROMPT
+from metro.provider import ProviderError
 from metro.session import NullSession
 from metro.tools import ToolContext, ToolOutput, ToolRegistry, schema, summary_of, truncate
 from metro.types import (
@@ -35,6 +36,11 @@ from metro.types import (
 
 MAX_RESULT_CHARS = 30_000
 CANCELLED = "[sub-agent cancelled by the user]"  # its call's result: the parent goes on
+# the last step's prompt when the step limit is reached (`AgentLoop.wrap_up`): no tools, the answer
+WRAP_UP_NOTE = (
+    "The step limit is reached: no more tools may run. Write your final answer now from what you have "
+    "— the findings with `file_path:line_number` references, then what is left undone; no preamble."
+)
 
 
 def _clamp_max_turns(value: Any, cap: int = DEFAULT_MAX_TURNS) -> int:
@@ -237,6 +243,8 @@ class Agent:
                     prices=parent.prices,
                     on_activity=None,  # the toolbar is the parent's
                     resume_gate=rec.gate if rec is not None else None,
+                    keep_thinking_turns=parent.keep_thinking_turns,  # the same wire view, a second turn ever
+                    keep_results_turns=parent.keep_results_turns,
                 )
                 if rec is not None:
                     rec.loop, rec.state = loop, "running"
@@ -267,6 +275,26 @@ class Agent:
                 rec.state = "done"
                 self._registry.changed()
             raise
+        wrapped = False
+        wrap_failed = ""
+        if error is not None and error.startswith(MAX_TURNS_REACHED) and not cancelled:
+            # at the cap the last message carried the tool calls, so its text is narration, not an
+            # answer: one step without tools writes the findings down (an error result here made the
+            # parent ask again and the work was done twice — 4 of 18 sub-agents, 2026-11-28..12-03)
+            try:
+                wrap = await loop.wrap_up(WRAP_UP_NOTE)
+            except ProviderError as e:  # the retries could not get through: the old result, and why
+                wrap_failed = f"; its last step failed: {e}"
+            else:
+                if wrap.text.strip():
+                    wrapped = True
+                    usage = usage + (wrap.usage or Usage())
+                    api_turns += 1
+                    if rec is not None:
+                        rec.usage, rec.api_turns = usage, api_turns
+                    answer = wrap.text.strip()
+        if rec is not None and rec.state == "cancelled":  # stopped from the menu while it wrapped up
+            return ToolOutput(CANCELLED, is_error=True, summary=summary_of(CANCELLED), usage=usage, api_turns=api_turns)
         if not cancelled and parent.hooks is not None:  # SubagentStop is the parent's moment
             outcome = await parent.hooks.run(
                 "SubagentStop",
@@ -289,15 +317,25 @@ class Agent:
                 api_turns=api_turns,
             )
         if error is not None:
-            if error.startswith(MAX_TURNS_REACHED):
+            capped = error.startswith(MAX_TURNS_REACHED)
+            if capped:
                 # at the cap there is no "higher max_turns" to ask for: the cap is `max_agent_turns`
                 at_cap = f" (it ran at the cap, {max_turns}: `max_agent_turns` in the config lifts it)"
                 hint = at_cap if max_turns >= self.max_turns_cap else " or a higher max_turns"
-                note = f"stopped after {max_turns} steps without finishing; ask again with a narrower prompt{hint}"
+                note = f"stopped after {max_turns} steps without finishing; ask again with a narrower prompt{hint}{wrap_failed}"
             else:
                 note = error
             body = (answer + "\n\n" if answer else "") + f"[{note}]"
-            return ToolOutput(body, is_error=True, summary=summary_of(body), usage=usage, api_turns=api_turns)
+            body, truncated = truncate(body, MAX_RESULT_CHARS)
+            # with the wrap-up's answer the result is what it found, not an error
+            return ToolOutput(
+                body,
+                is_error=not wrapped,
+                truncated=truncated,
+                summary=summary_of(body),
+                usage=usage,
+                api_turns=api_turns,
+            )
         if not answer:
             body = "(the sub-agent produced no answer)"
             return ToolOutput(body, is_error=True, summary=body, usage=usage, api_turns=api_turns)

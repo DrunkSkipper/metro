@@ -370,7 +370,9 @@ def test_theme_files_without_a_config_file(tmp_path: Path, monkeypatch: pytest.M
 def test_effort_per_provider_with_flag_override_and_validation() -> None:
     from metro.config import EFFORT_LEVELS
 
-    assert Config().active_provider().effort == "high"  # the API's own default level
+    assert (
+        Config().active_provider().effort == "medium"
+    )  # thinking was 64 % of all output tokens at `high` (the 44 sessions of 2026-11-28..12-03)
     assert EFFORT_LEVELS == ("low", "medium", "high", "xhigh", "max")
     cfg = apply_toml(Config(), {"providers": {"zai": {"effort": "xhigh"}}})
     assert cfg.active_provider().effort == "xhigh"
@@ -379,6 +381,19 @@ def test_effort_per_provider_with_flag_override_and_validation() -> None:
         apply_toml(Config(), {"providers": {"zai": {"effort": "ultra"}}})
     with pytest.raises(ConfigError, match="effort must be one of"):
         apply_toml(Config(), {"effort": "ultra"})
+
+
+def test_wire_pruning_turns_parse_and_validate() -> None:
+    """`keep_thinking_turns` / `keep_results_turns`: what the wire keeps of earlier turns (`prune.py`),
+    0 = everything; a negative or non-integer value is a config error, not a silent default."""
+    assert (Config().keep_thinking_turns, Config().keep_results_turns) == (1, 2)
+    cfg = apply_toml(Config(), {"keep_thinking_turns": 0, "keep_results_turns": 3})
+    assert (cfg.keep_thinking_turns, cfg.keep_results_turns) == (0, 3)
+    for bad in (-1, 1.5, True, "two"):
+        with pytest.raises(ConfigError, match="must be an integer >= 0"):
+            apply_toml(Config(), {"keep_thinking_turns": bad})
+    with pytest.raises(ConfigError, match="keep_results_turns must be an integer"):
+        apply_toml(Config(), {"keep_results_turns": -2})
 
 
 def test_classifier_model_top_level_per_provider_and_the_fast_fallback() -> None:

@@ -7,7 +7,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import pytest
-from conftest import Call, FakeProvider, FakeTool, Say, collect, make_loop
+from conftest import Call, Calls, FakeProvider, FakeTool, Say, collect, make_loop
 
 from metro.app import build_runtime, resume_runtime
 from metro.config import Config
@@ -206,6 +206,33 @@ async def test_resume_runtime_appends_to_same_transcript(tmp_path: Path) -> None
     types = [r["type"] for r in read_records(rt2.session.path)]
     assert "session_resume" in types and types.count("turn_end") == 2
     assert find_session("latest", cwd=tmp_path).turns == 2
+
+
+async def test_resume_seeds_the_read_before_write_guard_from_the_transcript(tmp_path: Path) -> None:
+    """The guard is per process; a resumed runtime registers the files its transcript leaves the model
+    knowing while they still hold that (`tools.files.seed_read_files`): after Read → Update — the
+    auto-restart's case — the next Update goes through with no re-read, and a file changed since is
+    left out — the guard still asks for the Read."""
+    (tmp_path / "a.txt").write_text("one\ntwo\n")
+    (tmp_path / "b.txt").write_text("x\n")
+    edit = {"path": "a.txt", "old_string": "two", "new_string": "2"}
+    fake = FakeProvider([Calls(("Read", {"path": "a.txt"}), ("Read", {"path": "b.txt"})), Say("done"), Call("Update", edit), Say("edited")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    await collect(rt.loop, "read them")
+    await collect(rt.loop, "edit a")
+    assert (tmp_path / "a.txt").read_text() == "one\n2\n"
+    await rt.aclose()
+    (tmp_path / "b.txt").write_text("changed since\n")
+    rt2 = resume_runtime(Config(), find_session("latest", cwd=tmp_path), provider=fake)
+    try:
+        assert set(rt2.loop.ctx.read_files) == {(tmp_path / "a.txt").resolve()}
+        update = rt2.loop.tools.get("Update")
+        out = await update.run({"path": "a.txt", "old_string": "one", "new_string": "1"}, rt2.loop.ctx)
+        assert not out.is_error and (tmp_path / "a.txt").read_text() == "1\n2\n"
+        out = await update.run({"path": "b.txt", "old_string": "changed", "new_string": "x"}, rt2.loop.ctx)
+        assert out.is_error and "not been read" in out.content and (tmp_path / "b.txt").read_text() == "changed since\n"
+    finally:
+        await rt2.aclose()
 
 
 async def test_resume_repairs_orphaned_tail(tmp_path: Path) -> None:

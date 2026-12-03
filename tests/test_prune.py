@@ -1,0 +1,118 @@
+"""What the API is shown of an old transcript (`prune.wire_messages`): pure message arithmetic."""
+
+from __future__ import annotations
+
+from metro.loop import assert_pairing
+from metro.prune import OMITTED, turn_numbers, wire_messages
+from metro.types import Message, Role, TextBlock, ThinkingBlock, ToolResultBlock, ToolUseBlock, summary_message, user_message
+
+
+def assistant(*blocks: object, **kw: object) -> Message:
+    return Message(role=Role.ASSISTANT, content=list(blocks), **kw)  # type: ignore[arg-type]
+
+
+def transcript() -> list[Message]:
+    """Two finished turns and a third under way. Turn 1 thought at length and read a big file; turn 2
+    thought, read a small one and got a prompt injected with the results; turn 3's read is answered."""
+    return [
+        user_message("q1"),
+        assistant(ThinkingBlock("t" * 300), TextBlock("a"), ToolUseBlock("r1", "Read", {"path": "big"})),
+        user_message(blocks=[ToolResultBlock("r1", "x" * 2000)]),
+        assistant(TextBlock("done")),
+        user_message("q2"),
+        assistant(ThinkingBlock("t2"), ToolUseBlock("r2", "Read", {"path": "small"})),
+        user_message(blocks=[ToolResultBlock("r2", "y" * 100), TextBlock("The user sent this while you were working: more")]),
+        assistant(TextBlock("done 2")),
+        user_message("q3"),
+        assistant(ThinkingBlock("t3"), ToolUseBlock("r3", "Read", {"path": "big"})),
+        user_message(blocks=[ToolResultBlock("r3", "z" * 1000)]),
+    ]
+
+
+def test_turn_numbers_count_prompts_not_results() -> None:
+    assert turn_numbers(transcript()) == [0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2]
+    assert turn_numbers([]) == []
+    # a results message before any prompt (a repaired tail) is before the first turn
+    assert turn_numbers([user_message(blocks=[ToolResultBlock("r", "x")])]) == [-1]
+
+
+def test_the_wire_keeps_the_current_turn_whole_and_trims_the_earlier_ones() -> None:
+    full = transcript()
+    wire = wire_messages(full)
+    assert [m.role for m in wire] == [m.role for m in full] and wire[0] is full[0]  # a new list, the untouched messages themselves
+    assert_pairing(wire)
+    # turn 1: the thinking is gone, the big result is its head and a note; the text and the call stay
+    assert wire[1].content == [TextBlock("a"), ToolUseBlock("r1", "Read", {"path": "big"})]
+    stub = wire[2].tool_results()[0]
+    assert stub.content == "x" * 200 + "…\n" + OMITTED.format(n=1799) and not stub.is_error
+    assert wire[2].tool_results()[0].tool_use_id == "r1" and wire[1].id == full[1].id
+    # turn 2 (the previous one): its thinking is left out too, its small result and the injected prompt stay
+    assert wire[5].content == [ToolUseBlock("r2", "Read", {"path": "small"})]
+    assert wire[6].content == full[6].content
+    # turn 3: everything as it is
+    assert wire[8:] == full[8:] and all(a is b for a, b in zip(wire[8:], full[8:], strict=True))
+    # the transcript itself is untouched
+    assert isinstance(full[1].content[0], ThinkingBlock) and full[2].tool_results()[0].content == "x" * 2000
+
+
+def test_the_keep_counts_say_how_many_recent_turns_stay_whole_and_zero_keeps_all() -> None:
+    full = transcript()
+    wire = wire_messages(full, keep_thinking_turns=2)
+    assert isinstance(wire[5].content[0], ThinkingBlock) and wire[1].content[0] == TextBlock("a")
+    wire = wire_messages(full, keep_results_turns=3)
+    assert wire[2].tool_results()[0].content == "x" * 2000 and wire[1].content[0] == TextBlock("a")
+    everything = wire_messages(full, keep_thinking_turns=0, keep_results_turns=0)
+    assert everything == full and [m is f for m, f in zip(everything, full, strict=True)] == [True] * len(full)
+
+
+def test_a_stub_keeps_whole_head_lines_and_never_empties_a_message() -> None:
+    text = "line one\nline two\nline three\n" + "x" * 1000
+    m = wire_messages(
+        [
+            user_message("q"),
+            assistant(ToolUseBlock("r", "Bash", {"command": "ls"})),
+            user_message(blocks=[ToolResultBlock("r", text)]),
+            user_message("next"),
+        ],
+        keep_results_turns=1,  # two turns only: the current one keeps its results, the earlier one not
+    )[2]
+    stub = m.tool_results()[0].content
+    # whole head lines only, at most PRUNE_HEAD_LINES of them (a long one is cut at PRUNE_HEAD_CHARS:
+    # the first test's 200 x's); the note counts exactly what is gone
+    head = stub[: stub.rindex("\n… [")]
+    assert head == "line one\nline two\nline three"
+    assert stub.endswith(OMITTED.format(n=len(text) - len(head)))
+    # a message of thinking alone in an old turn goes as it was: empty content is not a shape the API takes
+    old = wire_messages([user_message("q"), assistant(ThinkingBlock("only")), user_message("next")])[1]
+    assert old.content == [ThinkingBlock("only")]
+
+
+def test_an_error_result_is_stubbed_like_any_other_and_the_frontends_fields_are_dropped() -> None:
+    """A failed command's output is old like any other; the stub carries none of the record's fields."""
+    big = ToolResultBlock("r", "e" * 900, is_error=True, summary="s", diff="@@ -1 +1 @@", truncated=True)
+    wire = wire_messages(
+        [user_message("q"), assistant(ToolUseBlock("r", "Bash", {})), user_message(blocks=[big]), user_message("next")],
+        keep_results_turns=1,
+    )
+    stub = wire[2].tool_results()[0]
+    assert stub.is_error and stub.content == "e" * 200 + "…\n" + OMITTED.format(n=699)  # the cut line's … is kept, and counted
+    assert stub.summary == stub.diff == "" and not stub.truncated
+    assert (big.summary, big.diff, big.truncated) == ("s", "@@ -1 +1 @@", True)  # the transcript's block untouched
+
+
+def test_a_summary_and_a_stop_hook_continuation_start_turns_like_a_prompt() -> None:
+    """A compaction summary and a Stop hook's continuation are user messages without results: each
+    starts a turn on the wire, as `is_prompt` draws the renderers' — and the summary itself carries
+    nothing to prune."""
+    messages = [
+        *transcript()[:4],
+        summary_message("earlier"),
+        user_message("A Stop hook blocked the end of the turn — continue: more"),
+        assistant(ThinkingBlock("t4"), ToolUseBlock("r4", "Read", {})),
+        user_message(blocks=[ToolResultBlock("r4", "z" * 900)]),
+    ]
+    assert turn_numbers(messages)[4:] == [1, 2, 2, 2]
+    wire = wire_messages(messages)
+    assert not any(isinstance(b, ThinkingBlock) for b in wire[1].content)  # turn 0's thinking is gone
+    assert wire[2].tool_results()[0].content.endswith(OMITTED.format(n=1799))
+    assert isinstance(wire[6].content[0], ThinkingBlock) and wire[7].tool_results()[0].content == "z" * 900

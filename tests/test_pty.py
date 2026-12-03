@@ -37,7 +37,7 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
     # the lower rule carries vim's mode in vim's own words over its fill, bold; the hint row under
     # the toolbar does not (the fixture prompts in vi insert mode)
     assert rows[y + 1] == "─ -- INSERT -- " + "─" * 65 and screen.buffer[y + 1][2].bold
-    assert rows[y + 2].startswith("✻") and "effort high" in rows[y + 2]
+    assert rows[y + 2].startswith("✻") and "effort medium" in rows[y + 2]  # the default level
     assert "yolo mode" in rows[y + 3] and "Shift+Tab" in rows[y + 3] and "INSERT" not in rows[y + 3]
     assert {screen.buffer[r][79].bg for r in (y, y + 3)} == {"272822"}  # the input and hint rows sit on the ground
     assert "done" in "\n".join(rows[: y - 1]) and "api turn" in "\n".join(rows[: y - 1])
@@ -117,14 +117,14 @@ def test_ctrl_t_effort_slider_is_a_popup_over_the_input_block() -> None:
     box = popup(shots["open"])
     assert popup_rows(shots["open"]) == list(range(y, len(rows)))  # the block's bottom four rows
     assert box[0].startswith("╭─ effort") and box[1].endswith("max │")
-    assert box[2] == "│ " + "━" * 18 + "●" + "─" * 18 + " │"  # the knob under high (stop 18)
+    assert box[2] == "│ " + "━" * 9 + "●" + "─" * 27 + " │"  # the knob under medium (stop 9 of 37)
     assert box[3] == "╰── ←/→ move · enter set · esc cancel ──╯"
     assert shots["open"].display[y - 1].startswith("─")  # the upper rule stays above the box
     assert "›" not in shots["open"].display[y] and "✻" not in "\n".join(shots["open"].display)  # noqa: RUF001
-    assert "━" * 27 + "●" in popup(shots["moved"])[2]  # xhigh
-    assert popup_rows(shots["reverted"]) == [] and "effort high" in toolbar(shots["reverted"])
-    assert "━" * 9 + "●" in popup(shots["picked"])[2]  # medium
-    assert popup_rows(shots["kept"]) == [] and "effort medium" in toolbar(shots["kept"])
+    assert "━" * 18 + "●" in popup(shots["moved"])[2]  # high
+    assert popup_rows(shots["reverted"]) == [] and "effort medium" in toolbar(shots["reverted"])
+    assert popup(shots["picked"])[2] == "│ " + "●" + "─" * 36 + " │"  # low, the first stop
+    assert popup_rows(shots["kept"]) == [] and "effort low" in toolbar(shots["kept"])
     # nothing moved: the block is where it was, with the input back
     assert [input_row(shots[s]) for s in ("startup", "reverted", "kept")] == [y] * 3
     assert shots["kept"].display[y - 1].startswith("─")
@@ -165,7 +165,7 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     )  # the screen is full: the summary is the last output row
     open_ = shots["open"]
     assert input_y(open_) == y and input_row(open_) == "› /"  # noqa: RUF001 — the block stays
-    assert "effort high" in (toolbar(open_) or "")
+    assert "effort medium" in (toolbar(open_) or "")
     full = [
         "  /agents           the running sub-agents: select one, see its history, pause …",
         "  /btw <question>   ask a side question outside the session, nothing kept",
@@ -198,7 +198,7 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     assert above_rule(shots["widened"]) == full
     closed = shots["closed"]
     assert input_row(closed) == "› /effort" and above_rule(closed) == [""] * 6  # noqa: RUF001
-    assert toolbar(closed) is not None and "effort high" in toolbar(closed)  # the block is whole again
+    assert toolbar(closed) is not None and "effort medium" in toolbar(closed)  # the block is whole again
     values = shots["values"]
     assert input_row(values) == "› /effort"  # plus a trailing space the screen does not show  # noqa: RUF001
     assert above_rule(values) == ["", "  low", "  medium", "  high", "  xhigh", "  max"]

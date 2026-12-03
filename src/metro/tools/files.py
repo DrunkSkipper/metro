@@ -1,9 +1,10 @@
 """File tools: Read, Write, Update, list_dir.
 
 Writes are confined to the write roots (cwd + the memory dir + /tmp + metro's own checkout); reads are
-unrestricted. Write and Update answer with a one-line summary and a unified diff of
-the change: the model checks where its edit landed, the REPL shows the summary line, Ctrl-O the
-diff — the output carries both apart (`summary`, `diff`) for the frontends.
+unrestricted. Write and Update answer with a one-line summary and where the change landed (the hunks'
+line ranges): the model wrote the new text and checks where it went, the REPL shows the summary line,
+Ctrl-O the diff — the output carries the hunks apart (`diff`) for the frontends, and `seed_read_files`
+lets a resumed session edit what its transcript shows it read.
 """
 
 from __future__ import annotations
@@ -11,18 +12,24 @@ from __future__ import annotations
 import asyncio
 import difflib
 import os
+import re
+import stat
+from collections.abc import Sequence
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
 from metro.tools import Probe, ToolContext, ToolOutput, probe, schema, truncate
+from metro.types import Message, ToolResultBlock, ToolUseBlock
 
 MAX_READ_CHARS = 50_000
 MAX_READ_LINES = 2000
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_DIR_ENTRIES = 2000
-MAX_DIFF_LINES = 100  # the diff sent back to the model; the summary line carries the totals
+MAX_DIFF_LINES = 100  # the hunks the frontends show; the summary line carries the totals
 DIFF_CONTEXT = 3
+_NUMBERED = re.compile(r"^\s*(\d+)\t(.*)$")  # Read's line: `cat -n` style, a tab after the number
+_TOTAL = re.compile(r"^\[showing lines \d+-\d+ of (\d+)")  # a partial read's note names the file's line count
 
 _PATH = {
     "type": "string",
@@ -112,7 +119,7 @@ class WriteFile:
     description = (
         "Write a whole file (creating parent directories as needed), replacing its content if it "
         "exists. An existing file must have been read in this session first. The result is a "
-        "summary line and, when replacing a file, a unified diff of the change. Only paths inside "
+        "summary line and, when replacing a file, where the change landed (the hunks' line ranges). Only paths inside "
         "the working directory, the memory directory, /tmp and metro's own source can be written."
     )
     input_schema = schema(
@@ -146,8 +153,8 @@ class UpdateFile:
         "a list of pairs applied in one pass — every change you can see now in this file goes in "
         "one call, and the answer is one diff. Each old_string must match the file text exactly "
         "(whitespace included) and be unique unless replace_all is true. The file must have been "
-        "read in this session and unchanged since. The result is a summary line and a unified "
-        "diff; an anchor that is not found comes back with the nearest lines, so the retry needs no Read."
+        "read in this session and unchanged since. The result is the summary line and the hunks' "
+        "line ranges; an anchor that is not found comes back with the nearest lines, so the retry needs no Read."
     )
     input_schema = schema(
         {
@@ -311,30 +318,34 @@ async def _writable(path_arg: str, ctx: ToolContext, verb: str, *, must_exist: b
 
 
 async def _changed(target: Path, ctx: ToolContext, old: str, new: str, note: str = "") -> ToolOutput:
-    """The write tools' answer: a summary line, then the unified diff — together in the content
-    for the model, apart (`summary`, `diff`) for the frontends. The diff is worked out in a
-    thread: on a multi-megabyte file it is the one slow step, and the status line must not
-    stall on it."""
-    diff, added, removed, cut = await asyncio.to_thread(_diff, old, new)
+    """The write tools' answer: a summary line and the hunks' line ranges for the model — it wrote the
+    new text — and the hunks apart (`diff`) for the frontends, cut at MAX_DIFF_LINES there. The diff
+    is worked out in a thread: on a multi-megabyte file it is the one slow step, and the status line
+    must not stall on it."""
+    diff, added, removed, cut, headers = await asyncio.to_thread(_diff, old, new)
     name = _display(target, ctx)
     if not (added or removed):
         return ToolOutput(f"Updated {name} (no changes)", summary=f"Updated {name} (no changes)")
     summary = f"Updated {name} ({note}+{added} -{removed})"
-    return ToolOutput(f"{summary}\n{diff}", truncated=cut, summary=summary, diff=diff)
+    # the ranges were 1.7M chars of hunk bodies over the 44 sessions of 2026-11-28..12-03, each
+    # carried for the rest of its turn
+    return ToolOutput(f"{summary}\n{headers}", truncated=cut, summary=summary, diff=diff)
 
 
-def _diff(old: str, new: str) -> tuple[str, int, int, bool]:
+def _diff(old: str, new: str) -> tuple[str, int, int, bool, str]:
     """Unified diff hunks of old → new, without the ---/+++ headers (the summary names the file):
-    the text, the added and removed line counts over the whole change, and whether the hunks were
-    cut at MAX_DIFF_LINES."""
+    the text, the added and removed line counts over the whole change, whether the hunks were
+    cut at MAX_DIFF_LINES, and every hunk's `@@` line — read before the cut, so a change with more
+    hunks than fit keeps all its ranges."""
     hunks = difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True), n=DIFF_CONTEXT, lineterm="")
     lines = [ln for hunk in hunks for ln in hunk.split("\n") if ln][2:]
     added = sum(1 for ln in lines if ln.startswith("+"))
     removed = sum(1 for ln in lines if ln.startswith("-"))
+    headers = "\n".join(ln for ln in lines if ln.startswith("@@"))
     cut = len(lines) > MAX_DIFF_LINES
     if cut:
         lines = [*lines[:MAX_DIFF_LINES], f"… ({len(lines) - MAX_DIFF_LINES} more lines)"]
-    return "\n".join(lines), added, removed, cut
+    return "\n".join(lines), added, removed, cut, headers
 
 
 def _display(target: Path, ctx: ToolContext) -> str:
@@ -343,6 +354,127 @@ def _display(target: Path, ctx: ToolContext) -> str:
         return str(target.relative_to(ctx.root.resolve()))
     except ValueError:
         return str(target)
+
+
+def _file_lines(text: str) -> list[str]:
+    """A file's lines as Read numbers them: the trailing newline's empty split dropped."""
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _read_view(content: str) -> tuple[int, list[str], int] | None:
+    """A Read result back as (first line, the lines it showed, the file's line count), or None when
+    it is not the file's text: an error, a truncated read (the 50k cut leaves a marker among the
+    lines), or anything unnumbered. The count is the `of N` of a partial read's note; a read without
+    the note ran to the end, so its own rows say it."""
+    first: int | None = None
+    rows: list[str] = []
+    total: int | None = None
+    for line in content.split("\n"):
+        if not line:
+            continue  # the empty last split
+        if m := _TOTAL.match(line):
+            total = int(m.group(1))
+            continue
+        m = _NUMBERED.match(line)
+        if not m:
+            return None  # the truncation marker, or a line Read did not number
+        n = int(m.group(1))
+        if first is None:
+            first = n
+        if n != first + len(rows):
+            return None
+        rows.append(m.group(2))
+    if first is None:
+        return None
+    return first, rows, total if total is not None else first + len(rows) - 1
+
+
+def _apply(lines: list[str], args: dict[str, Any], target: Path) -> list[str] | None:
+    """An Update's recorded edits on lines the transcript says the file had — the tool's own
+    `_edits`/`_locate`/`_splice`, so the replay lands where the real edit did. None when the anchor
+    misses (a trailing newline Read's rows cannot show is tried both ways)."""
+    edits = _edits(args)
+    if isinstance(edits, str):
+        return None
+    for text in ("\n".join(lines) + "\n", "\n".join(lines)):
+        spans, problem = _locate(text, edits, str(target))
+        if not problem:
+            return _file_lines(_splice(text, spans))
+    return None
+
+
+def _disk_lines(target: Path) -> tuple[list[str], float] | None:
+    """A regular, not oversized, non-binary file's lines and its mtime as read; None for anything
+    else (a FIFO included: reading one would block)."""
+    try:
+        st = target.stat()
+        if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
+            return None
+        data = target.read_bytes()
+    except OSError:
+        return None
+    if b"\0" in data[:8192]:
+        return None
+    return _file_lines(data.decode("utf-8", errors="replace")), st.st_mtime
+
+
+def seed_read_files(ctx: ToolContext, messages: Sequence[Message]) -> int:
+    """After a resume (`app.resume_runtime`): the files the transcript leaves the model knowing count
+    as read here, when what it last saw is still what is on disk. The guard is per process
+    (`ToolContext.read_files`), so a restarted session was refused with "has not been read" on its
+    first Update of a file — 40 times over the 44 sessions of 2026-11-28..12-03 — each a failed step
+    and a re-read of the whole file, its content already in the transcript; the auto-restart fires
+    right after an Update, so the replay follows the edits: a whole Read sets the file's lines, a
+    Write its content, an Update its recorded edits; a partial Read's region is kept apart. A file
+    is registered when its final lines are the disk's (the region, when that is all the model saw,
+    at the same line count). The mtime recorded is the file's now, so a change after this still
+    trips the guard. Returns how many files were registered."""
+    known: dict[Path, list[str] | None] = {}  # a file's lines as the transcript leaves them; None = cannot be followed
+    regions: dict[Path, tuple[int, list[str], int] | None] = {}  # a partial read: (first line, its lines, the count then); None = stale
+    uses: dict[str, tuple[str, dict[str, Any]]] = {}
+    for m in messages:
+        for b in m.content:
+            if isinstance(b, ToolUseBlock):
+                uses[b.id] = (b.name, b.input)
+                continue
+            if not isinstance(b, ToolResultBlock) or b.is_error:
+                continue
+            name, inp = uses.get(b.tool_use_id, ("", {}))
+            arg = inp.get("path") or inp.get("file_path")
+            if not isinstance(arg, str):
+                continue
+            target = ctx.resolve_read(arg).resolve()
+            if name in ("Read", "read_file"):
+                view = _read_view(b.content)
+                if view is None:
+                    continue  # nothing reliable shown: what the model had before stands
+                if view[0] == 1 and len(view[1]) == view[2]:
+                    known[target], regions[target] = view[1], None
+                elif known.get(target) is None:  # a region, while no whole state supersedes it
+                    regions[target] = view
+            elif name in ("Write", "write_file"):
+                content = inp.get("content")
+                known[target], regions[target] = (_file_lines(content) if isinstance(content, str) else None), None
+            elif name in ("Update", "update_file", "edit_file"):
+                regions[target] = None
+                if target in known:
+                    known[target] = _apply(known[target], inp, target) if known[target] is not None else None
+    candidates = [(t, s, len(s), 0) for t, s in known.items() if s is not None]
+    candidates += [(t, region[1], region[2], region[0] - 1) for t, region in regions.items() if region is not None and known.get(t) is None]
+    registered = 0
+    for target, lines, total, offset in candidates:
+        disk = _disk_lines(target)
+        if disk is None:
+            continue
+        on_disk, mtime = disk
+        if len(on_disk) != total or on_disk[offset : offset + len(lines)] != lines:
+            continue
+        ctx.read_files[target] = mtime
+        registered += 1
+    return registered
 
 
 def _count_lines(content: str) -> int:

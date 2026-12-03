@@ -110,7 +110,7 @@ class AnthropicProvider:
         base_url: str | None = None,
         cache_control: bool = True,
         thinking: dict[str, Any] | None = None,
-        effort: str = "high",
+        effort: str = "medium",
         http_client: Any = None,
         timeout: Any = None,
     ) -> None:

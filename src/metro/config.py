@@ -16,6 +16,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
+from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS
 from metro.status import StatusTheme
 from metro.theme import Theme, default_theme, resolve_theme, themes_from_dir
 from metro.types import Prices
@@ -86,7 +87,9 @@ class ProviderConfig:
     cache_control: bool = True
     thinking: dict[str, Any] | None = None
     auto_mode_model: str = ""  # classifier model for -p auto; empty = the provider's fast_model, else the main model
-    effort: str = "high"  # reasoning effort sent as output_config.effort (EFFORT_LEVELS)
+    # reasoning effort sent as output_config.effort (EFFORT_LEVELS). `medium`: thinking was 64 % of
+    # all output tokens over the 44 sessions of 2026-11-28..12-03 at `high`, ~6.7 h of 10.5 h of API time
+    effort: str = "medium"
 
     def resolve_key(self) -> str:
         if self.key_env and os.environ.get(self.key_env, "").strip():
@@ -278,6 +281,8 @@ class Config:
     prices: dict[str, Prices] = field(default_factory=dict)
     compact_at: float = 0.8
     keep_turns: int = 2
+    keep_thinking_turns: int = DEFAULT_KEEP_THINKING_TURNS  # the wire keeps the last N turns' thinking (`prune.py`); 0 = all of it
+    keep_results_turns: int = DEFAULT_KEEP_RESULTS_TURNS  # …and the last N turns' tool results whole
     permissions: dict[str, list[str]] = field(default_factory=default_permissions)
     write_roots: list[Path] = field(default_factory=list)  # extra roots beyond cwd + memory dir
     shell: str = "/bin/zsh"
@@ -358,6 +363,8 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "no_status",
         "compact_at",
         "keep_turns",
+        "keep_thinking_turns",
+        "keep_results_turns",
         "shell",
     ):
         if key in data:
@@ -365,6 +372,9 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
     if scalars:
         if scalars.get("effort") is not None and scalars["effort"] not in EFFORT_LEVELS:
             raise ConfigError(f"effort must be one of {', '.join(EFFORT_LEVELS)}")
+        for key in ("keep_thinking_turns", "keep_results_turns"):
+            if key in scalars and (isinstance(scalars[key], bool) or not isinstance(scalars[key], int) or scalars[key] < 0):
+                raise ConfigError(f"{key} must be an integer >= 0 (0 keeps everything)")
         cfg = replace(cfg, **scalars)
     providers = dict(cfg.providers)
     for name, pdata in (data.get("providers") or {}).items():

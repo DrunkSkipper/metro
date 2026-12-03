@@ -67,7 +67,7 @@ metro telegram [--cwd DIR] [--allow CHAT_ID]…   headless, driven from Telegram
 ```
 
 Flags: `--provider` `--model` `--base-url` `--max-tokens` `--effort low|medium|high|xhigh|max`
-`--max-turns` `-p/--permission-mode auto|ask|yolo` `--scroll metro|terminal` (metro by default)
+`--max-turns` `--keep-thinking-turns N` `--keep-results-turns N` `-p/--permission-mode auto|ask|yolo` `--scroll metro|terminal` (metro by default)
 `--sessions [all]` `--no-auto-restart`
 `--no-mcp` `--no-hooks` `--no-status` `--no-clear` `--config FILE` `--cwd DIR` `--version`. `doctor` and `telegram` reuse the
 same parser (`--resume` and a prompt are ignored there). Hooks — Claude Code's format, from
@@ -162,7 +162,7 @@ cyan = "#66d9ef bold"
 code_theme = "ansi_dark"   # or ansi_light, monokai, dracula, …
 ```
 
-Effort (`[providers.<name>] effort`, default `high`; `--effort`; Ctrl-T opens a slider popup
+Effort (`[providers.<name>] effort`, default `medium`; `--effort`; Ctrl-T opens a slider popup
 over the prompt — `h`/`l`/arrows move, Enter sets, Esc cancels — and `/effort [level]` sets it
 directly; the toolbar shows the level): sent as
 `output_config.effort` (`low` `medium` `high` `xhigh` `max`, the API's own set) alongside
@@ -341,6 +341,20 @@ driver. Phase 2 is three things the harness leans on others for:
       - *Thinking.* 5.3M chars of it against 0.2M of text — ~65 % of the output tokens. Not a cut by
         itself: mechanical turns (a rename, a colour) do not need `effort high`, and the prompt should
         say when to lower it.
+      - *Second reading (2026-12-03, 44 sessions, 114 turns, 3.8k steps, 30 h wall): where the carried
+        context goes.* Every step re-sends the transcript: of 1.1B carried tokens 67.5 % was earlier
+        turns' history (sessions end at 500–725k; `compact_at` 0.8 × 1M is never reached — 1 compaction
+        in 44 sessions), 9.7 % this turn's thinking (resent thinking is billed as input: a
+        thinking-dominated step's context growth equalled its output), 5.9 % Read results, 5.4 % system
+        + tools, 4.5 % Update (its input and the diff echo). Wall: API 10.5 h (10 s/step), tool
+        execution 5 h, 13.3 h waiting on asks. Cuts landed: the wire view (`prune.py`: earlier turns'
+        thinking left out, big results of older turns stubbed — ~55 % of what was carried), the Update
+        echo reduced to the hunk ranges (1.7M chars), `read_files` seeded on resume (40 refused Updates
+        after restarts), a capped sub-agent's findings returned as a result (4 of 18 were asked again),
+        Bash cut at 10k (the 30k cap only met file dumps), `effort` default `medium` (thinking was 64 %
+        of output tokens), the prompt's two rules (Grep over shell `rg`; an experiment over a long
+        trace), CLAUDE.md 49k → 30k chars (the prompt 78k → 56k). Open: 348 re-reads of
+        unchanged files (30 % of Reads) and 812 single-Update steps (21 %) — the anchor protocol's cost.
       - *The loop's own scripts.* `tests/fixtures/_pty.py` settles 0.4 s after every wait (~80 waits a
         run) and boots a Python child per scenario (~1 s each, the whole app imported); with xdist the
         two overlap, alone they are the second-order cut.
@@ -488,6 +502,11 @@ driver. Phase 2 is three things the harness leans on others for:
 | 2026-12-03 | `StatusModel.observe(ev, chars=)` is the front-ends' event intake (the REPL and the chat each wrote it; a dead `Compaction` branch went from both); `types.is_prompt` is the renderers' turn boundary and `Printer.replay` reads `turn_usage_lines` instead of walking again; `Popups` owns the two popups (one open at a time, the completion list under `none_open`); `transcript.ViewerCache` owns the Ctrl-O rows, out of `repl.py`; `ReplDriver` in conftest names the internals the tests drive | the review: the same ten lines in two front-ends, the turn walk twice in `render.py`, the popup exclusion pairwise in two toggles, 15 concerns in one class. The call line and the diff box stay two implementations on purpose — SGR rows and viewer fragments, different widths. The viewer's test drives the cache's names, not the Repl's |
 | 2026-12-03 | The read-only concurrency test proves it with an event handshake, not a 40 ms wall-clock bound | a bound that tight flakes under xdist load; a handshake cannot |
 | 2026-12-03 | Four follow-ups, each asked for first: `StatusModel.observe` zeroes `cached` on `CompactionFinished`; the pty fixture builds its Repls inside the loop; `[tools] shell` is gone (the top-level `shell` is the key, said in the error); a step's PreToolUse hooks run in parallel, one run per call, the answers in model order | the `Compaction` branch both front-ends carried was never yielded, so after an in-turn compaction the `↓` stand-in subtracted a stale cache; the fixture's `resume` children constructed a Repl outside `asyncio.run`, where a carried draft dies on prompt_toolkit's validation (the real path, `cli._run`, is inside); two keys for one setting since phase 2; hooks ran one after the other, each up to its timeout, before any tool started — Claude Code runs them at once (a test with two hooks waiting for each other's file pins it) |
+| 2026-12-03 | The wire view (`prune.py`, `AgentLoop.wire()`): a request sends the last turn's thinking and the last two turns' tool results in full; older thinking is left out, older big results keep their first lines and a note. `keep_thinking_turns` / `keep_results_turns` (0 = off), `doctor`'s "pruned wire" row | every step resends the transcript: 67.5 % of the 1.1B carried tokens over 44 sessions were earlier turns' history, roughly half old thinking (billed as input when resent — measured) and old results; the record keeps everything; the set changes only where a prompt starts, so the prefix holds between prompts; Z.ai accepts the shape (doctor) |
+| 2026-12-03 | `Update`/`Write` answer the model with the summary line and the hunks' ranges; the hunks ride `ToolOutput.diff` to the frontends only | the model wrote the new text — the body was 1.7M chars over 44 sessions, 21M tokens carried, a near doubling of every edit's footprint |
+| 2026-12-03 | A resumed runtime seeds `read_files` from the transcript (`tools.files.seed_read_files`: a replay per file — a whole Read's lines, a Write's content, an Update's recorded edits — registered while the result is the disk's) | the guard is per process: 40 "has not been read" refusals right after `/restart`/`--resume`, each a failed step and a re-read of a file whose content was already in the transcript |
+| 2026-12-03 | A sub-agent at its step cap gets one last step without tools (`AgentLoop.wrap_up`) and its answer is the result — the findings and a note, not an error; `Bash` output is cut at 10k chars with a hint toward Read; `effort` defaults to `medium` | an error made the parent ask again — 4 of 18 sub-agents' work done twice; the 30k cap was only ever met by file dumps (p90 result 3.4k); thinking was 64 % of all output tokens and 6.7 h of 10.5 h of API time at `high`, concentrated in 155 steps over 10k chars |
+| 2026-12-03 | Prompt: searches go to the `Grep` tool (read-only — no permission decision, runs beside its siblings), a mental trace past a few dozen lines becomes an experiment; the project CLAUDE.md trimmed to contracts, commands and traps (49k → 30k chars) | 1,050 shell `rg` segments against 165 Grep calls, each a sequential, classified step; 155 steps of >10k-char thinking traced prompt_toolkit internals in prose; the project CLAUDE.md was 62 % of the 78k-char prompt and ~90 % of what a short turn carries |
 
 ## Home (`~/.metro`)
 

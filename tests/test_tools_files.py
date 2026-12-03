@@ -8,7 +8,8 @@ from pathlib import Path
 import pytest
 
 from metro.tools import ToolContext
-from metro.tools.files import ListDir, ReadFile, UpdateFile, WriteFile, builtin_tools
+from metro.tools.files import ListDir, ReadFile, UpdateFile, WriteFile, builtin_tools, seed_read_files
+from metro.types import Message, Role, ToolResultBlock, ToolUseBlock, user_message
 
 
 @pytest.fixture
@@ -67,9 +68,9 @@ async def test_write_requires_read_for_existing(ctx: ToolContext) -> None:
     assert "Write creates it" in (await UpdateFile().run({"path": "missing.txt", "old_string": "a", "new_string": "b"}, ctx)).content
     await ReadFile().run({"path": "a.txt"}, ctx)
     out = await WriteFile().run({"path": "a.txt", "content": "replaced\n"}, ctx)
-    # replacing a file answers with the summary line and the diff against what was there
-    assert not out.is_error and out.content.startswith("Updated a.txt (+1 -3)\n@@ -1,3 +1 @@\n")
-    assert "-two" in out.content and "+replaced" in out.content
+    # replacing a file answers with the summary line and where it landed; the hunks are the frontends'
+    assert not out.is_error and out.content == "Updated a.txt (+1 -3)\n@@ -1,3 +1 @@"
+    assert out.diff == "@@ -1,3 +1 @@\n-one\n-two\n-three\n+replaced"
 
 
 async def test_update_file_semantics(ctx: ToolContext) -> None:
@@ -81,8 +82,10 @@ async def test_update_file_semantics(ctx: ToolContext) -> None:
     out = await UpdateFile().run({"path": "a.txt", "old_string": "two", "new_string": "two"}, ctx)
     assert out.is_error and "identical" in out.content
     out = await UpdateFile().run({"path": "a.txt", "old_string": "two", "new_string": "TWO"}, ctx)
-    # the summary, then the hunk with its context lines — what changed, not the new text
-    assert not out.is_error and out.content == ("Updated a.txt (1 replacement, +1 -1)\n@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three")
+    # the summary and the hunk's range on the wire — where it landed, not the new text the model
+    # just wrote — the hunk with its context lines for the frontends
+    assert not out.is_error and out.content == "Updated a.txt (1 replacement, +1 -1)\n@@ -1,3 +1,3 @@"
+    assert out.diff == "@@ -1,3 +1,3 @@\n one\n-two\n+TWO\n three"
     assert (ctx.root / "a.txt").read_text() == "one\nTWO\nthree\n"
     assert "does not exist" in (await UpdateFile().run({"path": "new.txt", "old_string": "a", "new_string": "b"}, ctx)).content
     # ambiguous match needs replace_all or more context
@@ -101,9 +104,9 @@ async def test_update_file_diff_is_cut_but_counts_everything(ctx: ToolContext) -
     out = await UpdateFile().run({"path": "big.txt", "old_string": "l", "new_string": "L"}, ctx)
     assert out.is_error  # 400 matches: replace_all is required, nothing was written
     out = await UpdateFile().run({"path": "big.txt", "old_string": "l", "new_string": "L", "replace_all": True}, ctx)
-    lines = out.content.splitlines()
-    assert lines[0] == "Updated big.txt (400 replacements, +400 -400)"  # the totals are whole
-    assert out.truncated and len(lines) == 102 and lines[-1].endswith("more lines)")
+    lines = out.diff.splitlines()
+    assert out.content.startswith("Updated big.txt (400 replacements, +400 -400)\n@@ ")  # the totals, then the ranges
+    assert out.truncated and len(lines) == 101 and lines[-1].endswith("more lines)")  # the header and 100 cut hunks lines
 
 
 async def test_update_file_detects_staleness(ctx: ToolContext) -> None:
@@ -120,8 +123,8 @@ async def test_update_file_edits_apply_in_one_pass(ctx: ToolContext) -> None:
     await ReadFile().run({"path": "d.txt"}, ctx)
     edits = [{"old_string": "one", "new_string": "1"}, {"old_string": "four", "new_string": "4"}]
     out = await UpdateFile().run({"path": "d.txt", "edits": edits}, ctx)
-    assert not out.is_error and out.content.startswith("Updated d.txt (2 edits, +2 -2)\n@@ -1,4 +1,4 @@\n")
-    assert "-one" in out.content and "+4" in out.content and (ctx.root / "d.txt").read_text() == "1\ntwo\nthree\n4\n"
+    assert not out.is_error and out.content == "Updated d.txt (2 edits, +2 -2)\n@@ -1,4 +1,4 @@"
+    assert "-one" in out.diff and "+4" in out.diff and (ctx.root / "d.txt").read_text() == "1\ntwo\nthree\n4\n"
     # one miss writes nothing: the error names the edit and shows the nearest lines — no Read for the retry
     edits = [{"old_string": "two", "new_string": "2"}, {"old_string": "thrae", "new_string": "3"}]
     out = await UpdateFile().run({"path": "d.txt", "edits": edits}, ctx)
@@ -151,3 +154,137 @@ async def test_list_dir(ctx: ToolContext) -> None:
     out = await ListDir().run({"path": "sub"}, ctx)
     assert "b.txt" in out.content
     assert "not a directory" in (await ListDir().run({"path": "a.txt"}, ctx)).content
+
+
+async def test_seed_read_files_registers_what_the_transcript_read_while_it_matches(ctx: ToolContext) -> None:
+    """A resumed session's read-before-write guard starts empty; the transcript's Read and Write
+    results refill it for the files that still hold what the model saw — a whole read, the region of
+    a partial one, a Write's content — and skip the rest (a changed file, an error, a truncated read)."""
+    (ctx.root / "sub" / "b.txt").write_text("x\ny\n")  # two lines, so a one-line read is partial
+    whole = await ReadFile().run({"path": "a.txt"}, ctx)
+    partial = await ReadFile().run({"path": "sub/b.txt", "offset": 1, "limit": 1}, ctx)
+    assert "[showing lines 1-1 of 2" in partial.content
+    written = await WriteFile().run({"path": "w.txt", "content": "new\n"}, ctx)
+    assert not written.is_error
+    messages = [
+        Message(
+            role=Role.ASSISTANT,
+            content=[
+                ToolUseBlock("r1", "Read", {"path": "a.txt"}),
+                ToolUseBlock("r2", "read_file", {"path": str(ctx.root / "sub" / "b.txt"), "offset": 1, "limit": 1}),
+                ToolUseBlock("w1", "Write", {"path": "w.txt", "content": "new\n"}),
+                ToolUseBlock("e1", "Read", {"path": "a.txt"}),
+            ],
+        ),
+        user_message(
+            blocks=[
+                ToolResultBlock("r1", whole.content),
+                ToolResultBlock("r2", partial.content),
+                ToolResultBlock("w1", written.content),
+                ToolResultBlock("e1", "File does not exist: a.txt", True),
+            ]
+        ),
+    ]
+    fresh = ToolContext(root=ctx.root, write_roots=ctx.write_roots)
+    assert fresh.read_files == {}
+    assert seed_read_files(fresh, messages) == 3
+    a, b, w = (ctx.root / "a.txt").resolve(), (ctx.root / "sub" / "b.txt").resolve(), (ctx.root / "w.txt").resolve()
+    assert set(fresh.read_files) == {a, b, w} and fresh.read_files[a] == a.stat().st_mtime
+    # the seeded guard is the live one: an Update goes through, and a change after the seeding trips it
+    out = await UpdateFile().run({"path": "w.txt", "old_string": "new", "new_string": "newer"}, fresh)
+    assert not out.is_error and w.read_text() == "newer\n"
+    later = fresh.read_files[a] + 10
+    os.utime(a, (later, later))
+    out = await UpdateFile().run({"path": "a.txt", "old_string": "two", "new_string": "2"}, fresh)
+    assert out.is_error and "modified since" in out.content
+    # a file that no longer holds what the transcript read is not registered at all: a.txt changed
+    # on disk, w.txt was edited through the tool since — only b.txt's region still matches
+    (ctx.root / "a.txt").write_text("changed\n")
+    again = ToolContext(root=ctx.root, write_roots=ctx.write_roots)
+    assert seed_read_files(again, messages) == 1 and set(again.read_files) == {b}
+    out = await UpdateFile().run({"path": "a.txt", "old_string": "changed", "new_string": "x"}, again)
+    assert out.is_error and "not been read" in out.content
+    out = await UpdateFile().run({"path": "sub/b.txt", "old_string": "y", "new_string": "Y"}, again)
+    assert not out.is_error and b.read_text() == "x\nY\n"
+    # a region stops counting once the file grew past the line count Read reported
+    b.write_text("x\nY\nz\n")
+    grown = ToolContext(root=ctx.root, write_roots=ctx.write_roots)
+    assert seed_read_files(grown, messages) == 0 and grown.read_files == {}
+
+
+def test_seed_read_files_skips_truncated_and_foreign_results(ctx: ToolContext) -> None:
+    rows = "\n".join(f"{i:>6}\tline {i}" for i in range(1, 4))
+    cut = f"{rows}\n… [1000 chars truncated] …\n   900\tline 900\n[output truncated; continue with offset=2]"
+    messages = [
+        Message(role=Role.ASSISTANT, content=[ToolUseBlock("t", "Read", {"path": "a.txt"})]),
+        user_message(blocks=[ToolResultBlock("t", cut, truncated=True)]),
+        Message(role=Role.ASSISTANT, content=[ToolUseBlock("g", "Grep", {"pattern": "one"})]),
+        user_message(blocks=[ToolResultBlock("g", "     1\tone")]),
+    ]
+    assert seed_read_files(ToolContext(root=ctx.root), messages) == 0
+
+
+async def test_seed_read_files_follows_the_sessions_edits(ctx: ToolContext) -> None:
+    """The restart case: Read, Update, (the process restarts), Update again. The replay applies the
+    transcript's own edits to the lines the Read showed, so the file counts as read while the disk
+    holds that result. A file changed on disk since is left out; so is an edit after a partial read,
+    whose unseen lines no one can vouch for."""
+    read = await ReadFile().run({"path": "a.txt"}, ctx)
+    edits = [{"old_string": "one", "new_string": "1"}]
+    first = await UpdateFile().run({"path": "a.txt", "old_string": "two", "new_string": "2"}, ctx)
+    second = await UpdateFile().run({"path": "a.txt", "edits": edits}, ctx)
+    assert not first.is_error and not second.is_error and (ctx.root / "a.txt").read_text() == "1\n2\nthree\n"
+    messages = [
+        Message(
+            role=Role.ASSISTANT,
+            content=[
+                ToolUseBlock("r", "Read", {"path": "a.txt"}),
+                ToolUseBlock("u1", "Update", {"path": "a.txt", "old_string": "two", "new_string": "2"}),
+                ToolUseBlock("u2", "Update", {"path": "a.txt", "edits": edits}),
+            ],
+        ),
+        user_message(
+            blocks=[ToolResultBlock("r", read.content), ToolResultBlock("u1", first.content), ToolResultBlock("u2", second.content)]
+        ),
+    ]
+    fresh = ToolContext(root=ctx.root, write_roots=ctx.write_roots)
+    assert seed_read_files(fresh, messages) == 1
+    out = await UpdateFile().run({"path": "a.txt", "old_string": "three", "new_string": "3"}, fresh)
+    assert not out.is_error and (ctx.root / "a.txt").read_text() == "1\n2\n3\n"
+    # changed on disk since (a formatter, an append): not registered, the Read is due
+    (ctx.root / "a.txt").write_text("1\n2\n3\n")
+    again = ToolContext(root=ctx.root, write_roots=ctx.write_roots)
+    assert seed_read_files(again, messages) == 0 and again.read_files == {}
+    out = await UpdateFile().run({"path": "a.txt", "old_string": "2", "new_string": "two"}, again)
+    assert out.is_error and "not been read" in out.content
+    # an edit after a partial read: the lines the read did not show are unknown. The region alone,
+    # with the file unchanged since, does count
+    (ctx.root / "p.txt").write_text("a\nb\nc\nd\n")
+    part = await ReadFile().run({"path": "p.txt", "offset": 1, "limit": 2}, ctx)
+    assert "of 4" in part.content
+    read_call = Message(role=Role.ASSISTANT, content=[ToolUseBlock("pr", "Read", {"path": "p.txt", "offset": 1, "limit": 2})])
+    region = [read_call, user_message(blocks=[ToolResultBlock("pr", part.content)])]
+    assert seed_read_files(ToolContext(root=ctx.root), region) == 1
+    upd = await UpdateFile().run({"path": "p.txt", "old_string": "b", "new_string": "B"}, ctx)
+    assert not upd.is_error
+    partial = [
+        Message(
+            role=Role.ASSISTANT,
+            content=[*read_call.content, ToolUseBlock("pu", "Update", {"path": "p.txt", "old_string": "b", "new_string": "B"})],
+        ),
+        user_message(blocks=[ToolResultBlock("pr", part.content), ToolResultBlock("pu", upd.content)]),
+    ]
+    assert seed_read_files(ToolContext(root=ctx.root), partial) == 0
+
+
+async def test_update_file_keeps_every_hunk_range_past_the_cut(ctx: ToolContext) -> None:
+    """Forty scattered edits make more hunk lines than the frontends' diff shows; the model's ranges
+    are read before that cut, so every one of them is named."""
+    (ctx.root / "many.txt").write_text("".join(f"x{i:02d} {k}\n" for i in range(40) for k in range(8)) + "end\n")
+    await ReadFile().run({"path": "many.txt"}, ctx)
+    edits = [{"old_string": f"x{i:02d} 7", "new_string": f"set {i:02d}"} for i in range(40)]
+    out = await UpdateFile().run({"path": "many.txt", "edits": edits}, ctx)
+    headers = out.content.split("\n")[1:]
+    assert not out.is_error and len(headers) == 40 and all(h.startswith("@@") for h in headers)
+    assert out.truncated and len(out.diff.splitlines()) == 101 and out.diff.endswith("more lines)")
+    assert out.diff.count("\n@@") + 1 == 12  # the cut copy keeps only the first hunks (9 lines a replacement)

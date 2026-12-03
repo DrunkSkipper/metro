@@ -19,7 +19,7 @@ from metro.tools import ToolContext, ToolOutput, schema, summary_of, truncate
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
 MAX_CAPTURE = 2 * 1024 * 1024  # per stream, kept: the head whole, the tail at half — the middle is dropped
-MAX_OUTPUT_CHARS = 30_000
+MAX_OUTPUT_CHARS = 10_000  # the p90 Bash result was 3.4k chars; the 30k cap only ever met file dumps (2026-11-28..12-03)
 GRACE = 2.0
 
 _ESCALATIONS: set[asyncio.Task] = set()  # keep SIGTERM->SIGKILL timers alive
@@ -190,6 +190,8 @@ class Bash:
             text += f"\n[exit {proc.returncode}]"
         text += f"\n[{elapsed:.1f}s]"
         content, truncated = truncate(text.rstrip("\n"), MAX_OUTPUT_CHARS)
+        if truncated:
+            content += "\n[narrow the command, or read a file with Read (offset, limit)]"
         # a non-zero exit is a failed call: an error tool_result for the model, a red bullet
         return ToolOutput(
             content,

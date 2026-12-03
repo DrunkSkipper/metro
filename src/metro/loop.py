@@ -26,6 +26,7 @@ from metro.prompts import (
     STOP_HOOK_NOTE,
 )
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
+from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS, wire_messages
 from metro.session import SessionSink
 from metro.tools import Tool, ToolContext, ToolRegistry, summary_of, validate_args
 from metro.types import (
@@ -158,6 +159,8 @@ class AgentLoop:
         resume_gate: asyncio.Event | None = None,  # a sub-agent's pause: awaited before each step
         hooks: Hooks | None = None,  # lifecycle hooks; None for a sub-loop (SubagentStop is the parent's)
         checkpoints: dict[str, list[Message]] | None = None,  # saved contexts, replayed from a transcript
+        keep_thinking_turns: int = DEFAULT_KEEP_THINKING_TURNS,  # what the wire keeps of earlier turns (`prune.py`); 0 = everything
+        keep_results_turns: int = DEFAULT_KEEP_RESULTS_TURNS,
     ) -> None:
         self.provider = provider
         self.model = model
@@ -185,6 +188,17 @@ class AgentLoop:
         self.hooks = hooks
         self.hook_context = ""  # what SessionStart's hooks printed: context for the first turn
         self._turn_st: _TurnState | None = None  # the running turn's state (`run_turn`): `streamed_chars` reads it
+        self.keep_thinking_turns = keep_thinking_turns
+        self.keep_results_turns = keep_results_turns
+
+    def wire(self) -> list[Message]:
+        """The transcript as a request sends it (`prune.wire_messages`): earlier turns' thinking and
+        big results left out. `self.messages` and the session record keep everything."""
+        return wire_messages(
+            self.messages,
+            keep_thinking_turns=self.keep_thinking_turns,
+            keep_results_turns=self.keep_results_turns,
+        )
 
     # -- plumbing -------------------------------------------------------------------
 
@@ -395,6 +409,23 @@ class AgentLoop:
         cost = usage.cost_usd(self.prices_for(self.model))
         yield TurnFinished(stop, usage, cost, 1, cancelled, usage.next_context)
 
+    async def wrap_up(self, note: str) -> Message:
+        """One last step without tools, for a sub-agent that ran out of its steps (`tools.agent`):
+        the note goes under the transcript as a user message and the answer is appended after it,
+        so the history view shows both; nothing is run. Its request goes through `_stream` (retries,
+        the wire view) and is not counted in any turn's usage — the caller accounts for it. A
+        `ProviderError` the retries could not get past is the caller's to report; the note stays in
+        the list either way."""
+        st = _TurnState()
+        self._append(user_message(note))
+        async for _ in self._stream(st, tools=[]):
+            pass
+        final = st.final
+        if final is None:
+            raise ProviderError("the wrap-up stream closed without a message")
+        self._append(final)
+        return final
+
     async def _steps(self, st: _TurnState) -> AsyncIterator[UIEvent]:
         consecutive_bad = 0
         for api_turn in itertools.count(1):
@@ -491,7 +522,7 @@ class AgentLoop:
                 async for ev in self.provider.stream(
                     model=self.model,
                     system=self.system if system is None else system,
-                    messages=self.messages if messages is None else messages,
+                    messages=self.wire() if messages is None else messages,
                     tools=self.tools.specs() if tools is None else tools,
                     max_tokens=self.max_tokens,
                 ):

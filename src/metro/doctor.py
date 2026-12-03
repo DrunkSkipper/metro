@@ -23,7 +23,7 @@ from metro.config import Config, ConfigError
 from metro.instructions import load_instructions, load_memory_index, memory_dir
 from metro.provider import AnthropicProvider
 from metro.provider.anthropic_provider import describe
-from metro.types import ToolSpec, Usage, block_to_dict, user_message
+from metro.types import Message, Role, StopReason, ToolResultBlock, ToolSpec, ToolUseBlock, Usage, block_to_dict, user_message
 
 FILLER = "The quick brown fox jumps over the lazy dog. " * 400  # ~3k tokens, cacheable prefix
 
@@ -218,6 +218,39 @@ async def probe_thinking(client: anthropic.AsyncAnthropic, model: str) -> list[R
     return [Row("thinking", "warn", "both shapes rejected: " + last[:300])]
 
 
+async def probe_pruned_wire(provider: AnthropicProvider, model: str) -> list[Row]:
+    """The shape `prune.wire_messages` sends once a session has a second turn: an earlier turn's
+    assistant tool_use without its thinking block (the provider's thinking is on), its result, then a
+    new user message. Anthropic strips older thinking itself and bills nothing for it; an endpoint
+    that insists on the block fails here, and `keep_thinking_turns = 0` is then the setting."""
+    echo = ToolSpec(
+        "echo",
+        "Echo the text back.",
+        {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
+    )
+    messages = [
+        user_message("Call the echo tool with text 'ping'."),
+        Message(role=Role.ASSISTANT, content=[ToolUseBlock("toolu_pruned", "echo", {"text": "ping"})], stop_reason=StopReason.TOOL_USE),
+        user_message(blocks=[ToolResultBlock("toolu_pruned", "pong")]),
+        user_message("Reply with exactly: done"),
+    ]
+    check = "pruned wire (older thinking left out)"
+    try:
+        final = None
+        async for ev in provider.stream(model=model, system="Use the tool when asked.", messages=messages, tools=[echo], max_tokens=256):
+            if type(ev).__name__ == "MessageDone":
+                final = ev.message
+        return [
+            Row(
+                check,
+                "ok" if final is not None else "warn",
+                f"accepted, stop={final.stop_reason if final else None}, reply={(final.text if final else '')[:40]!r}",
+            )
+        ]
+    except Exception as e:
+        return [Row(check, "warn", "rejected: " + _err(e)[:220] + " — set keep_thinking_turns = 0")]
+
+
 async def probe_limits(client: anthropic.AsyncAnthropic, model: str) -> list[Row]:
     rows: list[Row] = []
     try:
@@ -305,6 +338,17 @@ def local_rows(cfg: Config, cwd: Path) -> list[Row]:
         )
     except Exception as e:
         rows.append(Row("system prompt", "fail", str(e)))
+
+    def on_off(n: int) -> str:
+        return "everything" if n <= 0 else f"the last {n} turn(s)"
+
+    rows.append(
+        Row(
+            "wire pruning",
+            "info",
+            f"thinking kept for {on_off(cfg.keep_thinking_turns)}, tool results in full for {on_off(cfg.keep_results_turns)}",
+        )
+    )
     return rows
 
 
@@ -342,6 +386,7 @@ async def run(cfg: Config, *, verbose: bool = False, cwd: Path | None = None) ->
         rows += await probe_tool_use(provider, client, pc.model)
         rows += await probe_cache(client, pc.model)
         rows += await probe_thinking(client, pc.model)
+        rows += await probe_pruned_wire(provider, pc.model)
         rows += await probe_limits(client, pc.model)
     finally:
         await provider.close()

@@ -21,6 +21,7 @@ from conftest import (
 
 from metro.loop import PairingError, assert_pairing
 from metro.provider import ProviderError
+from metro.prune import OMITTED
 from metro.session import read_records
 from metro.types import (
     Allow,
@@ -35,6 +36,7 @@ from metro.types import (
     StopReason,
     TextBlock,
     TextDelta,
+    ThinkingBlock,
     ToolCallFinished,
     ToolCallStarted,
     ToolResultBlock,
@@ -427,6 +429,40 @@ async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path
     events = await collect(loop, "hi")
     done = next(e for e in events if isinstance(e, ToolCallFinished))
     assert done.preview == "x\ny" and done.diff == ""  # a tool that declares nothing
+
+
+async def test_a_request_sends_the_wire_and_the_transcript_keeps_everything(tmp_path: Path) -> None:
+    """`loop.wire()` is what the provider gets: the thinking of earlier turns and the big results of
+    the turn before the previous one are left out or stubbed (`prune.py`); `loop.messages` and the
+    session record keep the lot, and 0/0 turns sends everything."""
+    tool = FakeTool("Read", output="x" * 2000)
+    fake = FakeProvider(
+        [
+            Call("Read", {"text": "a"}, think="long thought"),
+            Say("done"),
+            Call("Read", {"text": "b"}, think="more"),
+            Say("done"),
+            Say("third"),
+        ]
+    )
+    loop = make_loop(fake, tmp_path, tools=[tool])
+    await collect(loop, "q1")
+    await collect(loop, "q2")
+    await collect(loop, "q3")
+    assert len(fake.requests[1]["messages"][1].content) == 2  # turn 1's second request: its thinking and the call, as sent
+    third = fake.requests[4]["messages"]  # turn 3's first request (two per turn)
+    assert third[1].content == [loop.messages[1].content[1]]  # turn 1's thinking gone from the wire
+    stub = third[2].tool_results()[0].content
+    assert stub.startswith("x" * 200) and stub.endswith(OMITTED.format(n=1799))
+    assert third[5].content == [loop.messages[5].content[1]]  # turn 2's thinking gone too, its call stays
+    assert third[6].tool_results()[0].content == "x" * 2000  # the previous turn's results are whole
+    assert isinstance(loop.messages[1].content[0], ThinkingBlock) and loop.messages[2].tool_results()[0].content == "x" * 2000
+    saved = [r for r in read_records(loop.session.path) if r.get("type") == "message"]
+    assert saved[2]["content"][0]["content"] == "x" * 2000  # the record is the audit log
+    loop.keep_thinking_turns = loop.keep_results_turns = 0
+    await collect(loop, "q4")
+    fourth = fake.requests[5]["messages"]
+    assert isinstance(fourth[1].content[0], ThinkingBlock) and fourth[2].tool_results()[0].content == "x" * 2000
 
 
 # -- mid-turn prompts -----------------------------------------------------------------------

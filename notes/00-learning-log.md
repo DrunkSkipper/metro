@@ -1784,3 +1784,49 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   pty fixture builds its Repls inside the loop; `[tools] shell` gone (top-level `shell` is the key);
   PreToolUse hooks of one step in parallel (`asyncio.gather`, answers in model order; a test with
   two hooks waiting for each other's file).
+
+## 2026-12-03 — the transcripts' anatomy, and seven cuts
+- did: a scratch decomposition of all 44 sessions (`notes/scratch/bloat.py`: every step's prompt
+  read back from the server's own usage — the growth between two steps is the previous output plus
+  its tool results, which calibrates chars→tokens; a block's cost is its tokens × the later steps
+  that carried it), then the approved list: `prune.py` + `AgentLoop.wire()` (earlier turns'
+  thinking left out, big results of older turns stubbed; `keep_thinking_turns` /
+  `keep_results_turns`, `doctor`'s "pruned wire" row — Z.ai accepts the shape), `Update`/`Write`
+  answering the model with the summary and the hunk ranges (the hunks ride `.diff` to the
+  frontends), `seed_read_files` on resume (a replay per file: a whole Read's lines, a Write's
+  content, an Update's recorded edits — registered while the result is the disk's), a capped
+  sub-agent's findings as a result (one last step without tools, `AgentLoop.wrap_up`), Bash cut at
+  10k with a hint, `effort` default `medium` (the slider scenario now starts at medium), two prompt
+  rules (Grep over shell `rg`; an experiment over a long trace), CLAUDE.md 49k → 30k. Tests:
+  `test_prune.py`, a wire-vs-record loop test, the seed tests (Read → Update → resume too), the
+  capped sub-agent's wrap-up (and its failure), the config knobs; README (a second reading under
+  Turn economy, five decisions rows). Then the review (standard + OCR) before the commit: three
+  mediums fixed — the seed only knew Read and Write results, so the restart-after-Update case it
+  was built for was still refused (now a per-file replay through the tool's own `_edits`/`_locate`/
+  `_splice`); a region was registered after the file grew (the `of N` count is checked now); hunk
+  ranges were read from the cut diff (read before the cut).
+- learned: two thirds of the 1.1B carried tokens were earlier turns' history — sessions end at
+  500–725k with `compact_at` 0.8 × 1M never reached — and roughly half of that is old thinking
+  (billed as input when resent: a thinking-dominated step's context growth equalled its output)
+  and old results the model re-fetched anyway (348 re-reads of unchanged files, 30 % of Reads).
+  Thinking was 64 % of output tokens and 6.7 h of 10.5 h of API time, concentrated: 155 steps
+  over 10k chars, the top 5 % of steps holding 54 %. Wall time: API 10.5 h, tools 5 h, 13.3 h
+  waiting on asks (138 asks; the top five waits are 8 h — the user away). Latency is flat with
+  context (median 4 s under 100k, 7 s over 400k): history costs cache reads and behaviour, not
+  speed. Of 46 "was modified" Update refusals 27 followed `ruff format`; of 47 "has not been
+  read" 40 came right after a restart. The "missing path" Update errors are the model omitting
+  the key, not a schema alias. The head of a pruned result is at most 3 whole lines (the slice
+  bounds the loop before the size check) — the test expected a cut fourth line. At the step cap
+  the last assistant message always carries the tool calls, so its text is narration: "its
+  findings" are not there to return, the sub-agent has to be asked for them (the wrap-up step).
+  A diff of a file whose unchanged blocks repeat (8 identical lines between edits) aligns as one
+  hunk — a hunk fixture needs unique lines.
+- broke: nothing in the tree; three of my own new tests were wrong before the code was (a
+  request index off by two — two requests per turn; `wire_messages` is keyword-only; a two-turn
+  fixture is never pruned at `keep_results_turns = 2`), and an Update through `ctx` changes the
+  file a later seeding is to match. Twice a shell heredoc appended to a file (the learning log,
+  `test_prune.py`) against the rule that the file tools are the only way in — caught both times,
+  the second by myself mid-act.
+- next: the compaction trigger (proposal 1, declined for now: sessions still reach 700k); the
+  anchor protocol's cost — 812 single-Update steps (21 %), `old_string` 35 % of Update input
+  chars; re-run `notes/turn-stats.py` and `bloat.py` over the sessions after these land.
