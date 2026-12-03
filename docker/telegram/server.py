@@ -1,0 +1,499 @@
+"""metro's Telegram MCP server as a long-lived HTTP daemon (the dockerised one).
+
+    docker compose up -d telegram            # 127.0.0.1:8765/mcp, streamable HTTP
+
+One process, one bot token, any number of metro instances and Claude Code sessions as clients:
+
+- **sending** is per call: `send_telegram(text, header, session)` goes to the user's chat, the first
+  line always the instance's name (`header`), markdown converted (`telegram_api.markdown_to_html`,
+  GFM tables as aligned blocks, 3800-char parts).
+- **the poll** is the daemon's: Telegram allows one long-poller per bot token, so the poller task
+  here is the only one, and `poll_telegram(session)` reads from an in-memory queue — filtered by
+  the router. A second poller (`metro mcp telegram --poll` beside this container) would be a 409:
+  `telegram_ui` starts none when `TELEGRAM_MCP_URL` is set.
+- **routing** (`Router`): a reply to a message an instance sent goes to that instance (the daemon
+  sees every send: `sent: {message_id → session}`); a message that replies to nothing goes to the
+  *default* session of its chat (the first to appear, or the one `/sessions` picked); a callback
+  goes to the session whose `ask_user` created the buttons (the session id is in the callback data).
+  A session is *live* while it polls (a heartbeat on every `poll_telegram`); silent for
+  `SESSION_TTL_S`, it leaves the list.
+- **the bot's own commands** are answered here, not by any instance: `/sessions` (an inline keyboard
+  of the live ones; a tap makes it the default), `/allow <id|@name>` and `/revoke <id|@name>` —
+  admin-only: the first whitelisted user is the admin.
+- **the whitelist**: only Telegram *users* in `whitelist.json` (the volume) are served; anyone else
+  is dropped without a reply — the offset still advances, so nothing piles up. Seeded on first
+  start from `TELEGRAM_ALLOWED_USERS` and from today's `~/.metro/telegram_chat_id` (a private
+  chat's id is its user's id), so the current user is never locked out. `@name` resolves through
+  the users the bot has *seen* (Telegram does not resolve arbitrary usernames).
+- **state on the volume** (`~/.metro/telegram/` by default): `offset.json` (the poller's, saved
+  after every batch `poll_telegram` returns — a restart replays at most that batch, never a day),
+  `whitelist.json`, `sessions.json` (the default per chat). `sent` is memory only.
+
+The token is the environment's (`METRO_BOT_TOKEN`), never in the image or on disk here.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import html
+import json
+import os
+import time
+from collections.abc import AsyncIterator
+from pathlib import Path
+from typing import Any
+
+from mcp.server.mcpserver.exceptions import ToolError
+
+from metro import __version__
+from metro.telegram_api import TelegramAPI, TelegramError, resolve_token, split_parts
+from metro.telegram_mcp import TelegramState
+
+SESSION_TTL_S = 600  # a session silent for this long leaves /sessions
+SENT_MAX = 4000  # message ids remembered for reply-to routing; older replies fall to the default
+
+
+class Store:
+    """JSON files on the volume, written atomically (a temp file and a rename)."""
+
+    def __init__(self, dir_: Path) -> None:
+        self.dir = dir_
+        dir_.mkdir(parents=True, exist_ok=True)
+
+    def read(self, name: str, default: Any) -> Any:
+        try:
+            return json.loads((self.dir / name).read_text())
+        except (OSError, ValueError):
+            return default
+
+    def write(self, name: str, data: Any) -> None:
+        tmp = self.dir / f"{name}.tmp"
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1))
+        tmp.replace(self.dir / name)
+
+
+class Whitelist:
+    """The Telegram users the bot serves: `{id: {username, name, added_by, at}}` on the volume,
+    seeded from the env (`TELEGRAM_ALLOWED_USERS`: ids or @names, comma-separated) and from the old
+    chat-id file on first start. The first id is the admin. Non-whitelisted users are dropped
+    silently. `seen` remembers every user who wrote (id → username), so `/allow @name` resolves."""
+
+    def __init__(self, store: Store, *, seed: tuple[str, ...] = (), chat_id_file: Path | None = None) -> None:
+        self.store = store
+        self.users: dict[str, dict[str, Any]] = {str(k): v for k, v in (store.read("whitelist.json", {}) or {}).items()}
+        self.seen: dict[str, str] = {}
+        for entry in seed:
+            self.add(entry, added_by="env")
+        if chat_id_file is not None and not self.users:
+            try:
+                chat_id = chat_id_file.read_text().strip()
+            except OSError:
+                chat_id = ""
+            if chat_id:
+                self.add(chat_id, added_by="chat-id file")
+
+    @property
+    def admin(self) -> str | None:
+        return next(iter(self.users), None)
+
+    def allows(self, user_id: str) -> bool:
+        return user_id in self.users
+
+    def add(self, who: str, *, added_by: str, name: str = "") -> str | None:
+        """`who`: an id, or `@name`/`name` resolved through `seen`. The id, or None when unknown."""
+        user_id = who.strip().lstrip("@")
+        if not user_id.isdigit():
+            user_id = next((i for i, u in self.seen.items() if u.lower() == user_id.lower()), "")
+        if not user_id.isdigit():
+            return None
+        self.users.setdefault(user_id, {"username": self.seen.get(user_id, ""), "name": name, "added_by": added_by, "at": int(time.time())})
+        self.store.write("whitelist.json", self.users)
+        return user_id
+
+    def revoke(self, who: str) -> str | None:
+        user_id = who.strip().lstrip("@")
+        if not user_id.isdigit():
+            user_id = next((i for i, u in self.seen.items() if u.lower() == user_id.lower()), "")
+        if user_id in self.users:
+            del self.users[user_id]
+            self.store.write("whitelist.json", self.users)
+            return user_id
+        return None
+
+    def remember(self, user_id: str, username: str) -> None:
+        if username:
+            self.seen[str(user_id)] = username.lstrip("@")
+
+
+class Router:
+    """Who gets an update. Pure logic over the daemon's tables; no I/O.
+
+    `sent` maps a message id to the session that sent it (the daemon records every send); a reply
+    to one of those goes to that session. Anything else goes to the chat's default session — the
+    first to register there, or the one `/sessions` picked — and, with no default yet, to whoever
+    claims it first (the first reader that asks). Callbacks carry their session in the data
+    (`ask_user` prefixes it: `f"{session}:{data}"`).
+    """
+
+    def __init__(self, defaults: dict[str, str] | None = None) -> None:
+        self.sent: dict[int, str] = {}
+        self.defaults: dict[str, str] = dict(defaults or {})
+        self.queue: list[dict[str, Any]] = []  # shaped updates, routed or not yet
+        self.claimed: set[int] = set()  # update ids handed out
+
+    def record_send(self, message_id: int, session: str) -> None:
+        self.sent[message_id] = session
+        if len(self.sent) > SENT_MAX:
+            for key in list(self.sent)[: len(self.sent) - SENT_MAX]:
+                del self.sent[key]
+
+    def register(self, session: str, chat_id: str) -> None:
+        self.defaults.setdefault(chat_id, session)
+
+    def set_default(self, chat_id: str, session: str) -> None:
+        self.defaults[chat_id] = session
+
+    def route(self, upd: dict[str, Any], chat_id: str) -> str | None:
+        """The session an update is for, or None: unrouted (claimed by the first reader)."""
+        if upd["kind"] == "callback" and ":" in upd.get("data", ""):
+            return upd["data"].split(":", 1)[0]
+        reply_to = upd.get("reply_to")
+        if reply_to is not None and reply_to in self.sent:
+            return self.sent[reply_to]
+        return self.defaults.get(chat_id)
+
+    def push(self, upd: dict[str, Any], chat_id: str) -> None:
+        session = self.route(upd, chat_id)
+        if session is not None:
+            upd["session"] = session
+        self.queue.append(upd)
+
+    def take(self, session: str) -> list[dict[str, Any]]:
+        """This session's updates: routed to it, or unclaimed ones — claimed here, once."""
+        mine, rest = [], []
+        for upd in self.queue:
+            if upd.get("session") == session:
+                mine.append(upd)
+            elif "session" not in upd and id(upd) not in self.claimed:
+                upd["session"] = session
+                self.claimed.add(id(upd))
+                mine.append(upd)
+            else:
+                rest.append(upd)
+        self.queue = rest
+        return mine
+
+
+class Sessions:
+    """The live instances: `{session: {name, chat_id, last_seen}}`, a heartbeat on every poll."""
+
+    def __init__(self, ttl: float = SESSION_TTL_S) -> None:
+        self.ttl = ttl
+        self.table: dict[str, dict[str, Any]] = {}
+
+    def beat(self, session: str, name: str, chat_id: str) -> None:
+        self.table[session] = {"name": name, "chat_id": chat_id, "last_seen": time.monotonic()}
+
+    def live(self, chat_id: str | None = None) -> list[tuple[str, dict[str, Any]]]:
+        now = time.monotonic()
+        for s in [s for s, v in self.table.items() if now - v["last_seen"] > self.ttl]:
+            del self.table[s]
+        return [(s, v) for s, v in self.table.items() if chat_id is None or v["chat_id"] == chat_id]
+
+
+def _touch(router: Router, sessions: Sessions, session: str, name: str, chat: str) -> None:
+    """A session is live in a chat: its heartbeat, and — the first of a chat — its default (until
+    `/sessions` says otherwise). What every tool with a `session` does first."""
+    router.register(session, chat)
+    sessions.beat(session, name, chat)
+
+
+class Daemon(TelegramState):
+    """The tools over the daemon's tables instead of one chat id: the user is the whitelist's, the
+    chat is the one a whitelisted user last wrote from (a private chat per user; groups: the
+    chat itself), the header is always the instance's name, every send is recorded for routing."""
+
+    def __init__(self, api: TelegramAPI, store: Store, whitelist: Whitelist, router: Router, sessions: Sessions) -> None:
+        super().__init__(api)
+        self.store = store
+        self.whitelist = whitelist
+        self.router = router
+        self.sessions = sessions
+        self.chats: dict[str, str] = {}  # user id → the chat to answer in
+        self.offset: int | None = store.read("offset.json", None)
+
+    # -- the user -------------------------------------------------------------------------------
+
+    def note_user(self, user: dict[str, Any], chat_id: str) -> None:
+        uid = str(user.get("id", ""))
+        self.whitelist.remember(uid, user.get("username") or "")
+        if uid and self.whitelist.allows(uid):
+            self.chats[uid] = chat_id
+
+    def current_chat_id(self) -> str | None:  # the write tools' "where to": the newest whitelisted user's chat
+        return next(reversed(self.chats.values()), None)
+
+    def _allow(self, chat_id: str) -> bool:
+        return chat_id in self.chats.values()  # the poller filters by user, see `shape`
+
+    def shape(self, upd: dict[str, Any]) -> list[dict[str, Any]]:
+        """The poller's filter: whitelisted users only, dropped silently otherwise; the shaped
+        record carries `from`, `reply_to`, and, for a callback, the session its data names."""
+        msg = upd.get("message") or upd.get("edited_message")
+        cb = upd.get("callback_query")
+        user = (msg or cb or {}).get("from") or {}
+        chat_id = str(((msg or {}).get("chat") or (cb or {}).get("message", {}).get("chat") or {}).get("id", ""))
+        self.note_user(user, chat_id)
+        uid = str(user.get("id", ""))
+        if not uid or not self.whitelist.allows(uid):
+            return []
+        if msg:
+            rec = {
+                "kind": "message",
+                "chat_id": chat_id,
+                "from": uid,
+                "message_id": msg["message_id"],
+                "text": msg.get("text") or "",
+                "date": msg.get("date"),
+            }
+            if (reply := msg.get("reply_to_message")) is not None:
+                rec["reply_to"] = reply.get("message_id")
+            return [rec]
+        if cb:
+            return [
+                {
+                    "kind": "callback",
+                    "callback_id": str(cb["id"]),
+                    "chat_id": chat_id,
+                    "from": uid,
+                    "message_id": (cb.get("message") or {}).get("message_id"),
+                    "data": cb.get("data") or "",
+                }
+            ]
+        return []
+
+    # -- the tools' bodies ----------------------------------------------------------------------
+
+    def header_for(self, user_header: str | None) -> str | None:
+        return (user_header or "metro").strip()  # plain text: split_parts bolds it; always the instance's name
+
+    async def send(self, text: str, header: str | None = None, session: str = "") -> str:
+        """The base `send`'s parts, each one's message id recorded for routing: a reply to any of
+        them goes back to `session`. `session` empty: an anonymous sender (no replies routed)."""
+        text = (text or "").strip()
+        if not text:
+            raise ToolError("error: empty text")
+        chat_id = self.current_chat_id()
+        if not chat_id:
+            raise ToolError("error: no whitelisted user has written to the bot yet — message it once")
+        parts = split_parts(text, self.header_for(header))
+        sent, errors = 0, []
+        for part in parts:
+            try:
+                msg = await self.api.send_message(chat_id, part)
+                sent += 1
+                if session and msg.get("message_id") is not None:
+                    self.router.record_send(int(msg["message_id"]), session)
+            except TelegramError as e:
+                errors.append(str(e))
+        summary = f"sent {sent}/{len(parts)} part(s)" + ("; " + "; ".join(errors) if errors else "")
+        if errors:
+            raise ToolError(summary)
+        return summary
+
+
+class TelegramDaemon:
+    """The HTTP app: the SDK's `MCPServer` over streamable HTTP, its tools over a `Daemon`, and the
+    poller task in the server's lifespan."""
+
+    def __init__(
+        self,
+        api: TelegramAPI,
+        *,
+        store_dir: Path,
+        seed_users: tuple[str, ...] = (),
+        chat_id_file: Path | None = None,
+        ttl: float = SESSION_TTL_S,
+        long_poll: int = 25,
+    ) -> None:
+        from mcp.server import MCPServer
+
+        self.store = Store(store_dir)
+        self.whitelist = Whitelist(self.store, seed=seed_users, chat_id_file=chat_id_file)
+        self.router = Router(self.store.read("sessions.json", {}))
+        self.sessions = Sessions(ttl)
+        self.daemon = Daemon(api, self.store, self.whitelist, self.router, self.sessions)
+        self.long_poll = long_poll
+        self.wake: asyncio.Event = asyncio.Event()  # set when the poller queues something
+        self.mcp = MCPServer("telegram", version=__version__, lifespan=self._lifespan)
+        self._tools()
+
+    @contextlib.asynccontextmanager
+    async def _lifespan(self, _server: Any) -> AsyncIterator[None]:
+        task = asyncio.create_task(self._poller(), name="telegram-poller")
+        try:
+            yield
+        finally:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+            self.store.write("sessions.json", self.router.defaults)
+
+    async def _poller(self) -> None:
+        """The one long-poller per bot token. Errors back off; the offset advances past everything
+        received (whitelisted or not), and is saved after every batch a client took."""
+        backoff = 1.0
+        while True:
+            try:
+                updates = await self.daemon.api.get_updates(self.daemon.offset, self.long_poll)
+            except TelegramError:
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 60)
+                continue
+            backoff = 1.0
+            for upd in updates:
+                self.daemon.offset = int(upd["update_id"]) + 1
+                for rec in self.daemon.shape(upd):
+                    await self._command_or_queue(rec)
+            self.wake.set()
+
+    async def _command_or_queue(self, rec: dict[str, Any]) -> None:
+        text = rec.get("text", "")
+        if rec["kind"] == "message" and text.startswith("/"):
+            if await self._command(rec, text):
+                return
+        if rec["kind"] == "callback" and rec.get("data", "").startswith("sess:"):
+            await self._pick_session(rec)  # a /sessions tap: the daemon's, answered here
+            return
+        self.router.push(rec, rec["chat_id"])
+        self.wake.set()
+
+    async def _pick_session(self, rec: dict[str, Any]) -> None:
+        session = rec["data"][len("sess:") :]
+        self.router.set_default(rec["chat_id"], session)
+        self.store.write("sessions.json", self.router.defaults)
+        name = self.sessions.table.get(session, {}).get("name", session)
+        await self.daemon.api.answer_callback_query(rec["callback_id"], f"→ {name}")
+        await self.daemon.api.send_message(rec["chat_id"], f"New messages go to <b>{html.escape(name)}</b>.")
+
+    async def _command(self, rec: dict[str, Any], text: str) -> bool:
+        """The bot's own commands, answered here. False when it is not one (an instance's `/new`,
+        `/cd`… go on to the default session)."""
+        cmd, _, arg = text[1:].partition(" ")
+        cmd = cmd.split("@")[0]  # `/sessions@botname` in a group
+        chat = rec["chat_id"]
+        if cmd == "sessions":
+            live = self.sessions.live(chat)
+            if not live:
+                await self.daemon.api.send_message(chat, "No metro instance is live.")
+                return True
+            keyboard = {
+                "inline_keyboard": [
+                    {"text": f"{v['name']}{'  (default)' if self.router.defaults.get(chat) == s else ''}", "callback_data": f"sess:{s}"}
+                    for s, v in live
+                ]
+            }
+            await self.daemon.api.send_message(chat, "Send new messages to:", reply_markup=keyboard)
+            return True
+        if cmd in ("allow", "revoke"):
+            if rec["from"] != self.whitelist.admin:
+                return True  # silently: not yours to do
+            uid = self.whitelist.add(arg, added_by=rec["from"]) if cmd == "allow" else self.whitelist.revoke(arg)
+            reply = f"{cmd} {uid}." if uid else f"Unknown user: {arg}. They must have written to the bot once."
+            await self.daemon.api.send_message(chat, reply)
+            return True
+        return False
+
+    def _tools(self) -> None:
+        from mcp.server.mcpserver.exceptions import ToolError
+
+        from metro.telegram_mcp import POLL_DESCRIPTION, SEND_DESCRIPTION
+
+        daemon, router, sessions = self.daemon, self.router, self.sessions
+
+        @self.mcp.tool(name="send_telegram", description=SEND_DESCRIPTION)
+        async def send_telegram(text: str, header: str | None = None, session: str = "") -> str:
+            """`header` is the instance's name (always the first line); `session` records the send
+            so a reply to it comes back to this instance."""
+            summary = await daemon.send(text, header)
+            if session:
+                _touch(router, sessions, session, (header or "metro").strip(), daemon.current_chat_id() or "")
+            return summary
+
+        @self.mcp.tool(name="edit_telegram", description="Edit a sent message in place (one part).")
+        async def edit_telegram(message_id: int, text: str, header: str | None = None) -> str:
+            return await daemon.edit(message_id, text, header)
+
+        @self.mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
+        async def poll_telegram(poll_seconds: int = 50, session: str = "") -> str:
+            if not session:
+                raise ToolError("error: poll_telegram needs `session` — the caller's session id")
+            chat = daemon.current_chat_id() or ""
+            _touch(router, sessions, session, sessions.table.get(session, {}).get("name") or session, chat)
+            out = await self.poll_for(session, max(1, min(int(poll_seconds), 50)))
+            self.store.write("offset.json", daemon.offset)
+            return json.dumps(out, ensure_ascii=False)
+
+        @self.mcp.tool(name="post_status", description="Post a plain status line (HTML, no header stamp); returns its message id.")
+        async def post_status(text: str) -> str:
+            return await daemon.post_status(text)
+
+        @self.mcp.tool(
+            name="ask_permission",
+            description="Post a permission question with inline buttons ([[label, callback_data], ...]); returns its message id.",
+        )
+        async def ask_permission(text: str, buttons: list[list[str]], session: str = "") -> str:
+            chat = daemon.current_chat_id()
+            if not chat:
+                raise ToolError("error: no whitelisted chat known yet")
+            stamped = [[label, f"{session}:{data}" if session and ":" not in data else data] for label, data in buttons]
+            return await daemon.ask(text, stamped)
+
+        @self.mcp.tool(name="answer_callback", description="Acknowledge an inline-keyboard press; optional text.")
+        async def answer_callback(callback_id: str, text: str | None = None) -> str:
+            return await daemon.answer(callback_id, text)
+
+    async def poll_for(self, session: str, seconds: int) -> list[dict[str, Any]]:
+        """This session's updates, waiting up to `seconds`; the callback ids are the daemon's."""
+        deadline = time.monotonic() + seconds
+        while True:
+            mine = self.router.take(session)
+            if mine:
+                return mine
+            left = deadline - time.monotonic()
+            if left <= 0:
+                return []
+            self.wake.clear()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.wake.wait(), left)
+
+    def app(self) -> Any:
+        return self.mcp.streamable_http_app()
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="metro-telegram")
+    p.add_argument("--host", default="127.0.0.1")
+    p.add_argument("--port", type=int, default=8765)
+    p.add_argument("--state", default=os.environ.get("TELEGRAM_STATE_DIR") or str(Path.home() / ".metro" / "telegram"))
+    args = p.parse_args(argv)
+    import uvicorn
+
+    api = TelegramAPI(resolve_token(), proxy=os.environ.get("TELEGRAM_PROXY") or None)
+    chat_file = Path.home() / ".metro" / "telegram_chat_id"
+    daemon = TelegramDaemon(
+        api,
+        store_dir=Path(args.state),
+        seed_users=tuple(u for u in os.environ.get("TELEGRAM_ALLOWED_USERS", "").split(",") if u.strip()),
+        chat_id_file=chat_file if chat_file.exists() else None,
+    )
+    uvicorn.run(daemon.app(), host=args.host, port=args.port, log_level="info", lifespan="on")
+    return 0
+
+
+__all__ = ["Daemon", "Router", "Sessions", "Store", "TelegramDaemon", "Whitelist", "main"]
+
+if __name__ == "__main__":
+    raise SystemExit(main())

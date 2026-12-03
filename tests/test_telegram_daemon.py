@@ -1,0 +1,223 @@
+"""The dockerised Telegram daemon's logic, without network or Docker: `docker/telegram/server.py`'s
+`Router`, `Whitelist`, `Sessions`, `Store` and `Daemon.shape` — the plan of 2026-12-03."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import sys
+from pathlib import Path
+
+import pytest
+
+_HERE = Path(__file__).resolve().parent
+_spec = importlib.util.spec_from_file_location("tg_server", _HERE.parent / "docker" / "telegram" / "server.py")
+tg = importlib.util.module_from_spec(_spec)
+sys.modules.setdefault("tg_server", tg)
+_spec.loader.exec_module(tg)
+
+
+class FakeAPI:
+    """What the daemon may call on the Bot API in these tests: every call recorded."""
+
+    def __init__(self) -> None:
+        self.calls: list[tuple[str, dict]] = []
+        self.next_id = 100
+
+    async def send_message(self, chat_id, text, reply_markup=None):
+        self.calls.append(("send", {"chat": chat_id, "text": text, "markup": reply_markup}))
+        self.next_id += 1
+        return {"message_id": self.next_id}
+
+    async def edit_message_text(self, chat_id, message_id, text, reply_markup=None):
+        self.calls.append(("edit", {"chat": chat_id, "id": message_id}))
+        return {"message_id": message_id}
+
+    async def answer_callback_query(self, callback_id, text=None):
+        self.calls.append(("answer", {"id": callback_id, "text": text}))
+        return True
+
+
+def wire(update_id: int, *, user: int, chat: int, text: str = "hi", reply_to: int | None = None, username: str = "u") -> dict:
+    msg = {"message_id": update_id * 10, "chat": {"id": chat}, "from": {"id": user, "username": username}, "text": text, "date": 0}
+    if reply_to is not None:
+        msg["reply_to_message"] = {"message_id": reply_to}
+    return {"update_id": update_id, "message": msg}
+
+
+def callback(update_id: int, *, user: int, chat: int, data: str) -> dict:
+    return {
+        "update_id": update_id,
+        "callback_query": {"id": f"cb{update_id}", "from": {"id": user}, "message": {"message_id": 5, "chat": {"id": chat}}, "data": data},
+    }
+
+
+# -- Router ----------------------------------------------------------------------------------
+
+
+def test_router_sends_replies_to_the_session_that_sent_the_message_and_the_rest_to_the_default() -> None:
+    r = tg.Router()
+    r.record_send(500, "A")
+    r.register("A", "1")
+    r.register("B", "1")  # the first registered is the default until /sessions says otherwise
+    assert r.route({"kind": "message", "reply_to": 500}, "1") == "A"
+    assert r.route({"kind": "message"}, "1") == "A"  # not a reply: the chat's default
+    r.set_default("1", "B")
+    assert r.route({"kind": "message"}, "1") == "B" and r.route({"kind": "message", "reply_to": 500}, "1") == "A"
+    assert r.route({"kind": "message", "reply_to": 999}, "2") is None  # another chat, no default, unknown reply
+    assert r.route({"kind": "callback", "data": "B:yes"}, "1") == "B"  # a button of B's ask: B's
+
+
+def test_router_take_claims_unrouted_updates_once_and_hands_each_session_its_own() -> None:
+    r = tg.Router()
+    r.record_send(500, "A")
+    a_reply = {"kind": "message", "reply_to": 500}
+    fresh = {"kind": "message"}
+    b_msg = {"kind": "callback", "data": "B:yes"}
+    for upd, chat in ((a_reply, "1"), (fresh, "1"), (b_msg, "1")):
+        r.push(upd, chat)
+    assert r.take("A") == [a_reply, fresh] and fresh["session"] == "A"  # A's reply, and the fresh one — A asked first
+    assert r.take("B") == [b_msg] and r.take("A") == [] and r.take("B") == []  # nothing twice
+    # A asked twice in a row: the second ask does not re-claim
+    r.push({"kind": "message"}, "1")
+    assert len(r.take("A")) == 1 and r.take("A") == []
+
+
+def test_router_forgets_old_sends_beyond_the_cap() -> None:
+    r = tg.Router()
+    for i in range(tg.SENT_MAX + 10):
+        r.record_send(i, "A")
+    assert len(r.sent) == tg.SENT_MAX and 0 not in r.sent and tg.SENT_MAX + 9 in r.sent
+
+
+def test_router_defaults_come_back_from_the_volume(tmp_path: Path) -> None:
+    store = tg.Store(tmp_path)
+    tg.Router(store.read("sessions.json", {"1": "A"}))  # a restart: the default survives
+    store.write("sessions.json", {"1": "B"})
+    assert tg.Router(store.read("sessions.json", {})).defaults == {"1": "B"}
+    assert store.read("nothing.json", [1]) == [1]  # a missing file: the default
+
+
+# -- Whitelist -------------------------------------------------------------------------------
+
+
+def test_whelist_serves_listed_users_only_and_seeds_from_env_and_the_old_chat_file(tmp_path: Path) -> None:
+    (tmp_path / "old_chat").write_text("4242\n")
+    store = tg.Store(tmp_path / "state")
+    wl = tg.Whitelist(store, seed=("7", "@alice"), chat_id_file=tmp_path / "old_chat")
+    assert wl.admin == "7" and set(wl.users) == {"7"}  # @alice: not seen yet — not added; the chat file only seeds an empty list
+    assert wl.allows("7") and not wl.allows("9")
+    wl.remember("11", "alice")
+    assert wl.add("@alice", added_by="7") == "11" and wl.allows("11")  # now resolvable through seen
+    assert wl.add("@nobody", added_by="7") is None
+    assert json.loads((tmp_path / "state" / "whitelist.json").read_text()).keys() == {"7", "11"}
+    assert wl.revoke("alice") == "11" and not wl.allows("11")  # by name too
+    again = tg.Whitelist(tg.Store(tmp_path / "state"))
+    assert again.users.keys() == {"7"}  # what was written is what is read back
+
+
+def test_whitelist_seeds_an_empty_list_from_the_chat_id_file(tmp_path: Path) -> None:
+    (tmp_path / "old_chat").write_text("4242\n")
+    wl = tg.Whitelist(tg.Store(tmp_path / "state"), chat_id_file=tmp_path / "old_chat")
+    assert wl.admin == "4242" and wl.allows("4242")
+
+
+# -- Sessions --------------------------------------------------------------------------------
+
+
+def test_sessions_expire_after_the_ttl() -> None:
+    s = tg.Sessions(ttl=100)
+    s.beat("A", "metro · a", "1")
+    s.beat("B", "metro · b", "1")
+    s.beat("C", "other", "2")
+    assert [x for x, _ in s.live("1")] == ["A", "B"] and [x for x, _ in s.live()] == ["A", "B", "C"]
+    s.table["A"]["last_seen"] -= 101
+    assert [x for x, _ in s.live("1")] == ["B"] and "A" not in s.table
+
+
+# -- Daemon.shape: the user filter -----------------------------------------------------------
+
+
+def test_daemon_shapes_only_whitelisted_users_and_remembers_everyone(tmp_path: Path) -> None:
+    store = tg.Store(tmp_path)
+    wl = tg.Whitelist(store, seed=("1",))
+    d = tg.Daemon(FakeAPI(), store, wl, tg.Router(), tg.Sessions())
+    assert d.shape(wire(1, user=1, chat=1, text="/sessions")) == [
+        {"kind": "message", "chat_id": "1", "from": "1", "message_id": 10, "text": "/sessions", "date": 0}
+    ]
+    assert d.shape(wire(2, user=2, chat=2, username="stranger")) == []  # dropped: not whitelisted
+    assert d.whitelist.seen == {"1": "u", "2": "stranger"}  # both remembered, for /allow @stranger
+    assert d.shape(callback(3, user=1, chat=1, data="A:yes"))[0]["data"] == "A:yes"
+    assert d.current_chat_id() == "1"  # the whitelisted user's chat is where sends go
+    rec = d.shape(wire(4, user=1, chat=1, reply_to=77))[0]
+    assert rec["reply_to"] == 77
+
+
+# -- the daemon's own commands ---------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_sessions_command_offers_the_live_instances_as_a_keyboard_and_a_tap_sets_the_default(tmp_path: Path) -> None:
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1")  # what a live instance's poll does
+    tg._touch(d.router, d.sessions, "B", "metro · b", "1")
+    assert await d._command({"chat_id": "1", "from": "1"}, "/sessions") is True
+    kind, call = api.calls[-1]
+    assert kind == "send" and [b["text"] for b in call["markup"]["inline_keyboard"]] == ["metro · a  (default)", "metro · b"]
+    assert [b["callback_data"] for b in call["markup"]["inline_keyboard"]] == ["sess:A", "sess:B"]
+    await d._command_or_queue(d.daemon.shape(callback(1, user=1, chat=1, data="sess:B"))[0])
+    assert d.router.defaults == {"1": "B"} and json.loads((tmp_path / "sessions.json").read_text()) == {"1": "B"}
+    assert api.calls[-2][0] == "answer" and "metro · b" in api.calls[-1][1]["text"]
+    assert d.router.queue == []  # the tap was the daemon's: nothing queued for an instance
+    # a /sessions with nothing live
+    d.sessions.table.clear()
+    assert await d._command({"chat_id": "1", "from": "1"}, "/sessions") and api.calls[-1][1]["text"] == "No metro instance is live."
+
+
+@pytest.mark.asyncio
+async def test_allow_and_revoke_are_the_admin_s_and_a_command_of_an_instance_passes_through(tmp_path: Path) -> None:
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    d.daemon.shape(wire(1, user=2, chat=2, username="bob"))
+    assert (
+        await d._command({"chat_id": "2", "from": "2", "text": "/allow 2"}, "/allow 2") is True and api.calls == []
+    )  # not the admin: silence
+    assert await d._command({"chat_id": "1", "from": "1"}, "/allow @bob") is True
+    assert "allow 2" in api.calls[-1][1]["text"] and d.whitelist.allows("2")
+    assert await d._command({"chat_id": "1", "from": "1"}, "/revoke 2") is True and not d.whitelist.allows("2")
+    assert await d._command({"chat_id": "1", "from": "1"}, "/new") is False  # an instance's command: on to the default session
+    assert await d._command({"chat_id": "1", "from": "1"}, "/sessions@mybot") is True  # the group form
+
+
+@pytest.mark.asyncio
+async def test_send_records_every_part_for_routing_and_stamps_the_instance_name(tmp_path: Path) -> None:
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    d.daemon.shape(wire(1, user=1, chat=1))
+    # long enough to split into three parts (split_parts cuts at 3800 chars of HTML, not at paragraphs)
+    out = await d.daemon.send("\n\n".join(f"part {i} " + "x" * 2000 for i in (1, 2, 3)), "metro · a", session="A")
+    assert out == "sent 3/3 part(s)" and api.calls[0][1]["text"].startswith("<b>metro · a</b>")
+    first_id = api.next_id - 2  # the three parts' ids: next_id - 2, - 1, next_id
+    assert sorted(d.router.sent.values()) == ["A", "A", "A"] and len(d.router.sent) == 3
+    before = dict(d.router.sent)
+    assert (await d.daemon.send("x", None, session="")).startswith("sent 1/1") and d.router.sent == before  # anonymous: not recorded
+    d.router.push({"kind": "message", "reply_to": first_id}, "1")
+    assert d.router.take("A")[0]["session"] == "A"  # a reply to any part comes back
+
+
+@pytest.mark.asyncio
+async def test_poll_for_waits_for_this_session_and_leaves_the_others(tmp_path: Path) -> None:
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    d.router.register("A", "1")
+    d.router.push({"kind": "message"}, "1")  # routed to A, the default
+    assert [u.get("session") for u in await d.poll_for("B", 1)] == []  # B: nothing of B's, and not claimable — it is A's
+    assert len(await d.poll_for("A", 1)) == 1
+    assert await d.poll_for("A", 1) == []  # drained
+
+
+def test_store_writes_atomically_and_reads_back(tmp_path: Path) -> None:
+    s = tg.Store(tmp_path / "x")
+    s.write("a.json", {"k": "v"})
+    assert json.loads((tmp_path / "x" / "a.json").read_text()) == {"k": "v"} and not (tmp_path / "x" / "a.json.tmp").exists()

@@ -1,0 +1,34 @@
+# metro's Telegram MCP server: 127.0.0.1:8765/mcp, the state under ~/.metro/telegram/.
+#
+#   cp docker/telegram/.env.example docker/telegram/.env   # then METRO_BOT_TOKEN=… (chmod 600)
+#   docker compose -f docker/telegram/compose.yaml up -d --build
+#   docker compose -f docker/telegram/compose.yaml logs -f
+#
+# One container per bot token: Telegram allows one long-poller per token. Clients: metro
+# (`~/.metro/mcp.json`: {"telegram": {"type": "http", "url": "http://127.0.0.1:8765/mcp"}}) and
+# Claude Code (the same URL) — never `metro mcp telegram --poll` beside it (a 409 from Telegram).
+services:
+  telegram:
+    build:
+      context: ../..
+      dockerfile: docker/telegram/Dockerfile
+    image: metro-telegram:latest
+    container_name: metro-telegram
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      TELEGRAM_STATE_DIR: /state
+      # ids or @usernames, comma-separated — the first is the admin; `~/.metro/telegram_chat_id`
+      # seeds the list on first start, so the current user is never locked out
+      TELEGRAM_ALLOWED_USERS: ${TELEGRAM_ALLOWED_USERS:-}
+    ports:
+      - "127.0.0.1:8765:8765"
+    volumes:
+      - ~/.metro/telegram:/state
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 3).close()"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s

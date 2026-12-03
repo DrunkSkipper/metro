@@ -90,8 +90,10 @@ def session_identity() -> tuple[str | None, str | None]:
 
 
 def combined_header(user_header: str | None) -> str | None:
+    """The first line of a sent message as plain text: `split_parts` escapes and bolds it — a `**`
+    here reached Telegram literally, in every header since the stamping was added (2026-12-03)."""
     sid, name = session_identity()
-    label = f"**{name or sid[:8]}**" if sid else None
+    label = f"{name or sid[:8]}" if sid else None
     user_header = (user_header or "").strip()
     if label and user_header:
         return f"{label} — {user_header}"
