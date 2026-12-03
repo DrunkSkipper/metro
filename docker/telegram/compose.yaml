@@ -20,6 +20,13 @@ services:
     image: metro-telegram:latest
     container_name: metro-telegram
     restart: unless-stopped
+    # bounded: the daemon's log discipline keeps the token out, and a bounded log keeps an accident
+    # short (the first run logged request lines with `/bot<token>/` on a 409 — 2026-12-03)
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "2"
     environment:
       TELEGRAM_STATE_DIR: /state
       TELEGRAM_ENV_FILE: /run/telegram.env

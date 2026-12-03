@@ -19,7 +19,14 @@ MAX_PART = 3800
 
 
 class TelegramError(Exception):
-    pass
+    """A Bot API failure, described without the URL: `{method}: {description} (HTTP n)` — the URL
+    carries the token, so it never reaches a message."""
+
+
+def redact(text: str, token: str = "") -> str:
+    """For anything that might quote a URL: `/bot<token>/` → `/bot…/`. Belt and braces beside
+    `TelegramError`'s own discipline — a third-party logger (httpx2's at INFO) prints request lines."""
+    return re.sub(r"/bot[^/]+/", "/bot…/", text) if "/bot" in text else text
 
 
 def resolve_token(env: str = "METRO_BOT_TOKEN", fallback: str = "TELEGRAM_BOT_TOKEN") -> str:
@@ -178,7 +185,13 @@ class TelegramAPI:
         await self._client.aclose()
 
     async def _call(self, method: str, payload: dict[str, Any] | None = None) -> Any:
-        r = await self._client.post(API.format(token=self._token, method=method), json=payload or {})
+        try:
+            r = await self._client.post(API.format(token=self._token, method=method), json=payload or {})
+        except httpx2.HTTPError as e:
+            # a transport error's message carries the request URL — the token in it. Never let one
+            # out raw: the daemon's poller logs what it catches, and a logger at INFO prints every
+            # request line with `/bot<token>/…` (2026-12-03, seen in the container's log on a 409)
+            raise TelegramError(f"{method}: {type(e).__name__}") from None
         try:
             data = r.json()
         except ValueError:

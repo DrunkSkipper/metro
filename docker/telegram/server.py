@@ -39,6 +39,7 @@ import asyncio
 import contextlib
 import html
 import json
+import logging
 import os
 import time
 from collections.abc import AsyncIterator
@@ -48,8 +49,10 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 
 from metro import __version__
-from metro.telegram_api import TelegramAPI, TelegramError, resolve_proxy, resolve_token, split_parts
+from metro.telegram_api import TelegramAPI, TelegramError, redact, resolve_proxy, resolve_token, split_parts
 from metro.telegram_mcp import TelegramState
+
+log = logging.getLogger("metro.telegram")
 
 SESSION_TTL_S = 600  # a session silent for this long leaves /sessions
 SENT_MAX = 4000  # message ids remembered for reply-to routing; older replies fall to the default
@@ -348,7 +351,10 @@ class TelegramDaemon:
         while True:
             try:
                 updates = await self.daemon.api.get_updates(self.daemon.offset, self.long_poll)
-            except TelegramError:
+            except TelegramError as e:
+                # said, not hidden: a 409 is another poller on the token (the daemon backed off in
+                # silence for an hour beside the old bridge, 2026-12-03). The message has no URL.
+                log.warning("getUpdates failed (%s); retrying in %.0f s", redact(str(e)), backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60)
                 continue
@@ -511,6 +517,14 @@ def main(argv: list[str] | None = None) -> int:
     args = p.parse_args(argv)
     import uvicorn
 
+    # the log discipline of a process whose requests carry a secret in the URL: httpx2 (and the MCP
+    # SDK's transport) log every request line at INFO — `/bot<token>/getUpdates` was in the
+    # container's log on a 409 (2026-12-03). They stay at WARNING; uvicorn's access log is off.
+    logging.basicConfig(level=logging.WARNING, format="%(levelname)s %(name)s: %(message)s")
+    for name in ("httpx2", "httpx2._client", "httpcore", "mcp", "mcp.client"):
+        logging.getLogger(name).setLevel(logging.WARNING)
+    logging.getLogger("metro.telegram").setLevel(logging.INFO)
+
     if args.env_file and Path(args.env_file).exists():
         env = load_env_file(Path(args.env_file))
         if "TELEGRAM_BOT_TOKEN" in env and "METRO_BOT_TOKEN" not in env:
@@ -526,7 +540,10 @@ def main(argv: list[str] | None = None) -> int:
         seed_users=tuple(u.strip() for u in allowed.split(",") if u.strip()),
         chat_id_file=chat_file if chat_file.exists() else None,
     )
-    uvicorn.run(daemon.app(), host=args.host, port=args.port, log_level="info", lifespan="on")
+    log.info(
+        "metro-telegram %s listening on %s:%d · %d whitelisted user(s)", __version__, args.host, args.port, len(daemon.whitelist.users)
+    )
+    uvicorn.run(daemon.app(), host=args.host, port=args.port, log_level="warning", access_log=False, lifespan="on")
     return 0
 
 

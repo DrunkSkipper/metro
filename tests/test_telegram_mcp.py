@@ -12,7 +12,9 @@ from mcp import Client
 import metro.telegram_mcp as tm
 from metro.telegram_api import (
     TelegramAPI,
+    TelegramError,
     markdown_to_html,
+    redact,
     resolve_proxy,
     resolve_token,
     split_parts,
@@ -27,6 +29,28 @@ def test_markdown_to_html() -> None:
     assert '<a href="https://a.b/c">link</a>' in html
     assert '<pre><code class="language-py">if a &lt; b:\n    pass</code></pre>' in html
     assert "<i>it</i>" in html and "**" not in html
+
+
+@pytest.mark.asyncio
+async def test_a_transport_error_never_carries_the_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The Bot API URL has the token in it. A transport failure's message quotes the URL (httpx2's
+    ConnectError does) — the API wraps it as `TelegramError(method: ErrorName)` with no URL, and
+    `redact` strips `/bot<token>/` from anything that still might quote one (a logger at INFO prints
+    request lines: the container's log held the token on a 409, 2026-12-03)."""
+    import httpx2
+
+    def boom(request: object) -> object:
+        raise httpx2.ConnectError("cannot connect to https://api.telegram.org/bot123:ABC/getUpdates", request=request)  # type: ignore[arg-type]
+
+    api = TelegramAPI("123:ABC", transport=httpx2.MockTransport(boom))
+    try:
+        await api.get_me()
+    except TelegramError as e:
+        assert str(e) == "getMe: ConnectError" and "123:ABC" not in str(e)
+    else:
+        raise AssertionError("no error")
+    assert redact("GET https://api.telegram.org/bot123:ABC/getUpdates 409") == "GET https://api.telegram.org/bot…/getUpdates 409"
+    assert redact("nothing here") == "nothing here"
 
 
 def test_markdown_to_html_bolds_questions_to_the_user() -> None:
