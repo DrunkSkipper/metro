@@ -1852,6 +1852,19 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   window's rows (`notes/scratch/window_rows.py`) found each one faster than the assertion did; and
   a regex split across two raw strings lost a capturing group (`(?s:.*)` with no `(` around it) —
   "no such group" named the test, not the cause.
+- did (a fourth, the same day): the general case of the `!` pin — every row the Printer keeps while
+  a turn runs is filed before the message that follows it. `Printer.lines` rows are
+  `(text, dim, at)`: `at` is `len(loop.messages)` through a callback the Repl hands in (`-1` when
+  nothing runs, and for a Printer alone — a head or tail note, as before); `_conversation` groups
+  the rows by `at` and places them in the sequence, subtracting them from the tail; `_shell_at`
+  (the `!` run's prompt index, so its dim copy is left out) replaced `_convo_pins`.
+- learned: the user's third report of the kind ("two `[denied]` lines at the end of every output")
+  was the same bug as the first with a different row — I had fixed the instance, not the class.
+  The usage line of a call's step still lands between the call and its denial (the pre-existing
+  per-step usage placement), visible in `window_rows.py`.
+- broke: nothing landed; five drafts — a leftover `_convo_pins` line survived a multi-edit, the
+  formatter reordered an import between my read and my write (twice), `build_runtime` takes no
+  `permissions=`, and a `⎿`-prefix sniff for `!` rows was a hack a set does properly.
 - next: the compaction trigger (proposal 1, declined for now: sessions still reach 700k); the
   anchor protocol's cost — 812 single-Update steps (21 %), `old_string` 35 % of Update input
   chars; re-run `notes/turn-stats.py` and `bloat.py` over the sessions after these land.

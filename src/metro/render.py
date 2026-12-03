@@ -160,6 +160,7 @@ class Printer:
         theme: Theme | None = None,
         ground: bool = False,
         silent: bool = False,
+        at: Callable[[], int] | None = None,
     ) -> None:
         self.out = out  # None = whatever sys.stdout is at call time (patch_stdout in the REPL)
         stream = out or sys.stdout
@@ -167,7 +168,12 @@ class Printer:
         self.ask = ask
         self.silent = silent  # `scroll = metro`: the conversation window renders; writes go to a sink
         self._sink: TextIO = _Sink()
-        self.lines: list[tuple[str, bool]] = []  # under `silent`: metro's own rows, (text, dim), in order
+        # under `silent`: metro's own rows, (text, dim, at), in order. `at` is where the conversation
+        # window places a row: the message index it precedes, from `at()` when a turn is running (a
+        # denial, a hook notice, a `! command`'s output — in the sequence, where it happened), -1
+        # when nothing runs (a head or tail note, as before). Rows kept without `at` are all -1.
+        self.at = at
+        self.lines: list[tuple[str, bool, int]] = []
         self.context_limit = context_limit
         self.show_thinking = show_thinking
         self.thinking_expanded = thinking == "expanded"
@@ -204,7 +210,8 @@ class Printer:
         instead (the message list does not hold it). Its SGR codes go; a multi-row text is one entry
         per row."""
         if self.silent:
-            self.lines.extend((ANSI.sub("", row).rstrip(), dim) for row in text.split("\n") if row.strip())
+            at = self.at() if self.at else -1
+            self.lines.extend((ANSI.sub("", row).rstrip(), dim, at) for row in text.split("\n") if row.strip())
             return
         self._line(text)
 

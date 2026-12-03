@@ -267,7 +267,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   dim tail line, the bold permission question while `Repl.pending`); layout rows, never printed.
   Dispatched inputs are echoed by `Repl._echo` as `> ` lines; a `! command`'s prompt shows as the
   typed `> ! command` — never the model's `SHELL_NOTE` wording (`commands.shell_echo`,
-  `render_transcript_lines`), its output as metro's own rows where it ran (`_convo_pins`). No ANSI cursor save/restore of our
+  `render_transcript_lines`). A row metro keeps under `scroll = metro` (`Printer.lines`,
+  `(text, dim, at)`) stands where it happened when a turn was running — a `[denied]`, a hook
+  notice, a `!` run's output, before the message that followed it (`at = len(loop.messages)` at
+  the time, `-1` when idle: a head or tail note, as before). No ANSI cursor save/restore of our
   own. Ctrl-C cancels a running turn, clears a non-empty buffer, and on an empty prompt arms the
   quit guard (`_quit`: the first press says "press it again to quit", the second within
   `_QUIT_AGAIN_S` quits, any edit disarms — a Ctrl-C that cleared the line does not arm it). Esc

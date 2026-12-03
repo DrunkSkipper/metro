@@ -253,10 +253,8 @@ class Repl:
         ] = []  # the finished messages' lines (and whether rendered pinned), kept across rebuilds
         self._convo_down = False  # … after a scroll down: the cursor then goes on the last line that fits below it
         self._convo_head = 0  # `Printer.lines` before the first message: the banner, said above the transcript
-        self._convo_pins: list[
-            tuple[int, int, int]
-        ] = []  # a `! command`'s output (message index it precedes, start, end in `Printer.lines`): in the sequence, not under everything
         self._echoed: list[str] = []  # under `metro`: inputs echoed before their message is in the list
+        self._shell_at: set[int] = set()  # the message index each `! command`'s output precedes: the prompt's dim copy is left out
         # the Ctrl-O viewer's rows per message (thinking included), warmed in the background from the
         # end backwards (`transcript.ViewerCache`); its callbacks read the runtime and the printer as
         # they are — both change under it (a swap, `/theme`)
@@ -269,6 +267,7 @@ class Repl:
             theme=cfg.theme,
             ground=True,  # the theme's text colour and ground under every printed row
             silent=self.metro_scroll,
+            at=lambda: len(self.rt.loop.messages) if self.rt is not None and self.rt.loop.running else -1,
         )
         self.pending: PermissionRequest | None = None
         self.turn_task: asyncio.Task | None = None
@@ -950,9 +949,10 @@ class Repl:
         """What the rows above the block show under `scroll = metro`: the transcript as the viewer
         renders it — no thinking: the block has the live tail, Ctrl-O the rest — the answer streaming
         so far, then metro's own rows (`Printer.lines`): those before the first message (the banner,
-        the resumed line) above it; a `! command`'s output where it happened — before the prompt
-        message of the turn it started (`_convo_pins`) — and the rest (the usage line, a note) under
-        it. One formatted text with newlines, as the control wants; memoised on what can change it
+        the resumed line) above it; a row kept while a turn ran — a denial, a hook notice, a `!`
+        command's output — where it happened, before the message that followed it (`Printer.lines`
+        carries each row's `at`); the rest (a usage line, an idle note) under it. One formatted text with
+        newlines, as the control wants; memoised on what can change it
         (the message count, the live buffer's length, the notes' count, the theme), since the control
         asks on every frame — and the finished messages' lines are kept across rebuilds (`_convo_done`):
         a streaming delta changes the live text alone, and re-rendering 500 messages per delta was
@@ -967,9 +967,12 @@ class Repl:
             usage = printer.turn_usage_lines(messages, loop.prices_for(loop.model))
             if loop.running and usage:
                 usage.pop(len(messages) - 1, None)  # the open turn gets its line when it closes, as the printed one
-            pinned = {
-                index: (start, end) for index, start, end in self._convo_pins if index < len(messages)
-            }  # index 0: a `!` before any turn is the first thing in the list
+            at: dict[int, list[int]] = {}  # message index → the kept rows that precede it (a row kept mid-turn, or a `!` run's output)
+            for n, (_, _, where) in enumerate(notes):
+                if n >= self._convo_head and where >= 0:
+                    at.setdefault(min(where, len(messages)), []).append(n)
+            shell_at = self._shell_at  # the message indices a `!` run's output precedes: its dim copy is left out
+            pinned = {where: (0, 0) for where in shell_at}
             done = self._convo_done
             keep = 0  # the prefix that is still the same objects, all but the last message (the live one)
             while keep < len(done) and keep < len(messages) - 1 and messages[keep] is done[keep][0] and done[keep][2] == (keep in pinned):
@@ -980,18 +983,18 @@ class Repl:
             self._convo_done = done
             body: list[StyleAndTextTuples] = []
             for i in range(len(messages)):
-                if i in pinned:  # a `! command`'s output stands where it ran: before the prompt it started
-                    start, end = pinned[i]
-                    body += note_lines(notes[start:end])
+                body += note_lines(
+                    [(notes[n][0], notes[n][1]) for n in at.get(i, [])]
+                )  # what happened before this message: a denial, a notice, a `!` output
                 body += (
                     done[i][1]
                     if i < len(done)
                     else self._message_lines(messages[i], usage.get(i), live=printer.live_text, pinned=i in pinned)
                 )
-            taken = {n for _, start, end in self._convo_pins for n in range(start, end)}
-            # the rest under it: a note since the head, and a run whose turn never started (a fault)
-            tail = note_lines([row for n, row in enumerate(notes[self._convo_head :], start=self._convo_head) if n not in taken])
-            lines = [*note_lines(notes[: self._convo_head]), *body, *echo_lines(self._echoed), *tail]
+            taken = {n for ns in at.values() for n in ns}
+            # the rest under it: a note kept while nothing ran, since the head
+            tail = note_lines([(t, d) for n, (t, d, _) in enumerate(notes[self._convo_head :], start=self._convo_head) if n not in taken])
+            lines = [*note_lines([(t, d) for t, d, _ in notes[: self._convo_head]]), *body, *echo_lines(self._echoed), *tail]
             self._convo_lines = lines
             self._convo_key = key
 
@@ -1004,8 +1007,8 @@ class Repl:
     def _message_lines(self, m: Message, usage_line: str | None, *, live: str = "", pinned: bool = False) -> list[StyleAndTextTuples]:
         """One message as the conversation window shows it: the viewer's rows (no thinking), the turn's
         usage line under the message that closed it, the live answer text under the last one. `pinned`:
-        a `! command`'s run whose output the window has as metro's own rows above it (`_convo_pins`)
-        — the dim copy the viewer carries is left out, so it is not shown twice."""
+        a `! command`'s run whose output the window has as metro's own rows above it — the dim copy
+        the viewer carries is left out, so it is not shown twice."""
         lines = render_transcript_lines(
             [m],
             live_text=live,
@@ -1322,8 +1325,8 @@ class Repl:
         self.viewer.reset()
         self._convo_key = None
         self._convo_done = []
-        self._convo_pins.clear()  # another list: the message indices mean nothing in it
-        self._echoed.clear()
+        self._echoed.clear()  # another list: nothing of this screen's is placed in it
+        self._shell_at.clear()
 
     def _anchor_head(self) -> None:
         """A transcript begins — at the start of `run`, behind `/clear`, `/resume` — and everything
@@ -1613,7 +1616,11 @@ class Repl:
         body = shell_body(out.content)
         first = len(self.printer.lines)  # the output's rows: before the prompt of the turn it starts, in the window
         self.printer.shell_result(body, is_error=out.is_error, duration_ms=(time.monotonic() - start) * 1000, truncated=out.truncated)
-        self._convo_pins.append((len(self.rt.loop.messages), first, len(self.printer.lines)))
+        where = len(self.rt.loop.messages)  # kept while nothing ran: filed before the prompt of the turn it starts
+        self._shell_at.add(where)
+        for n in range(first, len(self.printer.lines)):
+            text, dim, _ = self.printer.lines[n]
+            self.printer.lines[n] = (text, dim, where)
         self._convo_key = None
         await self._turn(shell_prompt(command, body))
 

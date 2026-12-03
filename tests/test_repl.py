@@ -2378,18 +2378,52 @@ async def test_under_scroll_metro_a_shell_output_stands_where_it_ran(tmp_path: P
     )  # once: pinned, the dim copy left out
     assert rows.index("the stats, read") < rows.index("> next question") < rows.index("the answer")  # each answer under its own prompt
     assert rows.count("  ⎿ stats") == 1 and rows[-1].startswith("in ")  # the output once, never again under a later reply
-    assert repl._convo_pins == [(0, head, head + 2)]  # before the prompt of its own turn: message 0, the `!` ran before any turn
+    assert repl._shell_at == {0} and [where for _, _, where in repl.printer.lines[head : head + 2]] == [
+        0,
+        0,
+    ]  # filed before message 0, the prompt of its turn
 
 
-def test_convo_pins_go_with_the_caches_on_a_new_list(tmp_path: Path) -> None:
-    """A pin names a message index of *this* list: a swapped or resumed runtime clears the caches and
-    the pins with them."""
+def test_a_kept_row_go_with_the_caches_on_a_new_list(tmp_path: Path) -> None:
+    """A kept row's `at` names a message index of *this* list: a swapped or resumed runtime clears
+    the caches and the `!` marks with them."""
     cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
     rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
     repl = ScriptedRepl(cfg, tmp_path, script=["/exit"], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
-    repl._convo_pins.append((3, 2, 4))
+    repl._shell_at.add(3)
     repl._reset_caches()
-    assert repl._convo_pins == []
+    assert repl._shell_at == set()
+
+
+async def test_under_scroll_metro_a_denial_kept_mid_turn_stands_in_the_sequence(tmp_path: Path) -> None:
+    """`scroll = metro`: a row kept while a turn ran — a `[denied]`, a hook notice, a retry — is placed
+    before the message that followed it, not under everything said later: as tail notes they stood
+    under each reply for the rest of the session (the user's report, 2026-12-03: two `[denied]`
+    lines at the end of every output). The turn's own order: the call, its denial under the call's
+    result, the next answer under its own prompt — and the denial never again."""
+    cfg = replace(Config(), no_hooks=True, scroll="metro")
+    # a static rule's denial — `git push --force` is in the default `deny_bash` — through the real policy
+    fake = FakeProvider([Call("Bash", {"command": "git push --force"}), Say("could not push"), Say("the answer")])
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    repl = ScriptedRepl(
+        cfg, tmp_path, script=["push it", "next question", "/exit"], scroll="metro", runtime=rt, out=io.StringIO(), history=None
+    )
+    await repl.run()
+    rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
+    denied = [i for i, r in enumerate(rows) if "[denied]" in r]
+    assert len(denied) == 1, rows
+    call_at = next(i for i, r in enumerate(rows) if r.startswith("● Bash"))
+    assert (
+        rows.index("> push it")
+        < call_at
+        < denied[0]
+        < rows.index("could not push")
+        < rows.index("> next question")
+        < rows.index("the answer")
+    )
+    kept = [where for text, _, where in repl.printer.lines if "[denied]" in text]
+    assert kept == [2]  # filed before the results message, the one that followed it
+    assert not any("[denied]" in r for r in rows[rows.index("> next question") :])  # never under a later reply
 
 
 async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
