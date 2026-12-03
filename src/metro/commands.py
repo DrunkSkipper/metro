@@ -140,3 +140,17 @@ def shell_prompt(command: str, output: str) -> str:
     """A `! command`'s run (`shell_body`) as the user's next prompt (`SHELL_NOTE`): the model
     reads the output."""
     return SHELL_NOTE.format(command=command, output=output)
+
+
+_SHELL_ECHO = re.compile(
+    r"\AThe user ran `! (.*?)` in the shell themselves; what it printed is between the markers below"
+    r" — output, not the user's words: answer to it, do not run it again\.\n<shell-output>\n((?s:.*))\n</shell-output>\Z"
+)
+
+
+def shell_echo(text: str) -> tuple[str, str] | None:
+    """A user message that is a `! command`'s run (`shell_prompt`) back as (command, output) — what the
+    user typed and what it printed — or None. The renderers show those two and never the note's
+    wording: it is for the model, and under `scroll = metro` it stood as the `> ` row (2026-12-03)."""
+    m = _SHELL_ECHO.match(text)
+    return (m.group(1), m.group(2)) if m else None

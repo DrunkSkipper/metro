@@ -10,6 +10,7 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import fragment_list_to_text
 
+from metro.commands import shell_echo, shell_prompt
 from metro.theme import MONOKAI
 from metro.transcript import (
     QUIT,
@@ -81,6 +82,21 @@ def test_long_results_are_cut() -> None:
     text = render_transcript([user_message(blocks=[ToolResultBlock("t", long)])])
     assert "⎿ line 0" in text and "  line 11" in text and "line 12" not in text
     assert "… (18 more lines)" in text
+
+
+def test_a_shell_run_prompt_shows_the_typed_line_and_the_output_never_the_notes_wording() -> None:
+    """The model's prompt for a `! command` (`commands.shell_prompt`) is plumbing: the viewer shows
+    `> ! command` and the output dim under it, as a tool's result; `shell_output=False` (the
+    conversation window, which has the output as its own rows) leaves the output out. The round
+    trip through `shell_echo` takes back exactly what went in."""
+    run = shell_prompt("git status --short", " M src/a.py\n?? b.py")
+    assert shell_echo(run) == ("git status --short", " M src/a.py\n?? b.py")
+    assert shell_echo("The user ran `! x` in the shell themselves") is None and shell_echo("") is None  # not one of ours
+    lines = render_transcript([user_message(run)]).split("\n")
+    assert "> ! git status --short" in lines and "⎿  M src/a.py" in lines and "  ?? b.py" in lines
+    assert not any("The user ran" in ln or "shell-output" in ln or "do not run it again" in ln for ln in lines)
+    folded = render_transcript([user_message(run)], shell_output=False)
+    assert "> ! git status --short" in folded.split("\n") and "a.py" not in folded
 
 
 def test_result_lines_have_spaces_for_tabs() -> None:

@@ -2355,6 +2355,43 @@ async def test_under_scroll_metro_a_new_transcript_anchors_the_head(tmp_path: Pa
     assert "> hi" in rows[head:] and "back again" in rows[head:] and "> two" not in rows
 
 
+async def test_under_scroll_metro_a_shell_output_stands_where_it_ran(tmp_path: Path) -> None:
+    """`scroll = metro`: a `! command`'s output is before the prompt of the turn it started — in the
+    sequence, between the messages — and not a tail note under everything said after it: as one it
+    stood under each reply for the rest of the session (2026-12-03). The next turn's answer is under
+    its own prompt, and `/clear` drops the output with the transcript it belonged to."""
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
+    provider = FakeProvider([Say("the stats, read"), Say("the answer")])
+    rt = build_runtime(cfg, tmp_path, provider=provider)
+    repl = ScriptedRepl(
+        cfg, tmp_path, script=["! echo stats", "next question", "/exit"], scroll="metro", runtime=rt, out=io.StringIO(), history=None
+    )
+    await repl.run()
+    rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
+    head = repl._convo_head  # the banner and the startup notes
+    out_at = rows.index("  ⎿ stats")
+    assert rows[out_at + 1] == "    0.0s" and rows[out_at + 2] == ""  # the output's rows, whole
+    prompt_at = rows.index("> ! echo stats")  # what the user typed — never the note's wording, which is for the model
+    assert head <= out_at < prompt_at  # where it ran: after the head, before the prompt of the turn it started
+    assert (
+        not any("The user ran" in r or "shell-output" in r for r in rows) and rows[prompt_at + 1] == ""
+    )  # once: pinned, the dim copy left out
+    assert rows.index("the stats, read") < rows.index("> next question") < rows.index("the answer")  # each answer under its own prompt
+    assert rows.count("  ⎿ stats") == 1 and rows[-1].startswith("in ")  # the output once, never again under a later reply
+    assert repl._convo_pins == [(0, head, head + 2)]  # before the prompt of its own turn: message 0, the `!` ran before any turn
+
+
+def test_convo_pins_go_with_the_caches_on_a_new_list(tmp_path: Path) -> None:
+    """A pin names a message index of *this* list: a swapped or resumed runtime clears the caches and
+    the pins with them."""
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    repl = ScriptedRepl(cfg, tmp_path, script=["/exit"], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+    repl._convo_pins.append((3, 2, 4))
+    repl._reset_caches()
+    assert repl._convo_pins == []
+
+
 async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     """The viewer's lines are rendered per message in the background (`ViewerCache`): newest first,
     and only the last VIEWER_TAIL messages while the viewer is closed — a few screens, not the

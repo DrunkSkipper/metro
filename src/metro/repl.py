@@ -248,9 +248,14 @@ class Repl:
         self._convo_key: tuple[Any, ...] | None = None  # what the memoised conversation lines were built from
         self._convo_lines: list[StyleAndTextTuples] = []
         self._convo_first = 0  # scrolled under `metro`: the first line to show
-        self._convo_done: list[tuple[Message, list[StyleAndTextTuples]]] = []  # the finished messages' lines, kept across rebuilds
+        self._convo_done: list[
+            tuple[Message, list[StyleAndTextTuples], bool]
+        ] = []  # the finished messages' lines (and whether rendered pinned), kept across rebuilds
         self._convo_down = False  # … after a scroll down: the cursor then goes on the last line that fits below it
         self._convo_head = 0  # `Printer.lines` before the first message: the banner, said above the transcript
+        self._convo_pins: list[
+            tuple[int, int, int]
+        ] = []  # a `! command`'s output (message index it precedes, start, end in `Printer.lines`): in the sequence, not under everything
         self._echoed: list[str] = []  # under `metro`: inputs echoed before their message is in the list
         # the Ctrl-O viewer's rows per message (thinking included), warmed in the background from the
         # end backwards (`transcript.ViewerCache`); its callbacks read the runtime and the printer as
@@ -945,7 +950,8 @@ class Repl:
         """What the rows above the block show under `scroll = metro`: the transcript as the viewer
         renders it — no thinking: the block has the live tail, Ctrl-O the rest — the answer streaming
         so far, then metro's own rows (`Printer.lines`): those before the first message (the banner,
-        the resumed line) above it, the rest (the usage line, a `! command`'s output, a note) under
+        the resumed line) above it; a `! command`'s output where it happened — before the prompt
+        message of the turn it started (`_convo_pins`) — and the rest (the usage line, a note) under
         it. One formatted text with newlines, as the control wants; memoised on what can change it
         (the message count, the live buffer's length, the notes' count, the theme), since the control
         asks on every frame — and the finished messages' lines are kept across rebuilds (`_convo_done`):
@@ -961,18 +967,31 @@ class Repl:
             usage = printer.turn_usage_lines(messages, loop.prices_for(loop.model))
             if loop.running and usage:
                 usage.pop(len(messages) - 1, None)  # the open turn gets its line when it closes, as the printed one
+            pinned = {
+                index: (start, end) for index, start, end in self._convo_pins if index < len(messages)
+            }  # index 0: a `!` before any turn is the first thing in the list
             done = self._convo_done
             keep = 0  # the prefix that is still the same objects, all but the last message (the live one)
-            while keep < len(done) and keep < len(messages) - 1 and messages[keep] is done[keep][0]:
+            while keep < len(done) and keep < len(messages) - 1 and messages[keep] is done[keep][0] and done[keep][2] == (keep in pinned):
                 keep += 1
             done = done[:keep]
             for i in range(keep, len(messages) - 1):  # message by message: each turn's usage line closes it
-                done.append((messages[i], self._message_lines(messages[i], usage.get(i))))
+                done.append((messages[i], self._message_lines(messages[i], usage.get(i), pinned=i in pinned), i in pinned))
             self._convo_done = done
-            body = [line for _, lines in done for line in lines]
-            if messages:
-                body += self._message_lines(messages[-1], usage.get(len(messages) - 1), live=printer.live_text)
-            lines = [*note_lines(notes[: self._convo_head]), *body, *echo_lines(self._echoed), *note_lines(notes[self._convo_head :])]
+            body: list[StyleAndTextTuples] = []
+            for i in range(len(messages)):
+                if i in pinned:  # a `! command`'s output stands where it ran: before the prompt it started
+                    start, end = pinned[i]
+                    body += note_lines(notes[start:end])
+                body += (
+                    done[i][1]
+                    if i < len(done)
+                    else self._message_lines(messages[i], usage.get(i), live=printer.live_text, pinned=i in pinned)
+                )
+            taken = {n for _, start, end in self._convo_pins for n in range(start, end)}
+            # the rest under it: a note since the head, and a run whose turn never started (a fault)
+            tail = note_lines([row for n, row in enumerate(notes[self._convo_head :], start=self._convo_head) if n not in taken])
+            lines = [*note_lines(notes[: self._convo_head]), *body, *echo_lines(self._echoed), *tail]
             self._convo_lines = lines
             self._convo_key = key
 
@@ -982,9 +1001,11 @@ class Repl:
         self._conversation()
         return self._convo_lines
 
-    def _message_lines(self, m: Message, usage_line: str | None, *, live: str = "") -> list[StyleAndTextTuples]:
+    def _message_lines(self, m: Message, usage_line: str | None, *, live: str = "", pinned: bool = False) -> list[StyleAndTextTuples]:
         """One message as the conversation window shows it: the viewer's rows (no thinking), the turn's
-        usage line under the message that closed it, the live answer text under the last one."""
+        usage line under the message that closed it, the live answer text under the last one. `pinned`:
+        a `! command`'s run whose output the window has as metro's own rows above it (`_convo_pins`)
+        — the dim copy the viewer carries is left out, so it is not shown twice."""
         lines = render_transcript_lines(
             [m],
             live_text=live,
@@ -992,6 +1013,7 @@ class Repl:
             code_theme=self.printer.code_theme,
             theme=self.printer.theme,
             thinking=False,
+            shell_output=not pinned,
         )
         return [*lines, *note_lines([(usage_line, True)])] if usage_line else lines
 
@@ -1300,6 +1322,7 @@ class Repl:
         self.viewer.reset()
         self._convo_key = None
         self._convo_done = []
+        self._convo_pins.clear()  # another list: the message indices mean nothing in it
         self._echoed.clear()
 
     def _anchor_head(self) -> None:
@@ -1588,7 +1611,10 @@ class Repl:
             self.model.set_activity(None)
             self._invalidate()
         body = shell_body(out.content)
+        first = len(self.printer.lines)  # the output's rows: before the prompt of the turn it starts, in the window
         self.printer.shell_result(body, is_error=out.is_error, duration_ms=(time.monotonic() - start) * 1000, truncated=out.truncated)
+        self._convo_pins.append((len(self.rt.loop.messages), first, len(self.printer.lines)))
+        self._convo_key = None
         await self._turn(shell_prompt(command, body))
 
     async def _ticker(self) -> None:

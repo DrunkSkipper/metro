@@ -50,6 +50,7 @@ from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import Style
 from rich.console import Console
 
+from metro.commands import shell_echo
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.text import diff_box, model_markdown, rich_theme, safe_text, split_hook_note
@@ -380,12 +381,16 @@ def render_transcript_lines(
     code_theme: str = "ansi_dark",
     theme: Theme | None = None,
     thinking: bool = True,
+    shell_output: bool = True,
 ) -> list[StyleAndTextTuples]:
     """The transcript as fragment lines; `live_*` is the turn in progress, `color` rich's colour
     system for the markdown (None = structure without colour), `theme` the one its rules wear;
     `thinking=False` leaves the thought entries and the hooks' context rows out (the REPL's
     conversation window: its block has the live tail, Ctrl-O the rest — and the plumbing the model
-    reads; the iTerm status hook answers every prompt, and its row stood under each one)."""
+    reads; the iTerm status hook answers every prompt, and its row stood under each one).
+    A `! command`'s prompt is shown as what the user typed, `> ! command`, never the note's
+    wording (`commands.shell_echo`); `shell_output=False` leaves its output out too — the
+    conversation window has it as metro's own rows, where it ran (`Repl._convo_pins`)."""
     md = markdown_lines
     out: list[StyleAndTextTuples] = []
     for m in messages:
@@ -405,6 +410,12 @@ def render_transcript_lines(
             if is_summary(m):  # a compaction's summary, as the printed REPL shows it: a dim note, then the text
                 body = text.strip().removeprefix(SUMMARY_OPEN).removesuffix("</summary>").strip()
                 out += _plain(["⚙ compacted — the summary the context carries:", *body.split("\n")], NOTE)
+                out.append([("", "")])
+            elif text.strip() and (run := shell_echo(text)) is not None:  # a `! command`'s run: the typed line, never the note's wording
+                out.append([("", "")])
+                out += _marked(_plain([f"! {run[0]}"], USER), "> ", USER)
+                if shell_output and run[1].strip():
+                    out += _marked(_plain(run[1].split("\n"), NOTE), "⎿ ", NOTE)  # as a tool's result, dim
                 out.append([("", "")])
             elif text.strip():
                 typed, hooks = split_hook_note(text)
@@ -468,6 +479,7 @@ def render_transcript(
     color: str | None = None,
     code_theme: str = "ansi_dark",
     theme: Theme | None = None,
+    shell_output: bool = True,
 ) -> str:
     """The transcript as plain text: what the fragment lines say, one line each."""
     lines = render_transcript_lines(
@@ -477,6 +489,7 @@ def render_transcript(
         color=color,
         code_theme=code_theme,
         theme=theme,
+        shell_output=shell_output,
     )
     return "\n".join(fragment_list_to_text(line) for line in lines)
 
