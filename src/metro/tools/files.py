@@ -15,7 +15,7 @@ import os
 import re
 import stat
 from collections.abc import Sequence
-from itertools import pairwise
+from itertools import pairwise, zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -93,7 +93,7 @@ class ReadFile:
         if b"\0" in data[:8192]:
             return ToolOutput(f"{path} looks like a binary file (not displayed)", True)
         text = data.decode("utf-8", errors="replace")
-        ctx.read_files[path.resolve()] = info.mtime
+        _mark_read(path.resolve(), ctx, info.mtime, text)
         if not text:
             return ToolOutput("(empty file)")
         lines = text.split("\n")
@@ -138,7 +138,7 @@ class WriteFile:
             old = (await asyncio.to_thread(target.read_bytes)).decode("utf-8", errors="replace")
         await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
         await asyncio.to_thread(target.write_text, content, encoding="utf-8")
-        ctx.read_files[target] = (await probe(target)).mtime
+        _mark_read(target, ctx, (await probe(target)).mtime, content)
         if old is None:
             created = f"Created {_display(target, ctx)} ({_plural(_count_lines(content), 'line')})"
             return ToolOutput(created, summary=created)
@@ -199,7 +199,7 @@ class UpdateFile:
             return ToolOutput(problem, True)
         updated = _splice(text, spans)
         await asyncio.to_thread(target.write_text, updated, encoding="utf-8")
-        ctx.read_files[target] = (await probe(target)).mtime
+        _mark_read(target, ctx, (await probe(target)).mtime, updated)
         note = f"{_plural(len(edits), 'edit')}, " if len(edits) > 1 else f"{_plural(len(spans), 'replacement')}, "
         return await _changed(target, ctx, text, updated, note)
 
@@ -313,8 +313,46 @@ async def _writable(path_arg: str, ctx: ToolContext, verb: str, *, must_exist: b
     if info.exists and target not in ctx.read_files:
         raise _Refused(f"{target} has not been read in this session; read it with Read first")
     if must_exist and info.mtime != ctx.read_files[target]:
-        raise _Refused(f"{target} was modified since it was read; Read it again")
+        raise _Refused(f"{target} was modified since it was read{_since_read(target, ctx)}; Read it again")
     return target, info
+
+
+def _since_read(target: Path, ctx: ToolContext) -> str:
+    """What changed since the read, for the refusal: the mtime says when, not what — and the usual
+    cause is a formatter run between the Read and the Update (the file's shape changed, its words
+    did not). Whitespace only: said so, the anchor may still be there. Otherwise the first lines
+    that differ, so the re-read can start there. Nothing when the text as read is not kept."""
+    as_read = ctx.read_texts.get(target)
+    if as_read is None:
+        return ""
+    try:
+        now = target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    if _words(as_read) == _words(now):
+        return " (whitespace only — a formatter? the edit may still apply after a Read)"
+    old_lines, new_lines = as_read.split("\n"), now.split("\n")
+    first = next(
+        (i for i, (a, b) in enumerate(zip_longest(old_lines, new_lines, fillvalue="\x00")) if a != b),
+        max(len(old_lines), len(new_lines)),
+    )
+    if first >= len(old_lines) or first >= len(new_lines):
+        return f" ({len(new_lines) - len(old_lines):+d} lines)"
+    return f" (line {first + 1}: {old_lines[first][:60]!r} → {new_lines[first][:60]!r})"
+
+
+def _words(text: str) -> list[str]:
+    return text.split()
+
+
+def _mark_read(target: Path, ctx: ToolContext, mtime: float, text: str | None = None) -> None:
+    """A file counts as read from here: its mtime (the guard) and its text as it is now (what a
+    later refusal can describe) — `text` when the caller just wrote it, else read from disk."""
+    ctx.read_files[target] = mtime
+    try:
+        ctx.read_texts[target] = text if text is not None else target.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        ctx.read_texts.pop(target, None)
 
 
 async def _changed(target: Path, ctx: ToolContext, old: str, new: str, note: str = "") -> ToolOutput:
@@ -472,7 +510,7 @@ def seed_read_files(ctx: ToolContext, messages: Sequence[Message]) -> int:
         on_disk, mtime = disk
         if len(on_disk) != total or on_disk[offset : offset + len(lines)] != lines:
             continue
-        ctx.read_files[target] = mtime
+        _mark_read(target, ctx, mtime)
         registered += 1
     return registered
 

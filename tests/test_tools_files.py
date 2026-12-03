@@ -118,6 +118,38 @@ async def test_update_file_detects_staleness(ctx: ToolContext) -> None:
     assert "Cannot update" in (await UpdateFile().run({"path": "../x", "old_string": "a", "new_string": "b"}, ctx)).content
 
 
+async def test_the_staleness_refusal_says_what_changed(ctx: ToolContext) -> None:
+    """The mtime says when, not what; the usual cause is a formatter run between the Read and the
+    Update. The refusal names the change: whitespace only (the words are the same — a formatter?), the
+    first line that differs (so the re-read can start there), a grown or shrunk file (+N lines). The
+    text as read is what it is compared with (`ToolContext.read_texts`)."""
+    (ctx.root / "b.txt").write_text("def f(x):\n    return g(x, 1)\n")
+    await ReadFile().run({"path": "b.txt"}, ctx)
+    later = ctx.read_files[(ctx.root / "b.txt").resolve()] + 10
+    # a formatter: the same words, another shape (re-indented, a line split at an operator)
+    (ctx.root / "b.txt").write_text("def f(x):\n\treturn g(x,\n	       1)\n")
+    os.utime(ctx.root / "b.txt", (later, later))
+    out = await UpdateFile().run({"path": "b.txt", "old_string": "return g", "new_string": "return h"}, ctx)
+    assert out.is_error and "whitespace only" in out.content and "formatter" in out.content
+    # a real change: the first differing line, both ways
+    (ctx.root / "b.txt").write_text("def f(x):\n    return g(x, 2)\n")
+    os.utime(ctx.root / "b.txt", (later, later))
+    out = await UpdateFile().run({"path": "b.txt", "old_string": "return g", "new_string": "return h"}, ctx)
+    assert (
+        out.is_error and "(line 2: '    return g(x, 1)' → '    return g(x, 2)')" in out.content
+    )  # against the text as Read, not the last refusal
+    # grown: the count (a pure append — the lines as read are still the file's first ones)
+    (ctx.root / "b.txt").write_text("def f(x):\n    return g(x, 1)\n\n\ng = f\n")
+    os.utime(ctx.root / "b.txt", (later, later))
+    out = await UpdateFile().run({"path": "b.txt", "old_string": "return g", "new_string": "return h"}, ctx)
+    assert out.is_error and "(+3 lines)" in out.content
+    # a Write counts as a read of what it wrote: a later refusal describes from there
+    (ctx.root / "c.txt").write_text("old\n")
+    await ReadFile().run({"path": "c.txt"}, ctx)
+    await WriteFile().run({"path": "c.txt", "content": "written\n"}, ctx)
+    assert ctx.read_texts[(ctx.root / "c.txt").resolve()] == "written\n"
+
+
 async def test_update_file_edits_apply_in_one_pass(ctx: ToolContext) -> None:
     (ctx.root / "d.txt").write_text("one\ntwo\nthree\nfour\n")
     await ReadFile().run({"path": "d.txt"}, ctx)

@@ -117,6 +117,7 @@ class ToolContext:
     write_roots: list[Path] = field(default_factory=list)
     cancel_event: asyncio.Event = field(default_factory=asyncio.Event)
     read_files: dict[Path, float] = field(default_factory=dict)  # resolved path -> mtime at read
+    read_texts: dict[Path, str] = field(default_factory=dict)  # …and the text as read: a refusal says what changed
     skills: Any = None  # SkillRegistry
     env: dict[str, Any] = field(default_factory=dict)
 

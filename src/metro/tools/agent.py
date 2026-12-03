@@ -236,7 +236,7 @@ class Agent:
                         t for t in parent.tools if t.is_read_only and t.name != self.name
                     ),  # read-only, and never a sub-agent of its own
                     permissions=policy,
-                    context=dataclasses.replace(ctx, read_files={}),  # its reads are not the parent's:
+                    context=dataclasses.replace(ctx, read_files={}, read_texts={}),  # its reads are not the parent's:
                     # the read-before-write guard must not pass on a file the parent never saw
                     max_turns=max_turns,
                     max_tokens=parent.max_tokens,
