@@ -68,7 +68,7 @@ class Bus:
     async def post_status(self, text: str) -> int:
         raise NotImplementedError
 
-    async def edit(self, message_id: int, text: str) -> bool:
+    async def edit(self, message_id: int, text: str, *, clear_keyboard: bool = False) -> bool:
         raise NotImplementedError
 
     async def ask(self, text: str, buttons: list[tuple[str, str]]) -> int:
@@ -150,8 +150,11 @@ class MCPBus(Bus):
     async def post_status(self, text: str) -> int:
         return int(await self._call("post_status", {"text": text}))
 
-    async def edit(self, message_id: int, text: str) -> bool:
-        return (await self._call("edit_telegram", {"message_id": message_id, "text": text})) != "unchanged"
+    async def edit(self, message_id: int, text: str, *, clear_keyboard: bool = False) -> bool:
+        args: dict[str, Any] = {"message_id": message_id, "text": text}
+        if clear_keyboard:
+            args["clear_keyboard"] = True  # a decided permission ask: its buttons go with the answer
+        return (await self._call("edit_telegram", args)) != "unchanged"
 
     async def ask(self, text: str, buttons: list[tuple[str, str]]) -> int:
         return int(await self._call("ask_permission", {"text": text, "buttons": [list(b) for b in buttons]}))
@@ -317,17 +320,23 @@ class TelegramFrontend:
                 for upd in updates:
                     self._dispatch(upd)
         finally:
-            self.stopping.set()
-            running = [(t) for s in self.chats.values() for t in (s.turn_task, s.worker) if t and not t.done()]
-            for task in running:
-                task.cancel()
-            if running:  # the cancelled turns' `finally` ran before the close below: nothing is still streaming
-                await asyncio.gather(*running, return_exceptions=True)
-            for state in self.chats.values():
-                if state.runtime is not None:
-                    await state.runtime.aclose(reason="telegram exit")
-            await self.bus.stop()
+            # in a task of its own, shielded: a cancelled `run` (Ctrl-C, `asyncio.run`'s shutdown,
+            # a test's `stop()`) re-raises at its first await, and the runtimes were never closed —
+            # their MCP owner task outlived the loop and every such test hung (2026-12-03)
+            await asyncio.shield(asyncio.ensure_future(self._shutdown()))
         return 1 if self.errors else 0
+
+    async def _shutdown(self) -> None:
+        self.stopping.set()
+        running = [(t) for s in self.chats.values() for t in (s.turn_task, s.worker) if t and not t.done()]
+        for task in running:
+            task.cancel()
+        if running:  # the cancelled turns' `finally` ran before the close below: nothing is still streaming
+            await asyncio.gather(*running, return_exceptions=True)
+        for state in self.chats.values():
+            if state.runtime is not None:
+                await state.runtime.aclose(reason="telegram exit")
+        await self.bus.stop()
 
     def _dispatch(self, upd: dict[str, Any]) -> None:
         chat_id = str(upd.get("chat_id") or "")
@@ -357,7 +366,12 @@ class TelegramFrontend:
             try:
                 await state.turn_task
             except asyncio.CancelledError:
-                pass
+                # a `/stop` cancelled the turn under us: it is this worker that goes on to the
+                # next prompt. A cancel meant for *this* task must end it — swallowing that one
+                # left a zombie the shutdown's `gather` waited on forever (2026-12-03).
+                if asyncio.current_task().cancelling():
+                    raise
+                await asyncio.wait_for(state.turn_task, 5) if not state.turn_task.done() else None
             state.turn_task = None
 
     # -- commands --------------------------------------------------------------------------
@@ -599,7 +613,9 @@ class TelegramFrontend:
         allowed = decision in ("allow", "always")
         if decision == "always":
             policy.grant(req.call)
-        await self._swallow(lambda: self.bus.edit(msg_id, f"⚠ {req.call.name}: {_escape(req.preview)[:200]}\n→ {decision.upper()}"))
+        await self._swallow(
+            lambda: self.bus.edit(msg_id, f"⚠ {req.call.name}: {_escape(req.preview)[:200]}\n→ {decision.upper()}", clear_keyboard=True)
+        )
         if not req.future.done():
             req.future.set_result(allowed)
 

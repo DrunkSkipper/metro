@@ -2023,3 +2023,27 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   `TestNoticing.stream(request)` broke the fake's `**kw` signature; `await` on a sync method.
 - next: the turn-economy remainder (the 348 unchanged re-reads, 812 single-Update steps), then
   metro's own API client as its own plan.
+
+## 2026-12-03 — the Telegram daemon goes live; the keyboard that never was
+- did: the daemon against the real bot, end to end. Receive proven (update `796367270` from the
+  user, the orphan sweep answering "df" honestly — no instance was receiving). Send proven.
+  **Permission asks proven**: message 422 with Allow/Deny, the tap's callback back in 13 s with
+  `permission-test:0` stamped. The chat kept as `chats.json` (a restart had forgotten it). The diff
+  grounds per the user: the ± rows back to `#5f0000`/`#005f00`, the box's own ground darker
+  (`#1c1d19` under the page's `#272822`). The daemon logs every update and every drop.
+- learned: **the inline keyboard was a flat list of buttons** — Telegram wants rows; the live
+  daemon's `ask_permission` had returned a 400 its whole life, and no fake had noticed (the test
+  asserted the flat shape). The user's "nothing happened on the second tap" was the probe's
+  one-shot shape, but it exposed the real gap: a decided ask kept its buttons (`clear_keyboard`).
+  **"A restart forgets the chat"**: in-memory state on a container that is recreated per build.
+  And the long hunt: a failed assert before `h.stop()` hung the worker *silently* — pytest-asyncio's
+  loop close waits on the runtime's MCP owner. The answer was the autouse fixture, found in a
+  minute once I stopped sampling the process and asked what the teardown does. The user's "is it
+  worth it?" was the right question: I was 40 minutes into a harness hang with `sample` and
+  watchdog plugins; the fixture was 10 lines.
+- broke: the worker swallowed *its own* cancel (`except CancelledError: pass` — meant for a
+  `/stop`'d turn) and became a zombie the shutdown's `gather` waited on; `run()`'s `finally` awaited
+  inside a cancelled task (now a shielded task). `docker compose stop/start` reuses the old image —
+  only `up -d` recreates onto the new one (two probe rounds were against the old build).
+- next: forum topics; `/reload` of the env file; the REPL receiving Telegram messages itself (a
+  `metro telegram` terminal is the only receiver today).

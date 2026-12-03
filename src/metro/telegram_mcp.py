@@ -171,12 +171,16 @@ class TelegramState:
             raise ToolError(summary)
         return summary
 
-    async def edit(self, message_id: int, text: str, header: str | None = None) -> str:
+    async def edit(self, message_id: int, text: str, header: str | None = None, *, clear_keyboard: bool = False) -> str:
         chat_id = self.current_chat_id()
         if not chat_id:
             raise ToolError("error: no Telegram chat known yet")
         try:
-            await self.api.edit_message_text(chat_id, int(message_id), split_parts(text, self.header_for(header))[0])
+            # `clear_keyboard` drops a permission ask's buttons with its answer: a decided ask is not
+            # tappable again (Telegram keeps the old reply_markup on an edit that sends none)
+            await self.api.edit_message_text(
+                chat_id, int(message_id), split_parts(text, self.header_for(header))[0], {"inline_keyboard": []} if clear_keyboard else None
+            )
         except TelegramError as e:
             if "message is not modified" in str(e):
                 return "unchanged"  # a status ticker may rewrite the same line
@@ -241,7 +245,10 @@ class TelegramState:
         chat_id = self.current_chat_id()
         if not chat_id:
             raise ToolError("error: no Telegram chat known yet")
-        keyboard = {"inline_keyboard": [{"text": str(b[0]), "callback_data": str(b[1])} for b in buttons]}
+        # a list of ROWS, each a list of buttons: the [label, data] pairs are one row's columns (Allow | Deny).
+        # A flat list of buttons is a 400 from Telegram ("expected an Array of InlineKeyboardButton")
+        # — the shape every fake accepted and the live daemon never got right until 2026-12-03.
+        keyboard = {"inline_keyboard": [[{"text": str(b[0]), "callback_data": str(b[1])} for b in buttons]]}
         try:
             msg = await self.api.send_message(chat_id, text, reply_markup=keyboard)
         except TelegramError as e:
@@ -283,8 +290,8 @@ def build_server(
         name="edit_telegram",
         description="Edit a sent Telegram message in place (one part, same markdown handling).",
     )
-    async def edit_telegram(message_id: int, text: str, header: str | None = None) -> str:
-        return await state.edit(message_id, text, header)
+    async def edit_telegram(message_id: int, text: str, header: str | None = None, clear_keyboard: bool = False) -> str:
+        return await state.edit(message_id, text, header, clear_keyboard=clear_keyboard)
 
     if poll:
 

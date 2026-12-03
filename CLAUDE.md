@@ -297,7 +297,18 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `turn_task` so `/stop` cancels it, nothing kept. Every way a chat leaves a runtime is
   `aclose(reason=…)` (`/new`, `/cd`, `/resume`, shutdown — the cancelled turns awaited first), the
   front-end's `pulse` sleeps through `_real_sleep` (bound before a test's `fast_sleep` can make it
-  a hot loop), and `⟳ retry` / `⚠ hook` notices go to the chat as messages.
+  a hot loop), and `⟳ retry` / `⚠ hook` notices go to the chat as messages. **The inline keyboard is
+  a list of rows** (`[[button, button]]` — the `[label, data]` pairs are one row's columns; a flat
+  list is Telegram's 400, and the live daemon's `ask_permission` had never worked until 2026-12-03,
+  every fake having accepted the flat shape), a decided ask's edit passes `clear_keyboard` (its
+  buttons go with the `→ ALLOW`), and the chat is `chats.json` on the volume (a restart kept
+  nothing before: every send said "message it once"). The daemon logs every update it sees and
+  every drop with its reason (`INFO`) — the old bridge dropped an evening of messages silently.
+  The front-end's `_worker` re-raises a cancel meant for *it* (`cancelling()`): swallowing that one
+  left a zombie the shutdown's `gather` waited on forever; `run()`'s shutdown is shielded in a task
+  of its own. **The test harness** (`tests/test_telegram_ui.py`) stops every started harness on
+  teardown (an autouse async fixture, `_LIVE`): a failed assert before `h.stop()` left the
+  frontend polling and pytest-asyncio's loop close hung the worker with no failure text.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
   the mode, the effort — Ctrl-T's slider or `/effort [level]`), and the prompt block's first row

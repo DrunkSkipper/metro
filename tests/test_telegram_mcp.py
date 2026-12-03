@@ -210,6 +210,13 @@ async def test_poll_tools_filter_and_learn(tmp_path: Path, monkeypatch: pytest.M
         assert not r.is_error and fake.posts[-1][0] == "answerCallbackQuery"
         r = await client.call_tool("poll_telegram", {"poll_seconds": 5})
         assert json.loads(r.content[0].text) == []
+        # the permission keyboard is a list of rows: the [label, data] pairs are one row's columns.
+        # A flat list of buttons is Telegram's 400 "expected an Array of InlineKeyboardButton" — the
+        # live daemon's ask never worked until 2026-12-03, and no fake had noticed.
+        r = await client.call_tool("ask_permission", {"text": "⚠ Bash (ls)", "buttons": [["Allow", "allow"], ["Deny", "deny"]]})
+        assert not r.is_error and fake.posts[-1][0] == "sendMessage"
+        kb = fake.posts[-1][1]["reply_markup"]["inline_keyboard"]
+        assert kb == [[{"text": "Allow", "callback_data": "allow"}, {"text": "Deny", "callback_data": "deny"}]]
     # explicit allow list: no learning, others dropped
     fake2 = FakeTelegram(updates=[[{"update_id": 1, "message": {"message_id": 1, "chat": {"id": 5}, "text": "x"}}]])
     server2, _ = tm.build_server(

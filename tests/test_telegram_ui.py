@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -25,6 +26,7 @@ class FakeBus(Bus):
         self.sent: list[tuple[str, str | None]] = []
         self.status: list[str] = []
         self.edits: list[tuple[int, str]] = []
+        self.cleared: list[bool] = []  # per edit: whether the keyboard was to go
         self.asks: list[tuple[str, list[tuple[str, str]]]] = []
         self.answers: list[tuple[str, str | None]] = []
         self.pulses: list[int] = []
@@ -51,8 +53,9 @@ class FakeBus(Bus):
         self.status.append(text)
         return self.next_id
 
-    async def edit(self, message_id: int, text: str) -> bool:
+    async def edit(self, message_id: int, text: str, *, clear_keyboard: bool = False) -> bool:
         self.edits.append((message_id, text))
+        self.cleared.append(clear_keyboard)
         return True
 
     async def ask(self, text: str, buttons: list[tuple[str, str]]) -> int:
@@ -91,6 +94,21 @@ async def wait_until(pred, limit: float = 5.0) -> None:
     async with asyncio.timeout(limit):
         while not pred():  # noqa: ASYNC110
             await asyncio.sleep(0.01)
+
+
+_LIVE: list[Harness] = []  # every started harness, stopped on teardown however the test ended
+
+
+@pytest.fixture(autouse=True)
+async def _stop_every_harness() -> AsyncIterator[None]:
+    """A failed assert before `h.stop()` left the frontend's task polling and the runtime's MCP
+    owner alive; pytest-asyncio's loop close then hung the worker forever, with no failure text
+    (four times on 2026-12-03). Every harness is closed on teardown regardless; a test's own
+    `stop()` is idempotent on the second call (the task is done)."""
+    _LIVE.clear()
+    yield
+    for h in list(_LIVE):
+        await h.stop()
 
 
 class Harness:
@@ -135,13 +153,25 @@ class Harness:
     async def start(self) -> Harness:
         (self.frontend.cwd).mkdir(parents=True, exist_ok=True)
         self.task = asyncio.create_task(self.frontend.run())
+        _LIVE.append(self)  # closed on teardown even if the test never reaches its `stop()`
         await asyncio.sleep(0.02)
         return self
 
     async def stop(self) -> int:
         self.frontend.stopping.set()
         assert self.task is not None
-        return await asyncio.wait_for(self.task, 5)
+        if self.task.done():
+            return 1 if self.frontend.errors else 0  # a second stop (the fixture's): nothing left to await
+        try:
+            return await asyncio.wait_for(self.task, 5)
+        except TimeoutError:
+            # a failed assert must never hang the worker: the frontend's task is torn down hard
+            self.task.cancel()
+            await asyncio.gather(self.task, return_exceptions=True)
+            for t in list(asyncio.all_tasks()):
+                if t is not asyncio.current_task() and not t.done() and getattr(t.get_coro(), "__qualname__", "").startswith("MCPManager"):
+                    t.cancel()
+            return 1
 
 
 async def test_message_runs_a_turn_with_live_status(tmp_path: Path) -> None:
@@ -182,7 +212,8 @@ async def test_permission_buttons_allow_deny_and_timeout(tmp_path: Path) -> None
         "cb1",
         "Allow",
     )
-    assert any("ALLOW" in t for _, t in h.bus.edits)
+    # the decision edit drops the keyboard; the status edits around it keep theirs
+    assert any("ALLOW" in t and cleared for (_, t), cleared in zip(h.bus.edits, h.bus.cleared, strict=True))
     h.bus.push_message("two")
     await wait_until(lambda: len(h.bus.asks) == 2)
     h.bus.push_callback("deny:" + h.bus.asks[-1][1][0][1].split(":", 1)[1])
@@ -459,13 +490,16 @@ async def test_mcp_bus_over_http_rides_the_daemon(monkeypatch: pytest.MonkeyPatc
     await bus.send("hi", "report")
     await bus.post_status("working")
     await bus.edit(3, "x")
+    await bus.edit(4, "→ ALLOW", clear_keyboard=True)
     assert [(t, a.get("session"), a.get("header")) for t, a in calls] == [
         ("poll_telegram", "20261203T1132-ab", None),
         ("send_telegram", "20261203T1132-ab", "metro · 20261203T11"),
         ("send_telegram", "20261203T1132-ab", "report"),
         ("post_status", None, None),  # not routed: no session
         ("edit_telegram", None, None),
+        ("edit_telegram", None, None),
     ]
+    assert calls[-1][1] == {"message_id": 4, "text": "→ ALLOW", "clear_keyboard": True}  # a decided ask's buttons go
     await bus.pulse(0)  # the busy heartbeat: the same call with `busy`, nothing taken
     assert calls[-1] == ("poll_telegram", {"session": "20261203T1132-ab", "poll_seconds": 0, "busy": True})
     stdio = MCPBus("t")

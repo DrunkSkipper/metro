@@ -174,8 +174,10 @@ async def test_sessions_command_offers_the_live_instances_as_a_keyboard_and_a_ta
     tg._touch(d.router, d.sessions, "B", "metro · b", "1")
     assert await d._command({"chat_id": "1", "from": "1"}, "/sessions") is True
     kind, call = api.calls[-1]
-    assert kind == "send" and [b["text"] for b in call["markup"]["inline_keyboard"]] == ["metro · a  (default)", "metro · b"]
-    assert [b["callback_data"] for b in call["markup"]["inline_keyboard"]] == ["sess:A", "sess:B"]
+    rows_ = call["markup"]["inline_keyboard"]
+    # a list of rows, one button each: the shape Telegram accepts (a flat list is a 400, 2026-12-03)
+    assert kind == "send" and [[b["text"] for b in row] for row in rows_] == [["metro · a  (default)"], ["metro · b"]]
+    assert [row[0]["callback_data"] for row in rows_] == ["sess:A", "sess:B"]
     await d._command_or_queue(d.daemon.shape(callback(1, user=1, chat=1, data="sess:B"))[0])
     assert d.router.defaults == {"1": "B"} and json.loads((tmp_path / "sessions.json").read_text()) == {"1": "B"}
     assert api.calls[-2][0] == "answer" and "metro · b" in api.calls[-1][1]["text"]
@@ -225,6 +227,22 @@ async def test_poll_for_waits_for_this_session_and_leaves_the_others(tmp_path: P
     assert [u.get("session") for u in await d.poll_for("B", 1)] == []  # B: nothing of B's, and not claimable — it is A's
     assert len(await d.poll_for("A", 1)) == 1
     assert await d.poll_for("A", 1) == []  # drained
+
+
+@pytest.mark.asyncio
+async def test_the_chat_survives_a_restart(tmp_path: Path) -> None:
+    """A whitelisted user's chat is kept on the volume with the offset: a daemon restarted after
+    the user wrote (a rebuild, a reboot) answers to the same chat without a fresh message — the
+    first restart after a rebuild lost it, and every send said "message it once" (2026-12-03)."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    await d._command_or_queue(d.daemon.shape(wire(1, user=1, chat=1, text="hi"))[0])
+    assert json.loads((tmp_path / "chats.json").read_text()) == {"1": "1"}
+    again = tg.TelegramDaemon(FakeAPI(), store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    assert again.daemon.current_chat_id() == "1" and await again.daemon.send("report") == "sent 1/1 part(s)"
+    stranger = tg.TelegramDaemon(FakeAPI(), store_dir=tmp_path / "other", seed_users=("1",))  # type: ignore[arg-type]
+    assert stranger.daemon.shape(wire(2, user=7, chat=7, text="hi")) == []  # dropped in shape: a stranger's chat is never learnt
+    assert stranger.daemon.current_chat_id() is None and not (tmp_path / "other" / "chats.json").exists()  # never a stranger's
 
 
 # -- the receipt, the typing indicator, the messages nobody takes, the refused commands ------------

@@ -258,8 +258,9 @@ class Daemon(TelegramState):
         self.whitelist = whitelist
         self.router = router
         self.sessions = sessions
-        self.chats: dict[str, str] = {}  # user id → the chat to answer in
+        self.chats: dict[str, str] = store.read("chats.json", {})  # user id → the chat to answer in; kept across restarts
         self.offset: int | None = store.read("offset.json", None)
+        self.store = store
         self.busy_chats: dict[str, float] = {}  # chat → when `typing` was last sent there (a busy session's)
 
     # -- the user -------------------------------------------------------------------------------
@@ -267,8 +268,9 @@ class Daemon(TelegramState):
     def note_user(self, user: dict[str, Any], chat_id: str) -> None:
         uid = str(user.get("id", ""))
         self.whitelist.remember(uid, user.get("username") or "")
-        if uid and self.whitelist.allows(uid):
+        if uid and self.whitelist.allows(uid) and self.chats.get(uid) != chat_id:
             self.chats[uid] = chat_id
+            self.store.write("chats.json", self.chats)  # a restart must not forget where to answer (2026-12-03)
 
     def current_chat_id(self) -> str | None:  # the write tools' "where to": the newest whitelisted user's chat
         return next(reversed(self.chats.values()), None)
@@ -286,7 +288,16 @@ class Daemon(TelegramState):
         self.note_user(user, chat_id)
         uid = str(user.get("id", ""))
         if not uid or not self.whitelist.allows(uid):
+            # silent to the sender (a stranger learns nothing), said to the admin: the old bridge
+            # dropped a whole evening of messages this way with nothing in its log (2026-12-03)
+            log.info("dropped update %s from user %s (@%s): not whitelisted", upd.get("update_id"), uid or "?", user.get("username") or "-")
             return []
+        log.info(
+            "update %s from %s: %s",
+            upd.get("update_id"),
+            uid,
+            (msg or {}).get("text") or (cb or {}).get("data") or (msg or {}).get("caption") or "?",
+        )
         if msg:
             rec = {
                 "kind": "message",
@@ -488,9 +499,10 @@ class TelegramDaemon:
             if not live:
                 await self.daemon.api.send_message(chat, "No metro instance is live.")
                 return True
+            # a list of rows: one session a row (the flat list was a 400 from Telegram, 2026-12-03)
             keyboard = {
                 "inline_keyboard": [
-                    {"text": f"{v['name']}{'  (default)' if self.router.defaults.get(chat) == s else ''}", "callback_data": f"sess:{s}"}
+                    [{"text": f"{v['name']}{'  (default)' if self.router.defaults.get(chat) == s else ''}", "callback_data": f"sess:{s}"}]
                     for s, v in live
                 ]
             }
@@ -521,9 +533,9 @@ class TelegramDaemon:
                 _touch(router, sessions, session, (header or "metro").strip(), daemon.current_chat_id() or "")
             return summary
 
-        @self.mcp.tool(name="edit_telegram", description="Edit a sent message in place (one part).")
-        async def edit_telegram(message_id: int, text: str, header: str | None = None) -> str:
-            return await daemon.edit(message_id, text, header)
+        @self.mcp.tool(name="edit_telegram", description="Edit a sent message in place (one part); `clear_keyboard` drops its buttons.")
+        async def edit_telegram(message_id: int, text: str, header: str | None = None, clear_keyboard: bool = False) -> str:
+            return await daemon.edit(message_id, text, header, clear_keyboard=clear_keyboard)
 
         @self.mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
         async def poll_telegram(poll_seconds: int = 50, session: str = "", busy: bool = False) -> str:
