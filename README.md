@@ -278,7 +278,7 @@ driver. Phase 2 is three things the harness leans on others for:
       the spec's `headers` as they stand (`${VAR}` for the tokens), the same `mcp__<server>__<tool>`
       wrapping, `trust` classes and `/mcp` view as the stdio servers; `[mcp.servers.*]` keeps winning by
       name. Accepted when `metro doctor` lists an http server's tools beside the stdio ones.
-- [ ] **Scrolling by metro, not by the terminal.** Today history is the terminal's scrollback: output
+- [x] **Scrolling by metro, not by the terminal.** Today history is the terminal's scrollback: output
       is written under `patch_stdout`, and what the user can scroll back through, with what keys, with a
       mouse or not, depends on the terminal's own capabilities (scrollback size, alternate screen,
       mouse reporting). metro owns the scroll instead: the rows above the prompt block are a window
@@ -288,7 +288,8 @@ driver. Phase 2 is three things the harness leans on others for:
       region as a `Window` that scrolls to a cursor line (the end while following, the first line to
       show once scrolled); the wheel, PgUp/PgDn and vim's scrolling keys move it, down past the end
       follows again; `--resume` and the restart successor need no replay — the window has the list; the
-      transcript goes into the real scrollback on exit and a `/export` covers copying. Accepted when a
+      transcript goes into the real scrollback on exit (copying is the terminal's from there —
+      `/export`, once in this list, was dropped: not needed, 2026-12-03). Accepted when a
       long turn can be scrolled with the keys and the wheel in a terminal with a 0-line scrollback, and
       the pty suite passes under it.
       *Landed 2026-12-02, and the default since the same day (`[repl] scroll = "terminal"` /
@@ -302,7 +303,9 @@ driver. Phase 2 is three things the harness leans on others for:
       `effort: low` and the `/btw` answer stood with no command above them; the `metro-*` fixture modes
       were the scroll flag in disguise). *The exit replay, 2026-12-03:* under the default the window's
       rows go into the terminal's scrollback on exit (`Printer.to_scrollback`, a pty scenario of its
-      own) — quitting leaves the conversation selectable as the `terminal` mode's did. *Open:* `/export`.
+      own) — quitting leaves the conversation selectable as the `terminal` mode's did. Done
+      2026-12-03: the acceptance above is met (19 pty scenarios on the window, the scrollback four
+      on `terminal`).
 - [ ] **metro's own API client.** `provider/` is the one module that imports `anthropic`, and the SDK
       decides a lot metro then works around: the `[1m]`-suffix alias quirk, the `[1m]`-less ids Z.ai
       wants, the buffered tool-input streaming Z.ai does, the parsed-event names (`message_start` vs
