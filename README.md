@@ -29,7 +29,7 @@ hooks and MCP formats, metro's own copies; a project's `.claude/` is read too. B
      └─► telegram_mcp.py `metro mcp telegram [--poll]`: the Telegram MCP server
                               └─► telegram_api.py  Bot API over httpx2, markdown→HTML, 3800-char splits
    hooks.py — Claude Code's lifecycle hooks: sh commands from ~/.metro/settings.json and the project's (trusted) settings
-   config.py — ~/.config/metro/config.toml (${VAR}, flag overrides, key resolution, prices)
+   config.py — ~/.metro/config.toml (${VAR}, flag overrides, key resolution, prices)
    types.py  — the only shared vocabulary; loop/session/compact/UI never import `anthropic`
 ```
 
@@ -47,7 +47,7 @@ place. Colours: `[ui] theme = "monokai"` (the default — a whole scheme: `#f8f8
 ground, tool names in the function green, the model's markdown in the same palette; `terminal` is the
 basic-ANSI look with no ground), `[themes.<name>]` with `extends = "…"` and any role (`fg`, `bg`, `accent`,
 `tool`, `ok`, `error`, `warn`, `dim`, `prompt_bg`, `diff_*`, `code_theme`) defines or overrides one — or a
-theme file does: `<name>.toml` in `themes/` next to the config (`~/.config/metro/themes/`), the same
+theme file does: `<name>.toml` in `themes/` next to the config (`~/.metro/themes/`), the same
 table, its stem the name, `extends` reaching the built-ins and the other files alike, read before the
 config's own `[themes.*]` — and `/theme` lists them, switches for the session and reads a file's theme
 again (an edit needs no restart). 24-bit when `COLORTERM` says so, else the nearest xterm-256 entry.
@@ -507,6 +507,8 @@ driver. Phase 2 is three things the harness leans on others for:
 | 2026-12-03 | A resumed runtime seeds `read_files` from the transcript (`tools.files.seed_read_files`: a replay per file — a whole Read's lines, a Write's content, an Update's recorded edits — registered while the result is the disk's) | the guard is per process: 40 "has not been read" refusals right after `/restart`/`--resume`, each a failed step and a re-read of a file whose content was already in the transcript |
 | 2026-12-03 | A sub-agent at its step cap gets one last step without tools (`AgentLoop.wrap_up`) and its answer is the result — the findings and a note, not an error; `Bash` output is cut at 10k chars with a hint toward Read; `effort` defaults to `medium` | an error made the parent ask again — 4 of 18 sub-agents' work done twice; the 30k cap was only ever met by file dumps (p90 result 3.4k); thinking was 64 % of all output tokens and 6.7 h of 10.5 h of API time at `high`, concentrated in 155 steps over 10k chars |
 | 2026-12-03 | Prompt: searches go to the `Grep` tool (read-only — no permission decision, runs beside its siblings), a mental trace past a few dozen lines becomes an experiment; the project CLAUDE.md trimmed to contracts, commands and traps (49k → 30k chars) | 1,050 shell `rg` segments against 165 Grep calls, each a sequential, classified step; 155 steps of >10k-char thinking traced prompt_toolkit internals in prose; the project CLAUDE.md was 62 % of the 78k-char prompt and ~90 % of what a short turn carries |
+| 2026-12-03 | Under `scroll = metro` a `! command`'s output stands where it ran — before the prompt of the turn it started (`Repl._convo_pins`, the kept rows subtracted from the tail) | it was a tail note: under every reply for the rest of the session, after the first `!` (seen the day the default became `metro`) |
+| 2026-12-03 | metro's `config.toml` and its `themes/` live in `~/.metro/` (`config.default_config_path` → `metro_dir()`); `XDG_CONFIG_HOME` is no longer read | everything metro owns under the one roof — the sessions, the setup, the skills, the themes; the XDG directory was the one thing kept elsewhere, and the user's rule is that all of it is in `~/.metro` |
 
 ## Home (`~/.metro`)
 
@@ -525,7 +527,8 @@ so the two tools can be tuned apart:
   sessions/  logs/  history   runtime state
 ```
 
-metro's own `config.toml` stays at `~/.config/metro/`. A session may change the entries above — and
+metro's own `config.toml` lives in `~/.metro/`, with its `themes/` (2026-12-03: everything metro owns under
+the one roof; the XDG directory was the odd one out). A session may change the entries above — and
 metro's own sources under its checkout (`config.OWN_SOURCE`: `src/`, `tests/`, `notes/`, the top-level
 docs and build files) — with the file tools without the ask: they are write roots and in the default
 `allow_paths` (`config.METRO_CONFIG`, `default_permissions`), a static allow the auto-mode classifier
@@ -576,7 +579,7 @@ own — the parent's `SubagentStop` is their moment.
 No keys in the repo. Providers read `ZAI_API_KEY` or `~/.zai_key` (Z.ai) and `ANTHROPIC_API_KEY`
 (Anthropic) at runtime; Telegram reads `METRO_BOT_TOKEN` (metro's own bot) or `TELEGRAM_BOT_TOKEN`.
 MCP server secrets stay in `~/.metro/mcp.json` / the environment — metro's config only references them
-with `${VAR}`. `~/.config/metro/config.toml` and `~/.metro/settings.json` are user-local (chmod 600) and
+with `${VAR}`. `~/.metro/config.toml` and `~/.metro/settings.json` are user-local (chmod 600) and
 never committed.
 
 ## License

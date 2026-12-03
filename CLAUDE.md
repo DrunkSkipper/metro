@@ -94,7 +94,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   its `sessions/<pid>.json` registry (`telegram_mcp.session_identity`). In a project
   `config.project_dirs` is `[<cwd>/.metro, <cwd>/.claude]`: a later source wins a skills clash,
   hooks concatenate in that order, `CLAUDE.md` candidates per ancestor are the plain file, then
-  each dir's. metro's own `config.toml` stays at `~/.config/metro/` (XDG).
+  each dir's. metro's own `config.toml` and its `themes/` live in `~/.metro/` too (2026-12-03; the
+  XDG directory was the one thing metro kept elsewhere).
 - **`app.py` is the wiring** every frontend goes through: config → provider → skills →
   instructions/memory → *frozen* system prompt → tools → `PermissionPolicy` (with
   `AutoModeClassifier` attached as `.auto`) → `MCPManager` → `Compactor` → `AgentLoop` →
@@ -236,7 +237,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   in `themes/` next to each config file (`themes_from_dir`; `Config.theme_files` keeps its path
   for `/theme`); `/theme [name]` switches for the session. **No colour literal outside
   `theme.py`.**
-- **Config** (`config.py`): defaults → `~/.config/metro/config.toml` → `--config FILE` → CLI
+- **Config** (`config.py`): defaults → `~/.metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
   `~/.metro/settings.json`'s `env`. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
@@ -264,7 +265,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `message_done`, seeded by `resume_from` from `loop.last_cached_input`). Thinking is buffered in
   `Printer` and never written in the REPL — the prompt `message` is a callable (the turn's row, a
   dim tail line, the bold permission question while `Repl.pending`); layout rows, never printed.
-  Dispatched inputs are echoed by `Repl._echo` as `> ` lines. No ANSI cursor save/restore of our
+  Dispatched inputs are echoed by `Repl._echo` as `> ` lines; a `! command`'s prompt shows as the
+  typed `> ! command` — never the model's `SHELL_NOTE` wording (`commands.shell_echo`,
+  `render_transcript_lines`), its output as metro's own rows where it ran (`_convo_pins`). No ANSI cursor save/restore of our
   own. Ctrl-C cancels a running turn, clears a non-empty buffer, and on an empty prompt arms the
   quit guard (`_quit`: the first press says "press it again to quit", the second within
   `_QUIT_AGAIN_S` quits, any edit disarms — a Ctrl-C that cleared the line does not arm it). Esc
@@ -355,5 +358,5 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   `notes/turn-stats.py` measures turn economy over `~/.metro/sessions` (steps, calls by tool,
   re-reads, edits per file, check time) — the numbers behind README "Product phase 2 → Turn
   economy", re-run after a cut lands; read-only, not linted by `make lint`.
-- Secrets policy: keys only via `${VAR}` / key files; `~/.config/metro/config.toml` is
+- Secrets policy: keys only via `${VAR}` / key files; `~/.metro/config.toml` is
   user-local and never committed.

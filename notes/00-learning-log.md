@@ -1827,6 +1827,31 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   file a later seeding is to match. Twice a shell heredoc appended to a file (the learning log,
   `test_prune.py`) against the rule that the file tools are the only way in — caught both times,
   the second by myself mid-act.
+- did (later the same day, after the commit): two follow-ups the session itself showed. (1) A `!`
+  command's output under `scroll = metro` was a tail note — under every reply for the rest of the
+  session; now `Repl._convo_pins` pins each run's kept rows to the message index of the prompt it
+  started, the window places them there and subtracts them from the tail, `_reset_caches` drops the
+  pins with the caches. (2) The user's rule: all metro config in `~/.metro` — `default_config_path()`
+  is `metro_dir() / "config.toml"`, its `themes/` next to it; `XDG_CONFIG_HOME` is no longer read
+  (conftest isolates it through `METRO_DIR`, which it already set). (3) The `!` prompt's `> ` row
+  under `scroll = metro` was the model's `SHELL_NOTE` verbatim ("The user ran `! …` … do not run
+  it again", the markers) — the user's report: a system prompt in the main window. Now
+  `commands.shell_echo` takes a run's message back as (command, output), `render_transcript_lines`
+  shows `> ! command` and the output dim as a tool's result (the viewer always; the window only
+  without a pin, since the pinned rows are that output), `Repl._message_lines(pinned=…)` and the
+  `_convo_done` cache carry the flag.
+- learned: the pin's index is `len(messages)` *before* the `!` turn starts, and that is 0 for the
+  first command of a session — a filter meant to drop stale pins (`0 < index`) dropped the
+  legitimate one; the kept rows must leave the tail explicitly, or they show twice (once pinned,
+  once under everything); `note_lines` takes `(text, dim)` notes, not rows; and the auto-mode
+  classifier's *deny* on "anything outside the working directory that is not read-only" is final —
+  no ask (the prompt's three-way verdict, `auto_mode.py:29-33`), so a `~/.config` write is the
+  user's to make by hand.
+- broke: nothing landed; my first version of the pin was three wrong drafts in a row (a shadowed
+  timer variable, an unflattened generator, the index filter) — a scratch script printing the
+  window's rows (`notes/scratch/window_rows.py`) found each one faster than the assertion did; and
+  a regex split across two raw strings lost a capturing group (`(?s:.*)` with no `(` around it) —
+  "no such group" named the test, not the cause.
 - next: the compaction trigger (proposal 1, declined for now: sessions still reach 700k); the
   anchor protocol's cost — 812 single-Update steps (21 %), `old_string` 35 % of Update input
   chars; re-run `notes/turn-stats.py` and `bloat.py` over the sessions after these land.
