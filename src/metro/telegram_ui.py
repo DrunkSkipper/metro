@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import sys
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -19,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
-from metro.config import Config, expand_path, metro_dir
+from metro.config import Config, expand_path, metro_dir, session_label
 from metro.mcp_client import MCPManager, ServerSpec
 from metro.permissions import PermissionPolicy
 from metro.session import SessionError, find_session, format_usage, list_sessions
@@ -71,45 +72,51 @@ class Bus:
 
 
 class MCPBus(Bus):
-    """Drives a private `metro mcp telegram --poll` child through metro's own MCP client."""
+    """Telegram through metro's own MCP client. Two servers behind the same six calls: the private
+    `metro mcp telegram --poll` child (stdio, `url` empty — the only poller then), or the dockerised
+    daemon (`url` set — its poller is the only one; every call carries `session` so a reply to a
+    message comes back to this instance, and the first line of every message is `name`)."""
 
     def __init__(
         self,
-        token: str,
+        token: str = "",
         *,
+        url: str = "",
         allowed_chats: Sequence[str] = (),
         chat_id_file: Path | None = None,
         log_dir: Path | None = None,
         learn_first_chat: bool = False,
     ) -> None:
-        # A frozen build (PyInstaller) is its own interpreter and has no `-m`: go through the verb.
-        frozen = getattr(sys, "frozen", False)
-        head = ["mcp", "telegram"] if frozen else ["-m", "metro.telegram_mcp"]
-        args = [*head, "--poll"]
-        if chat_id_file is not None:
-            args += ["--chat-id-file", str(chat_id_file)]
-        for chat in allowed_chats:
-            args += ["--allow", str(chat)]
-        if learn_first_chat:
-            args.append("--learn")
-        spec = ServerSpec(
-            "telegram",
-            sys.executable,
-            args,
-            env={"METRO_BOT_TOKEN": token},
-            startup_timeout=60,
-        )
+        if url:
+            spec = ServerSpec("telegram", url=url, startup_timeout=30)
+        else:
+            # A frozen build (PyInstaller) is its own interpreter and has no `-m`: go through the verb.
+            frozen = getattr(sys, "frozen", False)
+            head = ["mcp", "telegram"] if frozen else ["-m", "metro.telegram_mcp"]
+            args = [*head, "--poll"]
+            if chat_id_file is not None:
+                args += ["--chat-id-file", str(chat_id_file)]
+            for chat in allowed_chats:
+                args += ["--allow", str(chat)]
+            if learn_first_chat:
+                args.append("--learn")
+            spec = ServerSpec("telegram", sys.executable, args, env={"METRO_BOT_TOKEN": token}, startup_timeout=60)
+        self.url = url
+        self.session = ""  # the daemon's routing key: set by the front-end once its runtime exists
+        self.name = "metro"  # the instance's name, the first line of every message (the daemon's job)
         self.manager = MCPManager([spec], log_dir=log_dir or metro_dir() / "logs", call_timeout=POLL_SECONDS + 30)
 
     async def start(self) -> None:
         tools = await self.manager.connect_all()
         if not any(t.name == "mcp__telegram__poll_telegram" for t in tools):
-            raise BusError("the private telegram MCP server did not start: " + "; ".join(self.manager.summary()))
+            raise BusError("the telegram MCP server did not start: " + "; ".join(self.manager.summary()))
 
     async def stop(self) -> None:
         await self.manager.aclose()
 
     async def _call(self, tool: str, args: dict[str, Any]) -> str:
+        if self.url and self.session and tool in ("send_telegram", "poll_telegram", "ask_permission"):
+            args = {"session": self.session, **args}  # the daemon routes by it; the stdio server has no such argument
         out = await self.manager.call("telegram", tool, args)
         if out.is_error:
             raise BusError(out.content)
@@ -120,7 +127,9 @@ class MCPBus(Bus):
 
     async def send(self, text: str, header: str | None = None) -> None:
         args: dict[str, Any] = {"text": text}
-        if header:
+        if self.url:
+            args["header"] = header or self.name  # the daemon stamps the instance's name: always the first line
+        elif header:
             args["header"] = header
         await self._call("send_telegram", args)
 
@@ -203,13 +212,19 @@ class TelegramFrontend:
         from dataclasses import replace
 
         cfg = replace(self.cfg, permission_mode=mode)
+        rt: Runtime | None = None
         if session_id:
             try:
                 meta = find_session(session_id)
-                return resume_runtime(cfg, meta, cwd=cwd, frontend="telegram")
+                rt = resume_runtime(cfg, meta, cwd=cwd, frontend="telegram")
             except SessionError:
                 pass
-        return build_runtime(cfg, cwd, frontend="telegram", chat_id=chat_id)
+        rt = rt or build_runtime(cfg, cwd, frontend="telegram", chat_id=chat_id)
+        if isinstance(self.bus, MCPBus) and self.bus.url:
+            # the daemon routes by the session and names the instance: set as soon as the runtime is
+            self.bus.session = rt.session.id
+            self.bus.name = session_label(cwd, rt.session.id)
+        return rt
 
     def _load(self) -> None:
         try:
@@ -548,17 +563,23 @@ def _escape(text: str) -> str:
 
 async def run_telegram(cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus: Bus | None = None) -> int:
     tg = cfg.telegram
-    try:
-        token = resolve_token(
-            str(tg.get("token_env") or "METRO_BOT_TOKEN"),
-            str(tg.get("fallback_token_env") or "TELEGRAM_BOT_TOKEN"),
-        )
-    except TelegramError as e:
-        print(
-            f"metro telegram: {e} (metro needs its own bot while the old bridge polls: Telegram answers a second poller with 409)",
-            file=sys.stderr,
-        )
-        return 2
+    # the dockerised daemon, when configured: it polls (so this process starts no poller — a second
+    # one is a 409 from Telegram), it holds the token, and its whitelist is the gate: nothing below
+    # needs the token or the chat filter then
+    url = str(tg.get("url") or os.environ.get("TELEGRAM_MCP_URL") or "").strip()
+    token = ""
+    if bus is None and not url:
+        try:
+            token = resolve_token(
+                str(tg.get("token_env") or "METRO_BOT_TOKEN"),
+                str(tg.get("fallback_token_env") or "TELEGRAM_BOT_TOKEN"),
+            )
+        except TelegramError as e:
+            print(
+                f"metro telegram: {e} (metro needs its own bot while the old bridge polls: Telegram answers a second poller with 409)",
+                file=sys.stderr,
+            )
+            return 2
     # the default follows METRO_DIR, the same path `metro mcp telegram` falls back to
     chat_file = expand_path(str(tg.get("chat_id_file") or metro_dir() / "telegram_chat_id"))
     allowed = {str(c) for c in [*tg.get("allowed_chats", []), *allow] if str(c).strip()}
@@ -569,12 +590,16 @@ async def run_telegram(cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus
     if tg.get("chat_id"):
         allowed.add(str(tg["chat_id"]))
     allowed_dirs = [expand_path(p) for p in tg.get("allowed_dirs", [])] or [cwd]
-    bus = bus or MCPBus(
-        token,
-        allowed_chats=sorted(allowed),
-        chat_id_file=chat_file,
-        learn_first_chat=bool(tg.get("learn_first_chat", False)),
-    )
+    if not bus:
+        if url:
+            bus = MCPBus(url=url, log_dir=metro_dir() / "logs")
+        else:
+            bus = MCPBus(
+                token,
+                allowed_chats=sorted(allowed),
+                chat_id_file=chat_file,
+                learn_first_chat=bool(tg.get("learn_first_chat", False)),
+            )
     frontend = TelegramFrontend(
         cfg,
         cwd,

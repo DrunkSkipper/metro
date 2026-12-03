@@ -261,6 +261,7 @@ DEFAULT_TELEGRAM: dict[str, Any] = {
     "chat_id": None,
     "allowed_chats": [],
     "allowed_dirs": [],
+    "url": "",  # the dockerised daemon's MCP endpoint; empty = the private stdio child. TELEGRAM_MCP_URL too
     "status_interval": 2.0,
     "permission_timeout": 300.0,
 }

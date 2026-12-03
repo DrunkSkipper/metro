@@ -316,6 +316,70 @@ def test_mcp_bus_poller_command_normal_and_frozen(monkeypatch: pytest.MonkeyPatc
     ]
 
 
+@pytest.mark.asyncio
+async def test_mcp_bus_over_http_rides_the_daemon(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`url` set: an HTTP `ServerSpec` (no child, no token needed here — the daemon has it), and
+    every routed call carries the session the front-end set; `send`'s header is the instance's name
+    when none is given. The stdio bus passes neither: its server has no such arguments."""
+    bus = MCPBus(url="http://127.0.0.1:8765/mcp")
+    spec = bus.manager.specs[0]
+    assert spec.is_http and spec.url == "http://127.0.0.1:8765/mcp" and not spec.command
+    calls: list[tuple[str, dict]] = []
+
+    class Manager:
+        async def call(self, server: str, tool: str, args: dict) -> Any:
+            calls.append((tool, args))
+            from metro.types import ToolOutput
+
+            replies = {"poll_telegram": "[]", "post_status": "77", "edit_telegram": "edited message 3"}
+            return ToolOutput(replies.get(tool, "ok"))
+
+    bus.manager = Manager()  # type: ignore[assignment]
+    bus.session, bus.name = "20261203T1132-ab", "metro · 20261203T11"
+    assert await bus.poll(5) == []
+    await bus.send("hi")
+    await bus.send("hi", "report")
+    await bus.post_status("working")
+    await bus.edit(3, "x")
+    assert [(t, a.get("session"), a.get("header")) for t, a in calls] == [
+        ("poll_telegram", "20261203T1132-ab", None),
+        ("send_telegram", "20261203T1132-ab", "metro · 20261203T11"),
+        ("send_telegram", "20261203T1132-ab", "report"),
+        ("post_status", None, None),  # not routed: no session
+        ("edit_telegram", None, None),
+    ]
+    stdio = MCPBus("t")
+    stdio.manager = Manager()  # type: ignore[assignment]
+    stdio.session, stdio.name = "s", "n"
+    calls.clear()
+    await stdio.send("hi")
+    assert calls == [("send_telegram", {"text": "hi"})]  # the stdio server's contract, untouched
+
+
+def test_run_telegram_refuses_to_start_a_poller_beside_the_daemon(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`[telegram] url` (or TELEGRAM_MCP_URL) selects the daemon's bus — and no token is asked for:
+    this process must not poll, the daemon does."""
+    monkeypatch.delenv("METRO_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.setenv("TELEGRAM_MCP_URL", "http://127.0.0.1:8765/mcp")
+    monkeypatch.setenv("METRO_DIR", str(tmp_path))
+    made: list[MCPBus] = []
+
+    async def fake_run(frontend: TelegramFrontend) -> int:
+        made.append(frontend.bus)  # the frontend carries the bus run_telegram built
+        return 0
+
+    import metro.telegram_ui as ui
+
+    original = ui.TelegramFrontend.run
+    ui.TelegramFrontend.run = fake_run  # type: ignore[method-assign]
+    try:
+        assert asyncio.run(ui.run_telegram(Config(), tmp_path)) == 0
+    finally:
+        ui.TelegramFrontend.run = original  # type: ignore[method-assign]
+    assert made and made[0].url == "http://127.0.0.1:8765/mcp" and made[0].manager.specs[0].is_http
+
+
 def test_unwrap_quote() -> None:
     assert unwrap_quote("> a\n> b") == "a\nb"
     assert unwrap_quote("> a\n\n> b") == "a\n\nb"
