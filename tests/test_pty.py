@@ -356,6 +356,23 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
 
 
 @pytest.mark.slow
+def test_under_scroll_metro_a_streaming_thought_reaches_neither_the_block_nor_the_window() -> None:
+    """The block shows completed text only (2026-12-03, the user's call) and the conversation window
+    never renders thinking: a thought streamed over real seconds leaves no row while it streams —
+    the activity row is the block's, `All good.` the window's once the message lands. The user's
+    report of `✻` thought rows in the window was a REPL still on the tree before the tail's removal
+    (a deferred restart); this pins the current tree. The thought is Ctrl-O's."""
+    r: dict[str, Any] = _fixture().run_thinking(80, 12)
+    mid = [row.rstrip() for row in r["shots"]["mid"].display]
+    done = [row.rstrip() for row in r["shots"]["done"].display]
+    assert r["code"] == 0
+    assert not any("piece" in row or "First piece" in row for row in mid + done)  # never a thought, on either snapshot
+    assert not any(row.startswith("✻ ") and "work" not in row for row in mid)
+    assert any("thinking" in row or "⏵" in row for row in mid) or any(row.startswith("›") for row in mid)  # noqa: RUF001 — the block, mid-stream
+    assert "All good." in done and any("1 api turn" in row for row in done)
+
+
+@pytest.mark.slow
 def test_under_scroll_metro_the_exit_prints_the_conversation_into_the_scrollback() -> None:
     """Quitting under the default: the conversation window's rows go into the terminal's scrollback
     as the `terminal` mode's did (`Printer.to_scrollback`: every row, padded under the theme's

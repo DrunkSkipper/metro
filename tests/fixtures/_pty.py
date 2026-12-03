@@ -124,6 +124,10 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "", scroll: str
         # by the wrapped `add` below), so it stays in flight while the keys are tried; x in the
         # menu cancels it and the turn's answer follows the cancelled call
         script = [c.Call("Agent", {"description": "hold the line", "prompt": "anything at all"}), c.Say("turn done")]
+    if mode == "thinking":
+        # a thinking block streamed over real seconds (the provider below sleeps between deltas), so
+        # the screen can be caught mid-thought: the block shows completed text only (2026-12-03)
+        script = [c.Say("All **good**.", think="First piece of a thought. Second piece. Third piece. Fourth.")]
     sources = Path(cwd).parent / "src"  # `restart`: a stand-in for metro's package, so the real tree is never touched
     if mode == "restart":
         # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
@@ -142,6 +146,18 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "", scroll: str
 
         return asyncio.run(resumed())
     rt = build_runtime(cfg, work, provider=c.FakeProvider(script))
+    if mode == "thinking":  # the deltas 80 ms apart: a thought that streams for a couple of seconds
+
+        class Slow(c.FakeProvider):
+            async def stream(self, **kw):
+                async for ev in super().stream(**kw):
+                    if type(ev).__name__ in ("ThinkingDelta", "TextDelta"):
+                        await asyncio.sleep(0.08)
+                    yield ev
+
+        slow = Slow(script, chunk=4)
+        rt.loop.provider = slow
+        rt.provider = slow
     if mode == "agents":
         add = rt.agents.add
 
@@ -803,6 +819,27 @@ def run_restart(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> 
         t.close()
         raise
     return {"shots": t.shots, "scrolled": scrolled}
+
+
+def run_thinking(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
+    """A thinking block streaming under `scroll = metro`: the screen while the thought is in flight
+    (`mid`) must show the block's activity row and no thought — neither in the block (no tail
+    since 2026-12-03) nor in the conversation window (`✻` rows there was the user's report); the
+    thought is the viewer's. Snapshots: `mid` (a piece streamed, the answer not yet), `done`."""
+    t = _Pty(width, height, mode="thinking")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        # the thought itself never reaches the screen (that is the point): the block's activity row is
+        # what shows it is streaming — caught there, a second before the answer
+        t.wait("mid", "thinking", timeout=timeout, settle=0.05)
+        t.wait("done", "good", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "code": code}
 
 
 def run_metro_exit(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
