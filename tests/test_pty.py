@@ -343,7 +343,7 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
     assert followed[:-1] == turn[:-1] and "scrolled" not in followed[-1]  # the end again, the hint gone
     assert " x = 1" in followed
     assert "Plan first." in "\n".join(r["shots"]["thinking"].display) and "q / Ctrl-O closes" in "\n".join(r["shots"]["viewer"].display)
-    resumed: dict[str, Any] = _fixture().run_metro_resume(80, 16)
+    resumed: dict[str, Any] = _fixture().run_metro_resume(80, 17)  # the transcript, the resumed line after it, the block
     rows_ = rows(resumed["shots"]["resumed"])
     assert "> run the command" in rows_ and "⎿ ok" in rows_ and " x = 1" in rows_ and "2 api turns" in "\n".join(rows_)
     # a restart under the default: the successor is a fresh screen whose window has the transcript, the
@@ -353,6 +353,10 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
     again = rows(restarted["shots"]["restarted"])
     assert "> edit the sources" in again and "● Bash (mkdir" in "\n".join(again)
     assert any(row.startswith("restarted metro 0.1.0 · session ") for row in again) and "the sources changed" not in "\n".join(again)
+    # the line is after the resumed transcript — the last row before the prompt block, where the eye
+    # lands; as a head note it scrolled away above it (the user, 2026-12-03)
+    at = next(i for i, row in enumerate(again) if row.startswith("restarted metro 0.1.0 · session "))
+    assert again[at - 1].startswith("in 300") and again[at + 1].startswith("─") and "1 turns · 4 messages" in again[at]
 
 
 @pytest.mark.slow

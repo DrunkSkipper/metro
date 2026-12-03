@@ -207,13 +207,13 @@ class Printer:
         if self.color:
             self._count(text)
 
-    def _keep(self, text: str, *, dim: bool) -> None:
+    def _keep(self, text: str, *, dim: bool, at: int | None = None) -> None:
         """A row outside the conversation proper — a note, a banner, a usage line, a hook notice —
         written as `_line` would, and under `silent` kept in `lines` for the conversation window
         instead (the message list does not hold it). Its SGR codes go; a multi-row text is one entry
-        per row."""
+        per row. `at` overrides where the window files it (a tail note: the transcript's end)."""
         if self.silent:
-            at = self.at() if self.at else -1
+            at = self.at() if (self.at and at is None) else (-1 if at is None else at)
             self.lines.extend((ANSI.sub("", row).rstrip(), dim, at) for row in text.split("\n") if row.strip())
             return
         self._line(text)
@@ -539,6 +539,13 @@ class Printer:
     def note(self, text: str) -> None:
         """A dim line outside any turn: metro's own notes (startup, a queued input, a cancellation)."""
         self._keep(self._c(self.theme.dim_code, text), dim=True)
+
+    def tail_note(self, text: str, at: int) -> None:
+        """A dim line that under `silent` is filed at the transcript's end (`at`: the message count) —
+        the window shows it *after* the last row, where the eye lands, until the next turn's rows
+        follow it; as a head note it scrolled away above the transcript (the resumed/restarted line
+        was hard to find — the user, 2026-12-03). Under `terminal`: `note`."""
+        self._keep(self._c(self.theme.dim_code, text), dim=True, at=at)
 
     def _newline(self) -> None:
         if not self._at_line_start:

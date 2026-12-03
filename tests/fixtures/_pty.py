@@ -701,7 +701,7 @@ def run_metro(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
     return {"shots": t.shots, "mouse_asked": t.mouse_asked, "scrolled_rows": scrolled}
 
 
-def run_metro_resume(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, Any]:
+def run_metro_resume(width: int = 80, height: int = 17, *, timeout: float = 60.0) -> dict[str, Any]:
     """`metro --resume` under `scroll = metro`: the transcript-mode run's session, loaded by a fresh
     process — the conversation window simply shows it (the `> ` prompt, `⎿ ok`, the answer, the usage
     line) with nothing replayed into the terminal's scrollback, and the model never asked."""
@@ -716,12 +716,15 @@ def run_metro_resume(width: int = 80, height: int = 16, *, timeout: float = 60.0
         if code != 0:
             raise RuntimeError(f"the first REPL exited with {code}")
         t = _Pty(width, height, mode="resume", tmp=first.tmp, history=100)
-        t.wait("resumed", "2 api turns", timeout=timeout)  # the end of the loaded transcript, following
+        t.wait("resumed", "resumed session", timeout=timeout)  # the line after the transcript: the true end of what was loaded
         scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
         assert not any(row.strip() for row in scrolled), "the transcript was replayed into the scrollback"
         rows = [row.rstrip() for row in t.screen.display]
         assert "> run the command" in rows and "⎿ ok" in rows and " x = 1" in rows
         assert "Plan first." not in "\n".join(rows) and "never asked" not in "\n".join(rows)
+        # the resumed line is after the transcript, the last row before the block (the user, 2026-12-03)
+        at = next(i for i, row in enumerate(rows) if row.startswith("resumed session"))
+        assert rows[at - 1].startswith("in ") and "2 api turns" in rows[at - 1] and rows[at + 1].startswith("─")
         t.type("/exit")
         code = t.close()
         if code != 0:

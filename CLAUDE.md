@@ -323,7 +323,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (a usage line, a `[denied]`) moved the transcript under the reader); mouse reporting is
   asked for only in this mode; **Enter must not move the screen** (`Printer.home()` before each
   prompt, the done-state redraw skipped, the renderer's last screen kept across its reset); a
-  restart's successor hard-clears. The pty suite runs under the default: every scenario's child is
+  restart's successor hard-clears; the resumed/restarted line is a *tail* row under `metro`
+  (`Printer.tail_note`, filed at the message count — the last row before the block, where the eye
+  lands; as a head note it scrolled away above the transcript). The pty suite runs under the default: every scenario's child is
   `scroll = metro` and reads the window's rows (`_Pty(scroll=…)`, the four scenarios *about* the
   terminal's scrollback — fresh page, resume, restart, the wheel contrast — say `terminal`); the
   scripted unit tests read `_conversation_lines()` the same way. The window is the viewer's

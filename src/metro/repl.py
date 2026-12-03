@@ -255,6 +255,7 @@ class Repl:
         ] = []  # the finished messages' lines (and whether rendered pinned), kept across rebuilds
         self._convo_down = False  # … after a scroll down: the cursor then goes on the last line that fits below it
         self._convo_head = 0  # `Printer.lines` before the first message: the banner, said above the transcript
+        self._tail_line: str | None = None  # a resumed/restarted line waiting for the head to be anchored (`metro`)
         self._echoed: list[str] = []  # under `metro`: inputs echoed before their message is in the list
         self._shell_at: set[int] = set()  # the message index each `! command`'s output precedes: the prompt's dim copy is left out
         # the Ctrl-O viewer's rows per message (thinking included), warmed in the background from the
@@ -995,6 +996,9 @@ class Repl:
                     if i < len(done)
                     else self._message_lines(messages[i], usage.get(i), live=printer.live_text, pinned=i in pinned, paths=paths)
                 )
+            # after the last message: a resumed or restarted line (`Printer.tail_note`), filed at the
+            # message count — an index the loop above never visits, so it vanished (2026-12-03)
+            body += note_lines([(notes[n][0], notes[n][1]) for n in at.get(len(messages), [])])
             taken = {n for ns in at.values() for n in ns}
             # the rest under it: a note kept while nothing ran, since the head
             tail = note_lines([(t, d) for n, (t, d, _) in enumerate(notes[self._convo_head :], start=self._convo_head) if n not in taken])
@@ -1231,7 +1235,10 @@ class Repl:
             for note in await self.rt.session_start():
                 self.printer.note(f"metro: {note}")
             self._refresh_mcp_status()
-            self._anchor_head()  # the banner, the resumed or restarted line, the MCP and hook notes: the head
+            self._anchor_head()  # the banner, the MCP and hook notes: the head
+            if self._tail_line is not None:  # the resumed or restarted line, under `metro`: after the transcript, not above it
+                self.printer.tail_note(self._tail_line, at=len(self.rt.loop.messages))
+                self._tail_line = None
             self.viewer.schedule_warm()  # the viewer's rows, rendered before the first Ctrl-O
             while not self.exiting:
                 if self.serialize_prompts:
@@ -1693,12 +1700,16 @@ class Repl:
             self.printer.note(f"{loaded} skill(s) loaded (/skills)")
         loop = self.rt.loop
         if loop.messages or loop.turn:  # `metro --resume`: a transcript came along — say which, the screen is fresh
-            if self.restarted:  # the predecessor's screen stays: its transcript rows are the context, the note says what happened
-                self.printer.note(
-                    f"restarted metro {__version__} · session {self.rt.session.id} · {loop.turn} turns · {len(loop.messages)} messages"
-                )
+            line = (
+                f"restarted metro {__version__} · session {self.rt.session.id} · {loop.turn} turns · {len(loop.messages)} messages"
+                if self.restarted  # the predecessor's screen stays: its transcript rows are the context, the note says what happened
+                else f"resumed session {self.rt.session.id} · {loop.turn} turns · {len(loop.messages)} messages"
+            )
+            if self.metro_scroll:
+                self._tail_line = line  # said after the head is anchored: the window files it at the transcript's end
             else:
-                self.printer.note(f"resumed session {self.rt.session.id} · {loop.turn} turns · {len(loop.messages)} messages")
+                self.printer.note(line)
+            if not self.restarted:
                 self._replay()
 
     def _replay(self) -> None:
