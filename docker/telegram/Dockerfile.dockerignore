@@ -1,5 +1,6 @@
-# What the image must never carry: the token and the state (telegram.env is mounted at run time,
-# never built in), the builds, the sessions and the scratch of the checkout.
+# What the image must never carry: the token and the state (the secrets come from
+# ~/.metro/mcp/telegram.env, mounted at run time — never built in), the builds, the sessions and
+# the scratch of the checkout.
 telegram.env
 docker/telegram/.env
 .metro/

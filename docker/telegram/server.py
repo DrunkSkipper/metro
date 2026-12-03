@@ -475,9 +475,9 @@ class TelegramDaemon:
 
 def load_env_file(path: Path) -> dict[str, str]:
     """`KEY=value` lines (`export ` allowed, quotes stripped, `#` comments) into the environment — the
-    keys already set win, so a shell's value beats the file's. The file is the one the old Claude
-    bridge used (`~/.claude/telegram.env`, or `telegram.env` at the checkout's root for the
-    container): `TELEGRAM_BOT_TOKEN` (or `METRO_BOT_TOKEN`), `TELEGRAM_HTTP_PROXY`,
+    keys already set win, so a shell's value beats the file's. The file lives in metro's MCP
+    secrets store, `~/.metro/mcp/telegram.env` (0700 dir, 0600 file; the old bridge's format):
+    `TELEGRAM_BOT_TOKEN` (or `METRO_BOT_TOKEN`), `TELEGRAM_HTTP_PROXY`,
     `ALLOWED_TELEGRAM_USER_IDS` (comma-separated; the daemon's whitelist seed). Its values are
     never logged."""
     loaded: dict[str, str] = {}
@@ -504,12 +504,14 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--state", default=os.environ.get("TELEGRAM_STATE_DIR") or str(Path.home() / ".metro" / "telegram"))
     p.add_argument(
-        "--env-file", default=os.environ.get("TELEGRAM_ENV_FILE") or "", help="KEY=value file: the token, the proxy, the allowed users"
+        "--env-file",
+        default=os.environ.get("TELEGRAM_ENV_FILE") or str(Path.home() / ".metro" / "mcp" / "telegram.env"),
+        help="KEY=value file: the token, the proxy, the allowed users (default: ~/.metro/mcp/telegram.env, when it exists)",
     )
     args = p.parse_args(argv)
     import uvicorn
 
-    if args.env_file:
+    if args.env_file and Path(args.env_file).exists():
         env = load_env_file(Path(args.env_file))
         if "TELEGRAM_BOT_TOKEN" in env and "METRO_BOT_TOKEN" not in env:
             os.environ["METRO_BOT_TOKEN"] = env["TELEGRAM_BOT_TOKEN"]  # resolve_token's name; the fallback reads TELEGRAM_BOT_TOKEN too

@@ -1,6 +1,7 @@
 # metro's Telegram MCP server: 127.0.0.1:8765/mcp, the state under ~/.metro/telegram/.
 #
-#   telegram.env at the checkout's root (gitignored; the old bridge's format):
+#   ~/.metro/mcp/telegram.env — metro's MCP secrets store (0700 dir, 0600 file; the old bridge's
+#   format; mounted read-only, never part of the image):
 #       TELEGRAM_BOT_TOKEN=…          # or METRO_BOT_TOKEN
 #       TELEGRAM_HTTP_PROXY=http://…  # Telegram is blocked from some networks; `none` forces direct
 #       ALLOWED_TELEGRAM_USER_IDS=1,2 # the whitelist's seed; the first is the admin (/allow, /revoke)
@@ -26,7 +27,7 @@ services:
       - "127.0.0.1:8765:8765"
     volumes:
       - ~/.metro/telegram:/state
-      - ../../telegram.env:/run/telegram.env:ro
+      - ~/.metro/mcp/telegram.env:/run/telegram.env:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 3).close()"]
       interval: 30s

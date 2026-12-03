@@ -12,7 +12,7 @@ build/
 .ruff_cache/
 # scratch scripts for the auto-mode classifier to read (see the memory note); never committed
 notes/scratch/
-# the Telegram container's secrets and state (docker/telegram/compose.yaml); never committed
-/telegram.env
+# the Telegram container's state (docker/telegram/compose.yaml); never committed. Its secrets live
+# in ~/.metro/mcp/ (the MCP secrets store, outside the checkout)
 docker/telegram/.env
 .metro/telegram/
