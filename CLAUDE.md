@@ -103,7 +103,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   read-before-write guard from the transcript (`tools.files.seed_read_files`). Every way a runtime
   ends is `Runtime.aclose(reason=…)` — the `session_end` record, the SessionEnd hooks, then the
   closes; never a by-hand record or a second close (it is idempotent); a project's executable
-  config (`.mcp.json` servers, settings hooks) loads only where `config.cwd_trusted(cwd)` is true.
+  config (`.mcp.json` servers, settings hooks) loads only where `config.cwd_trusted(cwd)` is true —
+  or `build_runtime(trusted=True)`: the Telegram front-end's `allowed_dirs` are trusted (`_default_factory`).
   A frontend built around an existing loop gets its activity through `AgentLoop.on_activity`.
   Permission asks reach the frontend as `PermissionRequest.future`; each frontend resolves it its
   own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a TTY).
@@ -293,7 +294,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   between polls); `/model /permissions /agents /mcp /hooks /doctor /export /queue` and a bare
   `/effort /theme /keys` are refused before routing (`_refuse`: they open a TTY-only picker — with
   an argument they set directly and pass). `/oneshot <q>` is the front-end's: `loop.ask`, on
-  `turn_task` so `/stop` cancels it, nothing kept.
+  `turn_task` so `/stop` cancels it, nothing kept. Every way a chat leaves a runtime is
+  `aclose(reason=…)` (`/new`, `/cd`, `/resume`, shutdown — the cancelled turns awaited first), the
+  front-end's `pulse` sleeps through `_real_sleep` (bound before a test's `fast_sleep` can make it
+  a hot loop), and `⟳ retry` / `⚠ hook` notices go to the chat as messages.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
   the mode, the effort — Ctrl-T's slider or `/effort [level]`), and the prompt block's first row

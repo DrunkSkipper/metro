@@ -20,15 +20,17 @@ from pathlib import Path
 from typing import Any
 
 from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
-from metro.config import Config, expand_path, metro_dir, session_label
+from metro.config import Config, cwd_trusted, expand_path, metro_dir, session_label
 from metro.mcp_client import MCPManager, ServerSpec
 from metro.permissions import PermissionPolicy
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_telegram
 from metro.telegram_api import TelegramError, read_chat_id, resolve_token
 from metro.types import (
+    HookNotice,
     LoopError,
     PermissionRequest,
+    RetryScheduled,
     TextDelta,
     TurnFinished,
 )
@@ -41,6 +43,7 @@ HELP = (
 )
 POLL_SECONDS = 40
 PULSE_EVERY_S = 30.0  # the busy heartbeat: a quarter of the daemon's 600 s TTL, often enough to type
+_real_sleep = asyncio.sleep  # bound before any test patches `asyncio.sleep`: the pulse's pacing must be wall-clock
 
 
 class BusError(Exception):
@@ -224,14 +227,16 @@ class TelegramFrontend:
         from dataclasses import replace
 
         cfg = replace(self.cfg, permission_mode=mode)
+        # an allowed dir is a trusted one: the project's .mcp.json servers and hooks load from a chat
+        trusted = cwd_trusted(cwd) or any(cwd.resolve().is_relative_to(d) for d in self.allowed_dirs)
         rt: Runtime | None = None
         if session_id:
             try:
                 meta = find_session(session_id)
-                rt = resume_runtime(cfg, meta, cwd=cwd, frontend="telegram")
+                rt = resume_runtime(cfg, meta, cwd=cwd, frontend="telegram", trusted=trusted)
             except SessionError:
                 pass
-        rt = rt or build_runtime(cfg, cwd, frontend="telegram", chat_id=chat_id)
+        rt = rt or build_runtime(cfg, cwd, frontend="telegram", chat_id=chat_id, trusted=trusted)
         if isinstance(self.bus, MCPBus) and self.bus.url:
             # the daemon routes by the session and names the instance: set as soon as the runtime is
             self.bus.session = rt.session.id
@@ -313,14 +318,14 @@ class TelegramFrontend:
                     self._dispatch(upd)
         finally:
             self.stopping.set()
-            for state in self.chats.values():
-                if state.turn_task and not state.turn_task.done():
-                    state.turn_task.cancel()
-                if state.worker and not state.worker.done():
-                    state.worker.cancel()
+            running = [(t) for s in self.chats.values() for t in (s.turn_task, s.worker) if t and not t.done()]
+            for task in running:
+                task.cancel()
+            if running:  # the cancelled turns' `finally` ran before the close below: nothing is still streaming
+                await asyncio.gather(*running, return_exceptions=True)
             for state in self.chats.values():
                 if state.runtime is not None:
-                    await state.runtime.aclose()
+                    await state.runtime.aclose(reason="telegram exit")
             await self.bus.stop()
         return 1 if self.errors else 0
 
@@ -366,8 +371,7 @@ class TelegramFrontend:
                 await self.bus.send(f"metro {rt.session.id} ready · cwd `{state.cwd}` · mode {state.mode}\n{HELP}")
             elif name == "new":
                 if state.runtime is not None:
-                    state.runtime.session.append("session_end", reason="/new")
-                    await state.runtime.aclose()
+                    await state.runtime.aclose(reason="/new")  # the record and the SessionEnd hooks: the one way
                 self._reset_runtime(state)
                 rt = await self._ensure_runtime(state)
                 await self.bus.send(f"new session {rt.session.id} · cwd `{state.cwd}`")
@@ -376,8 +380,7 @@ class TelegramFrontend:
                 if any(target.is_relative_to(d) for d in self.allowed_dirs):
                     state.cwd = target
                     if state.runtime is not None:
-                        state.runtime.session.append("session_end", reason="/cd")
-                        await state.runtime.aclose()
+                        await state.runtime.aclose(reason="/cd")
                         self._reset_runtime(state)
                     await self.bus.send(f"cwd set to {target} (next prompt starts a new session there)")
                 else:
@@ -428,9 +431,10 @@ class TelegramFrontend:
             elif name == "resume":
                 meta = find_session(args or "latest", cwd=state.cwd)
                 if state.runtime is not None:
-                    await state.runtime.aclose()
+                    await state.runtime.aclose(reason="/resume")  # this transcript is left: its record and hooks
                 state.session_id = meta.id
                 state.runtime = None
+                state.model = None
                 rt = await self._ensure_runtime(state)
                 await self.bus.send(f"resumed {rt.session.id} ({len(rt.loop.messages)} messages)")
             elif name == "help":
@@ -493,6 +497,10 @@ class TelegramFrontend:
                     await self._permission(state, ev)
                 elif isinstance(ev, LoopError):
                     error = ev.message
+                elif isinstance(ev, RetryScheduled):
+                    await self._swallow(lambda ev=ev: self.bus.send(f"⟳ retry {ev.attempt} in {ev.delay_s:.0f}s — {_escape(ev.reason)}"))
+                elif isinstance(ev, HookNotice):
+                    await self._swallow(lambda ev=ev: self.bus.send(f"⚠ {_escape(ev.text)}"))
         finally:
             ticker.cancel()
             pulse.cancel()
@@ -524,10 +532,12 @@ class TelegramFrontend:
 
     async def _pulse_loop(self, state: ChatState) -> None:
         """While the turn runs: the busy heartbeat every quarter of the daemon's TTL (the typing
-        indicator and the session's liveness ride it); it ends with the turn."""
+        indicator and the session's liveness ride it); it ends with the turn. Its sleep is the real
+        one (`_real_sleep`): a test that makes `sleep` instant would turn this into a hot loop that
+        starves the turn it beats for (2026-12-03)."""
         while True:
             await self._swallow(lambda: self.bus.pulse(0))
-            await asyncio.sleep(PULSE_EVERY_S)
+            await _real_sleep(PULSE_EVERY_S)
 
     async def _oneshot(self, state: ChatState, rt: Runtime, question: str) -> None:
         """A side question outside the session: `loop.ask` — no tools, no transcript, nothing recorded.

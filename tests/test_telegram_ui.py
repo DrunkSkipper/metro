@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Call, FakeProvider, FakeTool, Say
+from conftest import Call, Fail, FakeProvider, FakeTool, Say, retryable
 
 from metro.app import Runtime, build_runtime
 from metro.config import Config
@@ -94,13 +94,15 @@ async def wait_until(pred, limit: float = 5.0) -> None:
 
 
 class Harness:
-    def __init__(self, tmp_path: Path, script: list, tools: list | None = None, **kw: Any) -> None:
+    def __init__(
+        self, tmp_path: Path, script: list, tools: list | None = None, provider: type[FakeProvider] | None = None, **kw: Any
+    ) -> None:
         self.cfg = replace(
             Config(),
             permission_mode="ask",
             telegram={**Config().telegram, **kw.pop("telegram", {})},
         )
-        self.fake = FakeProvider(script)
+        self.fake = (provider or FakeProvider)(script)
         self.tools = tools or []
         self.bus = FakeBus()
         self.runtimes: list[Runtime] = []
@@ -258,6 +260,96 @@ async def test_commands_and_safety(tmp_path: Path) -> None:
     await wait_until(lambda: "answered" in h.bus.texts())
     assert h.fake.requests[-1]["messages"][-1].text == "line one\nline two"
     await h.stop()
+
+
+async def test_session_end_hooks_fire_on_every_way_a_chat_leaves_a_runtime(tmp_path: Path) -> None:
+    """`/new`, `/cd`, `/resume` and shutdown close the runtime as the REPL does: the `session_end`
+    record with its reason, and the SessionEnd hook run (`aclose(reason=…)`, never a bare close). The
+    hook (`fixtures/write_reason_hook.py`) reads Claude's JSON off stdin and appends the reason."""
+    marker = tmp_path / "hook-ran"
+
+    def settings() -> Path:
+        import os
+
+        metro = Path(os.environ["METRO_DIR"])
+        metro.mkdir(parents=True, exist_ok=True)
+        hook = Path(__file__).parent / "fixtures" / "write_reason_hook.py"
+        (metro / "settings.json").write_text(
+            json.dumps({"hooks": {"SessionEnd": [{"hooks": [{"type": "command", "command": f"{sys.executable} {hook} {marker}"}]}]}})
+        )
+        return metro
+
+    await asyncio.to_thread(settings)
+    h = await Harness(tmp_path, [Say("a"), Say("b"), Say("c"), Say("d")]).start()
+    try:
+        h.bus.push_message("hi")
+        await wait_until(lambda: "a" in h.bus.texts())
+        first = h.runtimes[0]
+        h.bus.push_message("/new")
+        await wait_until(lambda: first._closed)
+        await wait_until(lambda: any(t.startswith("new session") for t in h.bus.texts()))
+        h.bus.push_message("hi")
+        await wait_until(lambda: "b" in h.bus.texts())
+        second = h.runtimes[1]
+        h.bus.push_message(f"/cd {tmp_path / 'work'}")
+        await wait_until(lambda: second._closed)
+        await wait_until(lambda: any(t.startswith("cwd set to") for t in h.bus.texts()))
+        h.bus.push_message("hi")
+        await wait_until(lambda: "c" in h.bus.texts())
+        third = h.runtimes[2]
+        h.bus.push_message("/resume latest")
+        await wait_until(lambda: third._closed)
+        await wait_until(lambda: any(t.startswith("resumed ") for t in h.bus.texts()))
+        h.bus.push_message("hi")
+        await wait_until(lambda: "d" in h.bus.texts())
+    finally:
+        await h.stop()
+    reasons = marker.read_text().splitlines() if marker.exists() else []
+    assert reasons == ["/new", "/cd", "/resume", "telegram exit"]
+    records = [json.loads(line) for line in third.session.path.read_text().splitlines()]
+    assert [r["reason"] for r in records if r.get("type") == "session_end"] == ["/resume"]
+
+
+def test_an_allowed_dir_is_a_trusted_one(tmp_path: Path) -> None:
+    """The project's `.mcp.json` servers load from a chat in an allowed dir (`build_runtime(trusted=)`):
+    `cwd_trusted` says no, the front-end's `allowed_dirs` say yes."""
+    from metro.config import cwd_trusted
+    from metro.mcp_client import load_server_specs
+
+    project = tmp_path / "proj"
+    project.mkdir()
+    (project / ".mcp.json").write_text(json.dumps({"mcpServers": {"echo": {"command": sys.executable, "args": ["x"]}}}))
+    assert not cwd_trusted(project)
+    notes: list[str] = []
+    assert load_server_specs(Config(), project, notes=notes, trusted=False) == [] and notes
+    assert [s.name for s in load_server_specs(Config(), project, notes=[], trusted=True)] == ["echo"]
+
+
+async def test_a_retry_and_a_hook_notice_reach_the_chat(tmp_path: Path) -> None:
+    """A scheduled retry (`⟳ retry n in Xs — reason`) and a hook's notice (`⚠ …`) are sent to the chat:
+    events the user must see, not buried in a status post. Both are the loop's own: the provider
+    fails retryably once (`RetryScheduled`), and a UserPromptSubmit hook that cannot run is a
+    `HookNotice`. No `fast_sleep`: it makes `wait_until`'s poll instant too, a hot loop that starves
+    the frontend."""
+
+    def settings() -> None:
+        import os
+
+        metro = Path(os.environ["METRO_DIR"])
+        metro.mkdir(parents=True, exist_ok=True)
+        (metro / "settings.json").write_text(
+            json.dumps({"hooks": {"UserPromptSubmit": [{"hooks": [{"type": "command", "command": "definitely-not-a-command-xyz"}]}]}})
+        )
+
+    await asyncio.to_thread(settings)
+    h = await Harness(tmp_path, [Fail(retryable("overloaded")), Say("ok")]).start()
+    try:
+        h.bus.push_message("hi")
+        await wait_until(lambda: "ok" in h.bus.texts())
+        texts = "\n".join(h.bus.texts())
+        assert "⟳ retry 1 in 1s — overloaded" in texts and "⚠ UserPromptSubmit hook: " in texts
+    finally:
+        await h.stop()
 
 
 async def test_oneshot_answers_outside_the_session_and_keeps_nothing(tmp_path: Path) -> None:

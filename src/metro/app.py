@@ -80,9 +80,9 @@ class Runtime:
 
     async def aclose(self, reason: str | None = None) -> None:
         """The one way a runtime ends. With a `reason` the `session_end` record and the SessionEnd
-        hooks come first — exit, a restart, a `/clear` or `/resume` that leaves this transcript —
-        then MCP, the provider and the session file. Without one, only the closes: the Telegram
-        front-end's path until its lifecycle is a phase-2 item."""
+        hooks come first — exit, a restart, a `/clear` or `/resume` that leaves this transcript, the
+        Telegram front-end's `/new`, `/cd` and shutdown — then MCP, the provider and the session
+        file. Without one, only the closes."""
         if self._closed:
             return
         self._closed = True
@@ -199,6 +199,7 @@ def build_runtime(
     provider: AnthropicProvider | None = None,
     on_activity: Callable[[str | None], None] | None = None,
     checkpoints: dict[str, list[Message]] | None = None,
+    trusted: bool | None = None,
 ) -> Runtime:
     cwd = cwd.resolve()
     pc = cfg.active_provider()
@@ -217,7 +218,9 @@ def build_runtime(
     agents = AgentRegistry()  # before the tools: the Agent tool registers its sub-agents here
     permissions = build_permissions(cfg)
     permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model)  # resolved by `active_provider`
-    trusted = cwd_trusted(cwd)  # the project's own executable config — .mcp.json servers, settings hooks — loads only here
+    # the project's own executable config — .mcp.json servers, settings hooks — loads only in a
+    # trusted dir; `trusted=` says so from outside (the Telegram front-end: an allowed dir is one)
+    trusted = cwd_trusted(cwd) if trusted is None else trusted
     mcp: MCPManager | None = None
     notes: list[str] = []
     if not cfg.no_mcp:
@@ -281,6 +284,7 @@ def resume_runtime(
     reload_prompt: bool = False,
     frontend: str = "terminal",
     on_activity: Callable[[str | None], None] | None = None,
+    trusted: bool | None = None,
 ) -> Runtime:
     """Continue an existing transcript: same file (append), same frozen prompt, repaired tail, and the
     read-before-write guard seeded from the transcript (`tools.files.seed_read_files`)."""
@@ -300,6 +304,7 @@ def resume_runtime(
         provider=provider,
         on_activity=on_activity,
         checkpoints=saved,
+        trusted=trusted,
     )
     # what the next prompt will carry, and the session totals so far, from the transcript
     last = next((m for m in reversed(messages) if m.usage is not None), None)

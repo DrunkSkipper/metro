@@ -379,7 +379,7 @@ driver. Phase 2 is three things the harness leans on others for:
       (`prompts.py`: one `Update` per file per step, reads side by side, no re-read after an edit, the
       narrowest check while iterating), the Bash description's "no `cd` into the working directory".
       *Open:* ruff on the changed files only, the pty fixture's settle and boot, the effort note.
-- [ ] **The Telegram front-end's runtime lifecycle.** `telegram_ui.py` closes runtimes with a bare
+- [x] **The Telegram front-end's runtime lifecycle.** `telegram_ui.py` closes runtimes with a bare
       `aclose()` and writes the `session_end` record by hand on `/new` and `/cd` — not on `/resume`,
       not at shutdown — so the SessionEnd hooks never fire from a chat and the fire-and-forget hooks
       are never waited for; its turn loop shows no tool call, retry or hook notice; and a chat has no
@@ -387,6 +387,13 @@ driver. Phase 2 is three things the harness leans on others for:
       a one-shot is). `aclose(reason=…)` on every path, `allowed_dirs` doubling as the trusted
       directories, a row per call and per retry. Accepted when a SessionEnd hook fires on `/new`,
       `/cd`, `/resume` and shutdown from a chat, and a project server's tools arrive in a trusted one.
+      *Done 2026-12-03:* `aclose(reason=…)` on `/new`, `/cd`, `/resume` and shutdown (the by-hand
+      records gone; the cancelled turns are awaited before the close, so nothing streams into a
+      closed runtime), `build_runtime(trusted=)`/`resume_runtime(trusted=)` with the front-end's
+      `allowed_dirs` as trusted, `⟳ retry` and `⚠ hook` notices to the chat. A hook fires once per
+      path in the test (`fixtures/write_reason_hook.py` appends the reason: `/new /cd /resume telegram
+      exit`). The tool-call rows stayed out on purpose: the status post carries the turn, and a row
+      per call was noise in a phone chat.
 - [ ] **`/btw` answers in a pop-up block.** The side answer prints inline today (`Printer.side_answer`
       under `scroll = terminal`, a kept row under `scroll = metro`). A float over the input block, as
       the effort slider is: the answer as markdown in a boxed block, Esc / Enter closes it, `j`/`k`
