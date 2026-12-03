@@ -15,6 +15,7 @@ from metro.config import (
     ConfigError,
     ProviderConfig,
     apply_toml,
+    default_config_path,
     load_config,
     metro_config_paths,
     metro_dir,
@@ -94,11 +95,12 @@ def test_unknown_provider_and_keys(tmp_path: Path) -> None:
     assert apply_toml(Config(), {"shell": "/bin/sh"}).shell == "/bin/sh"
 
 
-def test_config_files_layer_over_the_users_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`--config FILE` adds a layer; it never replaces the user's file, and only the explicit one must exist."""
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
-    (tmp_path / "xdg" / "metro").mkdir(parents=True)
-    (tmp_path / "xdg" / "metro" / "config.toml").write_text('effort = "low"\nkeep_turns = 3\n')
+def test_config_files_layer_over_the_users_own(tmp_path: Path) -> None:
+    """`--config FILE` adds a layer; it never replaces the user's file (`~/.metro/config.toml`, with
+    metro's home), and only the explicit one must exist."""
+    home = Path(os.environ["METRO_DIR"])
+    home.mkdir(parents=True)
+    (home / "config.toml").write_text('effort = "low"\nkeep_turns = 3\n')
     extra = tmp_path / "extra.toml"
     extra.write_text('effort = "max"\n')
     cfg = load_config([extra])
@@ -107,8 +109,8 @@ def test_config_files_layer_over_the_users_own(tmp_path: Path, monkeypatch: pyte
     assert load_config().effort == "low"  # the user's file alone, as before
 
 
-def test_missing_explicit_config_but_default_optional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+def test_missing_explicit_config_but_default_optional(tmp_path: Path) -> None:
+    assert default_config_path() == Path(os.environ["METRO_DIR"]) / "config.toml"  # metro's home, not the XDG dir
     assert load_config().config_paths == []  # no user file: nothing to read, nothing said
 
 
@@ -330,9 +332,8 @@ def test_theme_files_next_to_the_config(tmp_path: Path) -> None:
 def test_theme_files_without_a_config_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The default `themes/` directory is read even with no config.toml, and a missing one is no
     themes; a bad theme file is a ConfigError naming the file — like a bad `[themes.*]` table —
-    and so is a cycle of `extends`."""
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    d = tmp_path / "metro" / "themes"
+    and so is a cycle of `extends`. The directory is `themes/` next to the config — under metro's home."""
+    d = Path(os.environ["METRO_DIR"]) / "themes"
     assert Config().themes_dir == d and load_config().themes == {}
     d.mkdir(parents=True)
     (d / "mine.toml").write_text('extends = "terminal"\naccent = "#abcdef"\n')

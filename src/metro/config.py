@@ -1,4 +1,4 @@
-"""Configuration: defaults <- ~/.config/metro/config.toml <- --config <file> <- CLI overrides.
+"""Configuration: defaults <- ~/.metro/config.toml <- --config <file> <- CLI overrides.
 
 ${VAR} references in string values are expanded from the environment, so secrets never
 live in the file. Each config file's `themes/` directory holds theme files (`<name>.toml`),
@@ -29,8 +29,10 @@ class ConfigError(Exception):
 def metro_dir() -> Path:
     """metro's home (`METRO_DIR`, default `~/.metro`): the sessions and logs, and the user-level
     setup in Claude Code's layout — `CLAUDE.md`, `settings.json` (hooks, enabled plugins, `env`),
-    `mcp.json`, `skills/`, `plugins/`, `projects/<slug>/memory/`. An absolute path; `~` is
-    expanded (the `allow_paths` patterns built from it are matched against resolved targets)."""
+    `mcp.json`, `skills/`, `plugins/`, `projects/<slug>/memory/`, and metro's own `config.toml` with
+    its `themes/` (2026-12-03: everything metro owns under the one roof — the XDG directory was the
+    odd one out). An absolute path; `~` is expanded (the `allow_paths` patterns built from it are
+    matched against resolved targets)."""
     return Path(os.environ.get("METRO_DIR") or Path.home() / ".metro").expanduser()
 
 
@@ -65,8 +67,8 @@ def cwd_trusted(cwd: Path, home: Path | None = None) -> bool:
 
 
 def default_config_path() -> Path:
-    xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-    return xdg / "metro" / "config.toml"
+    """metro's own config file: `config.toml` in its home, with its `themes/` next to it."""
+    return metro_dir() / "config.toml"
 
 
 def expand_path(p: str | Path) -> Path:

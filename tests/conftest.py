@@ -39,9 +39,8 @@ from metro.types import (
 def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """Keep tests off the real ~/.metro — the sessions, and the setup it now holds too (CLAUDE.md,
     settings.json, mcp.json, skills, plugins, memory) — and off Claude Code's session registry."""
-    monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))  # the sessions, the setup, and config.toml with its themes
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
-    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))  # the user's config.toml: never read in a test
     monkeypatch.delenv("ZAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)

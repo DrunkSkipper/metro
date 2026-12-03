@@ -96,7 +96,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="all",
         help="list the sessions of this directory (`--sessions all`: every one) and exit — no REPL, no config, no provider",
     )
-    p.add_argument("--config", type=Path, help="extra config file (default: ~/.config/metro/config.toml)")
+    p.add_argument("--config", type=Path, help="extra config file (default: ~/.metro/config.toml)")
     p.add_argument("--version", action="version", version=f"metro {__version__}")
     return p
 
