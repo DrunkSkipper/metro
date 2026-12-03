@@ -171,7 +171,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `[mcp.servers.*]` wins by name over `~/.metro/mcp.json` and `<cwd>/.mcp.json` — the project file
   only in a trusted directory (`config.cwd_trusted`; `/trust` writes the marker
   `projects/<slug>/trusted` under `~/.metro`, outside `allow_paths`; untrusted: read, skipped, a
-  note at start); stdio transport only.
+  note at start). Two transports: stdio (`command`, `args`, `env`, `cwd`) and streamable-HTTP
+  (`type: "http"`, `url`, `headers` — a URL without a `type` is one too; Claude Code's shape), the
+  same `Client` over the SDK's `streamable_http_client`, the headers on its httpx client,
+  `terminate_on_close`; any other `type` is a note and skipped. `metro doctor` connects every
+  server and lists its tools — the live probe of both transports.
 - **Hooks** (`hooks.py`) are Claude Code's format, from metro's own settings files
   (`~/.metro/settings.json`, then `<cwd>/.metro/settings.json`, `<cwd>/.claude/settings.json`,
   `.metro/settings.local.json`, `.claude/settings.local.json`; `Hooks.load`, concatenated per
@@ -217,13 +221,17 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `MAX_DIFF_LINES`) ride `ToolOutput.summary`/`.diff` to the frontends and the record, never the
   wire. `Update` takes one pair or `edits: [{old_string, new_string}, …]` — every change to a file
   in one call, all anchors located first so one miss writes nothing; a failed anchor's error
-  carries the nearest lines (`_nearest`) so the retry needs no Read. A tool declares its one line,
+  carries the nearest lines (`_nearest`) so the retry needs no Read; a file changed since its Read
+  is refused with *what* changed (`_since_read` over `ToolContext.read_texts`: whitespace only — a
+  formatter? — or the first differing line, or `+N lines`). A tool declares its one line,
   the loop and the frontends read it — no result is parsed by tool name. Bash output is cut at
   10k chars with a hint toward Read. The call line is `● name (args)` in both renderers; the REPL
   prints the summary and the diff as a box (`text.diff_box`), the Ctrl-O viewer the same rows by
   class; a line of an answer ending in `?` is bold (`text.model_markdown`).
 - **Themes** (`theme.py`): a `Theme` is hex colours by role (`fg`, `bg` the ground under
-  everything, `dim`, `accent`, `tool`, `ok`, `error`, `warn`, `user`, `shell`, `prompt_bg`,
+  everything, `dim`, `accent`, `tool`, `ok`, `code` — inline code in the model's markdown, a
+  function or a variable named in prose, blue in `monokai` (the user's call, 2026-12-03; "" = `ok`)
+  — `error`, `warn`, `user`, `shell`, `prompt_bg`,
   `diff_frame`, `diff_*_bg`, `diff_remove`, `diff_add`) plus `code_theme`; built in `monokai` (the
   default) and `terminal`. The `Printer` takes SGR codes from it — 24-bit when `COLORTERM` says so
   (`truecolor()`, read once at import; prompt_toolkit's apps get the matching depth), else the
@@ -236,7 +244,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   starts with `!`). `[ui] theme`, `[themes.<name>]` with `extends`, or a theme file `<name>.toml`
   in `themes/` next to each config file (`themes_from_dir`; `Config.theme_files` keeps its path
   for `/theme`); `/theme [name]` switches for the session. **No colour literal outside
-  `theme.py`.**
+  `theme.py` — and none in the tests: a colour a test sets is plumbing, a built-in theme's is read
+  off the theme, or the renderer is its own oracle (`test_transcript._style_of`).** The model's
+  markdown: inline code is `code` (blue in Monokai, a function or a variable named in prose), a
+  tool named in prose (`` `Bash` ``, `` `get_issue` ``: `text.model_markdown` with the registry's
+  names, a `Markdown` subclass with the inline tag `tool`) is `markdown.tool` — the tool colour,
+  bold, as the call line; a diff's code is tokenised in its file's language (`text.highlight_diff`,
+  Pygments' lexer for the call's path, the code theme's colours on the row's ground — the viewer
+  and the window; the printed REPL's box stays plain).
 - **Config** (`config.py`): defaults → `~/.metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →

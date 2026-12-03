@@ -1911,3 +1911,28 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   by myself mid-act, and the rest went through `Write` to `notes/scratch/`. Five overlapping or
   mis-anchored edits in a row (the formatter reflows a file between the read and the write; an
   old_string I retyped instead of copying).
+
+## 2026-12-03 — HTTP MCP, blue code, tool names in prose, diff highlighting, a refusal that says what changed
+- did: (1) HTTP MCP — `ServerSpec.url`/`headers`, `_connect` over `streamable_http_client`, `_absorb`
+  taking `http`/a bare URL, `metro doctor`'s `mcp <name>` rows; a real-server test on 127.0.0.1
+  (the SDK's own server), and live: youtrack 23 + wiki 35 tools, a `get_issue` call through.
+  (2) The user's calls in one arc: inline code blue (`Theme.code`), then tool names in prose kept
+  distinct (`markdown.tool`, a `Markdown` subclass with the inline tag `tool`, the registry's names
+  threaded to the renderers), then diffs tokenised in the file's language (`text.highlight_diff`,
+  Pygments for the call's path). (3) The tests spell no palette (`_style_of`: the renderer as its
+  own oracle). (4) The Read→Update refusal says what changed (`_since_read`, `read_texts`).
+- learned: the mcp SDK here is 2.x, not the 1.x layout every example shows — `MCPServer
+  .streamable_http_app()`, `Context` as a tool parameter, `client.streamable_http`, `httpx2`.
+  rich renders an inline token only when its tag is in `Markdown.inlines` — outside the set the
+  text is *dropped*, not left plain (a vanished `Bash` was the symptom). Pygments' `in` on tokens
+  is the subtoken relation (`Name.Function in Name`): specific-first lookup, no `eval`. At 16
+  colours rich quantises `#909090` to white and Monokai's dim to bright black — an ANSI name in a
+  test is a fact about the palette, not the renderer; `zip(strict=True)` raises on uneven lengths
+  (a diff's case), `zip_longest` with a sentinel is the compare. A wrap that adds a trailing comma
+  is not "whitespace only" — black does that, so the refusal rightly names the line.
+- broke: `self.printer` used before the `Printer` existed (the Repl builds it after `self.rt`) —
+  100 pty children dead at startup; `cfg.metro_dir`/`cfg.cwd_trusted` are module functions, not
+  Config methods; three missing imports (`Any`, `StyleAndTextTuples`, `AgentLoop`) that only lint
+  sees; a `ctx._mark_read(...) if False else …` line I wrote and removed; an `eval` in a lookup.
+  And the race, again: the formatter reflowed a file between my read and the write — caught by the
+  tool, every time; the rule is now the user's: format once after all edits, copy anchors verbatim.
