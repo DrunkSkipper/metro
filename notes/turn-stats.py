@@ -1,6 +1,7 @@
+#!/usr/bin/env -S uv run python
 """Turn economy over the recorded sessions: what the API steps were, what they cost, where they repeat.
 
-    uv run python notes/turn-stats.py [--verbose]      # ~/.metro/sessions/*.jsonl
+    notes/turn-stats.py [--verbose]                      # ~/.metro/sessions/*.jsonl
 
 Reads the session records (`turn_start` → `message` → `tool_result` → `turn_end`) and prints, per
 user turn and over all of them: the steps, the calls by tool (names normalised across the renames),
