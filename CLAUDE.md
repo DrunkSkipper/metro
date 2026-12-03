@@ -284,7 +284,16 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the method and the error type only; `redact`; httpx2 at WARNING; a 409 is said, not hidden).
   Clients: metro (`[telegram] url` / `TELEGRAM_MCP_URL` → `MCPBus(url=…)`; `run_telegram` then starts
   no poller and needs no token) and Claude Code (the same http URL). Without a url, the private
-  stdio child is the server and `metro telegram` polls through it.
+  stdio child is the server and `metro telegram` polls through it. What the daemon does around the
+  tools (claude-tg's lessons, 2026-12-03): a taken message gets a 🫡 reaction (`Daemon.react`, on
+  the poll that takes it); a busy session — its front-end's `pulse` during a turn, `poll_telegram`
+  with `busy`, which takes nothing — gets `typing` in its chat every 4 s (its own `_typer` task:
+  the poller sits in a 25 s long poll) and outlives the TTL; a message nobody takes is answered, not
+  lost (`Router.orphaned`: its session left the TTL; `expired`: unclaimed for 120 s — a sweep
+  between polls); `/model /permissions /agents /mcp /hooks /doctor /export /queue` and a bare
+  `/effort /theme /keys` are refused before routing (`_refuse`: they open a TTY-only picker — with
+  an argument they set directly and pass). `/oneshot <q>` is the front-end's: `loop.ask`, on
+  `turn_task` so `/stop` cancels it, nothing kept.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
   the mode, the effort — Ctrl-T's slider or `/effort [level]`), and the prompt block's first row

@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib.util
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -35,6 +37,14 @@ class FakeAPI:
 
     async def answer_callback_query(self, callback_id, text=None):
         self.calls.append(("answer", {"id": callback_id, "text": text}))
+        return True
+
+    async def set_message_reaction(self, chat_id, message_id, emoji):
+        self.calls.append(("react", {"chat": chat_id, "id": message_id, "emoji": emoji}))
+        return True
+
+    async def send_chat_action(self, chat_id, action="typing"):
+        self.calls.append(("typing", {"chat": chat_id}))
         return True
 
 
@@ -215,6 +225,106 @@ async def test_poll_for_waits_for_this_session_and_leaves_the_others(tmp_path: P
     assert [u.get("session") for u in await d.poll_for("B", 1)] == []  # B: nothing of B's, and not claimable — it is A's
     assert len(await d.poll_for("A", 1)) == 1
     assert await d.poll_for("A", 1) == []  # drained
+
+
+# -- the receipt, the typing indicator, the messages nobody takes, the refused commands ------------
+
+
+@pytest.mark.asyncio
+async def _tool(d: Any, name: str, args: dict[str, Any]) -> str:
+    """Call one of the daemon's registered tools in-process: the text it returns."""
+    result = await d.mcp.call_tool(name, args)
+    assert not result.is_error, result
+    return result.content[0].text  # type: ignore[attr-defined, union-attr]
+
+
+@pytest.mark.asyncio
+async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_nothing(tmp_path: Path) -> None:
+    """The receipt: the poll that takes a message reacts to it (🫡). A busy heartbeat (`busy=True`)
+    keeps the session live and marked busy, but takes nothing — the turn is not reading."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    rec = d.daemon.shape(wire(1, user=1, chat=1, text="run it"))[0]
+    await d._command_or_queue(rec)
+    assert [u["text"] for u in json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A"}))] == ["run it"]
+    assert api.calls[-1] == ("react", {"chat": "1", "id": 10, "emoji": "🫡"})
+    assert d.sessions.table["A"]["busy"] is False
+    await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True})
+    d.router.push({"kind": "message", "text": "later"}, "1")
+    out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True}))
+    assert out == [] and d.router.queue and d.sessions.table["A"]["busy"] is True
+    await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A"})
+    assert d.sessions.table["A"]["busy"] is False and not d.router.queue
+
+
+@pytest.mark.asyncio
+async def test_the_typer_types_in_a_busy_session_s_chat_and_stops_when_idle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    typed = asyncio.Event()
+    real_typing = api.send_chat_action
+
+    async def typing(chat_id, action="typing"):
+        await real_typing(chat_id, action)
+        typed.set()
+        return True
+
+    api.send_chat_action = typing  # type: ignore[method-assign]
+    monkeypatch.setattr(tg, "TYPING_EVERY_S", 0.05)
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1", busy=True)
+    typer = asyncio.create_task(d._typer())
+    await asyncio.wait_for(typed.wait(), 5)
+    assert api.calls[-1] == ("typing", {"chat": "1"})
+    d.sessions.idle("A")
+    await asyncio.sleep(0.2)
+    typer.cancel()
+    n = len([c for c in api.calls if c[0] == "typing"])
+    await asyncio.sleep(0.2)
+    assert len([c for c in api.calls if c[0] == "typing"]) == n  # idle: no more typing
+
+
+@pytest.mark.asyncio
+async def test_messages_nobody_takes_are_answered_not_lost(tmp_path: Path) -> None:
+    """A message routed to a session that left the TTL (its instance died) is answered in the chat at
+    the next sweep; one nobody claimed within the timeout too; a live session's are left alone."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1")
+    d.router.push({"kind": "message", "chat_id": "1", "text": "for A"}, "1")  # routed to A
+    d.router.push({"kind": "message", "chat_id": "7", "text": "anyone"}, "7")  # no default there: unclaimed
+    await d._sweep()
+    assert api.calls == [] and len(d.router.queue) == 2  # A is live and 120 s have not passed
+    d.sessions.table.clear()  # A's instance died: the TTL took it
+    for u in d.router.queue:
+        u["queued_at"] -= tg.ROUTED_TIMEOUT_S + 1
+    await d._sweep()
+    assert d.router.queue == []
+    texts = [c[1]["text"] for c in api.calls]
+    assert len(texts) == 2 and all("No metro instance took" in t for t in texts)
+    assert "for A" in texts[0] and "anyone" in texts[1]  # the orphan first (its session is gone), then the expired unclaimed one
+
+
+@pytest.mark.asyncio
+async def test_terminal_only_commands_are_refused_before_routing(tmp_path: Path) -> None:
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    for rec in (
+        d.daemon.shape(wire(1, user=1, chat=1, text="/model"))
+        + d.daemon.shape(wire(2, user=1, chat=1, text="/theme"))
+        + d.daemon.shape(wire(3, user=1, chat=1, text="/effort@mybot"))
+    ):
+        await d._command_or_queue(rec)
+    assert d.router.queue == []  # nothing reached an instance
+    assert [c[1]["text"] for c in api.calls] == [
+        "<code>/model</code> needs the terminal — not available over Telegram.",
+        "<code>/theme</code> needs the terminal — not available over Telegram.",
+        "<code>/effort</code> needs the terminal — not available over Telegram.",
+    ]
+    await d._command_or_queue(d.daemon.shape(wire(4, user=1, chat=1, text="/effort low"))[0])  # with an argument: sets directly
+    await d._command_or_queue(d.daemon.shape(wire(5, user=1, chat=1, text="/status"))[0])
+    await d._command_or_queue(d.daemon.shape(wire(6, user=1, chat=1, text="/theme"))[0])  # bare: the picker
+    assert [u["text"] for u in d.router.queue] == ["/effort low", "/status"] and len(api.calls) == 4
+    assert "/theme" in api.calls[-1][1]["text"] and "/effort" in api.calls[2][1]["text"]
 
 
 def test_store_writes_atomically_and_reads_back(tmp_path: Path) -> None:

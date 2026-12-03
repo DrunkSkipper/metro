@@ -56,6 +56,14 @@ log = logging.getLogger("metro.telegram")
 
 SESSION_TTL_S = 600  # a session silent for this long leaves /sessions
 SENT_MAX = 4000  # message ids remembered for reply-to routing; older replies fall to the default
+ROUTED_TIMEOUT_S = 120  # an update nobody claims for this long is answered in the chat: no instance picked it up
+TYPING_EVERY_S = 4.0  # `sendChatAction(typing)` lives ~5 s on the client: refreshed while a session is busy
+# The commands that without an argument open a picker, a float or a TTY-only viewer in the REPL: over
+# Telegram there is nothing to show them in, and the instance would sit waiting on a prompt nobody
+# sees. Refused by the daemon before they are routed (claude-tg's BLOCKED_COMMANDS, 2026-12-03);
+# with an argument they set directly and go through (`/effort low`, `/theme monokai`, `/keys vi`).
+BLOCKED_COMMANDS = frozenset({"model", "permissions", "agents", "mcp", "hooks", "doctor", "export", "queue"})
+BLOCKED_BARE = frozenset({"effort", "theme", "keys"})
 
 
 class Store:
@@ -171,7 +179,23 @@ class Router:
         session = self.route(upd, chat_id)
         if session is not None:
             upd["session"] = session
+        upd["queued_at"] = time.monotonic()
         self.queue.append(upd)
+
+    def expired(self, now: float | None = None, timeout: float = ROUTED_TIMEOUT_S) -> list[dict[str, Any]]:
+        """The updates nobody claimed within `timeout`: off the queue, for the daemon to answer.
+        Only the unclaimed — a routed one whose session is gone is `orphaned`'s."""
+        now = time.monotonic() if now is None else now
+        gone = [u for u in self.queue if "session" not in u and now - u["queued_at"] > timeout]
+        self.queue = [u for u in self.queue if u not in gone]
+        return gone
+
+    def orphaned(self, live: set[str]) -> list[dict[str, Any]]:
+        """The updates routed to a session that is no longer live: off the queue. A busy instance keeps
+        beating (its poll ends every 50 s), so `live` is the truth about who can still take them."""
+        gone = [u for u in self.queue if u.get("session") and u["session"] not in live]
+        self.queue = [u for u in self.queue if u not in gone]
+        return gone
 
     def take(self, session: str) -> list[dict[str, Any]]:
         """This session's updates: routed to it, or unclaimed ones — claimed here, once."""
@@ -190,14 +214,24 @@ class Router:
 
 
 class Sessions:
-    """The live instances: `{session: {name, chat_id, last_seen}}`, a heartbeat on every poll."""
+    """The live instances: `{session: {name, chat_id, last_seen, busy}}`, a heartbeat on every poll."""
 
     def __init__(self, ttl: float = SESSION_TTL_S) -> None:
         self.ttl = ttl
         self.table: dict[str, dict[str, Any]] = {}
 
-    def beat(self, session: str, name: str, chat_id: str) -> None:
-        self.table[session] = {"name": name, "chat_id": chat_id, "last_seen": time.monotonic()}
+    def beat(self, session: str, name: str, chat_id: str, *, busy: bool = False) -> None:
+        row = self.table.get(session)
+        self.table[session] = {
+            "name": name,
+            "chat_id": chat_id,
+            "last_seen": time.monotonic(),
+            "busy": busy or bool(row and row.get("busy")),
+        }
+
+    def idle(self, session: str) -> None:
+        if session in self.table:
+            self.table[session]["busy"] = False
 
     def live(self, chat_id: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         now = time.monotonic()
@@ -206,11 +240,11 @@ class Sessions:
         return [(s, v) for s, v in self.table.items() if chat_id is None or v["chat_id"] == chat_id]
 
 
-def _touch(router: Router, sessions: Sessions, session: str, name: str, chat: str) -> None:
+def _touch(router: Router, sessions: Sessions, session: str, name: str, chat: str, *, busy: bool = False) -> None:
     """A session is live in a chat: its heartbeat, and — the first of a chat — its default (until
     `/sessions` says otherwise). What every tool with a `session` does first."""
     router.register(session, chat)
-    sessions.beat(session, name, chat)
+    sessions.beat(session, name, chat, busy=busy)
 
 
 class Daemon(TelegramState):
@@ -226,6 +260,7 @@ class Daemon(TelegramState):
         self.sessions = sessions
         self.chats: dict[str, str] = {}  # user id → the chat to answer in
         self.offset: int | None = store.read("offset.json", None)
+        self.busy_chats: dict[str, float] = {}  # chat → when `typing` was last sent there (a busy session's)
 
     # -- the user -------------------------------------------------------------------------------
 
@@ -276,6 +311,16 @@ class Daemon(TelegramState):
                 }
             ]
         return []
+
+    async def react(self, message_id: int | None, emoji: str = "🫡") -> None:
+        """The receipt: a reaction on the message the daemon took (🫡 is on Telegram's bot whitelist).
+        Informational — a failure (an old message, a reaction already set) is not worth a word."""
+        if message_id is None:
+            return
+        chat = self.current_chat_id()
+        if chat:
+            with contextlib.suppress(TelegramError):
+                await self.api.set_message_reaction(chat, message_id, emoji)
 
     # -- the tools' bodies ----------------------------------------------------------------------
 
@@ -335,20 +380,24 @@ class TelegramDaemon:
 
     @contextlib.asynccontextmanager
     async def _lifespan(self, _server: Any) -> AsyncIterator[None]:
-        task = asyncio.create_task(self._poller(), name="telegram-poller")
+        tasks = [asyncio.create_task(self._poller(), name="telegram-poller"), asyncio.create_task(self._typer(), name="telegram-typer")]
         try:
             yield
         finally:
-            task.cancel()
-            with contextlib.suppress(asyncio.CancelledError):
-                await task
+            for task in tasks:
+                task.cancel()
+            for task in tasks:
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
             self.store.write("sessions.json", self.router.defaults)
 
     async def _poller(self) -> None:
         """The one long-poller per bot token. Errors back off; the offset advances past everything
-        received (whitelisted or not), and is saved after every batch a client took."""
+        received (whitelisted or not), and is saved after every batch a client took. Between polls:
+        the messages nobody will take, answered in the chat."""
         backoff = 1.0
         while True:
+            await self._sweep()
             try:
                 updates = await self.daemon.api.get_updates(self.daemon.offset, self.long_poll)
             except TelegramError as e:
@@ -365,16 +414,60 @@ class TelegramDaemon:
                     await self._command_or_queue(rec)
             self.wake.set()
 
+    async def _typer(self) -> None:
+        """`typing` in every chat with a busy session, every `TYPING_EVERY_S` — its own task: the poller
+        sits in a 25 s long poll, and the indicator lives ~5 s on the client."""
+        while True:
+            try:
+                now = time.monotonic()
+                for chat in {v["chat_id"] for _, v in self.sessions.live() if v.get("busy")}:
+                    if now - self.daemon.busy_chats.get(chat, 0.0) >= TYPING_EVERY_S:
+                        await self.daemon.api.send_chat_action(chat)
+                        self.daemon.busy_chats[chat] = time.monotonic()
+            except TelegramError as e:
+                log.warning("typing: %s", redact(str(e)))
+            await asyncio.sleep(TYPING_EVERY_S)
+
+    async def _sweep(self) -> None:
+        """Between polls (every `long_poll`, at most): the messages that will not be taken — to a
+        session that is gone, or claimed by nobody in time — answered in the chat instead of left
+        in the void."""
+        now = time.monotonic()
+        try:
+            gone = self.router.orphaned({s for s, _ in self.sessions.live()})
+            gone += self.router.expired(now)
+            for rec in gone:
+                self.store.write("offset.json", self.daemon.offset)
+                what = (rec.get("text") or "a button press")[:80]
+                await self.daemon.api.send_message(
+                    rec["chat_id"],
+                    f"⚠ No metro instance took <code>{html.escape(what)}</code> — is one running? <code>/sessions</code> lists them.",
+                )
+        except TelegramError as e:
+            log.warning("sweep: %s", redact(str(e)))
+
     async def _command_or_queue(self, rec: dict[str, Any]) -> None:
         text = rec.get("text", "")
         if rec["kind"] == "message" and text.startswith("/"):
-            if await self._command(rec, text):
+            if await self._command(rec, text) or await self._refuse(rec, text):
                 return
         if rec["kind"] == "callback" and rec.get("data", "").startswith("sess:"):
             await self._pick_session(rec)  # a /sessions tap: the daemon's, answered here
             return
         self.router.push(rec, rec["chat_id"])
         self.wake.set()
+
+    async def _refuse(self, rec: dict[str, Any], text: str) -> bool:
+        """A REPL command that needs the terminal (`/model`'s picker, `/theme`'s…): refused here, said
+        once in the chat — the instance would open a prompt nobody sees."""
+        cmd, _, arg = text[1:].partition(" ")
+        cmd = cmd.split("@")[0]
+        if rec["kind"] != "message" or cmd not in BLOCKED_COMMANDS | BLOCKED_BARE:
+            return False
+        if cmd in BLOCKED_BARE and arg.strip():
+            return False  # sets directly: on to the instance
+        await self.daemon.api.send_message(rec["chat_id"], f"<code>/{cmd}</code> needs the terminal — not available over Telegram.")
+        return True
 
     async def _pick_session(self, rec: dict[str, Any]) -> None:
         session = rec["data"][len("sess:") :]
@@ -433,13 +526,19 @@ class TelegramDaemon:
             return await daemon.edit(message_id, text, header)
 
         @self.mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
-        async def poll_telegram(poll_seconds: int = 50, session: str = "") -> str:
+        async def poll_telegram(poll_seconds: int = 50, session: str = "", busy: bool = False) -> str:
             if not session:
                 raise ToolError("error: poll_telegram needs `session` — the caller's session id")
             chat = daemon.current_chat_id() or ""
-            _touch(router, sessions, session, sessions.table.get(session, {}).get("name") or session, chat)
+            _touch(router, sessions, session, sessions.table.get(session, {}).get("name") or session, chat, busy=busy)
+            if busy:
+                return "[]"  # a heartbeat only: the turn is not reading, the queue keeps its updates until it ends
+            sessions.idle(session)
             out = await self.poll_for(session, max(1, min(int(poll_seconds), 50)))
             self.store.write("offset.json", daemon.offset)
+            for rec in out:
+                if rec["kind"] == "message":
+                    await daemon.react(rec.get("message_id"))  # the receipt: this one was taken
             return json.dumps(out, ensure_ascii=False)
 
         @self.mcp.tool(name="post_status", description="Post a plain status line (HTML, no header stamp); returns its message id.")

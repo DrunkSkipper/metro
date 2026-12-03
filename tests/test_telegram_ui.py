@@ -27,6 +27,7 @@ class FakeBus(Bus):
         self.edits: list[tuple[int, str]] = []
         self.asks: list[tuple[str, list[tuple[str, str]]]] = []
         self.answers: list[tuple[str, str | None]] = []
+        self.pulses: list[int] = []
         self.next_id = 100
         self.started = False
 
@@ -61,6 +62,9 @@ class FakeBus(Bus):
 
     async def answer(self, callback_id: str, text: str | None = None) -> None:
         self.answers.append((callback_id, text))
+
+    async def pulse(self, seconds: int) -> None:
+        self.pulses.append(seconds)
 
     def push_message(self, text: str, chat: str = CHAT) -> None:
         self.updates.put_nowait([{"kind": "message", "chat_id": chat, "message_id": 1, "text": text, "date": 0}])
@@ -256,6 +260,28 @@ async def test_commands_and_safety(tmp_path: Path) -> None:
     await h.stop()
 
 
+async def test_oneshot_answers_outside_the_session_and_keeps_nothing(tmp_path: Path) -> None:
+    """`/oneshot <q>`: `loop.ask` — the answer comes back, the transcript, the turn counter and the
+    totals stand; the bare form says its usage. The asserts sit in a `finally` with `stop()` under
+    them: a failed one must not leave the frontend's task polling (xdist would hang on it)."""
+    h = await Harness(tmp_path, [Say("first"), Say("side answer"), Say("never")]).start()
+    try:
+        h.bus.push_message("hi")
+        await wait_until(lambda: "first" in h.bus.texts())
+        loop = h.runtimes[0].loop
+        before = (len(loop.messages), loop.turn, loop.usage.output_tokens, loop.cost_usd)
+        h.bus.push_message("/oneshot what is 2+2")
+        await wait_until(lambda: "side answer" in h.bus.texts())
+        assert (len(loop.messages), loop.turn, loop.usage.output_tokens, loop.cost_usd) == before  # nothing counted
+        assert "✅ oneshot" in h.bus.edits[-1][1] and not h.bus.asks
+        assert any(s.startswith("⏳ oneshot") for s in h.bus.status)  # its own status post, closed by the edit above
+        h.bus.push_message("/oneshot")
+        await wait_until(lambda: any("usage: /oneshot" in t for t in h.bus.texts()))
+        assert "never" not in h.bus.texts()
+    finally:
+        await h.stop()
+
+
 async def test_start_and_new_without_a_prompt_save_no_session(tmp_path: Path) -> None:
     """/start and /new each prepare a session; without a prompt neither reaches the disk (the
     binding names the live one; a restart finds it missing and starts fresh). The first prompt
@@ -348,6 +374,8 @@ async def test_mcp_bus_over_http_rides_the_daemon(monkeypatch: pytest.MonkeyPatc
         ("post_status", None, None),  # not routed: no session
         ("edit_telegram", None, None),
     ]
+    await bus.pulse(0)  # the busy heartbeat: the same call with `busy`, nothing taken
+    assert calls[-1] == ("poll_telegram", {"session": "20261203T1132-ab", "poll_seconds": 0, "busy": True})
     stdio = MCPBus("t")
     stdio.manager = Manager()  # type: ignore[assignment]
     stdio.session, stdio.name = "s", "n"

@@ -36,10 +36,11 @@ from metro.types import (
 HELP = (
     "commands: /start (bind this chat to a session) · /new · /cd <dir> · /mode auto|ask|yolo · "
     "/stop (cancel the running turn) · /status · /usage · /sessions\n"
-    "/resume <id> · /help\n"
+    "/oneshot <question> (answered outside the session, nothing kept) · /resume <id> · /help\n"
     "anything else is a prompt; `/skill args` loads a skill"
 )
 POLL_SECONDS = 40
+PULSE_EVERY_S = 30.0  # the busy heartbeat: a quarter of the daemon's 600 s TTL, often enough to type
 
 
 class BusError(Exception):
@@ -54,6 +55,9 @@ class Bus:
 
     async def poll(self, seconds: int) -> list[dict[str, Any]]:
         raise NotImplementedError
+
+    async def pulse(self, seconds: int) -> None:  # the busy heartbeat; the daemon's bus is the one that has it
+        return None
 
     async def send(self, text: str, header: str | None = None) -> None:
         raise NotImplementedError
@@ -124,6 +128,13 @@ class MCPBus(Bus):
 
     async def poll(self, seconds: int) -> list[dict[str, Any]]:
         return json.loads(await self._call("poll_telegram", {"poll_seconds": seconds}))
+
+    async def pulse(self, seconds: int) -> None:
+        """A heartbeat while this instance's turn runs: the same call with `busy` — the daemon keeps the
+        session live past its TTL and shows `typing` in the chat; nothing is taken (the turn is not
+        polling for updates, so the queue keeps them until it ends)."""
+        if self.url:
+            await self._call("poll_telegram", {"poll_seconds": seconds, "busy": True})
 
     async def send(self, text: str, header: str | None = None) -> None:
         args: dict[str, Any] = {"text": text}
@@ -205,6 +216,7 @@ class TelegramFrontend:
         self.stopping = asyncio.Event()
         self.errors: list[str] = []
         self._tasks: set[asyncio.Task] = set()
+        self._pulse: dict[str, asyncio.Task] = {}  # chat → the busy heartbeat while its turn runs
 
     # -- wiring ----------------------------------------------------------------------
 
@@ -423,6 +435,21 @@ class TelegramFrontend:
                 await self.bus.send(f"resumed {rt.session.id} ({len(rt.loop.messages)} messages)")
             elif name == "help":
                 await self.bus.send(HELP)
+            elif name == "oneshot":
+                if not args:
+                    await self.bus.send("usage: /oneshot <question> — answered outside the session, nothing kept")
+                    return
+                rt = await self._ensure_runtime(state)
+                if state.turn_task and not state.turn_task.done():
+                    await self.bus.send("a turn is running — /oneshot waits for it; /stop cancels it")
+                    return
+                # on `turn_task` like a turn: `/stop` cancels it, and the worker's next prompt waits
+                state.turn_task = asyncio.current_task()
+                try:
+                    await self._oneshot(state, rt, args)
+                finally:
+                    if state.turn_task is asyncio.current_task():
+                        state.turn_task = None
             else:
                 rt = await self._ensure_runtime(state)
                 expanded = expand_slash_skill(rt, f"/{name} {args}".strip())
@@ -452,6 +479,7 @@ class TelegramFrontend:
         model.set_activity("thinking…")
         status_id = await self._swallow(lambda: self.bus.post_status("⏳ " + render_telegram(model)))
         ticker = asyncio.create_task(self._ticker(state, status_id))
+        pulse = asyncio.create_task(self._pulse_loop(state))  # busy for the daemon: typing in the chat, the TTL held
         pieces: list[str] = []
         error: str | None = None
         try:
@@ -467,6 +495,7 @@ class TelegramFrontend:
                     error = ev.message
         finally:
             ticker.cancel()
+            pulse.cancel()
             model.end_turn()
             model.set_activity(None)
         answer = "".join(pieces).strip()
@@ -492,6 +521,41 @@ class TelegramFrontend:
                 chars = state.runtime.loop.streamed_chars if state.runtime else 0
                 text = "⏳ " + render_telegram(state.model, chars=chars)
                 await self._swallow(lambda text=text: self.bus.edit(status_id, text))
+
+    async def _pulse_loop(self, state: ChatState) -> None:
+        """While the turn runs: the busy heartbeat every quarter of the daemon's TTL (the typing
+        indicator and the session's liveness ride it); it ends with the turn."""
+        while True:
+            await self._swallow(lambda: self.bus.pulse(0))
+            await asyncio.sleep(PULSE_EVERY_S)
+
+    async def _oneshot(self, state: ChatState, rt: Runtime, question: str) -> None:
+        """A side question outside the session: `loop.ask` — no tools, no transcript, nothing recorded.
+        Rendered like a turn (the status post, the answer, the closing line), through the same
+        cancel path: a `/stop` during it cancels `turn_task`."""
+        model = state.model
+        assert model is not None
+        loop = rt.loop
+        model.set_activity("answering")
+        status_id = await self._swallow(lambda: self.bus.post_status("⏳ oneshot · thinking…"))
+        pieces: list[str] = []
+        error: str | None = None
+        try:
+            async for ev in loop.ask(question):
+                model.observe(ev, chars=loop.streamed_chars)
+                if isinstance(ev, TextDelta):
+                    pieces.append(ev.text)
+                elif isinstance(ev, LoopError):
+                    error = ev.message
+        finally:
+            model.set_activity(None)
+        answer = "".join(pieces).strip()
+        if answer:
+            await self._swallow(lambda: self.bus.send(answer))
+        if error:
+            await self._swallow(lambda: self.bus.send(f"✗ {error}"))
+        if status_id:
+            await self._swallow(lambda: self.bus.edit(status_id, f"✅ oneshot{' · ⏹ ' + error if error else ''}"))
 
     async def _permission(self, state: ChatState, req: PermissionRequest) -> None:
         assert state.runtime is not None

@@ -253,3 +253,15 @@ class TelegramAPI:
             return bool(await self._call("sendChatAction", {"chat_id": chat_id, "action": action}))
         except TelegramError:
             return False  # informational only
+
+    async def set_message_reaction(self, chat_id: str, message_id: int, emoji: str) -> bool:
+        """A reaction on a message — the bot's receipt. Bots may use a fixed emoji set (🫡 is on it,
+        ✅ is not); an old or already-reacted message answers 4xx, which is only worth a False."""
+        try:
+            return bool(
+                await self._call(
+                    "setMessageReaction", {"chat_id": chat_id, "message_id": message_id, "reaction": [{"type": "emoji", "emoji": emoji}]}
+                )
+            )
+        except TelegramError:
+            return False

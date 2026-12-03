@@ -1982,3 +1982,23 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   the `observe` wrap.
 - next: the `%` is only as good as three data points; re-measure `compact_ratio.py` after a few
   more real compactions and move `SUMMARY_REF`/`SUMMARY_EXPONENT` if the curve moved.
+
+## 2026-12-03 — the Telegram daemon: what claude-tg knew
+- did: read `~/git/claude-tg` (the old bridge) against the daemon and took four things: the 🫡
+  receipt on a taken message; `typing` while a session is busy (a `pulse` from the front-end —
+  `poll_telegram(busy=True)`, a heartbeat that takes nothing — and the daemon's own `_typer` task,
+  since the poller sits in a 25 s long poll); the messages nobody takes, answered (`Router.orphaned`
+  for a dead session, `expired` for the unclaimed, a sweep between polls); the TTY-only commands
+  refused before routing (`/model` and friends, a bare `/effort /theme /keys`); `/oneshot` as the
+  front-end's `/btw` (`loop.ask`, on `turn_task` so `/stop` reaches it). Diff grounds a few tones
+  darker (`#450000`/`#004500`): the user's "bg darker by a few tones".
+- learned: **a failed assert before `h.stop()` hangs xdist's worker** — the frontend's `run()`
+  task polls on forever and the worker never reports; the test got its `try/finally`, and the
+  harness deserves an autouse stop. The `busy` heartbeat fixes a hole of its own: during a turn the
+  front-end never polls, so a turn past the TTL (600 s) dropped the session from `/sessions`.
+  `BLOCKED_BARE`: a bare `/effort` opens the picker, `/effort low` sets — the first cut refused both.
+- broke: `mcp._tool_manager.call_tool` was a guess at the SDK's internals — `mcp.call_tool(name,
+  args)` is the public path (a `CallToolResult`, `content[0].text`); a pulse task cancelled before
+  its first run never fires (a fast turn) — harmless, and a test must not depend on it.
+- next: forum topics (one per session) if the bot is ever used in a group; `~/.metro/mcp/telegram.env`
+  live-reload (`/reload`) — minor for one user.
