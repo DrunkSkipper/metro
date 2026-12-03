@@ -64,7 +64,13 @@ def test_load_server_specs_merges_the_json_scopes(tmp_path: Path, monkeypatch: p
                         "env": {"K": "1"},
                     },
                     "gitlab": {"command": "npx", "args": ["-y", "${GITLAB_PERSONAL_ACCESS_TOKEN}"]},
-                    "youtrack": {"type": "http", "url": "https://x/mcp"},
+                    "youtrack": {
+                        "type": "http",
+                        "url": "https://x/mcp",
+                        "headers": {"Authorization": "Bearer ${GITLAB_PERSONAL_ACCESS_TOKEN}"},
+                    },
+                    "sse-old": {"type": "sse", "url": "https://x/sse"},
+                    "bare-url": {"url": "https://x/mcp"},
                     "disabled-one": {"command": "true"},
                 },
                 "projects": {str(cwd.resolve()): {"mcpServers": {"local-only": {"command": "python3", "args": ["s.py"]}}}},
@@ -77,13 +83,27 @@ def test_load_server_specs_merges_the_json_scopes(tmp_path: Path, monkeypatch: p
     cfg.mcp_servers = {"gitlab": {"command": "my-gitlab", "trust": "read_only"}}
     notes: list[str] = []
     specs = {s.name: s for s in load_server_specs(cfg, cwd, home, notes, trusted=True)}
-    assert set(specs) == {"codegraph", "gitlab", "local-only", "proj"}
+    assert set(specs) == {"codegraph", "gitlab", "local-only", "proj", "youtrack", "bare-url"}
     assert specs["gitlab"].command == "my-gitlab" and specs["gitlab"].trust == "read_only"  # metro wins
     assert specs["codegraph"].env == {"K": "1"} and specs["codegraph"].args == [
         "-c",
         "exec codegraph start stdio",
     ]
-    assert any("youtrack" in n and "http" in n for n in notes) and any("disabled-one" in n for n in notes)
+    # an HTTP server is a spec, not a note: its headers with the env expanded; a URL without a type is one too
+    yt, bare = specs["youtrack"], specs["bare-url"]
+    assert yt.is_http and yt.url == "https://x/mcp" and yt.headers == {"Authorization": "Bearer tok"} and not yt.command
+    assert yt.target == "https://x/mcp" and bare.is_http and bare.headers == {}
+    assert any("sse-old" in n and "not supported" in n for n in notes) and any("disabled-one" in n for n in notes)
+    assert not any("youtrack" in n or "bare-url" in n for n in notes)  # nothing said about a working server
+    # a URL without http(s), or headers that are not an object: a config error naming the server
+    cfg_url = Config()
+    cfg_url.mcp_servers = {"bad-url": {"type": "http", "url": "youtrack.example/mcp"}}
+    with pytest.raises(ValueError, match=r"'bad-url'.*no http\(s\) url"):
+        load_server_specs(cfg_url, cwd, home, notes, trusted=True)
+    cfg_bad = Config()
+    cfg_bad.mcp_servers = {"bad-headers": {"type": "http", "url": "https://x/mcp", "headers": ["nope"]}}
+    with pytest.raises(ValueError, match=r"'bad-headers'.*headers must be an object"):
+        load_server_specs(cfg_bad, cwd, home, notes, trusted=True)
     # no file: only metro's own servers, and nothing is said
     empty = tmp_path / "empty"
     empty.mkdir()
@@ -158,3 +178,45 @@ async def test_close_from_another_task_than_connect(tmp_path: Path) -> None:
     await asyncio.create_task(manager.aclose())  # must not raise "cancel scope in a different task"
     assert not manager.connected and manager._clients == {} and manager._owner is None
     await manager.aclose()  # idempotent
+
+
+@pytest.mark.slow
+async def test_real_http_server(tmp_path: Path) -> None:
+    """A streamable-HTTP server (the SDK's own, on 127.0.0.1): the manager connects, lists, calls,
+    the headers ride the request; a URL nobody answers is one failed status, the others unaffected;
+    the summary names the endpoint; close ends the session (the fixture's DELETE) without a trace."""
+    warnings: list[str] = []
+    proc = await asyncio.create_subprocess_exec(
+        sys.executable,
+        str(Path(__file__).parent / "fixtures" / "http_mcp_server.py"),
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        assert proc.stdout is not None
+        port = (await asyncio.wait_for(proc.stdout.readline(), 10)).decode().strip()
+        assert port.isdigit(), f"the fixture printed no port: {port!r}"
+        good = ServerSpec("http", url=f"http://127.0.0.1:{port}/mcp", headers={"Authorization": "Bearer tok"}, startup_timeout=10)
+        bad = ServerSpec("down", url="http://127.0.0.1:9/mcp", startup_timeout=2)
+        manager = MCPManager([good, bad], log_dir=tmp_path / "logs", warn=warnings.append)
+        try:
+            tools = {t.name: t for t in await manager.connect_all()}
+            assert set(tools) == {"mcp__http__whoami", "mcp__http__add"}
+            assert (
+                tools["mcp__http__add"].is_read_only and not tools["mcp__http__whoami"].is_read_only
+            )  # the annotations ride HTTP as over stdio
+            out = await tools["mcp__http__whoami"].run({}, None)  # type: ignore[arg-type]
+            assert out.content == "Bearer tok" and not out.is_error  # the header reached the server
+            out = await tools["mcp__http__add"].run({"a": 2, "b": 3}, None)  # type: ignore[arg-type]
+            assert out.content == "5" and not out.is_error
+            assert manager.status["http"].state == "ok" and manager.status["http"].tools == 2
+            assert manager.status["down"].state == "failed" and any("down" in w for w in warnings)
+            summary = "\n".join(manager.summary())
+            assert "http: ok · 2 tool(s)" in summary and f"· http://127.0.0.1:{port}/mcp" in summary  # the endpoint, not a process
+            assert "down: failed" in summary and "127.0.0.1:9/mcp" in summary
+        finally:
+            await manager.aclose()
+        assert manager._clients == {}
+    finally:
+        proc.kill()
+        await asyncio.wait_for(proc.wait(), 5)

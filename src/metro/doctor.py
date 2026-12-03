@@ -19,7 +19,7 @@ from rich.console import Console
 from rich.table import Table
 
 from metro.app import build_provider, compose_prompt
-from metro.config import Config, ConfigError
+from metro.config import Config, ConfigError, cwd_trusted, metro_dir
 from metro.instructions import load_instructions, load_memory_index, memory_dir
 from metro.provider import AnthropicProvider
 from metro.provider.anthropic_provider import describe
@@ -352,6 +352,42 @@ def local_rows(cfg: Config, cwd: Path) -> list[Row]:
     return rows
 
 
+async def mcp_rows(cfg: Config, cwd: Path, log_dir: Path) -> list[Row]:
+    """One row per MCP server, connected as the REPL connects it (`MCPManager`): the tool count and
+    what it talked to — a process, or an http endpoint. The live probe is the only place an http
+    server's handshake is seen before a turn needs it (the acceptance of the HTTP transport,
+    2026-12-03). `--no-mcp`: one row saying so; no servers: none."""
+    if cfg.no_mcp:
+        return [Row("mcp", "info", "--no-mcp")]
+    from metro.mcp_client import MCPManager, load_server_specs
+
+    notes: list[str] = []
+    specs = load_server_specs(
+        cfg, cwd, notes=notes, trusted=cwd_trusted(cwd)
+    )  # a project's .mcp.json, only in a trusted directory, as the REPL reads it
+    if not specs:
+        return []
+    manager = MCPManager(specs, log_dir=log_dir, warn=notes.append, call_timeout=20)
+    try:
+        await manager.connect_all()
+    finally:
+        await manager.aclose()
+    rows = [
+        Row(
+            f"mcp {s.name}",
+            "ok" if s.state == "ok" else "fail",
+            (
+                f"{s.tools} tool(s) · {s.connect_ms:.0f} ms · {next(x.target for x in specs if x.name == s.name)}"
+                if s.state == "ok"
+                else f"{s.error}"
+            ),
+        )
+        for s in manager.status.values()
+    ]
+    rows += [Row("mcp", "info", note) for note in notes if "disabled" in note or "skipped" in note]
+    return rows
+
+
 def _print(rows: list[Row]) -> None:
     table = Table(title="metro doctor", show_lines=False, pad_edge=False)
     table.add_column("check", style="bold", no_wrap=True)
@@ -391,6 +427,7 @@ async def run(cfg: Config, *, verbose: bool = False, cwd: Path | None = None) ->
     finally:
         await provider.close()
     rows += local_rows(cfg, cwd)
+    rows += await mcp_rows(cfg, cwd, metro_dir() / "logs")  # the same logs the REPL writes a server's stderr to
     _print(rows)
     failed = [r for r in rows if r.status == "fail"]
     if failed:

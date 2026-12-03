@@ -1,10 +1,12 @@
-"""MCP client: stdio servers from metro's config, ~/.metro/mcp.json and <cwd>/.mcp.json.
+"""MCP client: stdio and streamable-HTTP servers from metro's config, ~/.metro/mcp.json and <cwd>/.mcp.json.
 
 Uses the mcp 2.x `Client(...)` API. The `mcp` package is imported lazily (`--no-mcp` and `--version`
 stay fast). Server stderr goes to ~/.metro/logs/mcp-<name>.log, never the terminal. A server that
 fails to start is one warning line; the others are unaffected. The servers are owned by one task
 (`_owned`): an anyio cancel scope must be exited by the task that entered it, while connect and
-close may be requested from different tasks.
+close may be requested from different tasks. An HTTP server (`type: "http"`, `url`, `headers`) is
+the same `Client` over the SDK's `streamable_http_client`; its headers ride the SDK's own httpx
+client, and `terminate_on_close` ends the session server-side when the manager closes.
 """
 
 from __future__ import annotations
@@ -28,13 +30,28 @@ MAX_RESULT_CHARS = 30_000
 
 @dataclass
 class ServerSpec:
+    """One MCP server as metro starts it: a stdio command (the process, its env, its cwd) or a
+    streamable-HTTP endpoint (`url`, `headers`; the spec shape Claude Code's `mcp.json` uses:
+    `type: "http"`). `is_http` says which; the manager connects the one that is set."""
+
     name: str
-    command: str
+    command: str = ""
     args: list[str] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     cwd: str | None = None
     startup_timeout: float = 30.0
     trust: str | None = None  # read_only | all | none
+    url: str = ""
+    headers: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def is_http(self) -> bool:
+        return bool(self.url)
+
+    @property
+    def target(self) -> str:
+        """What it connects to, for a status line: the URL, or the command."""
+        return self.url if self.is_http else " ".join([self.command, *self.args])
 
 
 @dataclass
@@ -195,24 +212,11 @@ class MCPManager:
     async def _connect(self, spec: ServerSpec) -> None:
         t0 = time.monotonic()
         try:
-            from mcp import Client, Implementation, StdioServerParameters
-            from mcp.client.stdio import stdio_client
-
-            self.log_dir.mkdir(parents=True, exist_ok=True)
-            log = await asyncio.to_thread(open, self.log_dir / f"mcp-{spec.name}.log", "a", encoding="utf-8")
             assert self._stack is not None
-            self._stack.callback(log.close)
-            params = StdioServerParameters(
-                command=spec.command,
-                args=list(spec.args),
-                env={**os.environ, **spec.env},
-                cwd=spec.cwd,
-            )
-            client = Client(
-                stdio_client(params, errlog=log),
-                read_timeout_seconds=spec.startup_timeout,
-                client_info=Implementation(name="metro", version=__version__),
-            )
+            if spec.is_http:
+                client = await asyncio.to_thread(self._http_client, spec)
+            else:
+                client = self._stdio_client(spec)
             await self._stack.enter_async_context(client)
             self._clients[spec.name] = client
             self.status[spec.name] = ServerStatus(spec.name, "ok", connect_ms=(time.monotonic() - t0) * 1000)
@@ -220,6 +224,43 @@ class MCPManager:
             raise
         except Exception as e:
             self._fail(spec.name, e)
+
+    def _stdio_client(self, spec: ServerSpec) -> Any:
+        from mcp import Client, Implementation, StdioServerParameters
+        from mcp.client.stdio import stdio_client
+
+        self.log_dir.mkdir(parents=True, exist_ok=True)
+        log = open(self.log_dir / f"mcp-{spec.name}.log", "a", encoding="utf-8")  # closed by the stack
+        assert self._stack is not None
+        self._stack.callback(log.close)
+        params = StdioServerParameters(
+            command=spec.command,
+            args=list(spec.args),
+            env={**os.environ, **spec.env},
+            cwd=spec.cwd,
+        )
+        return Client(
+            stdio_client(params, errlog=log),
+            read_timeout_seconds=spec.startup_timeout,
+            client_info=Implementation(name="metro", version=__version__),
+        )
+
+    @staticmethod
+    def _http_client(spec: ServerSpec) -> Any:
+        """A streamable-HTTP server (the MCP spec's one HTTP transport, 2025-03-30 on; the SDK's
+        `streamable_http_client` falls back to SSE against an older endpoint). The headers ride the
+        SDK's own httpx client (`create_mcp_http_client`): its defaults — the timeouts, the
+        redirects-off policy — are the protocol's, not ours. `terminate_on_close` ends the session
+        server-side on `/clear` and exit, as the spec means a DELETE to."""
+        from mcp import Client, Implementation
+        from mcp.client.streamable_http import create_mcp_http_client, streamable_http_client
+
+        http = create_mcp_http_client(headers=dict(spec.headers))
+        return Client(
+            streamable_http_client(spec.url, http_client=http, terminate_on_close=True),
+            read_timeout_seconds=spec.startup_timeout,
+            client_info=Implementation(name="metro", version=__version__),
+        )
 
     def _fail(self, name: str, e: BaseException) -> None:
         self.status[name] = ServerStatus(name, "failed", error=_describe(e))
@@ -273,13 +314,17 @@ class MCPManager:
 
     def summary(self) -> list[str]:
         lines = []
+        specs = {s.name: s for s in self.specs}
         for s in self.status.values():
-            if s.state == "ok":
-                lines.append(f"{s.name}: ok · {s.tools} tool(s) · {s.connect_ms:.0f} ms")
-            elif s.state == "failed":
+            if s.state == "failed":
                 lines.append(f"{s.name}: failed — {s.error}")
+            elif s.state == "ok":
+                lines.append(f"{s.name}: ok · {s.tools} tool(s) · {s.connect_ms:.0f} ms")
             else:
                 lines.append(f"{s.name}: not connected")
+            target = specs.get(s.name)
+            if target is not None and target.is_http:
+                lines[-1] += f" · {target.url}"  # an endpoint, not a process: what it talked to
         return lines
 
 
@@ -351,6 +396,9 @@ def _object(value: Any, notes: list[str], where: str) -> dict[str, Any]:
     return value
 
 
+HTTP_TYPES = ("http", "streamable-http", "streamable_http")  # Claude Code's spelling first
+
+
 def _absorb(
     raw: dict[str, tuple[dict[str, Any], str]],
     notes: list[str],
@@ -360,24 +408,38 @@ def _absorb(
     for name, s in servers.items():
         if not isinstance(s, dict):
             continue
-        kind = s.get("type") or "stdio"
+        kind = str(s.get("type") or ("http" if s.get("url") else "stdio")).lower()
+        if kind in HTTP_TYPES or (kind == "stdio" and s.get("url") and not s.get("command")):
+            raw[name] = ({**s, "type": "http"}, scope)  # a URL without a type is an HTTP server
+            continue
         if kind != "stdio":
-            notes.append(f"{name} ({scope}): {kind} transport arrives in a later phase")
+            notes.append(f"{name} ({scope}): {kind} transport is not supported (stdio, http)")
             continue
         raw[name] = (s, scope)
 
 
 def _spec(name: str, s: dict[str, Any], scope: str) -> ServerSpec:
     s = expand_vars(dict(s))
+    common = dict(
+        name=name,
+        startup_timeout=float(s.get("startup_timeout") or 30.0),
+        trust=str(s["trust"]) if s.get("trust") else None,
+    )
+    if str(s.get("type") or "").lower() == "http":
+        url = str(s.get("url") or "")
+        if not url.startswith(("http://", "https://")):
+            raise ValueError(f"MCP server '{name}' ({scope}) has no http(s) url")
+        headers = s.get("headers") or {}
+        if not isinstance(headers, dict):
+            raise ValueError(f"MCP server '{name}' ({scope}): headers must be an object")
+        return ServerSpec(url=url, headers={str(k): str(v) for k, v in headers.items()}, **common)
     command = str(s.get("command") or "")
     if not command:
         raise ValueError(f"MCP server '{name}' ({scope}) has no command")
     return ServerSpec(
-        name=name,
         command=command,
         args=[str(a) for a in (s.get("args") or [])],
         env={str(k): str(v) for k, v in (s.get("env") or {}).items()},
         cwd=str(s["cwd"]) if s.get("cwd") else None,
-        startup_timeout=float(s.get("startup_timeout") or 30.0),
-        trust=str(s["trust"]) if s.get("trust") else None,
+        **common,
     )
