@@ -21,6 +21,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, fields
 from typing import Any, TextIO
 
+from prompt_toolkit.formatted_text.utils import fragment_list_to_text
+from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console
 
 from metro.status import human_tokens
@@ -265,13 +267,49 @@ class Printer:
         (the soft clear would push the predecessor's last frame into the scrollback as stale rows)."""
         self._raw("\x1b[2J\x1b[H")
 
-    def erase_bottom(self, rows: int) -> None:
-        """The last `rows` rows emptied in place, the cursor on the first of them: at exit under
-        `scroll = metro` the block stays drawn (`erase_when_done` off), and the exit line takes its
-        place — the shell's prompt follows the line."""
+    def to_scrollback(self, rows: Sequence[Any], style: Any) -> int:
+        """The exit under `scroll = metro`: the conversation goes into the terminal's scrollback as
+        the `terminal` mode's did — the window's own rows (fragment lines in the theme's style, the
+        whole transcript, not the window's slice) rendered to ANSI through `style` on the real
+        stream, after a hard clear (the window's last frame would otherwise stay as a duplicate of
+        what is printed; the clear itself reaches no scrollback). Every row is padded to the width
+        under the theme's ground (a base rule merged into the style, as the printed REPL's rows were).
+        What the shell's prompt follows is the last row. Returns the rows written; 0 on a pipe
+        (nothing to scroll there — the REPL was silent by design, and `metro --resume`/`sessions` are
+        the record). The write is raw: the REPL's stdout is `patch_stdout`'s proxy, whose default
+        turns every ESC into `?`."""
         stream = self.out or sys.stdout
-        lines = shutil.get_terminal_size().lines if not stream.isatty() else os.get_terminal_size(stream.fileno()).lines
-        self._raw(f"\x1b[{max(1, lines - max(0, rows) + 1)};1H\x1b[0J")
+        if not stream.isatty():
+            return 0
+        from prompt_toolkit.output import create_output
+        from prompt_toolkit.renderer import print_formatted_text
+        from prompt_toolkit.styles import Style, merge_styles
+
+        self.hard_clear()
+        output = create_output(stdout=stream)
+        t = self.theme
+        width = shutil.get_terminal_size().columns if not stream.isatty() else os.get_terminal_size(stream.fileno()).columns
+        rules = {"": f"{t.fg} {t.bg}"} if self.ground and self.color and t.fg and t.bg else {}
+        merged = merge_styles([style, Style.from_dict(rules)])
+
+        def padded(line: Any) -> Any:
+            # under the ground a blank row must reach the width too, or the terminal's own background
+            # shows through (the base rule paints the pad; no SGR rides in the fragments). What
+            # `print_formatted_text` takes is one flat list of (style, text) pairs: a row is not a unit
+            pad = " " * max(width - cwidth(fragment_list_to_text(line)), 0) if rules else ""
+            return [*line, ("", pad), ("", "\n")] if (line or rules) else [("", "\n")]
+
+        with patch_stdout(raw=True):
+            from metro.transcript import ui_color_depth
+
+            print_formatted_text(  # the app's depth: a theme's hex comes out whole, as the window's did
+                output,
+                [part for line in rows for part in padded(line)],
+                style=merged,
+                color_depth=ui_color_depth(),
+            )
+        stream.flush()
+        return sum(1 for line in rows)
 
     def announce(self, text: str) -> None:
         """A dim line on the real stream, whatever `silent` says — between prompts, when the window
@@ -526,6 +564,16 @@ class Printer:
         for line in [f"> {first}", *(f"  {r}" for r in rest)]:
             pad = " " * max(width - cwidth(line), 0)
             self._line(self._c(code, line + pad))
+
+    def prompt_row(self, text: str) -> None:
+        """A dispatched command that never becomes a message (`/btw …`, `/effort low`), under `silent`:
+        a kept `> ` row — the window renders it in the prompt's style (`transcript.note_lines`),
+        filed where it ran. Under `terminal` this is `prompt`."""
+        if self.silent:
+            first, *rest = safe_text(text).split("\n")
+            self._keep("\n".join([f"> {first}", *(f"  {r}" for r in rest)]), dim=False)
+        else:
+            self.prompt(text)
 
     def shell_result(self, content: str, *, is_error: bool, duration_ms: float, truncated: bool) -> None:
         """A direct command's output (`! command` in the REPL): a finished call's result rows, but

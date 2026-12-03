@@ -63,10 +63,12 @@ def _conftest() -> Any:
     return mod
 
 
-def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
+def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "", scroll: str = "metro") -> int:
     """The REPL process: one turn of two bash calls (ok, error) and a final message, then /exit —
     or, with `mode=transcript`, a turn whose thinking and answer are markdown, for Ctrl-O; with
-    `mode=inject`, a `sleep 4` call first, so a second prompt can join the turn."""
+    `mode=inject`, a `sleep 4` call first, so a second prompt can join the turn. `scroll` is the
+    child's `[repl] scroll`: `metro` (the default a user gets) unless the scenario is about the
+    terminal's own scrollback (`terminal`)."""
     os.environ.update(METRO_DIR=metro_dir, CLAUDE_CONFIG_DIR=config_dir, XDG_CONFIG_HOME=config_dir + "-xdg")
     for key in ("ZAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         os.environ.pop(key, None)
@@ -123,14 +125,13 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
         # menu cancels it and the turn's answer follows the cancelled call
         script = [c.Call("Agent", {"description": "hold the line", "prompt": "anything at all"}), c.Say("turn done")]
     sources = Path(cwd).parent / "src"  # `restart`: a stand-in for metro's package, so the real tree is never touched
-    if mode in ("restart", "metro-restart"):
+    if mode == "restart":
         # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
-        # exec'd command being this fixture's `resume` child (or, under `scroll = metro`, its
-        # `metro-resume` child) over the same session
+        # exec'd command being this fixture's `resume` child over the same session, at the same scroll
         script = [c.Call("Bash", {"command": f"mkdir -p {sources} && touch {sources}/new.py"}), c.Say("done")]
-    cfg = Config(permission_mode="yolo", no_mcp=True, scroll="metro" if mode in ("metro", "metro-resume", "metro-restart") else "terminal")
+    cfg = Config(permission_mode="yolo", no_mcp=True, scroll=scroll)
     work = Path(cwd)
-    if mode in ("resume", "metro-resume"):
+    if mode == "resume":
         # `metro --resume`'s path: the transcript-mode run's session (the same METRO_DIR), loaded into
         # a fresh screen; the model is never asked — the script says so
         meta = find_session("latest", cwd=work)
@@ -161,10 +162,12 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
                 cwd,
                 metro_dir,
                 config_dir,
-                "metro-resume" if mode == "metro-restart" else "resume",
+                "resume",
+                "--scroll",
+                scroll,
             ],
         )
-        if mode in ("restart", "metro-restart")
+        if mode == "restart"
         else {}
     )
 
@@ -181,8 +184,19 @@ def dump(screen: pyte.Screen, label: str) -> str:
 
 
 class _Pty:
-    def __init__(self, width: int, height: int, *, mode: str = "", history: int = 0, tmp: Path | None = None, keep: bool = False) -> None:
+    def __init__(
+        self,
+        width: int,
+        height: int,
+        *,
+        mode: str = "",
+        history: int = 0,
+        tmp: Path | None = None,
+        keep: bool = False,
+        scroll: str = "metro",
+    ) -> None:
         self.mode = mode
+        self.scroll = scroll  # `metro`, the default a user gets; `terminal` for the scenarios about the scrollback
         self.tmp = tmp or Path(tempfile.mkdtemp(prefix="metro-pty-"))  # a given one: `--resume` reads the first run's session
         self.keep = keep  # `close` leaves the dirs: the session file for the run that resumes it
         (self.tmp / "work").mkdir(exist_ok=True)
@@ -196,6 +210,8 @@ class _Pty:
                 "--child",
                 *map(str, self.args),
                 *([self.mode] if self.mode else []),
+                "--scroll",
+                self.scroll,
             ],
             stdin=slave,
             stdout=slave,
@@ -348,7 +364,7 @@ def run_fresh_page(width: int = 80, height: int = 10, *, timeout: float = 60.0) 
     """The page as the shell left it — a prompt row shown on the screen before metro writes a byte
     — must be in the scrollback after the start, not erased: the rows that scrolled off the top
     (`scrolled`), read off a HistoryScreen. A hard `\x1b[2J` would leave it empty."""
-    t = _Pty(width, height, history=100)
+    t = _Pty(width, height, history=100, scroll="terminal")  # about the terminal's scrollback
     try:
         t.stream.feed("$ ls\r\n")  # what the terminal showed before metro; never the child's stdin
         t.wait("startup", "/help", timeout=timeout)
@@ -582,7 +598,7 @@ def run_wheel(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
     them: a notch at row 5 column 10) and scrolls on them: a notch up moves the window three rows
     (`scrolled`: the answer's last line gone, the viewer still up), down brings the end back
     (`back`) and one more, already at the end, closes it (`closed`: the prompt's hint row is back)."""
-    t = _Pty(width, height, mode="transcript")
+    t = _Pty(width, height, mode="transcript", scroll="terminal")  # the contrast: the prompt never asks, the viewer does
     up, down = b"\x1b[<64;10;5M", b"\x1b[<65;10;5M"
     try:
         t.wait("startup", "/help", timeout=timeout)
@@ -619,7 +635,7 @@ def run_metro(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
     still scrolled (`down`: the banner gone, the hint kept); notches down past the end follow again
     (`followed`: the end, the hint gone). Ctrl-O still has the thinking. Snapshots: turn, scrolled,
     down, followed; `scrolled_rows` is what the page left in the scrollback — nothing of the turn."""
-    t = _Pty(width, height, mode="metro", history=100)
+    t = _Pty(width, height, mode="metro", history=100)  # `metro` is the default scroll; the mode is the script
     try:
         t.wait("startup", "/help", timeout=timeout)
         t.type("run the command")
@@ -683,7 +699,7 @@ def run_metro_resume(width: int = 80, height: int = 16, *, timeout: float = 60.0
         code = first.close()
         if code != 0:
             raise RuntimeError(f"the first REPL exited with {code}")
-        t = _Pty(width, height, mode="metro-resume", tmp=first.tmp, history=100)
+        t = _Pty(width, height, mode="resume", tmp=first.tmp, history=100)
         t.wait("resumed", "2 api turns", timeout=timeout)  # the end of the loaded transcript, following
         scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
         assert not any(row.strip() for row in scrolled), "the transcript was replayed into the scrollback"
@@ -708,7 +724,7 @@ def run_metro_restart(width: int = 80, height: int = 16, *, timeout: float = 60.
     `restarting metro …`, the process execs itself away, and the successor — a fresh screen, like a
     fresh start — shows the transcript in its conversation window with `restarted metro 0.1.0 · session …`
     under it (a tail note, where the eye is), nothing in the terminal's scrollback. Snapshots: restarted."""
-    t = _Pty(width, height, mode="metro-restart", history=100)
+    t = _Pty(width, height, mode="restart", history=100)  # the default scroll: the successor's window has the transcript
     try:
         t.wait("startup", "/help", timeout=timeout)
         t.type("edit the sources")
@@ -734,7 +750,7 @@ def run_resume(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> d
     the banner says which session, then the turn is in the scrollback as the live REPL drew it — the
     `> ` prompt, the `●` green at once, `⎿ ok` with its duration row, the answer with its code block,
     the usage line — and not the thinking (Ctrl-O has it: `viewer`). Snapshots: replayed, viewer."""
-    first = _Pty(width, height, mode="transcript", keep=True)
+    first = _Pty(width, height, mode="transcript", keep=True, scroll="terminal")  # the scrollback pair: both halves at `terminal`
     t: _Pty | None = None
     try:
         first.wait("startup", "/help", timeout=timeout)
@@ -744,7 +760,7 @@ def run_resume(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> d
         code = first.close()
         if code != 0:
             raise RuntimeError(f"the first REPL exited with {code}")
-        t = _Pty(width, height, mode="resume", tmp=first.tmp)
+        t = _Pty(width, height, mode="resume", tmp=first.tmp, scroll="terminal")
         t.wait("replayed", "api turns", timeout=timeout)
         t.key(b"\x0f")  # Ctrl-O: the viewer still has the thinking
         t.wait("viewer", "Plan first.", timeout=timeout)
@@ -770,7 +786,7 @@ def run_restart(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> 
     session …` under the note: nothing cleared, no banner, the transcript not drawn again (`restarted`).
     Snapshots: turn (the answer, the note), restarted; `scrolled` is what the page left in the
     scrollback — nothing of the turn: the page stayed on screen, so the prompt is counted once in all."""
-    t = _Pty(width, height, mode="restart", history=200)
+    t = _Pty(width, height, mode="restart", history=200, scroll="terminal")
     try:
         t.wait("startup", "/help", timeout=timeout)
         t.type("edit the sources")
@@ -787,6 +803,39 @@ def run_restart(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> 
         t.close()
         raise
     return {"shots": t.shots, "scrolled": scrolled}
+
+
+def run_metro_exit(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
+    """The exit under `scroll = metro`: the conversation goes into the terminal's scrollback as the
+    `terminal` mode's did — the window's own rows printed (`Printer.to_scrollback`: the whole
+    transcript, every row padded under the theme's ground), then the `resume:` line, and the shell's
+    prompt would follow. The exit frames are fed to the screen here, unlike `close`'s drain.
+    Snapshots: `turn` (the window, before), `exit` (the screen after); `scrolled` is the scrollback."""
+    t = _Pty(width, height, history=200)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("turn", "api turn", timeout=timeout)
+        t.type("/exit")
+        deadline = time.monotonic() + 10
+        while t.proc.poll() is None and time.monotonic() < deadline:  # the exit frames are this scenario's
+            t._pump()
+            time.sleep(0.02)
+        for _ in range(20):
+            try:
+                if t._pump() is None:
+                    break
+            except OSError:
+                break
+        code = t.proc.wait(timeout=2)
+        t.shots["exit"] = copy.deepcopy(t.screen)
+        scrolled = ["".join(ch.data for _, ch in sorted(row.items())).rstrip() for row in t.screen.history.top]
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}:\n{dump(t.screen, 'exit')}")
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "scrolled": scrolled, "code": code}
 
 
 def run_escape(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, Any]:
@@ -846,14 +895,15 @@ def run_btw(width: int = 80, height: int = 26, *, timeout: float = 60.0) -> dict
     answer). The question is echoed at once, while the first call is still open (snapshot
     `asked`: the ● without a result, the `> /btw` line under it) — sent beside the turn, not
     queued. The answer prints as a block the moment no ● waits: `btw`, the answer, its usage line
-    under the same marker, all before the turn's answer (`done`)."""
+    under the same marker, all before the turn's answer (`done`). Under `metro` the question is a
+    kept row: it lands with the next frame, so `asked` is taken the instant it shows."""
     t = _Pty(width, height, mode="btw")
     try:
         t.wait("startup", "/help", timeout=timeout)
         t.type(PROMPT)
         t.wait("slow", "sleep 2", timeout=timeout, settle=0.1)  # the call line: the turn is under way
         t.type("/btw quick one")
-        t.wait("asked", "quick one", timeout=timeout, settle=0.1)
+        t.wait("asked", "quick one", timeout=timeout, settle=0.05)  # the kept row lands with a frame: caught before the turn's next call
         t.wait("done", "turn done", timeout=timeout)
         t.type("/exit")
         code = t.close()
@@ -905,7 +955,11 @@ def run_ctrl_c(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> d
 
 def main(argv: list[str]) -> int:
     if argv[:1] == ["--child"]:
-        return child(*argv[1:4], *(argv[4:5] or []))
+        rest = argv[4:]
+        if "--scroll" in rest:  # [--scroll S] after the three paths, the mode (if any) before it
+            at = rest.index("--scroll")
+            return child(*argv[1:4], *rest[:at], scroll=rest[at + 1])
+        return child(*argv[1:4], *rest[:1])
     if argv[:1] == ["--btw"]:
         width = int(argv[1]) if len(argv) > 1 else 80
         height = int(argv[2]) if len(argv) > 2 else 26

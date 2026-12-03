@@ -50,7 +50,7 @@ from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import Style
 from rich.console import Console
 
-from metro.commands import shell_echo
+from metro.commands import injected_echo, shell_echo
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.text import diff_box, model_markdown, rich_theme, safe_text, split_hook_note
@@ -417,6 +417,10 @@ def render_transcript_lines(
                 if shell_output and run[1].strip():
                     out += _marked(_plain(run[1].split("\n"), NOTE), "⎿ ", NOTE)  # as a tool's result, dim
                 out.append([("", "")])
+            elif text.strip() and (typed := injected_echo(text.strip())) is not None:  # injected mid-turn: the typed words only
+                out.append([("", "")])
+                out += _marked(_plain(typed.strip().split("\n"), USER), "> ", USER)  # never the note's wording: that is the API call's
+                out.append([("", "")])
             elif text.strip():
                 typed, hooks = split_hook_note(text)
                 out += [
@@ -460,8 +464,14 @@ def _safe(lines: list[StyleAndTextTuples]) -> list[StyleAndTextTuples]:
 
 def note_lines(notes: Sequence[tuple[str, bool]]) -> list[StyleAndTextTuples]:
     """The REPL's own rows under `scroll = metro` (`Printer.lines`: the banner, notes, a usage line,
-    a `! command`'s output) as fragment lines after the transcript — a note dim, the rest plain."""
-    return _safe([[(_class(NOTE), text)] if dim else [("", text)] for text, dim in notes])
+    a `! command`'s output) as fragment lines after the transcript — a note dim, a `> ` row (a
+    dispatched command: `/btw …`) in the prompt's style, the rest plain."""
+    return _safe(
+        [
+            [(_class(NOTE), text)] if dim else [("class:transcript.user", text)] if text.startswith("> ") else [("", text)]
+            for text, dim in notes
+        ]
+    )
 
 
 def echo_lines(echoes: Sequence[str]) -> list[StyleAndTextTuples]:

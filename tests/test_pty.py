@@ -30,7 +30,7 @@ def _fixture() -> ModuleType:
 @pytest.mark.slow
 def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() -> None:
     screen, shots = _fixture().run_repl(80, 16)  # tall enough to keep both bullets on screen
-    rows = screen.display
+    rows = [r.rstrip() for r in screen.display]
     # the block is the last five rows: rule / input / rule / toolbar / hint row; output above
     y = next(i for i, r in enumerate(rows) if r.startswith("›"))  # noqa: RUF001
     assert y == len(rows) - 4 and rows[y - 1].startswith("─") and rows[y + 1].startswith("─")
@@ -47,16 +47,20 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
     startup = shots["startup"]
     edges = [startup.buffer.get(r, {}).get(79) for r in range(16)]
     assert all(cell is not None and cell.bg == "272822" for cell in edges), [c and c.bg for c in edges]
-    # the two scripted bash calls finished: ● green for `echo ok`, red for `false`
+    # the two scripted bash calls finished: the window is the viewer's rendering — both ● of the step
+    # in the tool colour (the printed REPL recoloured an error call red; the viewer marks the error
+    # by its `✗` result row instead), the results under the step's usage line
     bullets = [
         (rows_cells[0].fg, "".join(c.data for c in rows_cells.values()).strip())
         for y, rows_cells in screen.buffer.items()
         if rows_cells and rows_cells[0].data == "●"
     ]
     # 24-bit in the pty (COLORTERM=truecolor): pyte names the cells by the theme's own hex
-    assert [fg for fg, _ in bullets] == ["a6e22e", "f92672"]  # ok, error
-    assert bullets[0][1].endswith("(echo ok)") and bullets[1][1].endswith("(false)")
-    # every printed row sits on the theme's ground, padded to the width: the ● rows' last cells too
+    assert [fg for fg, _ in bullets] == ["a6e22e", "a6e22e"] and bullets[0][1].endswith("(echo ok)") and bullets[1][1].endswith("(false)")
+    assert (
+        "  ⎿ ok".strip() in rows and any(r.startswith("⎿ ok") for r in rows) and any(r.startswith("✗ [exit 1]") for r in rows)
+    )  # the result rows: ok, the error
+    # every row sits on the theme's ground, padded to the width: the ● rows' last cells too
     assert {screen.buffer[y][79].bg for y in screen.buffer if screen.buffer[y][0].data == "●"} == {"272822"}
 
 
@@ -175,19 +179,18 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
         "  /exit             leave the REPL ↓",
     ]  # alphabetical, six rows, ↓ = the list continues below
     assert above_rule(open_) == full
-    # the output above gave way: only the turn's summary is left, right above the list
+    # the output above gave way: under the window the last row above the list is the turn's usage line
+    # (the printed REPL's last output row was its summary — the same line, at the same place)
     assert rows(open_)[0].startswith("in 300") and "done" not in "\n".join(rows(open_)[:y])
     narrowed = shots["narrowed"]
     assert input_row(narrowed) == "› /e"  # noqa: RUF001
-    assert above_rule(narrowed) == [
-        "",
-        "",
-        "",
-        "",
+    # two rows hugging the rule; the four rows above them are the window's again (under `terminal`
+    # the renderer never shrank its region, so they stayed blank — the window fills back in)
+    assert above_rule(narrowed)[4:] == [
         "  /effort [level]  show or set the effort level (Ctrl-T)",  # everything fits: no ↓
         "  /exit            leave the REPL",
-    ]  # two rows hugging the rule, blank rows above: nothing scrolls back
-    assert input_y(narrowed) == y
+    ]
+    assert all(r in rows(shots["turn"]) for r in above_rule(narrowed)[:4] if r.strip()) and input_y(narrowed) == y
     picked = shots["picked"]
     assert input_row(picked) == "› /effort"  # Tab put the first match into the buffer  # noqa: RUF001
     marker = picked.buffer[y - 3][0]  # the selected row's marker cell (first of the two)
@@ -197,11 +200,13 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     assert not any(r.startswith("▸") for r in rows(shots["restored"]))  # and no selection
     assert above_rule(shots["widened"]) == full
     closed = shots["closed"]
-    assert input_row(closed) == "› /effort" and above_rule(closed) == [""] * 6  # noqa: RUF001
+    assert input_row(closed) == "› /effort" and not any(r.startswith("  /") for r in above_rule(closed))  # noqa: RUF001 — the list is gone, the window's rows are back
     assert toolbar(closed) is not None and "effort medium" in toolbar(closed)  # the block is whole again
     values = shots["values"]
     assert input_row(values) == "› /effort"  # plus a trailing space the screen does not show  # noqa: RUF001
-    assert above_rule(values) == ["", "  low", "  medium", "  high", "  xhigh", "  max"]
+    assert above_rule(values)[1:] == ["  low", "  medium", "  high", "  xhigh", "  max"] and above_rule(values)[0].startswith(
+        "in 300"
+    )  # the window's row above the five levels
     # every cell of the popup's rows and of the hint row sits on the theme's ground: the list's
     # Window is painted like the rest of the block, so a short row (`low`, `max`) leaves no strip of
     # the terminal's own background to the right of its text
@@ -351,6 +356,36 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
 
 
 @pytest.mark.slow
+def test_under_scroll_metro_the_exit_prints_the_conversation_into_the_scrollback() -> None:
+    """Quitting under the default: the conversation window's rows go into the terminal's scrollback
+    as the `terminal` mode's did (`Printer.to_scrollback`: every row, padded under the theme's
+    ground, no raw escape as text), the `resume:` line is last, and the screen's last rows are the
+    transcript's — not the window's stale frame beside a copy. The exit frames are fed to the screen
+    by this scenario; `close` drains them for the others."""
+    r: dict[str, Any] = _fixture().run_metro_exit(80, 12)
+    scrolled = [row.rstrip() for row in r["scrolled"]]
+    every = "\n".join([*scrolled, *r["shots"]["exit"].display])
+    assert r["code"] == 0 and "?[38;2;" not in every and "?[48;2;" not in every  # the escapes were real, not text
+    assert "> run the two commands" in every and "● Bash (echo ok)" in every and "done" in every and "2 api turns" in every
+    assert (
+        every.count("> run the two commands") == 1 and every.count("● Bash (echo ok)") == 1
+    )  # the window's frame did not stay as a duplicate
+    assert "> /exit" in every and every.rstrip().split("\n")[-2].startswith("resume: metro --resume")  # the exit line is last
+    assert not any("›" in row for row in scrolled)  # noqa: RUF001 — the block (input, rules, toolbar) is not in the scrollback
+    exit_rows = [row.rstrip() for row in r["shots"]["exit"].display]
+    assert "resume: metro --resume" in "\n".join(exit_rows) and not any("›" in row for row in exit_rows)  # noqa: RUF001 — the line is last, the block gone
+    screen = r["shots"]["exit"].buffer
+    first = next(y for y, row in enumerate(exit_rows) if row.startswith("resume:"))
+    transcript_rows = range(first)  # above the resume line: the transcript, which wraps nothing of itself
+    assert {screen[y][79].bg for y in transcript_rows} == {
+        "272822"
+    }  # every row padded to the width under the theme's ground, at the app's depth
+    assert all(
+        screen[y][79].data == " " for y in transcript_rows if exit_rows[y].strip() == ""
+    )  # a blank row too: the terminal's own background never shows
+
+
+@pytest.mark.slow
 def test_resume_draws_the_transcript_into_the_scrollback() -> None:
     """`metro --resume` over the real path (the fixture records a session first, then resumes it in a
     fresh process): the banner names the session, then the turn is in the scrollback as the live REPL
@@ -399,20 +434,27 @@ def test_a_prompt_typed_during_a_turn_joins_it() -> None:
 
     joined = rows(shots["joined"])
     call = next(i for i, r in enumerate(joined) if r.startswith("● Bash") and "sleep 4" in r)
-    echo = next(i for i, r in enumerate(joined) if r == "> and the tests too")
-    assert call < echo and joined[echo + 1] == "  (joins the running turn)"
-    assert not any("⎿" in r for r in joined)  # the call is still open: echoed before any result
+    echo = next(i for i, r in enumerate(joined) if r.startswith("> and the tests too"))
+    assert call < echo and "(joins the running turn)" in joined[echo]  # the window's pending row: the note on the row itself
+    # the window renders the list: the call is open, no answer under the echo yet (its result rows
+    # come with the step's end, and the printed REPL's "no ⎿ at all" is not the window's shape)
+    assert not any(r.startswith("● Bash") and not r.startswith("● Bash (sleep 4)") for r in joined)
+    assert not any("first with the addition" in r for r in joined)
     assert not any("queued" in r for r in joined)  # it joined, it did not queue
     done = rows(shots["done"])
     assert "first with the addition" in done and not any("queued" in r for r in done)
+    # the pending echo went, the message is in the list: its row is the typed words alone (the
+    # "user sent this while you were working" note is the API call's, never the window's — 2026-12-03)
+    assert sum(1 for r in done if r == "> and the tests too") == 1 and not any("while you were working" in r for r in done)
 
 
 @pytest.mark.slow
 def test_btw_during_a_turn_goes_out_beside_it() -> None:
     """The real key path: `/btw` typed while a call runs is echoed at once, under the open ●
     (`asked`) — sent beside the turn, not queued — and its answer prints as a block under a `btw`
-    marker with its own usage line (`done`); the turn's calls and answer are intact around it, the
-    ● recolour having reprinted the echo row rather than wiped it."""
+    marker with its own usage line (`done`), the question's `> ` row kept in sequence above it
+    (the window: a dispatched command that never becomes a message is a kept row, 2026-12-03); the
+    turn's calls and answer are intact around it."""
     shots: dict[str, Any] = _fixture().run_btw(80, 26)
 
     def rows(shot: Any) -> list[str]:
@@ -421,12 +463,13 @@ def test_btw_during_a_turn_goes_out_beside_it() -> None:
     asked = rows(shots["asked"])
     call = next(i for i, r in enumerate(asked) if r.startswith("● Bash") and "sleep 2" in r)
     echo = next(i for i, r in enumerate(asked) if r == "> /btw quick one")
-    assert call < echo and not any("⎿" in r for r in asked)  # the call is still open
+    assert call < echo  # under the open ●, before the turn's answer (`done` has the whole order)
     done = rows(shots["done"])
     header = next(i for i, r in enumerate(done) if r == "  btw")
     assert done[header + 1] == "side answer" and done[header + 2].startswith("  btw · in ")
     assert any("echo second" in r for r in done) and "turn done" in done
-    assert sum(1 for r in done if r.startswith("> /btw")) == 1  # echoed once, at dispatch
+    assert sum(1 for r in done if r.startswith("> /btw")) == 1  # once: the kept row, in sequence before its answer
+    assert next(i for i, r in enumerate(done) if r == "> /btw quick one") < header  # the question, then the answer
 
 
 @pytest.mark.slow
@@ -508,14 +551,14 @@ def test_down_opens_the_agents_menu_and_up_on_the_top_row_closes_it() -> None:
     y = next(i for i, r in enumerate(flight) if "manage" in r)  # the bar, under the hint row
     assert "▸ 1 hold the line" in flight[y] and "↓ or Ctrl-A manage" in flight[y] and "sub-agents ·" not in "\n".join(flight)
     opened = rows(shots["open"])
-    frame = [i for i, r in enumerate(opened) if r[:1] in "╭│╰"]
+    frame = [i for i, r in enumerate(opened) if r[:1] and r[:1] in "╭│╰"]  # a blank row's "" is in any string
     assert len(frame) == 3 and opened[frame[0]].startswith("╭─ sub-agents · 1 in flight")  # one sub-agent, one row
     body = shots["open"].buffer[frame[1]]
     assert "".join(c.data for c in body.values()).startswith("│  ▸ 1  hold the line  ")  # the frame's space, then the row
     assert {c.reverse for i, c in body.items() if 2 <= i <= 22} == {True}  # the picked row in reverse video (the frame's own space is not)
     assert shots["open"].buffer[frame[1]][79].data == "│" and shots["open"].buffer[frame[0]][79].data == "╮"  # fits: no wrap
     closed = rows(shots["closed"])
-    assert not any(r[:1] in "╭│╰" for r in closed) and any(r.startswith("›") for r in closed)  # noqa: RUF001 — the prompt glyph
+    assert not any(r[:1] and r[:1] in "╭│╰" for r in closed) and any(r.startswith("›") for r in closed)  # noqa: RUF001 — the prompt glyph
     assert "hold the line" in "\n".join(closed)  # the bar is still there: the sub-agent is still in flight
     done = "\n".join(rows(shots["done"]))
     assert "turn done" in done and "Ctrl-A manage" not in done and "[sub-agent cancelled by the user]" in done

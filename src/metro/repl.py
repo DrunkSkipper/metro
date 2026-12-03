@@ -619,10 +619,10 @@ class Repl:
         token count (`↓ in · ↑ out`: this API turn's — never a running sum — its *uncached* input
         as the API reports it or, until it does, the context the prompt carried less the cached
         prefix; its output as the API counts it once the message is done, until then estimated
-        from its chars; a count not known yet is left out), then a dim tail line of this turn's
-        thinking (the full text is Ctrl-O away) and, while a permission ask is pending, the
-        question itself — never a printed line, so it cannot be pushed around by anything that
-        scrolls."""
+        from its chars; a count not known yet is left out), and, while a permission ask is pending,
+        the question itself — never a printed line, so it cannot be pushed around by anything that
+        scrolls. No thinking tail: the block shows completed text only (2026-12-03, the user's call —
+        the tail line was the one row of the block that streamed); the thought is Ctrl-O's."""
         rows: list[tuple[str, str]] = []
         width = shutil.get_terminal_size().columns - 2
         mark, activity = split_activity(self.model.activity_text())
@@ -636,8 +636,6 @@ class Repl:
             if tokens:
                 rows.append((dim, f" · {tokens}"))
             rows.append(("", "\n"))
-        if line := self.printer.thinking_lines(width, 1):
-            rows.append((self.theme.pt_style("dim"), f"✻ {line[0]}\n"))
         if self.pending is not None:
             question = self.printer.theme.warn_style  # a prompt_toolkit style string, not ANSI
             policy = self.rt.loop.permissions
@@ -1244,25 +1242,16 @@ class Repl:
             await self._wait_idle()
             if not self._runtime_closed:  # a restart closed it on its way out (SessionEnd's reason: "restart")
                 await self.rt.aclose("exit")
-            # the prompt block is gone: the last line says how to come back to this conversation
-            # (a session that recorded nothing was never saved — there is no way back)
+            # the conversation goes into the terminal's scrollback (under `metro` the window held it;
+            # `Printer.replay` prints its rows as the `terminal` mode's did), then the last line says
+            # how to come back to it (a session that recorded nothing was never saved — no way back)
+            if self.metro_scroll:
+                self.printer.to_scrollback(self._conversation_lines(), self.pt.app.style)
             if self.rt.session.started:
                 sid = self.rt.session.id
                 resume = f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions"
-                if self.metro_scroll:  # the block stays drawn: it gives way to the line, and the shell's prompt follows it
-                    self.printer.erase_bottom(self._block_rows())
-                    self.printer.announce(resume)
-                else:
-                    self.printer.note(resume)
+                self.printer.announce(resume) if self.metro_scroll else self.printer.note(resume)
         return self.exit_code
-
-    def _block_rows(self) -> int:
-        """The prompt block's height in rows as last laid out — what the exit line replaces under `metro`."""
-        try:
-            size = self.pt.app.output.get_size()
-            return max(1, self.pt.app.layout.container.children[1].preferred_height(size.columns, size.rows).preferred)
-        except Exception:
-            return 5
 
     async def _prompt(self) -> str:
         if self.effort_pick is not None:
@@ -1463,7 +1452,7 @@ class Repl:
                 item = self.queue.popleft()
                 self.model.queued = len(self.queue)
                 self._invalidate()
-                self._echo(item)
+                self._echo(item)  # under `metro`: a pending row, cleared once dispatched (its output says it)
                 if await self._run_input(item, drain=True):
                     self.exiting = True
                 self._echoed.clear()  # dispatched: its output (or its turn's message) says it now
@@ -1482,10 +1471,10 @@ class Repl:
         in order."""
         cmd = parse_slash(text)
         if cmd is not None and cmd.name == "queue":
-            self._echo(text)  # dispatched at once, like an idle input
+            self._echo(text)  # dispatched at once, like an idle input: under `metro` a kept row (a slash command)
             await self._command(cmd)  # manages the queue itself: acts now, mid-turn
         elif cmd is not None and cmd.name == "btw":
-            self._echo(text)
+            self._echo(text)  # as above: the kept `> /btw` row, above its answer
             if cmd.args:
                 self._start_btw(cmd.args)
             else:
@@ -1683,14 +1672,20 @@ class Repl:
         """A dispatched input becomes a `> ` transcript line on the theme's prompt bar: an idle
         one at once, an injected prompt when it is sent, a queued command when the drain picks
         it up — never while it merely waits, so a dropped command leaves nothing behind. Under
-        `scroll = metro` nothing is printed: an idle prompt is in the message list at once (the
-        window renders it), while an injected prompt or a dispatched command is a pending row of
-        the window (`_echoed`) until its message lands there."""
+        `scroll = metro` nothing is printed: an idle prompt (or a `! command`) is in the message list
+        at once (the window renders it), an injected prompt is a pending row of the window
+        (`_echoed`) until its message lands there, and a slash command — which never becomes a
+        message — is a kept row (`Printer.prompt_row`), filed where it ran above its output: without
+        it the window showed `effort: low` and the `/btw` answer with no command above them
+        (2026-12-03, the pty suite's port to the window)."""
         if self.metro_scroll:
             if note:
                 self._echoed.append(f"{text}  ({note})")
                 self._invalidate()  # shown at once: the next event may be the step's end, which clears it
-            return
+            elif parse_slash(text) is not None:
+                self.printer.prompt_row(text)
+                self._invalidate()
+            return  # a prompt: the message is in the list at once, the window renders it
         self.printer.prompt(text)
 
     # -- commands --------------------------------------------------------------------------
