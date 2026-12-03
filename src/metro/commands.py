@@ -13,7 +13,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from metro.prompts import SHELL_NOTE
+from metro.prompts import INJECTED_NOTE, SHELL_NOTE
+
+INJECTED_NOTE_PREFIX = INJECTED_NOTE.format(text="").rstrip(": ") + ": "  # the note up to the text
 
 COMMANDS = (
     "help",
@@ -154,3 +156,10 @@ def shell_echo(text: str) -> tuple[str, str] | None:
     wording: it is for the model, and under `scroll = metro` it stood as the `> ` row (2026-12-03)."""
     m = _SHELL_ECHO.match(text)
     return (m.group(1), m.group(2)) if m else None
+
+
+def injected_echo(text: str) -> str | None:
+    """The text block a prompt typed during a turn is delivered as (`prompts.INJECTED_NOTE`: the model
+    is told it came in mid-work) back as what the user typed, or None. The renderers show that as a
+    `> ` row, never the note's wording — it is for the API call alone (the user, 2026-12-03)."""
+    return text[len(INJECTED_NOTE_PREFIX) :] if text.startswith(INJECTED_NOTE_PREFIX) else None

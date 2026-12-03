@@ -817,7 +817,8 @@ async def test_prompt_patches_stdout_raw(tmp_path: Path, monkeypatch: pytest.Mon
 
 async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Ctrl-O leaves the prompt with a sentinel; the loop shows the transcript and the typed
-    draft is restored for the next prompt. Thinking stays layout: one dim tail line."""
+    draft is restored for the next prompt. The block shows no thinking (2026-12-03): the thought
+    is the viewer's alone."""
     import metro.repl as repl_mod
     from metro.repl import _TRANSCRIPT, _TranscriptSignal
 
@@ -825,11 +826,11 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, mon
     try:
         out = io.StringIO()
         repl = Repl(replace(Config(), scroll="terminal"), tmp_path, runtime=rt, out=out, history=None)
-        dim = repl.theme.pt_style("dim")
-        assert repl._prompt_message() == "› "  # noqa: RUF001 — the prompt glyph
+        assert repl._prompt_message() == "› "  # noqa: RUF001 — the prompt glyph, thinking or not: the block shows completed text only
         await repl.printer.handle(ThinkingDelta("first part\n\nsecond part"))
-        assert repl._prompt_message() == [(dim, "✻ …second part\n"), ("", "› ")]  # noqa: RUF001
+        assert repl._prompt_message() == "› "  # noqa: RUF001
         assert out.getvalue() == ""  # never printed
+        assert "second part" in repl.printer.thinking_all  # buffered still: Ctrl-O has it
 
         async def transcript(self: object, **kw: object) -> object:
             return _TRANSCRIPT  # what the c-o binding makes prompt_async return
@@ -911,14 +912,13 @@ async def test_the_running_turn_s_row_sits_above_the_thinking_line(tmp_path: Pat
             while rt.loop.streamed_chars == 0:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
         yellow, dim = repl.theme.pt_style("yellow"), repl.theme.pt_style("dim")
-        think = repl.printer.thinking_lines(shutil.get_terminal_size().columns - 2, 1)[0]
+        assert repl.printer.thinking_lines(shutil.get_terminal_size().columns - 2, 1)  # buffered for Ctrl-O…
         assert repl._prompt_message() == [
             (yellow, "… thinking…"),
             (dim, f" · ↓ 10 · ↑ {streamed // 4}"),
             ("", "\n"),
-            (dim, f"✻ {think}\n"),
             ("", GLYPH),
-        ]
+        ]  # …and not in the block: the activity row and the counts, no thinking tail (2026-12-03)
         assert "thinking" not in fragment_list_to_text(render_toolbar(repl.model, theme=repl.theme))
         streaming.set()  # the first step finishes: its output is the API's 50; the call it made blocks
         async with asyncio.timeout(5):
@@ -2329,7 +2329,9 @@ async def test_under_scroll_metro_a_new_transcript_anchors_the_head(tmp_path: Pa
     assert await repl.run() == 0
     rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
     head = repl._convo_head
-    assert head == len(repl.printer.lines) == 3 and rows[head - 1] == "started a new session"
+    # the banner, then the kept `> /clear` row (a slash command never becomes a message) and its line;
+    # `/exit` is kept after the transcript, as the tail note it is
+    assert head == 4 and len(repl.printer.lines) == 5 and rows[head - 1] == "started a new session" and rows[head - 2] == "> /clear"
     assert rows[0].startswith("metro 0.1.0") and "> again" in rows[head:] and "hello again" in rows[head:]
     assert "> hi" not in rows and "hello there" not in rows
 
@@ -2351,7 +2353,10 @@ async def test_under_scroll_metro_a_new_transcript_anchors_the_head(tmp_path: Pa
     assert await repl.run() == 0
     rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
     head = repl._convo_head
-    assert head == len(repl.printer.lines) and rows[head - 1] == f"resumed {a.session.id} (2 messages)"
+    assert (
+        head == len(repl.printer.lines) - 1 and rows[head - 1] == f"resumed {a.session.id} (2 messages)"
+    )  # the kept `/resume` and `/exit` rows around it
+    assert rows[head - 2].startswith("> /resume") and repl.printer.lines[-1][0] == "> /exit"
     assert "> hi" in rows[head:] and "back again" in rows[head:] and "> two" not in rows
 
 
@@ -2377,11 +2382,9 @@ async def test_under_scroll_metro_a_shell_output_stands_where_it_ran(tmp_path: P
         not any("The user ran" in r or "shell-output" in r for r in rows) and rows[prompt_at + 1] == ""
     )  # once: pinned, the dim copy left out
     assert rows.index("the stats, read") < rows.index("> next question") < rows.index("the answer")  # each answer under its own prompt
-    assert rows.count("  ⎿ stats") == 1 and rows[-1].startswith("in ")  # the output once, never again under a later reply
-    assert repl._shell_at == {0} and [where for _, _, where in repl.printer.lines[head : head + 2]] == [
-        0,
-        0,
-    ]  # filed before message 0, the prompt of its turn
+    assert rows.count("  ⎿ stats") == 1  # the output once, never again under a later reply
+    assert rows.index("the answer") < rows.index("> /exit") and rows[-1] == "> /exit"  # the kept /exit row is last
+    assert repl._shell_at == {0} and [where for _, _, where in repl.printer.lines[head : head + 2]] == [0, 0]  # before message 0
 
 
 def test_a_kept_row_go_with_the_caches_on_a_new_list(tmp_path: Path) -> None:
