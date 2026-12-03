@@ -48,6 +48,11 @@ from metro.types import (
 )
 
 
+def btw_text(repl: ScriptedRepl) -> str:
+    """The /btw answer box's rows as plain text ("" when nothing was shown)."""
+    return "\n".join(fragment_list_to_text(row) for row in repl.btw_answer)
+
+
 def test_parse_slash() -> None:
     assert parse_slash("hello") is None
     assert parse_slash("/unknown x") is None
@@ -746,7 +751,7 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         # two popups float over the block, anchored to its bottom rows: the effort slider and the
         # sub-agent menu (both cover the input); the completion list is a row of the block above
         # the input instead
-        assert isinstance(block, FloatContainer) and len(block.floats) == 2
+        assert isinstance(block, FloatContainer) and len(block.floats) == 3  # the effort slider, the sub-agents menu, the /btw box
         assert all(f.bottom == 0 and f.left == 0 and f.right == 0 for f in block.floats)
         inner = block.content
         assert isinstance(inner, ConditionalContainer)  # hidden until the rows below are known
@@ -1647,7 +1652,9 @@ async def test_btw_answers_outside_the_session(tmp_path: Path) -> None:
     )
     assert await repl.run() == 0
     text = out.getvalue()
-    assert "side answer" in text and "1 api turn" in text  # rendered like a turn, with its line
+    assert "side answer" not in text  # the answer is in the box over the input block, never in the window
+    assert btw_text(repl) == "side answer" and "1 api turn" in text  # …with its usage line under the question
+    assert repl.popups.btw and repl.btw_scroll == 0
     (req,) = fake.requests
     assert req["model"] == rt.loop.model and req["tools"] == []
     assert [m.text for m in req["messages"]] == ["what is a monad"]
@@ -1682,8 +1689,8 @@ async def test_btw_typed_during_a_turn_goes_out_beside_it(tmp_path: Path) -> Non
     gate.set()
     await repl._wait_idle()
     text = out.getvalue()
-    assert text.index("side answer") < text.index("turn one done") < text.index("turn two")
-    assert text.count("btw") >= 2  # the block's header and its usage line
+    assert "side answer" not in text and btw_text(repl) == "side answer"  # the box, not the window
+    assert text.index("turn one done") < text.index("turn two") and "btw · in" in text  # the usage line, counted like any row
     side, last = fake.requests[1], fake.requests[3]
     assert [m.text for m in side["messages"]] == ["quick one"] and side["tools"] == []
     assert all("quick one" not in m.text for m in last["messages"])
@@ -1701,8 +1708,7 @@ async def test_btw_typed_during_a_side_question_waits_for_it(tmp_path: Path) -> 
     await repl._run_input("/btw one", drain=False)  # a task from the idle prompt
     repl._enqueue("/btw two")  # Enter while it streams
     await repl._wait_idle()
-    text = out.getvalue()
-    assert text.index("first answer") < text.index("second answer")
+    assert btw_text(repl) == "second answer"  # the box shows the latest; the request order is the display order
     assert [m.text for r in fake.requests for m in r["messages"]] == ["one", "two"]
 
 
@@ -1800,7 +1806,9 @@ async def test_btw_reports_a_broken_stream_as_a_line(tmp_path: Path) -> None:
     await repl._run_input("/btw what", drain=False)  # a task from the idle prompt
     await repl._wait_idle()
     assert repl.turn_task is not None and repl.turn_task.exception() is None
-    assert "✗ RuntimeError: sdk exploded" in out.getvalue()
+    assert btw_text(repl) == "✗ RuntimeError: sdk exploded"  # the box, in the theme's red
+    repl._close_btw()
+    assert not repl.popups.btw
 
 
 async def test_btw_beside_the_turn_shows_a_retry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1828,7 +1836,7 @@ async def test_btw_beside_the_turn_shows_a_retry(tmp_path: Path, monkeypatch: py
         while repl.btw_tasks:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
     text = out.getvalue()
-    assert "btw: retry 1 in" in text and "429" in text and "side answer" in text
+    assert "btw: retry 1 in" in text and "429" in text and btw_text(repl) == "side answer"
     gate.set()
     await repl._wait_idle()
 
@@ -1864,7 +1872,7 @@ async def test_a_turn_dying_in_the_handler_releases_a_side_question(tmp_path: Pa
     async with asyncio.timeout(5):
         while repl.btw_tasks:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
-    assert "side answer" in out.getvalue() and not repl._running()
+    assert btw_text(repl) == "side answer" and not repl._running()
 
 
 async def test_no_status_prints_the_queue_count(tmp_path: Path) -> None:
@@ -1932,13 +1940,48 @@ async def test_btw_is_cancel_safe(tmp_path: Path) -> None:
     repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
     await repl._run_input("/btw slow one", drain=False)  # a task from the idle prompt
     async with asyncio.timeout(5):
-        while repl.printer.buffered_chars == 0:  # noqa: ASYNC110
+        while not fake.requests:  # noqa: ASYNC110 — the request is out: the cancel lands mid-stream
             await asyncio.sleep(0.01)
     repl._cancel()  # what the c-c binding does
     await repl._wait_idle()
-    text = out.getvalue()
-    assert "partial" in text and "never" not in text and "[cancelled]" in text
-    assert rt.loop.messages == [] and not repl._running()
+    assert btw_text(repl) == "partial" and "never" not in btw_text(repl) and rt.loop.messages == [] and not repl._running()
+    assert repl.popups.btw and repl.btw_cancelled  # the partial answer is shown, its title marked `⏹`
+
+
+async def test_the_btw_box_scrolls_a_long_answer_and_closes_like_the_other_popups(tmp_path: Path) -> None:
+    """A long side answer is a window of `ANSWER_ROWS` rows: `j`/`k` move it (never above the top),
+    the box closes with Esc (`_close_btw`, what the binding does), and opening the effort slider
+    closes it — one popup at a time. The box's rows are the markdown's, so the text is read off them."""
+    from metro.widgets import ANSWER_ROWS, answer_text
+
+    answer = "\n".join(f"- item {i}" for i in range(40))  # a list: one row an item (rich's own blank row above it)
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say(answer)]))
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    await repl._run_input("/btw long one", drain=False)
+    await repl._wait_idle()
+    assert repl.popups.btw and len(repl.btw_answer) == 41 and repl.btw_scroll == 0  # rich's blank row, then the forty items
+
+    def shown() -> list[str]:
+        return fragment_list_to_text(answer_text(repl.btw_answer, repl.btw_scroll, "")).split("\n")
+
+    first = shown()
+    assert "item 0" in first[2] and first[-2].strip(" │") == "…" and len(first) == ANSWER_ROWS + 2  # the frame's two
+    repl._scroll_btw(-5)  # k above the top: nowhere to go
+    assert repl.btw_scroll == 0
+    repl._scroll_btw(1)  # j
+    assert repl.btw_scroll == 1 and shown()[1].strip(" │") == "…" and "item 0" in shown()[2]
+    for _ in range(40):
+        repl._scroll_btw(ANSWER_ROWS)  # PgDn to the end
+    end = shown()
+    assert "item 39" in end[-2] and "…" not in end[-2] and end[1].strip(" │") == "…"  # the last page: more above, none below
+    repl._toggle_effort_slider()  # Ctrl-T: the slider opens, the box gives way
+    assert repl.effort_pick is not None and not repl.popups.btw
+    repl._cancel_effort_slider()
+    repl._show_btw("again", None)
+    assert fragment_list_to_text(repl.btw_answer[0]) == "again" and repl.btw_scroll == 0  # a new answer: the top again
+    repl._close_btw()  # Esc
+    assert not repl.popups.btw
 
 
 # -- a prompt typed during the turn joins it ------------------------------------------------------

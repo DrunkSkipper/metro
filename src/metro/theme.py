@@ -232,9 +232,11 @@ MONOKAI = Theme(
     prompt_bg="#3e3d32",  # the scheme's selection colour
     shell="#f92672",  # the scheme's pink, as `error`: a theme may move one without the other
     diff_frame="#75715e",
-    diff_ctx_bg="#2b2c27",  # a few tones off the ground: a diff box and a code block read as a block
-    diff_remove_bg="#450000",  # dark enough to sit under a row of text: the ground first, the hue second (the user, 2026-12-03)
-    diff_add_bg="#004500",
+    diff_ctx_bg="#22231f",  # a few tones off the ground: a diff box and a code block read as a block
+    # dark enough to sit under a row of text: the ground first, the hue second (the user, 2026-12-03,
+    # five tones darker still)
+    diff_remove_bg="#150000",
+    diff_add_bg="#001500",
     diff_remove="#f92672",
     diff_add="#a6e22e",
     code_theme="monokai",
@@ -249,9 +251,9 @@ TERMINAL = Theme(
     warn="#ffff00",
     prompt_bg="#3a3a3a",
     shell="#ff00ff",  # the palette's pink is its magenta
-    diff_ctx_bg="#262626",
-    diff_remove_bg="#450000",
-    diff_add_bg="#004500",
+    diff_ctx_bg="#1e1e1e",
+    diff_remove_bg="#150000",
+    diff_add_bg="#001500",
     diff_remove="#ff0000",
     diff_add="#00ff00",
     code_theme="ansi_dark",

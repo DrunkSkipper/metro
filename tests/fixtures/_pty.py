@@ -934,9 +934,12 @@ def run_btw(width: int = 80, height: int = 26, *, timeout: float = 60.0) -> dict
     """/btw during a turn, over the real prompt (the turn: `sleep 2`, then `echo second`, then its
     answer). The question is echoed at once, while the first call is still open (snapshot
     `asked`: the ● without a result, the `> /btw` line under it) — sent beside the turn, not
-    queued. The answer prints as a block the moment no ● waits: `btw`, the answer, its usage line
-    under the same marker, all before the turn's answer (`done`). Under `metro` the question is a
-    kept row: it lands with the next frame, so `asked` is taken the instant it shows."""
+    queued. The answer comes as a box over the input block the moment the side request is done
+    (snapshot `box`: the `╭─ btw` frame with `side answer` in it, the conversation window not moved
+    — the turn's call line still where it was); `j` on a short answer scrolls nothing (`scrolled`);
+    Esc closes the box (`closed`: the frame gone, the block back) and the turn's answer (`done`) is
+    in the transcript as before. Under `metro` the question is a kept row: it lands with the next
+    frame, so `asked` is taken the instant it shows."""
     t = _Pty(width, height, mode="btw")
     try:
         t.wait("startup", "/help", timeout=timeout)
@@ -944,6 +947,11 @@ def run_btw(width: int = 80, height: int = 26, *, timeout: float = 60.0) -> dict
         t.wait("slow", "sleep 2", timeout=timeout, settle=0.1)  # the call line: the turn is under way
         t.type("/btw quick one")
         t.wait("asked", "quick one", timeout=timeout, settle=0.05)  # the kept row lands with a frame: caught before the turn's next call
+        t.wait("box", "╭─ btw", timeout=timeout, settle=0.1)  # the side request is done: its answer in the box
+        t.key(b"j")
+        t.wait("scrolled", "╭─ btw", timeout=timeout, settle=0.1)
+        t.key(b"\x1b")  # Esc: a lone escape is flushed by prompt_toolkit after a short delay
+        t.gone("closed", "╭─ btw", timeout=timeout)
         t.wait("done", "turn done", timeout=timeout)
         t.type("/exit")
         code = t.close()

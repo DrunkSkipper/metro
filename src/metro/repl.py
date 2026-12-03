@@ -76,6 +76,7 @@ from metro.tools.skill import SkillTool
 from metro.transcript import (
     ViewerCache,
     echo_lines,
+    markdown_lines,
     note_lines,
     render_transcript_lines,
     rich_color_system,
@@ -97,7 +98,7 @@ from metro.types import (
     TurnStep,
     UserInjected,
 )
-from metro.widgets import agents_menu, effort_slider
+from metro.widgets import ANSWER_ROWS, agents_menu, answer_box, effort_slider
 
 _EXIT = object()
 _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
@@ -190,18 +191,26 @@ class Popups:
 
     effort: int | None = None
     agents: int | None = None
+    btw: bool = False  # the /btw answer box is open
 
     @property
     def none_open(self) -> bool:
-        return self.effort is None and self.agents is None
+        return self.effort is None and self.agents is None and not self.btw
 
     def open_effort(self, index: int) -> None:
         self.agents = None  # one popup at a time
+        self.btw = False
         self.effort = index
 
     def open_agents(self, index: int = 0) -> None:
         self.effort = None  # one popup at a time
+        self.btw = False
         self.agents = index
+
+    def open_btw(self) -> None:
+        self.effort = None  # one popup at a time
+        self.agents = None
+        self.btw = True
 
 
 class Repl:
@@ -288,7 +297,10 @@ class Repl:
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
         self._tasks: set[asyncio.Task] = set()
         self._draft = ""  # typed text kept across the Ctrl-O detour
-        self.popups = Popups()  # the effort slider and the sub-agents menu, one at a time (`effort_pick`, `agents_pick`)
+        self.popups = Popups()  # the effort slider, the sub-agents menu and the /btw answer box, one at a time
+        self.btw_answer: list[StyleAndTextTuples] = []  # the /btw box's rows (markdown fragments), empty = nothing to show
+        self.btw_scroll = 0  # the first of them shown (`j`/`k` while the box is open)
+        self.btw_cancelled = False  # Ctrl-C cut the answer: the box's title says `⏹`
         self._agent_history: SubAgent | None = None  # the one Enter opened, for the detour
         self._drawn = {self.rt.session.id}  # sessions whose rows this screen shows (live or replayed)
         self.rt.agents.on_change = self._agents_changed  # the bar, the menu: redraw on every change
@@ -323,7 +335,7 @@ class Repl:
             rule_style=self.theme.pt_style("dim"),
             footer=self._footer,
             label=self._showmode,
-            floats=[self._effort_float(), self._agents_float()],
+            floats=[self._effort_float(), self._agents_float(), self._btw_float()],
             menu=self._completion_menu(),
             agents_bar=self._agents_bar_widget(),
             completer=self.completer,
@@ -345,7 +357,7 @@ class Repl:
         control = self.pt.app.layout.current_control
         assert isinstance(control, BufferControl)
         self._input_control = control
-        control.show_cursor = Condition(lambda: self.effort_pick is None)
+        control.show_cursor = Condition(lambda: self.effort_pick is None and not self.popups.btw)
         # any edit disarms the quit warning (Ctrl-C, Ctrl-D): the exit takes two presses with
         # nothing typed between them, also when what was typed was deleted again
         self.pt.default_buffer.on_text_changed += self._disarm_quit
@@ -562,6 +574,38 @@ class Repl:
 
         @kb.add(Keys.Any, filter=slider)  # modal: nothing reaches the buffer behind the popup
         def _swallow(event: Any) -> None:
+            pass
+
+        # the /btw answer box: modal like the slider; j/k scroll a long answer
+        btw = Condition(lambda: self.popups.btw)
+
+        @kb.add("escape", filter=btw)
+        @kb.add("enter", filter=btw)
+        @kb.add("q", filter=btw)
+        @kb.add("c-c", filter=btw)
+        def _close_btw(event: Any) -> None:
+            self._close_btw()
+
+        @kb.add("j", filter=btw)
+        @kb.add("down", filter=btw)
+        def _btw_down(event: Any) -> None:
+            self._scroll_btw(1)
+
+        @kb.add("k", filter=btw)
+        @kb.add("up", filter=btw)
+        def _btw_up(event: Any) -> None:
+            self._scroll_btw(-1)
+
+        @kb.add("pagedown", filter=btw)
+        def _btw_page_down(event: Any) -> None:
+            self._scroll_btw(ANSWER_ROWS)
+
+        @kb.add("pageup", filter=btw)
+        def _btw_page_up(event: Any) -> None:
+            self._scroll_btw(-ANSWER_ROWS)
+
+        @kb.add(Keys.Any, filter=btw)  # modal: the buffer behind it is not edited
+        def _swallow_btw(event: Any) -> None:
             pass
 
         # vim keys: in normal mode (Esc) j / k walk the history of a one-line prompt, as in zsh;
@@ -839,6 +883,44 @@ class Repl:
         popup = agents_menu(self._agents_menu_rows, self.printer.theme.dim)
         open_ = Condition(lambda: self.agents_pick is not None)
         return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
+
+    def _btw_float(self) -> Float:
+        """The `/btw` answer as a box over the input block (the effort slider's place): the answer as
+        markdown in a frame, at most `ANSWER_ROWS` rows, `j`/`k` scroll a long one. Open while
+        `popups.btw` is set — set when a side question ends (idle or beside a turn), so the answer
+        never moves the conversation window; Esc / Enter / `q` close it."""
+        popup = answer_box(lambda: self.btw_answer, lambda: self.btw_scroll, self.printer.theme.dim, lambda: self.btw_cancelled)
+        open_ = Condition(lambda: self.popups.btw)
+        return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
+
+    def _show_btw(self, text: str, error: str | None, *, cancelled: bool = False) -> None:
+        """A side question ended: its answer in the box (an error in the theme's red; `⏹` in the
+        title when Ctrl-C cut it — the partial answer is shown, marked), scrolled to its top, the
+        other popups closed."""
+        rows: list[StyleAndTextTuples] = [[("class:transcript.error", f"✗ {error}")]] if error is not None else []
+        if text:
+            rows = markdown_lines(
+                text,
+                color=rich_color_system(),
+                code_theme=self.cfg.code_theme,
+                width=shutil.get_terminal_size().columns - 4,
+                theme=self.printer.theme,
+            )
+        if not rows:
+            rows = [([], "(no answer)")]
+        self.btw_answer = [list(r) for r in rows]
+        self.btw_cancelled = cancelled
+        self.btw_scroll = 0
+        self.popups.open_btw()
+        self._invalidate()
+
+    def _scroll_btw(self, rows: int) -> None:
+        self.btw_scroll = max(0, self.btw_scroll + rows)
+        self._invalidate()
+
+    def _close_btw(self) -> None:
+        self.popups.btw = False
+        self._invalidate()
 
     def _agents_menu_rows(self) -> list[StyleAndTextTuples]:
         """One sub-agent per row, each cut to the box's inner width (the terminal's, less the
@@ -2076,21 +2158,39 @@ class Repl:
             elif isinstance(ev, RetryScheduled):  # a plain line, counted: safe beside an open ●
                 self.printer.note(f"  btw: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}")
         if finished is not None:
-            self.printer.side_answer("".join(parts), finished, time.monotonic() - started, error)
+            self._show_btw("".join(parts), error, cancelled=finished.cancelled)
+            self.printer.note(f"  btw · {self.printer._usage_line(finished, time.monotonic() - started)}")
+        elif error is not None:  # a broken stream: the box says it, no usage to print
+            self._show_btw("", error)
 
     async def _btw(self, question: str) -> None:
-        """A side question (`AgentLoop.ask`): rendered like a turn, but nothing is kept — the
-        transcript, the turn counter and the totals stand, and its usage shows once, in the line
-        that closes it. The prompt stays up; Ctrl-C cancels through the same task."""
+        """A side question (`AgentLoop.ask`): the answer in the box over the input block (`_show_btw`),
+        nothing kept in the transcript — the turn counter and the totals stand, and its usage shows
+        once, in a dim line under the question. Buffered, not streamed into the window: the box is
+        the answer's one place. The prompt stays up; Ctrl-C cancels through the same task."""
+        parts: list[str] = []
+        error: str | None = None
+        finished: TurnFinished | None = None
+        started = time.monotonic()
         ticker = asyncio.create_task(self._ticker())
         try:
             async for ev in self.rt.loop.ask(question):
-                await self.printer.handle(ev)
+                if isinstance(ev, TextDelta):
+                    parts.append(ev.text)
+                elif isinstance(ev, LoopError):
+                    error = ev.message
+                elif isinstance(ev, TurnFinished):
+                    finished = ev
+                elif isinstance(ev, RetryScheduled):
+                    self.printer.note(f"  btw: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}")
                 self._invalidate()
         finally:
             ticker.cancel()
             self.model.set_activity(None)
-            self._invalidate()
+        self._show_btw("".join(parts), error, cancelled=bool(finished and finished.cancelled))
+        if finished is not None:  # the usage line, under the question, counted like any row
+            self.printer.note(f"  btw · {self.printer._usage_line(finished, time.monotonic() - started)}")
+        self._invalidate()
 
     async def _compact(self, compactor: Compactor, focus: str) -> None:
         """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task."""

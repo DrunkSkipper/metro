@@ -27,6 +27,7 @@ TRACK = 37  # track cells: the first and the last stop sit at its ends, 9 apart 
 WIDTH = TRACK + 4  # the box: track, one cell of padding and a border on each side
 ROWS = 4  # the input block without its upper rule (and all of it under --no-status)
 HINT = "←/→ move · enter set · esc cancel"
+ANSWER_ROWS = 12  # a /btw answer's box: as tall as its rows, at most this — the rest scrolls with j/k
 
 
 def knob_columns(count: int, width: int = TRACK) -> list[int]:
@@ -156,3 +157,37 @@ def agents_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> A
         return menu_box(title, shown, AGENTS_HINT, dim)
 
     return Window(FormattedTextControl(text), dont_extend_height=True)
+
+
+ANSWER_HINT = " j/k scroll · esc close "
+
+
+def answer_text(rows: Sequence[StyleAndTextTuples], first: int, dim: str, *, cancelled: bool = False) -> StyleAndTextTuples:
+    """The `/btw` box for the rows from `first` on: at most `ANSWER_ROWS` rows, `…` standing for
+    the rows cut above (once scrolled) and below, `⏹ btw` the title of an answer Ctrl-C cut.
+    Pure, like `slider_text`: the geometry is tested without a terminal."""
+    first = max(0, min(first, len(rows) - 1)) if rows else 0
+    room = ANSWER_ROWS - (1 if first > 0 else 0)  # the `…` above, once scrolled
+    shown = [list(r) for r in rows[first : first + room]]
+    if first + room < len(rows):
+        shown, room = shown[:-1], room - 1  # the `…` below takes the last row
+    if first > 0:
+        shown = [[("", "…")], *shown]
+    if first + room < len(rows):
+        shown = [*shown, [("", "…")]]
+    return menu_box("⏹ btw" if cancelled else "btw", shown, ANSWER_HINT, dim)
+
+
+def answer_box(
+    lines: Callable[[], Sequence[StyleAndTextTuples]], scroll: Callable[[], int], dim: str, cancelled: Callable[[], bool] = lambda: False
+) -> AnyContainer:
+    """A `/btw` answer as a box over the input block: the markdown rows in a `menu_box` frame, at
+    most `ANSWER_ROWS` of them at a time — `scroll()` is the first row shown (`j`/`k` move it in
+    the REPL), the box says `…` where rows are cut above or below, `⏹ btw` when Ctrl-C cut the
+    answer. A read-only Window over a control with no cursor: the block behind it keeps its own
+    text; the conversation never moves."""
+
+    def text() -> StyleAndTextTuples:
+        return answer_text(list(lines()), scroll(), dim, cancelled=cancelled())
+
+    return Window(FormattedTextControl(text), dont_extend_height=True, always_hide_cursor=True)

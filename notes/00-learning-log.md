@@ -2002,3 +2002,24 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   its first run never fires (a fast turn) — harmless, and a test must not depend on it.
 - next: forum topics (one per session) if the bot is ever used in a group; `~/.metro/mcp/telegram.env`
   live-reload (`/reload`) — minor for one user.
+
+## 2026-12-03 — the Telegram lifecycle; `/btw` in a box; the diff grounds darker
+- did: phase 2's items 3 and 4. (3) every way a chat leaves a runtime is `aclose(reason=…)`
+  (`/new`, `/cd`, `/resume`, `telegram exit`; the cancelled turns awaited before the close),
+  `build_runtime(trusted=)` with `allowed_dirs` as trusted, `⟳ retry` / `⚠ hook` notices to the chat.
+  (4) the `/btw` answer as the third float over the input block (`widgets.answer_box`, pure
+  `answer_text`), both `/btw` paths buffered into it, the keys, a pty scenario. Diff grounds five
+  tones darker still (`#150000`/`#001500`).
+- learned: **`fast_sleep` + `wait_until` is a hot loop** — the fixture makes every `asyncio.sleep`
+  instant, the test's own poll included, and the frontend's task starves; the pulse sleeps through
+  `_real_sleep` (bound at import) and a test that polls must not take the fixture. A hook's command
+  runs through a shell: `"` inside a `python -c "…"` one-liner ends the argument — a fixture script
+  (`fixtures/write_reason_hook.py`) is the way. `loop.ask` *does* yield `TurnFinished` (the beside
+  path never looked, so its usage line never printed — a latent bug the rewrite found). Markdown
+  geometry: `\n\n` paragraphs get a blank row each in rich, a `- ` list one row an item — a scroll
+  test counts the renderer's rows, not the text's.
+- broke: three `Update` batches failed atomically on anchors that `make format` had reflowed between
+  my read and the write (the rule is read-after-format, not read-then-format-then-write);
+  `TestNoticing.stream(request)` broke the fake's `**kw` signature; `await` on a sync method.
+- next: the turn-economy remainder (the 348 unchanged re-reads, 812 single-Update steps), then
+  metro's own API client as its own plan.

@@ -360,7 +360,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   both timers are Vim's and low (`layout.KEY_FLUSH_TIMEOUT`, `KEY_PREFIX_TIMEOUT`); the lower rule
   carries `-- INSERT --` (`Repl._showmode`), the footer the permission mode. Sub-agents in flight
   get a row under the footer and a menu over the input block (Ctrl-A, `/agents`, ↓ on an empty
-  prompt while something is in flight: `j`/`k`, `p` pause, `x` cancel, Enter the history).
+  prompt while something is in flight: `j`/`k`, `p` pause, `x` cancel, Enter the history). The
+  `/btw` answer is the third float over the block (`widgets.answer_box`, a `menu_box` frame: the
+  markdown rows, at most `ANSWER_ROWS` 12, `…` where cut, `⏹ btw` when Ctrl-C cut it; both
+  `/btw` paths — idle and beside a turn — buffer the answer and end in `Repl._show_btw`, so a
+  side answer never moves the conversation window; Esc / Enter / `q` close, `j`/`k`/PgUp/PgDn
+  scroll, `Popups.btw` is one popup at a time like the slider's).
   Inputs during a turn: a prompt or skill *joins* the turn (`_inject` → `AgentLoop.inject`,
   appended to the results message); a slash command queues and `_drain` runs it in order —
   `_run_input(drain=…)` is the single dispatcher; `_enqueue` is silent (the toolbar's `N queued`).

@@ -394,11 +394,19 @@ driver. Phase 2 is three things the harness leans on others for:
       path in the test (`fixtures/write_reason_hook.py` appends the reason: `/new /cd /resume telegram
       exit`). The tool-call rows stayed out on purpose: the status post carries the turn, and a row
       per call was noise in a phone chat.
-- [ ] **`/btw` answers in a pop-up block.** The side answer prints inline today (`Printer.side_answer`
+- [x] **`/btw` answers in a pop-up block.** The side answer prints inline today (`Printer.side_answer`
       under `scroll = terminal`, a kept row under `scroll = metro`). A float over the input block, as
       the effort slider is: the answer as markdown in a boxed block, Esc / Enter closes it, `j`/`k`
       scroll a long one. Accepted when a side answer never moves the conversation window and closes
       with Esc.
+      *Done 2026-12-03:* `widgets.answer_box` (a `menu_box` frame, at most `ANSWER_ROWS` 12 rows,
+      `…` where rows are cut, `⏹ btw` when Ctrl-C cut the answer; `answer_text` is the pure
+      geometry), the third float over the block (`Repl._btw_float`), `Popups.btw` — one popup at a
+      time, the slider or the sub-agents menu closes it — and the bindings: Esc / Enter / `q` /
+      Ctrl-C close, `j`/`k`/arrows/PgUp/PgDn scroll, the rest swallowed. Both `/btw` paths end
+      there (idle: buffered, no longer streamed into the window; beside a turn: as before), the
+      usage line a dim row under the question. A pty scenario drives the real keys (`run_btw`:
+      the box over the turn's open ●, the window not moved, `j` inert on one row, Esc closes).
 
 ## Decisions log
 

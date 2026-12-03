@@ -472,10 +472,11 @@ def test_a_prompt_typed_during_a_turn_joins_it() -> None:
 @pytest.mark.slow
 def test_btw_during_a_turn_goes_out_beside_it() -> None:
     """The real key path: `/btw` typed while a call runs is echoed at once, under the open ●
-    (`asked`) — sent beside the turn, not queued — and its answer prints as a block under a `btw`
-    marker with its own usage line (`done`), the question's `> ` row kept in sequence above it
-    (the window: a dispatched command that never becomes a message is a kept row, 2026-12-03); the
-    turn's calls and answer are intact around it."""
+    (`asked`) — sent beside the turn, not queued — and its answer opens as a box over the input
+    block (`box`: the `╭─ btw` frame, `side answer` inside, the turn's call line still in place —
+    the conversation never moved), `j` on a one-row answer changes nothing, Esc closes it
+    (`closed`), the question's `> ` row and its usage line kept in sequence, and the turn's calls
+    and answer are intact around it (`done`)."""
     shots: dict[str, Any] = _fixture().run_btw(80, 26)
 
     def rows(shot: Any) -> list[str]:
@@ -485,12 +486,22 @@ def test_btw_during_a_turn_goes_out_beside_it() -> None:
     call = next(i for i, r in enumerate(asked) if r.startswith("● Bash") and "sleep 2" in r)
     echo = next(i for i, r in enumerate(asked) if r == "> /btw quick one")
     assert call < echo  # under the open ●, before the turn's answer (`done` has the whole order)
+
+    def frame(shot: Any) -> list[str]:
+        return [r.strip() for r in rows(shot) if r.strip().startswith(("╭─", "│", "╰"))]
+
+    box = frame(shots["box"])
+    assert box and box[0].startswith("╭─ btw ") and box[-1].endswith("╯") and "j/k scroll" in box[-1]
+    assert any("side answer" in r for r in box) and len(box) == 3  # the title, the one-row answer, the hint
+    assert rows(shots["box"])[call].startswith("● Bash") and "sleep 2" in rows(shots["box"])[call]  # the window did not move
+    assert frame(shots["scrolled"]) == box  # a one-row answer: j scrolls nothing
+    assert not frame(shots["closed"])  # Esc closes it
     done = rows(shots["done"])
-    header = next(i for i, r in enumerate(done) if r == "  btw")
-    assert done[header + 1] == "side answer" and done[header + 2].startswith("  btw · in ")
-    assert any("echo second" in r for r in done) and "turn done" in done
-    assert sum(1 for r in done if r.startswith("> /btw")) == 1  # once: the kept row, in sequence before its answer
-    assert next(i for i, r in enumerate(done) if r == "> /btw quick one") < header  # the question, then the answer
+    assert not frame(shots["done"]) and any("echo second" in r for r in done) and "turn done" in done
+    assert sum(1 for r in done if r.startswith("> /btw")) == 1  # once: the kept row, in sequence before its usage line
+    assert next(i for i, r in enumerate(done) if r == "> /btw quick one") < next(
+        i for i, r in enumerate(done) if r.startswith("  btw · in ")
+    )
 
 
 @pytest.mark.slow

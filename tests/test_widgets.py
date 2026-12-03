@@ -11,6 +11,7 @@ from metro.widgets import (
     ROWS,
     TRACK,
     WIDTH,
+    answer_text,
     effort_slider,
     knob_columns,
     label_starts,
@@ -87,3 +88,28 @@ def test_menu_box_frames_its_rows_with_the_title_and_the_hint() -> None:
     assert len({len(r) for r in rows}) == 1 and len(rows) == 4
     empty = agents_menu(lambda: [], "")
     assert "(none in flight)" in fragment_list_to_text(empty.content.text())
+
+
+def test_answer_box_shows_a_window_of_the_rows_with_dots_where_they_are_cut() -> None:
+    """The /btw box: at most `ANSWER_ROWS` rows of the answer at a time — `…` below while more
+    remain, `…` above once scrolled; a short answer is the whole of it; the title is `⏹ btw` for
+    an answer Ctrl-C cut."""
+    from metro.widgets import ANSWER_HINT, ANSWER_ROWS
+
+    def plain(first: int, n: int, *, cancelled: bool = False) -> list[str]:
+        return fragment_list_to_text(answer_text([[("", f"row {i}")] for i in range(n)], first, "", cancelled=cancelled)).split("\n")
+
+    short = plain(0, 3)
+    assert [r.strip(" │") for r in short[1:-1]] == ["row 0", "row 1", "row 2"] and short[0].startswith("╭─ btw ")
+    assert len({len(r) for r in short}) == 1 and ANSWER_HINT.strip() in short[-1]
+    long = plain(0, 30)
+    body = [r.strip(" │") for r in long[1:-1]]
+    assert len(body) == ANSWER_ROWS and body[0] == "row 0" and body[-1] == "…" and "row 10" in body  # a window, more below
+    middle = plain(10, 30)
+    body = [r.strip(" │") for r in middle[1:-1]]
+    assert body[0] == "…" and body[1] == "row 10" and body[-1] == "…" and len(body) == ANSWER_ROWS  # cut on both sides
+    end = plain(29, 30)
+    body = [r.strip(" │") for r in end[1:-1]]
+    assert body[0] == "…" and body[-1] == "row 29" and "…" not in body[1:]  # the last page: nothing more below
+    assert plain(10**6, 30)[1].strip(" │") == "…" and plain(10**6, 30)[-2].strip(" │") == "row 29"  # a scroll past the end clamps
+    assert plain(0, 3, cancelled=True)[0].startswith("╭─ ⏹ btw ")
