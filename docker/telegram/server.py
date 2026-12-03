@@ -48,7 +48,7 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 
 from metro import __version__
-from metro.telegram_api import TelegramAPI, TelegramError, resolve_token, split_parts
+from metro.telegram_api import TelegramAPI, TelegramError, resolve_proxy, resolve_token, split_parts
 from metro.telegram_mcp import TelegramState
 
 SESSION_TTL_S = 600  # a session silent for this long leaves /sessions
@@ -473,27 +473,62 @@ class TelegramDaemon:
         return self.mcp.streamable_http_app()
 
 
+def load_env_file(path: Path) -> dict[str, str]:
+    """`KEY=value` lines (`export ` allowed, quotes stripped, `#` comments) into the environment — the
+    keys already set win, so a shell's value beats the file's. The file is the one the old Claude
+    bridge used (`~/.claude/telegram.env`, or `telegram.env` at the checkout's root for the
+    container): `TELEGRAM_BOT_TOKEN` (or `METRO_BOT_TOKEN`), `TELEGRAM_HTTP_PROXY`,
+    `ALLOWED_TELEGRAM_USER_IDS` (comma-separated; the daemon's whitelist seed). Its values are
+    never logged."""
+    loaded: dict[str, str] = {}
+    for raw in path.read_text().splitlines():
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].strip()
+        key, sep, value = line.partition("=")
+        if not sep or not key.strip():
+            continue
+        value = value.strip()
+        if len(value) >= 2 and value[0] == value[-1] and value[0] in "'\"":
+            value = value[1:-1]
+        loaded[key.strip()] = value
+        os.environ.setdefault(key.strip(), value)
+    return loaded
+
+
 def main(argv: list[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="metro-telegram")
     p.add_argument("--host", default="127.0.0.1")
     p.add_argument("--port", type=int, default=8765)
     p.add_argument("--state", default=os.environ.get("TELEGRAM_STATE_DIR") or str(Path.home() / ".metro" / "telegram"))
+    p.add_argument(
+        "--env-file", default=os.environ.get("TELEGRAM_ENV_FILE") or "", help="KEY=value file: the token, the proxy, the allowed users"
+    )
     args = p.parse_args(argv)
     import uvicorn
 
-    api = TelegramAPI(resolve_token(), proxy=os.environ.get("TELEGRAM_PROXY") or None)
+    if args.env_file:
+        env = load_env_file(Path(args.env_file))
+        if "TELEGRAM_BOT_TOKEN" in env and "METRO_BOT_TOKEN" not in env:
+            os.environ["METRO_BOT_TOKEN"] = env["TELEGRAM_BOT_TOKEN"]  # resolve_token's name; the fallback reads TELEGRAM_BOT_TOKEN too
+        allowed = env.get("TELEGRAM_ALLOWED_USERS") or env.get("ALLOWED_TELEGRAM_USER_IDS") or ""
+    else:
+        allowed = os.environ.get("TELEGRAM_ALLOWED_USERS") or os.environ.get("ALLOWED_TELEGRAM_USER_IDS") or ""
+    api = TelegramAPI(resolve_token(), proxy=resolve_proxy())  # TELEGRAM_HTTP_PROXY: the file's, the shell's, or none
     chat_file = Path.home() / ".metro" / "telegram_chat_id"
     daemon = TelegramDaemon(
         api,
         store_dir=Path(args.state),
-        seed_users=tuple(u for u in os.environ.get("TELEGRAM_ALLOWED_USERS", "").split(",") if u.strip()),
+        seed_users=tuple(u.strip() for u in allowed.split(",") if u.strip()),
         chat_id_file=chat_file if chat_file.exists() else None,
     )
     uvicorn.run(daemon.app(), host=args.host, port=args.port, log_level="info", lifespan="on")
     return 0
 
 
-__all__ = ["Daemon", "Router", "Sessions", "Store", "TelegramDaemon", "Whitelist", "main"]
+__all__ = ["Daemon", "Router", "Sessions", "Store", "TelegramDaemon", "Whitelist", "load_env_file", "main"]
 
 if __name__ == "__main__":
     raise SystemExit(main())

@@ -1,12 +1,16 @@
 # metro's Telegram MCP server: 127.0.0.1:8765/mcp, the state under ~/.metro/telegram/.
 #
-#   cp docker/telegram/.env.example docker/telegram/.env   # then METRO_BOT_TOKEN=… (chmod 600)
+#   telegram.env at the checkout's root (gitignored; the old bridge's format):
+#       TELEGRAM_BOT_TOKEN=…          # or METRO_BOT_TOKEN
+#       TELEGRAM_HTTP_PROXY=http://…  # Telegram is blocked from some networks; `none` forces direct
+#       ALLOWED_TELEGRAM_USER_IDS=1,2 # the whitelist's seed; the first is the admin (/allow, /revoke)
 #   docker compose -f docker/telegram/compose.yaml up -d --build
 #   docker compose -f docker/telegram/compose.yaml logs -f
 #
 # One container per bot token: Telegram allows one long-poller per token. Clients: metro
-# (`~/.metro/mcp.json`: {"telegram": {"type": "http", "url": "http://127.0.0.1:8765/mcp"}}) and
-# Claude Code (the same URL) — never `metro mcp telegram --poll` beside it (a 409 from Telegram).
+# (`[telegram] url = "http://127.0.0.1:8765/mcp"` in ~/.metro/config.toml) and Claude Code
+# (`~/.claude.json`: {"type": "http", "url": …}) — never `metro mcp telegram --poll` beside it
+# (a 409 from Telegram; `metro telegram` starts none when the url is set).
 services:
   telegram:
     build:
@@ -15,17 +19,14 @@ services:
     image: metro-telegram:latest
     container_name: metro-telegram
     restart: unless-stopped
-    env_file:
-      - .env
     environment:
       TELEGRAM_STATE_DIR: /state
-      # ids or @usernames, comma-separated — the first is the admin; `~/.metro/telegram_chat_id`
-      # seeds the list on first start, so the current user is never locked out
-      TELEGRAM_ALLOWED_USERS: ${TELEGRAM_ALLOWED_USERS:-}
+      TELEGRAM_ENV_FILE: /run/telegram.env
     ports:
       - "127.0.0.1:8765:8765"
     volumes:
       - ~/.metro/telegram:/state
+      - ../../telegram.env:/run/telegram.env:ro
     healthcheck:
       test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8765), 3).close()"]
       interval: 30s

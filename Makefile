@@ -27,10 +27,10 @@ fast: lint
 	$(PY) -m pytest -q -m "not slow"
 
 lint:
-	uv run ruff check src tests && uv run ruff format --check src tests
+	uv run ruff check src tests docker && uv run ruff format --check src tests docker
 
 format:
-	uv run ruff format src tests && uv run ruff check --fix src tests
+	uv run ruff format src tests docker && uv run ruff check --fix src tests docker
 
 check: lint test
 

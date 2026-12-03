@@ -221,3 +221,31 @@ def test_store_writes_atomically_and_reads_back(tmp_path: Path) -> None:
     s = tg.Store(tmp_path / "x")
     s.write("a.json", {"k": "v"})
     assert json.loads((tmp_path / "x" / "a.json").read_text()) == {"k": "v"} and not (tmp_path / "x" / "a.json.tmp").exists()
+
+
+def test_load_env_file_reads_the_old_bridge_s_format_and_the_shell_wins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`~/.claude/telegram.env`'s shape — `KEY=value`, `export`, quotes, comments — into the
+    environment, a key already set keeping its value (the shell beats the file). The file the
+    container mounts; the values are never logged (the loader returns them, main prints nothing)."""
+    f = tmp_path / "telegram.env"
+    f.write_text(
+        "# the old bridge's\n"
+        "TELEGRAM_BOT_TOKEN='123:abc'\n"
+        "export TELEGRAM_HTTP_PROXY=http://proxy:3128\n"
+        'ALLOWED_TELEGRAM_USER_IDS="1, 2"\n'
+        "BROKEN LINE\n"
+        "=novalue\n"
+    )
+    monkeypatch.setenv("TELEGRAM_HTTP_PROXY", "http://from-shell:1")
+    for k in ("TELEGRAM_BOT_TOKEN", "ALLOWED_TELEGRAM_USER_IDS"):
+        monkeypatch.delenv(k, raising=False)
+    loaded = tg.load_env_file(f)
+    assert loaded == {
+        "TELEGRAM_BOT_TOKEN": "123:abc",
+        "TELEGRAM_HTTP_PROXY": "http://proxy:3128",
+        "ALLOWED_TELEGRAM_USER_IDS": "1, 2",
+    }  # parsed, quotes stripped, the broken lines skipped
+    import os
+
+    assert os.environ["TELEGRAM_HTTP_PROXY"] == "http://from-shell:1"  # the shell's kept
+    assert os.environ["TELEGRAM_BOT_TOKEN"] == "123:abc" and os.environ["ALLOWED_TELEGRAM_USER_IDS"] == "1, 2"
