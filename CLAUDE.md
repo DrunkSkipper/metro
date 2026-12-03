@@ -263,11 +263,17 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   is what the turn is doing plus `↓ in · ↑ out`, the *current step's* uncached input and output
   (`StatusModel.step_counts`; Z.ai reports zeros at `message_start`, so a stand-in holds until
   `message_done`, seeded by `resume_from` from `loop.last_cached_input`). Thinking is buffered in
-  `Printer` and never written in the REPL — the prompt `message` is a callable (the turn's row, a
-  dim tail line, the bold permission question while `Repl.pending`); layout rows, never printed.
+  `Printer` and never shown in the block — no tail line: the block shows completed text only
+  (2026-12-03, the user's call); the thought is Ctrl-O's — and the prompt `message` is a callable
+  (the turn's row, the bold permission question while `Repl.pending`); layout rows, never printed.
+  On exit under `metro` the window's rows go into the terminal's scrollback (`Printer.to_scrollback`:
+  `print_formatted_text` over the app's style with the theme's ground as a base rule, raw through
+  `patch_stdout`, after a hard clear — the block's frame must not stay as a duplicate), then the
+  `resume:` line.
   Dispatched inputs are echoed by `Repl._echo` as `> ` lines; a `! command`'s prompt shows as the
   typed `> ! command` — never the model's `SHELL_NOTE` wording (`commands.shell_echo`,
-  `render_transcript_lines`). A row metro keeps under `scroll = metro` (`Printer.lines`,
+  `render_transcript_lines`); a prompt injected mid-turn as the typed words alone
+  (`commands.injected_echo`: `INJECTED_NOTE` is the API call's). A row metro keeps under `scroll = metro` (`Printer.lines`,
   `(text, dim, at)`) stands where it happened when a turn was running — a `[denied]`, a hook
   notice, a `!` run's output, before the message that followed it (`at = len(loop.messages)` at
   the time, `-1` when idle: a head or tail note, as before). No ANSI cursor save/restore of our
@@ -290,9 +296,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   drives it (the last line while following, `_convo_first` after a scroll up); mouse reporting is
   asked for only in this mode; **Enter must not move the screen** (`Printer.home()` before each
   prompt, the done-state redraw skipped, the renderer's last screen kept across its reset); a
-  restart's successor hard-clears. The scripted unit tests and the older pty scenarios pin
-  `scroll = "terminal"`; `run_metro*` cover the default — porting the rest of the pty suite to the
-  viewer's row geometry is the open step. **Ctrl-O** shows `transcript.show_transcript` on the
+  restart's successor hard-clears. The pty suite runs under the default: every scenario's child is
+  `scroll = metro` and reads the window's rows (`_Pty(scroll=…)`, the four scenarios *about* the
+  terminal's scrollback — fresh page, resume, restart, the wheel contrast — say `terminal`); the
+  scripted unit tests read `_conversation_lines()` the same way. The window is the viewer's
+  rendering: a step's calls together, then its results (no interleaved call/result, no `●`
+  recolour — the error is its `✗` row), results unindented, a list that shrinks gives its rows back
+  to the window (under `terminal` they stayed blank). **Ctrl-O** shows `transcript.show_transcript` on the
   alternate screen (vim normal-mode keys, the wheel `mouse.WHEEL_ROWS` a notch, a notch down at
   the end closes; rows from `Repl._viewer_lines` — cached per message in `_viewer_done`, warmed
   newest first in `_warm_viewer`, the last `VIEWER_TAIL` while closed; `_markdown_lines` merges
