@@ -2429,6 +2429,42 @@ async def test_under_scroll_metro_a_denial_kept_mid_turn_stands_in_the_sequence(
     assert not any("[denied]" in r for r in rows[rows.index("> next question") :])  # never under a later reply
 
 
+async def test_under_scroll_metro_a_scrolled_window_keeps_its_top_row_when_rows_land_above_it(tmp_path: Path) -> None:
+    """Scrolled up, the reader's top row stays the top row: `_convo_first` is an index into a list
+    whose earlier part grows (a finished message's usage line, a `[denied]` filed before the
+    viewport, a `!` output) — the same index then showed a later row, and the transcript crept
+    under the reader with every update (the user, 2026-12-03). The rebuild re-anchors to the top
+    row's text; following, nothing is anchored."""
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
+    fake = FakeProvider([Say("first answer, a long one\n\nsecond paragraph"), Say("second answer"), Say("third")])
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+
+    async def turn(text: str) -> None:
+        await repl._run_input(text, drain=False)
+        await repl._wait_idle()
+
+    await turn("one")
+    await turn("two")
+    rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
+    top = rows.index("> one")  # the reader scrolled until the first prompt is the top row
+    repl.following, repl._convo_first = False, top
+    assert repl._top_text() == "> one"
+    # a new turn above nothing, below everything: rows grow only at the end — the top must not move
+    await turn("three")
+    assert repl._top_text() == "> one" and repl._convo_first == top
+    # and when rows land BEFORE the viewport — a note filed at an earlier message: still the top
+    repl.printer.lines.append(("  metro: a note", True, 0))  # kept before message 0: filed above the top row
+    repl._convo_key = None
+    rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
+    assert repl._convo_first == top + 1 and rows[repl._convo_first] == "> one"  # found again, one row down
+    # following: no anchor — the window is at the end whatever lands
+    repl.following = True
+    await turn("four")
+    assert repl._convo_first == top + 1  # untouched while following; the cursor is the last line
+    await repl.rt.aclose()
+
+
 async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     """The viewer's lines are rendered per message in the background (`ViewerCache`): newest first,
     and only the last VIEWER_TAIL messages while the viewer is closed — a few screens, not the

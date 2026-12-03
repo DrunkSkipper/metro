@@ -40,7 +40,7 @@ from prompt_toolkit.application import get_app
 from prompt_toolkit.data_structures import Point
 from prompt_toolkit.enums import EditingMode
 from prompt_toolkit.filters import Condition, has_completions, is_done, vi_navigation_mode
-from prompt_toolkit.formatted_text import StyleAndTextTuples
+from prompt_toolkit.formatted_text import StyleAndTextTuples, fragment_list_to_text
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.keys import Keys
 from prompt_toolkit.layout import ConditionalContainer, Float, Window
@@ -964,6 +964,7 @@ class Repl:
         messages = self.rt.loop.messages
         key = (len(messages), len(printer.live_text), len(printer.lines), len(self._echoed), printer.code_theme, id(printer.theme))
         if key != self._convo_key:
+            top = self._top_text() if not self.following else None  # scrolled: the row shown at the top, to keep it there
             notes = printer.lines
             loop = self.rt.loop
             usage = printer.turn_usage_lines(messages, loop.prices_for(loop.model))
@@ -1000,6 +1001,27 @@ class Repl:
             lines = [*note_lines([(t, d) for t, d, _ in notes[: self._convo_head]]), *body, *echo_lines(self._echoed), *tail]
             self._convo_lines = lines
             self._convo_key = key
+            if top is not None:
+                self._keep_top(top)
+
+    def _top_text(self) -> str:
+        """The text of the row the window shows at the top while scrolled (`_convo_first`), or ""."""
+        if self.following or not (0 <= self._convo_first < len(self._convo_lines)):
+            return ""
+        return fragment_list_to_text(self._convo_lines[self._convo_first])
+
+    def _keep_top(self, top: str) -> None:
+        """After a rebuild while scrolled: the row that was at the top is found again — `_convo_first` is
+        an index into a list whose earlier part grew (a message's usage line when its turn closed, a
+        `[denied]` or hook note filed before the viewport, a `!` output), so the same index showed a
+        later row and the transcript crept under the reader (the user, 2026-12-03). Not found (it
+        scrolled out of the list, or a blank row): the index as it was."""
+        if not top.strip():
+            return
+        for i in range(max(0, self._convo_first - 200), min(len(self._convo_lines), self._convo_first + 200)):
+            if fragment_list_to_text(self._convo_lines[i]) == top:
+                self._convo_first = i
+                return
 
     def _conversation_lines(self) -> list[StyleAndTextTuples]:
         """The conversation window's lines for the control (`_conversation`, memoised): read per frame,
@@ -1381,6 +1403,10 @@ class Repl:
         only: the prompt_toolkit app is not running."""
         root = own_checkout()
         if root is not None and (error := await asyncio.to_thread(startable, root)) is not None:
+            # under `metro` a kept row, not a raw line: the window owns the screen between prompts and
+            # the next frame painted over an `announce` — a refused restart was invisible, and the
+            # REPL went a day on an old tree without saying so (2026-12-03)
+            self.printer.note(f"not restarting: the sources do not import — {error}")
             self._say_now(f"not restarting: the sources do not import — {error}")
             self.restart_why = None
             return False
