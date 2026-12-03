@@ -140,6 +140,7 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
         theme=cfg.theme,
         ground=True,  # the theme's text colour and ground under every printed row
     )
+    printer.tool_names = frozenset(rt.loop.tools.names())  # a tool named in prose wears the tool colour
     prompt = expand_slash_skill(rt, prompt)
     code = 0
     try:

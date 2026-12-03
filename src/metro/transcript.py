@@ -53,7 +53,7 @@ from rich.console import Console
 from metro.commands import injected_echo, shell_echo
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
-from metro.text import diff_box, model_markdown, rich_theme, safe_text, split_hook_note
+from metro.text import diff_box, highlight_diff, model_markdown, rich_theme, safe_text, split_hook_note
 from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
     SUMMARY_OPEN,
@@ -138,7 +138,14 @@ def _rstrip_plain(line: StyleAndTextTuples) -> StyleAndTextTuples:
 
 @lru_cache(maxsize=128)
 def _markdown_lines(
-    text: str, color: str | None, code_theme: str, width: int, questions: bool, theme: Theme, thinking: bool
+    text: str,
+    color: str | None,
+    code_theme: str,
+    width: int,
+    questions: bool,
+    theme: Theme,
+    thinking: bool,
+    tool_names: frozenset[str],
 ) -> tuple[StyleAndTextTuples, ...]:
     """rich's rendering of `text` as fragment lines, cached per block (the theme is part of the key,
     a frozen dataclass): a long session reopens its transcript instantly. rich wraps to the width
@@ -155,7 +162,7 @@ def _markdown_lines(
     # block indents every row but its first by two, and the viewer's window wraps a line that
     # reaches its own edge (a styled pad is kept, see below)
     Console(file=buf, width=max(width - 3, 20), color_system=color, theme=rich_theme(theme, thinking=thinking)).print(
-        model_markdown(text, code_theme=code_theme, questions=questions),
+        model_markdown(text, code_theme=code_theme, questions=questions, tool_names=tool_names),
         markup=False,
         highlight=False,
     )
@@ -188,14 +195,16 @@ def markdown_lines(
     questions: bool = False,
     theme: Theme | None = None,
     thinking: bool = False,
+    tool_names: frozenset[str] = frozenset(),
 ) -> list[StyleAndTextTuples]:
     """Markdown as fragment lines — headings, emphasis, code blocks and colours as rich renders
     them in the theme's markdown rules; `color=None` is structure without colour, `thinking` the
-    block's text in the theme's dim."""
+    block's text in the theme's dim; `tool_names`: the registry's, so a tool named in prose (`` `Bash` ``)
+    wears `markdown.tool` (`text.model_markdown`)."""
     width = width or shutil.get_terminal_size().columns
     # the cached lines themselves, not copies: the window's and the viewer's per-message caches hold
     # these for a long session, and a fresh list per line per call doubled them (53 MB for one)
-    return list(_markdown_lines(text, color, code_theme, width, questions, theme or default_theme(), thinking))
+    return list(_markdown_lines(text, color, code_theme, width, questions, theme or default_theme(), thinking, tool_names))
 
 
 def _marked(lines: Sequence[StyleAndTextTuples], marker: str, cls: str) -> list[StyleAndTextTuples]:
@@ -214,11 +223,13 @@ def _plain(lines: Sequence[str], cls: str) -> list[StyleAndTextTuples]:
     return [[(_class(cls), line.expandtabs(4))] for line in lines]
 
 
-def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTextTuples]:
+def _diff_block(r: ToolResultBlock, width: int | None = None, *, path: str = "", code_theme: str = "monokai") -> list[StyleAndTextTuples]:
     """A write tool's result whole (`ToolResultBlock.diff` — never cut at MAX_RESULT_LINES, the
     change is the point): the summary as the `⎿` line, then the box of `diff_box` like the
     REPL's, two cells in — every row painted to the width on its ground (a class per kind), the
-    frame muted, nothing else dimmed."""
+    frame muted, nothing else dimmed. The code itself is tokenised in its file's language (`path`,
+    Pygments' lexer for the suffix; `text.highlight_diff`), each token a fragment on the row's
+    ground with the code theme's colour on top — as the code blocks read."""
     head = _class(RESULT)
     summary = r.summary or r.content.split("\n", 1)[0].expandtabs(4)  # a record from before the field existed
     out: list[StyleAndTextTuples] = [[(head, "⎿ "), (head, summary)]]
@@ -232,8 +243,9 @@ def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTe
         ground = DIFF_REMOVE if kind == "-" else DIFF_ADD if kind == "+" else DIFF_CTX
         mark = DIFF_REMOVE_MARK if kind == "-" else DIFF_ADD_MARK if kind == "+" else ground
         frame = _class(DIFF_FRAME)  # the side cells are the outline too: the ground stays inside
-        out.append(
-            [
+        pieces = highlight_diff(after, path, code_theme=code_theme) if kind in " +-" and path else [("", after)]
+        if len(pieces) == 1 and not pieces[0][0]:  # nothing to colour: the text and its pad are one fragment on the ground
+            row = [
                 (head, "  "),
                 (frame, "│"),
                 (_class(ground), " " + before),
@@ -241,7 +253,17 @@ def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTe
                 (_class(ground), after + " " * pad + " "),
                 (frame, "│"),
             ]
-        )
+        else:
+            row = [
+                (head, "  "),
+                (frame, "│"),
+                (_class(ground), " " + before),
+                (_class(mark), marker),
+                *((_class(ground) + (" " + style if style else ""), piece) for style, piece in pieces),
+                (_class(ground), " " * pad + " "),
+                (frame, "│"),
+            ]
+        out.append(row)
     return out
 
 
@@ -382,6 +404,7 @@ def render_transcript_lines(
     theme: Theme | None = None,
     thinking: bool = True,
     shell_output: bool = True,
+    tool_names: frozenset[str] = frozenset(),
 ) -> list[StyleAndTextTuples]:
     """The transcript as fragment lines; `live_*` is the turn in progress, `color` rich's colour
     system for the markdown (None = structure without colour), `theme` the one its rules wear;
@@ -393,13 +416,21 @@ def render_transcript_lines(
     conversation window has it as metro's own rows, where it ran (`Repl._convo_pins`)."""
     md = markdown_lines
     out: list[StyleAndTextTuples] = []
+    names = tool_names  # every block's rendering knows the registry: `Bash` in prose is a tool
+    paths: dict[str, str] = {}  # a tool call's id → the file it edited: a diff's code is tokenised in its language
     for m in messages:
+        if m.role is Role.ASSISTANT:
+            for b in m.content:
+                if isinstance(b, ToolUseBlock):
+                    arg = b.input.get("path") or b.input.get("file_path")
+                    if isinstance(arg, str):
+                        paths[b.id] = arg
         if m.role is Role.USER:
             for r in (b for b in m.content if isinstance(b, ToolResultBlock)):
                 lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]
                 cls = ERROR if r.is_error else RESULT
                 if not r.is_error and r.diff:  # the tool said so; no sniffing of its output
-                    out += _diff_block(r)
+                    out += _diff_block(r, path=paths.get(r.tool_use_id, ""), code_theme=code_theme)
                     continue
                 out += _marked(_plain(lines[:MAX_RESULT_LINES], cls), "✗ " if r.is_error else "⎿ ", cls)
                 if len(lines) > MAX_RESULT_LINES:
@@ -434,10 +465,12 @@ def render_transcript_lines(
             continue
         for b in m.content:
             if thinking and isinstance(b, ThinkingBlock) and b.thinking.strip():
-                out += _marked(md(b.thinking, color=color, code_theme=code_theme, theme=theme, thinking=True), "✻ ", THINK)
+                out += _marked(
+                    md(b.thinking, color=color, code_theme=code_theme, theme=theme, thinking=True, tool_names=names), "✻ ", THINK
+                )
                 out.append([("", "")])  # the thought entry stands alone
             elif isinstance(b, TextBlock) and b.text.strip():
-                out += md(b.text, color=color, code_theme=code_theme, questions=True, theme=theme)
+                out += md(b.text, color=color, code_theme=code_theme, questions=True, theme=theme, tool_names=names)
             elif isinstance(b, ToolUseBlock):
                 head = _class(TOOL)
                 out.append(
@@ -448,9 +481,9 @@ def render_transcript_lines(
                     ]
                 )
     if thinking and live_thinking.strip():
-        out += _marked(md(live_thinking, color=color, code_theme=code_theme, theme=theme, thinking=True), "✻ ", THINK)
+        out += _marked(md(live_thinking, color=color, code_theme=code_theme, theme=theme, thinking=True, tool_names=names), "✻ ", THINK)
     if live_text.strip():
-        out += md(live_text, color=color, code_theme=code_theme, questions=True, theme=theme)
+        out += md(live_text, color=color, code_theme=code_theme, questions=True, theme=theme, tool_names=names)
     return _safe(out)
 
 
@@ -490,6 +523,7 @@ def render_transcript(
     code_theme: str = "ansi_dark",
     theme: Theme | None = None,
     shell_output: bool = True,
+    tool_names: frozenset[str] = frozenset(),
 ) -> str:
     """The transcript as plain text: what the fragment lines say, one line each."""
     lines = render_transcript_lines(
@@ -500,6 +534,7 @@ def render_transcript(
         code_theme=code_theme,
         theme=theme,
         shell_output=shell_output,
+        tool_names=tool_names,
     )
     return "\n".join(fragment_list_to_text(line) for line in lines)
 

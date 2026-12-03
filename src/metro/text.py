@@ -11,9 +11,10 @@ from __future__ import annotations
 import re
 import shutil
 from functools import lru_cache
+from typing import Any
 
 from markdown_it.token import Token
-from rich.markdown import Markdown
+from rich.markdown import Markdown as _RichMarkdown
 from rich.theme import Theme as RichTheme
 
 from metro.theme import Theme
@@ -102,6 +103,63 @@ def diff_rows(diff: str) -> list[DiffRow]:
 # can paint the marker on its own — `before` is the number column, `after` the text; `pad` is the
 # blank cells to the box's inner edge
 DiffBoxRow = tuple[str, str, str, str, int]
+DiffPiece = tuple[str, str]  # (style, text): one token of a diff line, its Pygments style as prompt_toolkit reads it
+
+
+def highlight_diff(text: str, path: str, *, code_theme: str = "monokai") -> list[DiffPiece]:
+    """One line of a diff, tokenised in its file's language (Pygments, by the path's suffix; none
+    known, or a theme that is the terminal's own palette — `ansi_*` — : one plain piece). The styles
+    are Pygments' for `code_theme` — the code blocks' theme, so a diff reads like the code around it
+    — as prompt_toolkit style strings: the colour, `bold`/`italic` when the token carries them. The
+    diff's own ground and marker ride on the fragment's class beside these (`transcript._diff_block`).
+    The user's call, 2026-12-03: "code inside diff blocks should have markdown for the language"."""
+    from functools import lru_cache
+
+    from pygments import token
+    from pygments.lexers import get_lexer_for_filename
+    from pygments.styles import get_style_by_name
+
+    @lru_cache(maxsize=16)
+    def _styles(theme: str) -> list[tuple[Any, str]] | None:
+        """The style's token colours, most specific first — Pygments' `in` is the subtoken relation
+        (`Name.Function in Name`), so the first token the lexer's token is *under* wins."""
+        try:
+            style = get_style_by_name(theme)
+        except Exception:
+            return None
+        out: list[tuple[Any, str]] = []
+        for tok in (
+            token.Token.Name.Function,
+            token.Token.Name.Class,
+            token.Token.Name.Builtin,
+            token.Token.Name.Attribute,
+            token.Token.Keyword,
+            token.Token.String,
+            token.Token.Comment,
+            token.Token.Number,
+            token.Token.Operator,
+            token.Token.Name,
+        ):
+            s = style.style_for_token(tok)
+            parts = [f"#{s['color']}" if s.get("color") else "", *("bold" if s.get("bold") else []), *("italic" if s.get("italic") else [])]
+            out.append((tok, " ".join(p for p in parts if p)))
+        return out
+
+    styles = _styles(code_theme) if not code_theme.startswith("ansi") else None
+    if styles is None:
+        return [("", text)]
+    try:
+        lexer = get_lexer_for_filename(path, stripnl=False, ensurenl=False)
+    except Exception:
+        return [("", text)]
+    out: list[DiffPiece] = []
+    for ttype, value in lexer.get_tokens(text):
+        style = next((s for tok, s in styles if ttype in tok), "")
+        if out and out[-1][0] == style:
+            out[-1] = (style, out[-1][1] + value)
+        else:
+            out.append((style, value))
+    return out or [("", text)]
 
 
 def cut(text: str, width: int) -> str:
@@ -273,13 +331,32 @@ def is_question(line: str) -> bool:
     return bool(_QUESTION.search(line.rstrip()))
 
 
-def model_markdown(text: str, *, code_theme: str = "ansi_dark", questions: bool = True) -> Markdown:
+class Markdown(_RichMarkdown):
+    """rich's `Markdown` with one more inline tag: `tool`, for a tool named in prose (`model_markdown`
+    sets a `code_inline` token's tag to it; rich builds its style name, `markdown.<tag>`, from the tag,
+    and only renders a tag that is in `inlines` — outside the set the text is dropped, which is what
+    a bare `tag = "tool"` did). The rule is the theme's (`Theme.markdown_styles`)."""
+
+    inlines = _RichMarkdown.inlines | {"tool"}
+
+
+def model_markdown(
+    text: str, *, code_theme: str = "ansi_dark", questions: bool = True, tool_names: frozenset[str] = frozenset()
+) -> Markdown:
     """rich's `Markdown` for a block of model text; with `questions`, every source line ending in
     `?` is bold: strong tokens are added around that line's parsed inline tokens (`Markdown.parsed`
     is markdown-it's list; a soft line break is rich's space), so no `**` in the text can clash
-    with it and an already bold one is not doubled; fenced code has no inline tokens. Thinking is
-    rendered with `questions=False`."""
+    with it and an already bold one is not doubled; fenced code has no inline tokens. A backticked
+    name in `tool_names` (the registry's: `` `Bash` ``, `` `get_issue` ``) has its `code_inline` token's
+    `tag` set to `tool`, so rich asks for `markdown.tool` — the theme's tool colour, bold, as the
+    call line — instead of `markdown.code` (the user's call, 2026-12-03: a tool named in prose is a
+    tool, not a variable). Thinking is rendered with `questions=False`."""
     md = Markdown(text, code_theme=code_theme)
+    if tool_names:
+        for tok in md.parsed:
+            for child in tok.children or ():
+                if child.type == "code_inline" and child.content in tool_names:
+                    child.tag = "tool"  # what rich builds its style name from: markdown.<tag>
     if questions:
         for tok in md.parsed:
             if tok.type != "inline" or not tok.children:

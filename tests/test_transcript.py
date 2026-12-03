@@ -8,10 +8,10 @@ from dataclasses import replace
 import pytest
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
-from prompt_toolkit.formatted_text import fragment_list_to_text
+from prompt_toolkit.formatted_text import StyleAndTextTuples, fragment_list_to_text
 
 from metro.commands import shell_echo, shell_prompt
-from metro.theme import MONOKAI
+from metro.theme import MONOKAI, Theme
 from metro.transcript import (
     QUIT,
     _LineLexer,
@@ -58,6 +58,19 @@ def _conversation() -> list[Message]:
 
 def _texts(lines: list) -> list[str]:
     return [fragment_list_to_text(line) for line in lines]
+
+
+def _style_of(
+    markdown: str, theme: Theme, *, color: str = "truecolor", needle: str = "x", tool_names: frozenset[str] = frozenset()
+) -> set[str]:
+    """The style strings the renderer gives `needle` in `markdown` under `theme` at `color` — the
+    renderer as its own oracle: a test compares fragments with these instead of spelling a palette
+    or an ANSI name (a theme's colours are the theme's; what a 16-colour terminal makes of them is
+    rich's quantisation, not a fact worth pinning)."""
+    lines = render_transcript_lines(
+        [Message(role=Role.ASSISTANT, content=[TextBlock(markdown)])], color=color, theme=theme, tool_names=tool_names
+    )
+    return {f[0] for line in lines for f in line if fragment_list_to_text([f]).strip() == needle}
 
 
 def _styles(line: list) -> set[str]:
@@ -144,26 +157,33 @@ def test_markdown_is_rendered_with_colours_when_asked() -> None:
             ],
         ),
     ]
-    lines = render_transcript_lines(msgs, color="standard")
+    theme = replace(MONOKAI, accent="#ff0000", code="#0000ff", prompt_bg="#000000", dim="#909090")
+    lines = render_transcript_lines(msgs, color="standard", theme=theme)
     texts = _texts(lines)
     assert texts[3:6] == ["✻ Plan", "", "  Run now, x = 1."]  # rich soft-wraps; the block indents
     assert "   • a" in texts and "   y = 2" in texts  # rich's padding, the block's 2-space indent
     assert all(not t.endswith(" ") for t in texts)  # no code-block padding to the width
     plan, run = lines[3], lines[5]
     assert plan[0] == ("class:transcript.thinking", "✻ ")
-    assert any("ansibrightcyan" in s and "underline" in s for s in _styles(plan[1:]))  # h2: the accent, underlined
-    assert "ansibrightblack" in _styles(run) and "ansibrightblack bold" in _styles(run)  # the dim, bold in it too
-    assert any("ansibrightgreen bg:ansibrightblack" in s for s in _styles(run))  # `x = 1` in ok, on its ground
-    assert "italic" in _styles(lines[-1]) and "ansibrightblack" not in _styles(lines[-1])  # *later*: not dimmed
+    # at 16 colours the theme's hexes are what rich makes of them, so the renderer is its own oracle
+    # (`_style_of`): the thinking's plain text in the dim, bold kept; inline code as a bare one
+    # renders — its colour on a ground; the heading underlined; *later* italic and in the model's
+    # text colour, not the thinking's dim (the two rows differ)
+    assert any("underline" in s for s in _styles(plan[1:]))
+    dim16 = {s for s in _styles(run) if "bg:" not in s and "bold" not in s and "underline" not in s}  # the thinking row's plain words
+    assert dim16 and any("bold" in s for s in _styles(run))  # the dim, bold in it too
+    assert _style_of("`x`", theme, color="standard") & {s for s in _styles(run) if "bg:" in s}  # inline code: on a ground
+    assert "italic" in _styles(lines[-1]) and _styles(lines[-1]).isdisjoint(dim16)  # *later*: italic, not the thinking's dim
     indented = next(line for line in lines if fragment_list_to_text(line).endswith("• a"))
     assert indented[0] == ("class:transcript.thinking", "  ")  # still the thinking block
 
 
 def test_markdown_rules_follow_the_theme() -> None:
     """The theme dresses rich's markdown in the viewer as in the REPL (`Theme.markdown_styles`): a
-    theme's accent is the headings' and links' colour, its `ok` the inline code's; the base rule
-    carries the text colour and the ground, the tool class the theme's tool colour."""
-    theme = replace(MONOKAI, accent="#123456", tool="#654321", fg="#eeeeee", bg="#101010")
+    theme's accent is the headings' and links' colour, its `code` the inline code's; the base rule
+    carries the text colour and the ground, the tool class the theme's tool colour. No palette value
+    is spelled out here: a colour the test sets is plumbing, a built-in theme's is read off it."""
+    theme = replace(MONOKAI, accent="#123456", tool="#654321", code="#0a0b0c", fg="#eeeeee", bg="#101010")
     msgs = [
         user_message("q"),
         Message(
@@ -175,11 +195,39 @@ def test_markdown_rules_follow_the_theme() -> None:
     by_text = {fragment_list_to_text(line).strip(): line for line in lines}
     assert _styles(by_text["Plan"]) == {"#123456 underline"}  # h2 underlined in the accent
     assert any(s.startswith("#123456 underline") for s in _styles(by_text["See docs and x."]))
-    assert any(s.startswith("#a6e22e") for s in _styles(by_text["See docs and x."]))  # inline code in ok
+    assert any((s.startswith(f"{theme.code} ") and "bg:" in s) or s == theme.code for s in _styles(by_text["See docs and x."]))
+    assert _style_of("`x`", theme) & _styles(by_text["See docs and x."])  # inline code: as the renderer styles a bare one
     assert by_text["● Bash ()"][1] == ("class:transcript.tool bold", "Bash")
     style = viewer_style(theme)
     assert style["transcript.tool"] == "#654321" and style[""] == "#eeeeee bg:#101010"
-    assert viewer_style(MONOKAI)["transcript.tool"] == "#a6e22e" and MONOKAI.markdown_styles()["markdown.h3"] == "bold #66d9ef"
+    # the rules are the theme's roles, whichever the palette: the tool class is `tool`, h3 the accent bold
+    assert viewer_style(MONOKAI)["transcript.tool"] == MONOKAI.tool and MONOKAI.markdown_styles()["markdown.h3"] == f"bold {MONOKAI.accent}"
+    # inline code — a function or a variable named in prose — is the theme's `code` (a role of its own,
+    # 2026-12-03), not bold, on the prompt's ground; a theme without `code` falls back to `ok`
+    assert MONOKAI.code and MONOKAI.markdown_styles()["markdown.code"] == f"{MONOKAI.code} on {MONOKAI.prompt_bg}"
+    assert replace(MONOKAI, code="", prompt_bg="").markdown_styles()["markdown.code"] == MONOKAI.ok
+    lines = render_transcript_lines(
+        [Message(role=Role.ASSISTANT, content=[TextBlock("Call `foo()` on `path`.")])], color="truecolor", theme=MONOKAI
+    )
+    code_styles = {f[0] for line in lines for f in line if fragment_list_to_text([f]) in ("foo()", "path")}
+    assert code_styles and all(MONOKAI.code in s and "bold" not in s for s in code_styles), code_styles
+    # a tool named in prose is a tool, not a variable: its backticked name wears `markdown.tool` — the
+    # theme's tool colour, bold, as the call line — only when the name is one of the registry's
+    assert MONOKAI.markdown_styles()["markdown.tool"] == f"bold {MONOKAI.tool or MONOKAI.accent}"  # the rule, in rich's syntax
+    tool_style = _style_of("`Bash`", MONOKAI, needle="Bash", tool_names=frozenset({"Bash"}))  # …as the renderer says it
+    code_style = _style_of("`x`", MONOKAI, needle="x")
+    lines = render_transcript_lines(
+        [Message(role=Role.ASSISTANT, content=[TextBlock("Run `Bash` over `x`, then `get_issue`.")])],
+        color="truecolor",
+        theme=MONOKAI,
+        tool_names=frozenset({"Bash", "get_issue"}),
+    )
+    by_text = {fragment_list_to_text([f]): f[0] for line in lines for f in line}
+    assert by_text["Bash"] in tool_style and by_text["get_issue"] in tool_style and by_text["x"] in code_style
+    assert "bold" not in by_text["x"]
+    plain = render_transcript_lines([Message(role=Role.ASSISTANT, content=[TextBlock("Run `Bash`.")])], color="truecolor", theme=MONOKAI)
+    plain_styles = {f[0] for line in plain for f in line if fragment_list_to_text([f]) == "Bash"}
+    assert plain_styles and all(MONOKAI.code in s and "bold" not in s for s in plain_styles)  # not a known tool: plain code
 
 
 def test_questions_to_the_user_are_bold_and_the_thinking_s_is_not() -> None:
@@ -193,10 +241,12 @@ def test_questions_to_the_user_are_bold_and_the_thinking_s_is_not() -> None:
     by = {fragment_list_to_text(line).strip(): line for line in lines}
     assert "bold" not in _styles(by["✻ Why?"][1:]) and "bold" in _styles(by["Keep it?"])
     assert "bold" not in _styles(by["All good."])
-    style = viewer_style(MONOKAI)
-    assert style["transcript.thinking"] == "#66d9ef" and style["transcript.user"] == "bold"
-    assert style["transcript.diff.add-mark"] == "bold #a6e22e bg:#005f00"
-    assert style["transcript.diff.ctx"] == "bg:#2f302a"  # a few tones off the ground and style["transcript.help"] == "reverse"
+    style = viewer_style(MONOKAI)  # the rules are the theme's roles, whichever the palette
+    assert style["transcript.thinking"] == MONOKAI.accent and style["transcript.user"] == "bold"
+    assert style["transcript.diff.add-mark"] == f"bold {MONOKAI.diff_add} bg:{MONOKAI.diff_add_bg}"
+    assert (
+        style["transcript.diff.ctx"] == f"bg:{MONOKAI.diff_ctx_bg}"
+    )  # a few tones off the ground and style["transcript.help"] == "reverse"
 
 
 def test_thinking_and_text_are_rendered_not_raw_markdown() -> None:
@@ -281,6 +331,60 @@ def test_a_write_tools_diff_is_shown_whole_as_the_box(monkeypatch: pytest.Monkey
     # the tool says what its result is: a result that merely looks like a diff is plain text
     lookalike = [user_message(blocks=[ToolResultBlock("t", f"cat patch.diff\n{diff}")])]
     assert "╭" not in render_transcript(lookalike) and "+new" in render_transcript(lookalike)
+
+
+def test_the_diff_s_code_is_tokenised_in_its_file_s_language(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A diff under an Update of a `.py` file: the code on each `+`/`-` row is tokenised by Pygments
+    for the path's suffix (`text.highlight_diff`), each token a fragment on the row's ground with the
+    code theme's colour on top — read from the theme, never spelled. The path is the call's own
+    (paired by `tool_use_id`). A `.txt`, an unknown suffix, or a code theme that is the terminal's
+    palette (`ansi_*`): one plain fragment, the row as before."""
+    monkeypatch.setenv("COLUMNS", "60")
+    diff = "@@ -1 +1 @@\n-def f(x):\n+def g(x):\n"
+    summary = "Updated a.py (+1 -1)"
+    call = ToolUseBlock("t", "Update", {"path": "a.py", "old_string": "def f(x):", "new_string": "def g(x):"})
+
+    def rows(path: str, theme_code: str = "monokai") -> list[StyleAndTextTuples]:
+        r = ToolResultBlock("t", f"{summary}\n{diff}", summary=summary, diff=diff)
+        msgs = [
+            Message(role=Role.ASSISTANT, content=[ToolUseBlock("t", "Update", {"path": path})] if path else call),
+            user_message(blocks=[r]),
+        ]
+        theme = replace(MONOKAI, code_theme=theme_code)
+        return render_transcript_lines(msgs, theme=theme, code_theme=theme_code)
+
+    from pygments.styles import get_style_by_name
+
+    style = get_style_by_name("monokai")
+    kw, fn = (
+        "#" + style.style_for_token(t)["color"]
+        for t in (__import__("pygments").token.Token.Keyword, __import__("pygments").token.Token.Name.Function)
+    )
+    add_row = rows("a.py")[4]  # the `+` row
+    add = "class:transcript.diff.add"
+    assert add_row[:4] == [
+        ("class:transcript.result", "  "),
+        ("class:transcript.diff.frame", "│"),
+        (add, " 1 "),
+        ("class:transcript.diff.add-mark", "+"),
+    ]
+    body = add_row[4:-2]
+    # `def` in the keyword's colour, `g` in the function's — on the add ground; the spaces and the parens unstyled
+    assert (f"{add} {kw}", "def") in body and (f"{add} {fn}", "g") in body and (add, "(") in body
+    assert all(f[0] == add or f[0].startswith(add + " ") for f in body)  # the ground under every piece
+    assert "".join(f[1] for f in body) == " def g(x):"
+    assert add_row[-2][0] == add and add_row[-1] == ("class:transcript.diff.frame", "│")
+    row_text = "  │ 1 + def g(x):"  # the row's text is as it was: the frame, the number, the marker, the code, the pad
+    assert (
+        fragment_list_to_text(add_row).startswith(row_text)
+        and fragment_list_to_text(add_row).endswith("│")
+        and len(fragment_list_to_text(add_row)) == 59
+    )
+    plain = rows("a.txt")[4]
+    assert (
+        plain[4][0] == add and plain[4][1].rstrip() == " def g(x):" and plain[5][0] == "class:transcript.diff.frame"
+    )  # one fragment: nothing to colour
+    assert rows("a.py", theme_code="ansi_dark")[4][4][0] == add  # the terminal's palette: no tokens
 
 
 # -- the viewer's vim motions -------------------------------------------------------------------

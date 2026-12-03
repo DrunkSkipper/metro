@@ -183,6 +183,7 @@ class Printer:
         self.ground = ground  # the theme's text colour and ground under every row
         self._partial = 0  # columns the last write left on the current row (no newline): its padding waits
         self.code_theme = code_theme or self.theme.code_theme  # code blocks follow the theme
+        self.tool_names: frozenset[str] = frozenset()  # the registry's, set by the runtime: a tool named in prose wears the tool colour
         self._started = 0.0
         self._at_line_start = True
         self._buffer: list[str] = []  # the current assistant message, rendered as markdown at the end
@@ -474,7 +475,7 @@ class Printer:
             legacy_windows=False,
             theme=rich_theme(self.theme),
         ).print(
-            model_markdown(text, code_theme=self.code_theme, questions=questions),
+            model_markdown(text, code_theme=self.code_theme, questions=questions, tool_names=self.tool_names),
             markup=False,
             highlight=False,
         )

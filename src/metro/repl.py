@@ -63,6 +63,7 @@ from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, cwd_trusted, metro_dir, project_dirs, trust_file
 from metro.hooks import DEFAULT_TIMEOUT
 from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, file_history
+from metro.loop import AgentLoop
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.prompts import own_checkout
 from metro.render import Printer, always_choice
@@ -269,6 +270,7 @@ class Repl:
             silent=self.metro_scroll,
             at=lambda: len(self.rt.loop.messages) if self.rt is not None and self.rt.loop.running else -1,
         )
+        self.printer.tool_names = frozenset(self.rt.loop.tools.names())  # a tool named in prose wears the tool colour
         self.pending: PermissionRequest | None = None
         self.turn_task: asyncio.Task | None = None
         self.in_shell = False  # a `! command` is running: the turn task is not the loop's yet
@@ -912,6 +914,7 @@ class Repl:
             color=rich_color_system(),
             code_theme=self.printer.code_theme,
             theme=self.printer.theme,
+            tool_names=self._tool_names(rec.loop),
         )
         await show_transcript(
             lines,
@@ -1015,8 +1018,14 @@ class Repl:
             theme=self.printer.theme,
             thinking=False,
             shell_output=not pinned,
+            tool_names=self._tool_names(self.rt.loop),
         )
         return [*lines, *note_lines([(usage_line, True)])] if usage_line else lines
+
+    def _tool_names(self, loop: AgentLoop) -> frozenset[str]:
+        """The loop's tool names, for the renderers: a tool named in the model's prose (`` `Bash` ``)
+        wears the tool colour (`text.model_markdown`); a sub-agent's own registry for its history."""
+        return frozenset(loop.tools.names())
 
     def _conversation_cursor(self) -> Point:
         """The Window's cursor line: the row the window must have at its bottom. A Window with line
@@ -2075,6 +2084,7 @@ class Repl:
             await self._wait_idle()
         await self.rt.aclose(reason)
         self.rt = runtime
+        self.printer.tool_names = frozenset(self.rt.loop.tools.names())
         self._reset_caches()
         self.last_prompt = None
         self._sessions = None  # a new or resumed session changes /resume's list

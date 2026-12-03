@@ -100,6 +100,7 @@ class Theme:
     accent: str = ""  # the thinking marker, headings and links in the model's text (bold)
     tool: str = ""  # tool names (bold); "" = accent
     ok: str = ""  # a finished call's ●
+    code: str = ""  # inline code in the model's markdown — a function, a variable, a path named in prose; "" = ok
     error: str = ""  # errors, a failed call, the yolo banner
     warn: str = ""  # warnings, the permission question (bold)
     user: str = ""  # the prompt's `> ` line (bold)
@@ -191,17 +192,19 @@ class Theme:
         rich draws it (the REPL's output and the transcript viewer) — rich's own are the ANSI
         palette: magenta headings, cyan code and lists. Headings, links and bullets take `accent`,
         rich's weight per level kept (h1 bold underlined, h2 underlined, h3 bold, h4 italic);
-        inline code is `ok` (a string, in Monokai) on the prompt's ground; a quote is `dim`, a
+        inline code is `code` (the scheme's blue: a function or a variable named in prose — the
+        user's call, 2026-12-03; `ok` before) on the prompt's ground; a quote is `dim`, a
         comment; an ordered list's numbers `warn`; table rules `dim`. Rich's syntax: a ground is
         `on <colour>`, where prompt_toolkit says `bg:<colour>`."""
-        code = f"bold {self.ok} on {self.prompt_bg}".rstrip()
+        code = f"{self.code or self.ok} on {self.prompt_bg}".rstrip()
         return {
             "markdown.h1": f"bold underline {self.accent}".rstrip(),
             "markdown.h2": f"underline {self.accent}".rstrip(),
             "markdown.h3": f"bold {self.accent}".rstrip(),
             "markdown.h4": f"italic {self.accent}".rstrip(),
             "markdown.h6": self.dim,
-            "markdown.code": code if self.prompt_bg else f"bold {self.ok}".rstrip(),
+            "markdown.code": code if self.prompt_bg else (self.code or self.ok),
+            "markdown.tool": f"bold {self.tool or self.accent}",  # a tool named in prose (text.model_markdown): as the call line
             "markdown.code_block": f"on {self.diff_ctx_bg}" if self.diff_ctx_bg else "",
             "markdown.block_quote": self.dim,
             "markdown.list": "",
@@ -223,6 +226,7 @@ MONOKAI = Theme(
     accent="#66d9ef",
     tool="#a6e22e",  # the scheme's function names
     ok="#a6e22e",
+    code="#66d9ef",  # the scheme's blue (its class names): a function or a variable named in prose
     error="#f92672",
     warn="#fd971f",
     prompt_bg="#3e3d32",  # the scheme's selection colour
