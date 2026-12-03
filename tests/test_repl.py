@@ -8,7 +8,7 @@ import os
 import re
 import shutil
 import sys
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -29,6 +29,7 @@ from metro.session import find_session, list_sessions, read_records
 from metro.status import StatusTheme, render_toolbar
 from metro.theme import MONOKAI
 from metro.types import (
+    CompactionProgress,
     Message,
     MessageDone,
     MessageStart,
@@ -41,6 +42,7 @@ from metro.types import (
     ToolInputDelta,
     ToolUseBlock,
     ToolUseStart,
+    UIEvent,
     Usage,
     user_message,
 )
@@ -1432,6 +1434,53 @@ async def test_input_typed_during_compaction_runs_after_it(tmp_path: Path) -> No
     await repl._wait_idle()
     assert "compacted" in out.getvalue() and "second answer" in out.getvalue()
     assert rt.loop.turn == 1 and not repl.queue and repl.model.queued == 0
+
+
+async def test_compact_shows_the_percent_on_the_row(tmp_path: Path) -> None:
+    """`/compact`'s row carries the summary's % complete beside the timer while it streams, and
+    nothing of it once the compaction is over. The fake's second chunk waits until the row shows
+    a %: a handshake, not a timed sleep."""
+    gate = asyncio.Event()
+
+    class Streaming(FakeProvider):
+        async def complete(self, *, on_text: Callable[[str], None] | None = None, **kw: object) -> Message:
+            assert on_text is not None
+            on_text("## Goal\n")
+            await gate.wait()
+            return await super().complete(**kw)  # type: ignore[arg-type]
+
+    fake = Streaming([Say("second answer")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    for i in range(3):
+        rt.loop.messages.append(user_message(f"q{i}"))
+        rt.loop.messages.append(
+            Message(
+                role=Role.ASSISTANT,
+                content=[TextBlock(f"a{i}")],
+                usage=Usage(input_tokens=500, output_tokens=10),
+            )
+        )
+    seen = asyncio.Event()  # the row has observed a progress event: a handshake, not a timed sleep
+    observe = repl.model.observe
+
+    def watching(ev: UIEvent, **kw: object) -> None:
+        observe(ev, **kw)  # type: ignore[arg-type]
+        if isinstance(ev, CompactionProgress):
+            seen.set()
+
+    repl.model.observe = watching  # type: ignore[method-assign]
+    await repl._run_input("/compact", drain=False)
+    await asyncio.wait_for(seen.wait(), 5)
+    pct = repl.model.progress
+    assert pct is not None
+    text = repl.model.activity_text()
+    assert text.startswith("compacting ") and f" {pct}%" in text
+    gate.set()
+    await repl._wait_idle()
+    assert repl.model.progress is None and repl.model.activity_text() == ""
+    assert "compacted" in out.getvalue()
 
 
 async def test_cancel_during_a_runtime_swap_still_completes_it(tmp_path: Path) -> None:

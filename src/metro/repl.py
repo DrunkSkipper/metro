@@ -270,7 +270,10 @@ class Repl:
             theme=cfg.theme,
             ground=True,  # the theme's text colour and ground under every printed row
             silent=self.metro_scroll,
-            at=lambda: len(self.rt.loop.messages) if self.rt is not None and self.rt.loop.running else -1,
+            # a note is filed after the last message, before whatever comes next — while a turn runs
+            # (the reply that follows it) and idle too: a `-1` tail note stayed under every later
+            # turn, a post-turn compaction's stats three turns later still at the bottom (2026-12-03)
+            at=lambda: len(self.rt.loop.messages) if self.rt is not None else -1,
         )
         self.printer.tool_names = frozenset(self.rt.loop.tools.names())  # a tool named in prose wears the tool colour
         self.pending: PermissionRequest | None = None
@@ -1237,7 +1240,7 @@ class Repl:
             self._refresh_mcp_status()
             self._anchor_head()  # the banner, the MCP and hook notes: the head
             if self._tail_line is not None:  # the resumed or restarted line, under `metro`: after the transcript, not above it
-                self.printer.tail_note(self._tail_line, at=len(self.rt.loop.messages))
+                self.printer.note(self._tail_line)  # idle: filed at the transcript's end, above the first prompt that follows
                 self._tail_line = None
             self.viewer.schedule_warm()  # the viewer's rows, rendered before the first Ctrl-O
             while not self.exiting:
@@ -1653,13 +1656,8 @@ class Repl:
             self.model.set_activity(None)
             self._invalidate()
         body = shell_body(out.content)
-        first = len(self.printer.lines)  # the output's rows: before the prompt of the turn it starts, in the window
         self.printer.shell_result(body, is_error=out.is_error, duration_ms=(time.monotonic() - start) * 1000, truncated=out.truncated)
-        where = len(self.rt.loop.messages)  # kept while nothing ran: filed before the prompt of the turn it starts
-        self._shell_at.add(where)
-        for n in range(first, len(self.printer.lines)):
-            text, dim, _ = self.printer.lines[n]
-            self.printer.lines[n] = (text, dim, where)
+        self._shell_at.add(len(self.rt.loop.messages))  # kept while nothing ran: filed before the prompt of the turn it starts
         self._convo_key = None
         await self._turn(shell_prompt(command, body))
 
@@ -2098,14 +2096,18 @@ class Repl:
         """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task."""
         self.model.set_activity("compacting")
         self._invalidate()
+        ticker = asyncio.create_task(self._ticker())  # the elapsed seconds and the summary's % tick
         try:
             async for ev in compactor.compact(self.rt.loop, focus=focus):
                 await self.printer.handle(ev)
+                self.model.observe(ev)  # the % on the row while it streams, the cache gone after it
+                self._invalidate()
         except asyncio.CancelledError:
             self.printer.note("compaction cancelled")
         except Exception as e:
             self.printer.message(f"compaction failed: {e}")
         finally:
+            ticker.cancel()
             self.model.ctx_used = self.rt.loop.context_used
             self.model.set_activity(None)
             self._invalidate()

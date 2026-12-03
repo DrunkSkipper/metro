@@ -458,6 +458,15 @@ class CompactionStarted:
 
 
 @dataclass(slots=True)
+class CompactionProgress:
+    """The summary's chars so far against its expected length (`compact.expected_summary_chars`):
+    the compaction's `% complete` — an estimate, as the step's output tokens are."""
+
+    chars: int
+    expected: int
+
+
+@dataclass(slots=True)
 class CompactionFinished:
     before: int
     after: int
@@ -499,6 +508,7 @@ UIEvent = (
     | ToolCallFinished
     | RetryScheduled
     | CompactionStarted
+    | CompactionProgress
     | CompactionFinished
     | TurnFinished
     | LoopError

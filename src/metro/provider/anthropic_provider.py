@@ -8,7 +8,7 @@ the iterator, which `map_sdk_error` turns into metro's retryable / fatal classes
 from __future__ import annotations
 
 import copy
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 import anthropic
@@ -214,7 +214,11 @@ class AnthropicProvider:
         messages: list[Message],
         max_tokens: int,
         tools: list[ToolSpec] | None = None,
+        on_text: Callable[[str], None] | None = None,
     ) -> Message:
+        """One answer, no tools, at `utility_effort`. With `on_text` the same request is streamed
+        and every text delta reported on the way (a compaction's `% complete`); the answer is the
+        same message either way."""
         params = self._params(
             model=model,
             system=system,
@@ -225,7 +229,14 @@ class AnthropicProvider:
         )
         params.pop("stream", None)
         try:
-            msg = await self._client.messages.create(**params)
+            if on_text is None:
+                msg = await self._client.messages.create(**params)
+            else:
+                async with self._client.messages.stream(**params) as s:
+                    async for ev in s:
+                        if ev.type == "content_block_delta" and ev.delta.type == "text_delta":
+                            on_text(ev.delta.text)
+                    msg = await s.get_final_message()
         except Exception as e:
             raise map_sdk_error(e) from e
         return message_from_sdk(msg)

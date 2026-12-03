@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from metro.types import CompactionFinished, StepUsage, TurnFinished, TurnStep, UIEvent, Usage
+from metro.types import CompactionFinished, CompactionProgress, StepUsage, TurnFinished, TurnStep, UIEvent, Usage
 
 if TYPE_CHECKING:
     from prompt_toolkit.styles import BaseStyle
@@ -71,6 +71,7 @@ class StatusModel:
     api_turn: int = 0
     activity: str | None = None  # None = idle
     activity_started: float | None = None
+    progress: int | None = None  # the running activity's % (a compaction's summary); None = none to show
     queued: int = 0  # inputs waiting behind the running turn
     mcp_ok: int = 0
     mcp_total: int = 0
@@ -78,6 +79,7 @@ class StatusModel:
     def set_activity(self, text: str | None) -> None:
         if text != self.activity:
             self.activity_started = time.monotonic() if text else None
+            self.progress = None  # a new activity starts without one
         self.activity = text
 
     def activity_text(self, now: float | None = None) -> str:
@@ -86,8 +88,11 @@ class StatusModel:
         now = now or time.monotonic()
         elapsed = ""
         if self.activity_started is not None and now - self.activity_started >= 1:
-            elapsed = f" {now - self.activity_started:.0f}s"
-        return f"{self.activity}{elapsed}"
+            elapsed = f"{now - self.activity_started:.0f}s"
+        head = self.activity if self.progress is None else f"{self.activity} {self.progress}%"
+        if not elapsed:
+            return head
+        return f"{head} · {elapsed}" if self.progress is not None else f"{head} {elapsed}"
 
     def step_started(self, expected_input: int = 0) -> None:
         """The next step's request is on its way (`TurnStep`): until the API reports the input, the
@@ -156,7 +161,11 @@ class StatusModel:
             self.step_started(ev.context_used)
         elif isinstance(ev, StepUsage):
             self.step_usage(ev.usage, done=ev.done, chars=chars)
+        elif isinstance(ev, CompactionProgress):
+            # the summary's streamed chars against its expected length: never back, 99 until done
+            self.progress = max(self.progress or 0, min(99, 100 * ev.chars // max(ev.expected, 1)))
         elif isinstance(ev, CompactionFinished):
+            self.progress = None
             self.cached = 0  # a new prefix: nothing of it is in the cache yet, the next stand-in is the whole context
         elif isinstance(ev, TurnFinished):
             self.ctx_used = ev.context_used

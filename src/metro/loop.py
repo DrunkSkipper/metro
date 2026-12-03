@@ -491,6 +491,7 @@ class AgentLoop:
         """Summarize (the compactor's events), after the PreCompact hooks had their say."""
         compactor = self.compactor
         assert compactor is not None
+        self._activity("compacting")  # the row says so, and carries the % while the summary streams
         if self.hooks is not None:
             outcome = await self.hooks.run("PreCompact", {"trigger": "auto", "custom_instructions": None})
             for notice in self._hook_notices(outcome):

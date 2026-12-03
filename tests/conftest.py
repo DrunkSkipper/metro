@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import io
 import json
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -189,7 +189,15 @@ class FakeProvider:
     async def close(self) -> None:
         return None
 
-    async def complete(self, *, model: str, system: str, messages: list[Message], max_tokens: int) -> Message:
+    async def complete(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[Message],
+        max_tokens: int,
+        on_text: Callable[[str], None] | None = None,
+    ) -> Message:
         self.complete_requests.append({"model": model, "system": system, "messages": list(messages)})
         if self.script and isinstance(self.script[0], Fail):
             raise self.script.pop(0).error

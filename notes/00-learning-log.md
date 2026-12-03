@@ -1961,3 +1961,24 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   heredoc rewrites (`sed -i` on a test, a `.env.example`) and four probe heredocs against the rule.
   The classifier refused six commands that were right to refuse (secrets files, `docker logs`,
   `~/.claude.json`) — each time the right outcome was the user's one-liner, not a way around.
+
+## 2026-12-03 — the resumed line's place, idle notes that stayed, and a % for /compact
+- did: the resumed/restarted line after the transcript under `metro` (the user: "hard to find"),
+  then the user's "compaction stats are printed at the end of all output": a note kept while idle
+  was a `-1` tail note — under every later turn, a post-turn compaction's stats three turns later
+  still at the bottom; `Printer.at` files idle notes at the message count now (the `!` output's
+  re-filing became redundant and went), and `/compact`'s row carries `% complete` beside the timer
+  (`provider.complete(on_text=…)` streams the summary, `CompactionProgress` reports its chars
+  against `expected_summary_chars`).
+- learned: **a row filed at `len(messages)` was dropped whole** — the window's body loop never
+  visited that index, so the first version of the tail line vanished silently; the pty dump caught
+  it. The summary's length is a power of the input's (2.5k → 1.3k, 310k → 4.8k, 1.17M → 7.0k chars):
+  a fixed ratio was off by 80x. The session file answered "where did this note come from" in one
+  read (`notes/scratch/session_skeleton.py`: the compaction sat between `turn_end` and `turn_start`)
+  — the transcript is the oracle for what the window shows.
+- broke: `asyncio.wait` returns `(done, pending)` and I indexed the wrong one in my head first;
+  `compact()` polling a task needs the `finally: task.cancel()` or a Ctrl-C leaves the request
+  alive (a test pins it). `ruff` ASYNC110 caught a polling `while` in a test — the handshake was
+  the `observe` wrap.
+- next: the `%` is only as good as three data points; re-measure `compact_ratio.py` after a few
+  more real compactions and move `SUMMARY_REF`/`SUMMARY_EXPONENT` if the curve moved.

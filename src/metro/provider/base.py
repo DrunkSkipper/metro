@@ -32,7 +32,15 @@ class Provider(Protocol):
         max_tokens: int,
     ) -> AsyncIterator[ProviderEvent]: ...
 
-    async def complete(self, *, model: str, system: str, messages: list[Message], max_tokens: int) -> Message: ...
+    async def complete(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[Message],
+        max_tokens: int,
+        on_text: Callable[[str], None] | None = None,
+    ) -> Message: ...
 
 
 def backoff_delay(attempt: int, *, base: float = 1.0, cap: float = 30.0) -> float:

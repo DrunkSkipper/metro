@@ -162,7 +162,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **Compaction** (`compact.py`) is client-side: `loop.context_used` is the last response's
   usage, trigger at `context_limit × compact_at`, split at the k-th-from-last *real* user turn so
   a tool_use/tool_result pair is never cut; the fast model's `<summary>` becomes the first user
-  message and is billed on the fast model.
+  message and is billed on the fast model. The summary streams (`provider.complete(on_text=…)`,
+  the same request at `utility_effort`): `CompactionProgress` carries its chars against
+  `expected_summary_chars` — a power law measured on the real compactions, never a fixed ratio —
+  and the row reads `… compacting 37% · 12s` (`StatusModel.progress`: never back, 99 until done).
 - **MCP** (`mcp_client.py`): `mcp` is imported lazily; the servers are owned by **one task**
   (`MCPManager._owned`): an anyio cancel scope must be exited by the task that entered it, while
   connect and close are requested from different tasks — never `gather()` the handshakes or close
@@ -323,9 +326,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (a usage line, a `[denied]`) moved the transcript under the reader); mouse reporting is
   asked for only in this mode; **Enter must not move the screen** (`Printer.home()` before each
   prompt, the done-state redraw skipped, the renderer's last screen kept across its reset); a
-  restart's successor hard-clears; the resumed/restarted line is a *tail* row under `metro`
-  (`Printer.tail_note`, filed at the message count — the last row before the block, where the eye
-  lands; as a head note it scrolled away above the transcript). The pty suite runs under the default: every scenario's child is
+  restart's successor hard-clears; the resumed/restarted line comes after the transcript under `metro`
+  (the last row before the block, where the eye lands; as a head note it scrolled away above it). A
+  note kept while idle is filed at the message count like a mid-turn one (`Printer.at` — `-1` made it
+  a tail note under every later turn: a post-turn compaction's stats three turns later still at the
+  bottom), so that line, a `⚙ compacted` or a `!` output sits at the end until the first prompt
+  follows it and then stays where it happened. The pty suite runs under the default: every scenario's child is
   `scroll = metro` and reads the window's rows (`_Pty(scroll=…)`, the four scenarios *about* the
   terminal's scrollback — fresh page, resume, restart, the wheel contrast — say `terminal`); the
   scripted unit tests read `_conversation_lines()` the same way. The window is the viewer's

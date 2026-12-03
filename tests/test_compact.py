@@ -2,16 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 from conftest import Call, Fail, FakeProvider, FakeTool, Say, collect, make_loop, retryable
 
-from metro.compact import Compactor, estimate_tokens, render_transcript
+from metro.compact import Compactor, estimate_tokens, expected_summary_chars, render_transcript
 from metro.loop import assert_pairing
 from metro.session import read_records, replay
 from metro.types import (
     CompactionFinished,
+    CompactionProgress,
     CompactionStarted,
     LoopError,
     Message,
@@ -143,6 +146,78 @@ async def test_forced_compaction_with_focus(tmp_path: Path) -> None:
     async for ev in compactor.compact(loop):
         events.append(ev)
     assert events == []  # nothing left to compact
+
+
+def test_expected_summary_chars_follows_the_measured_curve() -> None:
+    """The three real compactions (2.5k → 1.3k, 310k → 4.8k, 1.17M → 7.0k chars) fall within a
+    tenth of the power law, and the summary's own `max_tokens` caps it."""
+    assert expected_summary_chars(2_460, 4096) == pytest.approx(1_309, rel=0.12)
+    assert expected_summary_chars(310_537, 4096) == 4770
+    assert expected_summary_chars(1_175_409, 4096) == pytest.approx(7_037, rel=0.05)
+    assert expected_summary_chars(10**9, 1000) == 4000
+
+
+async def test_progress_reports_the_summarys_chars(tmp_path: Path) -> None:
+    """While the summary streams, `CompactionProgress` carries its chars so far against the
+    expected length; the report stops the moment the request is done. The fake holds its second
+    chunk until the test has seen two reports: a handshake, not a timed sleep."""
+    seen = asyncio.Event()
+
+    class Streaming(FakeProvider):
+        async def complete(self, *, on_text: Callable[[str], None] | None = None, **kw: object) -> Message:
+            assert on_text is not None
+            on_text("## Goal\n")
+            await seen.wait()
+            on_text("- one\n")
+            return await super().complete(**kw)  # type: ignore[arg-type]
+
+    loop = make_loop(Streaming([Say("x")]), tmp_path)
+    hist = history(3)
+    loop.messages[:] = hist
+    compactor = Compactor(limit=10**9, keep_turns=1)
+    split = compactor.split_index(hist)
+    assert split is not None
+    expected = expected_summary_chars(len(render_transcript(hist[:split])), 4096)
+    events = []
+    async for ev in compactor.compact(loop):
+        events.append(ev)
+        if len([e for e in events if isinstance(e, CompactionProgress)]) >= 2:
+            seen.set()
+    progress = [e for e in events if isinstance(e, CompactionProgress)]
+    assert len(progress) == 2 and all(e.chars == len("## Goal\n") and e.expected == expected for e in progress)
+    assert isinstance(events[-1], CompactionFinished) and loop.messages[0].text == "<summary>\nsummary\n</summary>"
+
+
+async def test_cancel_takes_the_summary_request_down(tmp_path: Path) -> None:
+    """A Ctrl-C while the summary streams cancels the request with the generator: no request
+    outlives the compaction it belonged to."""
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    class Stuck(FakeProvider):
+        async def complete(self, *, on_text: Callable[[str], None] | None = None, **kw: object) -> Message:
+            started.set()
+            try:
+                await asyncio.sleep(10)
+            except asyncio.CancelledError:
+                cancelled.set()
+                raise
+            return await super().complete(**kw)  # type: ignore[arg-type]
+
+    loop = make_loop(Stuck([Say("x")]), tmp_path)
+    loop.messages[:] = history(3)
+    compactor = Compactor(limit=10**9, keep_turns=1)
+
+    async def run() -> None:
+        async for _ in compactor.compact(loop):
+            pass
+
+    task = asyncio.create_task(run())
+    await asyncio.wait_for(started.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    await asyncio.wait_for(cancelled.wait(), 5)
+    assert all(m.role is not Role.USER or "<summary>" not in m.text for m in loop.messages)  # untouched
 
 
 async def test_summary_failure_leaves_history_untouched(tmp_path: Path, fast_sleep: list) -> None:

@@ -16,7 +16,7 @@ from metro.status import (
     segments,
     split_activity,
 )
-from metro.types import Usage
+from metro.types import CompactionFinished, CompactionProgress, Usage
 
 
 def text(m: StatusModel) -> str:
@@ -181,6 +181,25 @@ def test_activity_elapsed_and_ctx_pct(tmp_path: Path) -> None:
     assert m.ctx_pct == 12.3
     m.set_activity(None)
     assert m.activity_text() == "" and m.activity_started is None
+
+
+def test_compaction_progress_on_the_activity_row(tmp_path: Path) -> None:
+    """A compaction's `% complete` sits beside the timer (`compacting 37% · 12s`), never goes
+    back, stays at 99 until the summary is done, and leaves with the activity."""
+    m = sample(tmp_path)
+    m.set_activity("compacting")
+    t0 = m.activity_started or 0.0
+    m.observe(CompactionProgress(chars=370, expected=1000))
+    assert m.activity_text(t0 + 0.5) == "compacting 37%" and m.activity_text(t0 + 12.0) == "compacting 37% · 12s"
+    m.observe(CompactionProgress(chars=100, expected=1000))  # a retry's fresh stream does not rewind it
+    m.observe(CompactionProgress(chars=5000, expected=1000))
+    assert m.progress == 99
+    m.observe(CompactionFinished(before=10, after=5))
+    assert m.progress is None and m.activity_text() == "compacting" and m.cached == 0
+    m.set_activity("thinking…")
+    m.observe(CompactionProgress(chars=1, expected=2))
+    m.set_activity(None)
+    assert m.progress is None
 
 
 def test_segments_show_queued_inputs(tmp_path: Path) -> None:
