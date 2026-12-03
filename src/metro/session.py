@@ -313,6 +313,10 @@ def dump(records: list[dict[str, Any]]) -> str:
                 )
                 + (" · cancelled" if rec.get("cancelled") else "")
             )
+        elif kind == "turn_error":  # why a turn ended: the terminal's line, kept (loop._error)
+            lines.append(f"--- turn {rec.get('turn')} · error · {rec.get('message')}")
+        elif kind == "hook_error":
+            lines.append(f"--- {rec.get('event')} hook · {rec.get('message')}")
         elif kind == "compaction":
             lines.append(f"--- compacted: {len(rec.get('summarized_ids') or [])} message(s) summarized")
     return "\n".join(lines)

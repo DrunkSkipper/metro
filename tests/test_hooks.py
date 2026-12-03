@@ -141,7 +141,7 @@ def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path
     )
     (project / ".claude" / "settings.local.json").write_text("not json")  # skipped like an absent file
     monkeypatch.setenv("METRO_DIR", str(metro))
-    hooks = Hooks.load(project, "s1", project / "s1.jsonl")
+    hooks = Hooks.load(project, "s1", project / "s1.jsonl", trusted=True)
     groups = hooks.groups["PreToolUse"]
     assert [g.matcher for g in groups] == [None, None, "Bash", None] and groups[2].hooks[0].timeout == 3.0
     assert [h.command for g in groups for h in g.hooks] == ["echo user", "echo metro", "echo project", "echo metro-local"]
@@ -149,6 +149,24 @@ def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path
     assert len(hooks.problems) == 2 and "prompt" in hooks.problems[0] and "nope" in hooks.problems[1]
     assert all(p.startswith(f"{project / '.claude' / 'settings.json'}: ") for p in hooks.problems)  # each names its file
     assert set(EVENTS) >= {"PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd"}
+
+
+def test_project_hooks_load_only_in_a_trusted_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The default is untrusted: a cloned repo's settings files are read, said (`skipped`), not run."""
+    project, metro = tmp_path / "work", tmp_path / "home" / ".metro"
+    (project / ".metro").mkdir(parents=True)
+    (project / ".metro" / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": "echo project"}]}]}}))
+    (project / ".claude").mkdir()
+    (project / ".claude" / "settings.json").write_text(json.dumps({"enabledPlugins": {}}))  # no hooks: nothing to skip
+    metro.mkdir(parents=True)
+    (metro / "settings.json").write_text(json.dumps({"hooks": {"Stop": [{"hooks": [{"command": "echo user"}]}]}}))
+    monkeypatch.setenv("METRO_DIR", str(metro))
+    untrusted = Hooks.load(project, "s1", project / "s1.jsonl")
+    assert [h.command for g in untrusted.groups["Stop"] for h in g.hooks] == ["echo user"]
+    assert untrusted.skipped == [str(project / ".metro" / "settings.json")]
+    trusted = Hooks.load(project, "s1", project / "s1.jsonl", trusted=True)
+    commands = [h.command for g in trusted.groups["Stop"] for h in g.hooks]
+    assert commands == ["echo user", "echo project"] and trusted.skipped == []
 
 
 def _settings_with_a_stop_hook() -> None:
@@ -215,6 +233,23 @@ async def test_a_pre_tool_use_denial_answers_the_call_and_a_post_tool_use_block_
     records = [json.loads(line) for line in loop.session.path.read_text().splitlines()]  # type: ignore[attr-defined]
     permissions = [r.get("permission") for r in records if r.get("type") == "tool_result"]
     assert permissions[0] == "hook" and permissions[1] != "hook"  # the allowed one by its rule
+
+
+async def test_pre_tool_use_hooks_of_one_step_run_in_parallel(tmp_path: Path) -> None:
+    """One run per call, all at once, as Claude Code runs them: each hook here waits for the other's
+    file — run one after the other, the first gives up and is a notice."""
+    from conftest import Calls
+
+    def waiting(mine: str, theirs: str) -> HookGroup:  # no `$`: the script rides in a double-quoted `sh -c`
+        script = f"touch {tmp_path / mine}; until [ -f {tmp_path / theirs} ]; do sleep 0.01; done"
+        return HookGroup(mine, (_sh(script, 3.0),))  # run alone, it waits out the timeout: a notice
+
+    hooks = _hooks(tmp_path, {"PreToolUse": (waiting("a", "b"), waiting("b", "a"))})
+    a, b = FakeTool("a", is_read_only=True), FakeTool("b", is_read_only=True)
+    loop = make_loop(FakeProvider([Calls(("a", {"text": "1"}), ("b", {"text": "2"})), Say("done")]), tmp_path, tools=[a, b])
+    loop.hooks = hooks
+    events = await collect(loop, "hi")
+    assert a.calls and b.calls and not [e for e in events if isinstance(e, HookNotice)]
 
 
 async def test_a_stop_hook_blocks_the_end_and_the_model_is_sent_on(tmp_path: Path) -> None:

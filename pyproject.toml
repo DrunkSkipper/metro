@@ -12,7 +12,8 @@ dependencies = [
     # phase 1: Messages API streaming + tool use (built on httpx2)
     "anthropic>=2.14,<3",
     # phase 2/3: one-shot ask, REPL input (patch_stdout), terminal rendering
-    "prompt-toolkit>=3.0.51",
+    # <3.1: the REPL leans on prompt_toolkit's private renderer (repl.py, layout.py) — a minor may restructure
+    "prompt-toolkit>=3.0.51,<3.1",
     "rich>=13.9",
     # phase 6: MCP stdio client + the bundled telegram MCP server (lazy import)
     "mcp>=2.3,<3",
@@ -52,4 +53,6 @@ addopts = "-n auto --dist worksteal"
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
-markers = ["slow: spawns real subprocesses or servers"]
+# slow = seconds each: the pty scenarios and the real MCP server. The bash and hook tests spawn real
+# processes too (24 of them, 4 s in one process, 20 under 0.1 s) and stay in the fast loop on purpose.
+markers = ["slow: seconds each (pty scenarios, a real MCP server)"]

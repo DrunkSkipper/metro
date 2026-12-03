@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import time
 from pathlib import Path
 
 import pytest
@@ -279,19 +278,31 @@ async def test_non_retryable_error_surfaces(tmp_path: Path) -> None:
     events = await collect(loop, "hi")
     assert next(e for e in events if isinstance(e, LoopError)).message == "400 bad"
     assert len(loop.provider.requests) == 1
+    recorded = [r for r in read_records(loop.session.path) if r["type"] == "turn_error"]
+    assert [(r["turn"], r["message"]) for r in recorded] == [(1, "400 bad")]  # the audit log says why
 
 
 async def test_read_only_tools_run_concurrently(tmp_path: Path) -> None:
     a, b = FakeTool("a", is_read_only=True), FakeTool("b", is_read_only=True)
-    a.delay = b.delay = 0.05
+    started = {"a": asyncio.Event(), "b": asyncio.Event()}
+    both: list[str] = []
+
+    def handshake(name: str):  # each waits for the other to have started: run one after the other, one times out
+        async def run() -> None:
+            started[name].set()
+            await asyncio.wait_for(started["b" if name == "a" else "a"].wait(), 2)
+            both.append(name)
+
+        return run()
+
+    a.on_run, b.on_run = lambda: handshake("a"), lambda: handshake("b")
     loop = make_loop(
         FakeProvider([Calls(("a", {"text": "1"}), ("b", {"text": "2"})), Say("done")]),
         tmp_path,
         tools=[a, b],
     )
-    t0 = time.monotonic()
     await collect(loop, "hi")
-    assert time.monotonic() - t0 < 0.09
+    assert sorted(both) == ["a", "b"]
 
 
 async def test_write_tools_run_sequentially(tmp_path: Path) -> None:

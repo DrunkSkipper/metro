@@ -39,6 +39,7 @@ COMMANDS = (
     "btw",
     "save",
     "hooks",
+    "trust",
 )
 
 
@@ -81,6 +82,7 @@ COMMAND_HELP = {
     "btw": "ask a side question outside the session, nothing kept",
     "save": "save the context here under a name (/resume <name> goes back to it)",
     "hooks": "the lifecycle hooks configured, per event",
+    "trust": "trust this directory: its .mcp.json servers and project hooks load from now on",
 }
 
 

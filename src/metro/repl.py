@@ -32,7 +32,7 @@ import sys
 import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Coroutine
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, TextIO
 
@@ -58,9 +58,9 @@ from metro.app import (
     resume_runtime,
 )
 from metro.commands import ARG_HINTS, COMMAND_HELP, COMMANDS, Command, help_text, parse_shell, parse_slash, shell_body, shell_prompt
-from metro.compact import Compaction, Compactor
+from metro.compact import Compactor
 from metro.completion import SlashCompleter, Sources, completion_menu
-from metro.config import EFFORT_LEVELS, Config, metro_dir
+from metro.config import EFFORT_LEVELS, Config, cwd_trusted, metro_dir, project_dirs, trust_file
 from metro.hooks import DEFAULT_TIMEOUT
 from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, file_history
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
@@ -73,6 +73,7 @@ from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
 from metro.tools.skill import SkillTool
 from metro.transcript import (
+    ViewerCache,
     echo_lines,
     note_lines,
     render_transcript_lines,
@@ -87,7 +88,6 @@ from metro.types import (
     PermissionRequest,
     RetryScheduled,
     Role,
-    StepUsage,
     TextBlock,
     TextDelta,
     TurnFinished,
@@ -105,7 +105,6 @@ _QUIT_AGAIN_S = 3.0  # Ctrl-C or Ctrl-D on an empty prompt warns once; the secon
 COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
 RESTART_ENV = "METRO_RESTART"  # set by a restarting metro for its successor: it skips drawing the transcript again
 RESTART_DRAFT_ENV = "METRO_RESTART_DRAFT"  # … and the draft that was on the line, seeded into the successor's buffer
-VIEWER_TAIL = 40  # messages whose viewer rows (thinking included) stay rendered: the end it opens at, a few screens past it
 
 
 def source_fingerprint(sources: Path | None) -> dict[str, tuple[int, int]] | None:
@@ -179,6 +178,30 @@ class _RestartSignal(Exception):
     pass
 
 
+@dataclass
+class Popups:
+    """Which popup is open over the input block: the effort slider (`effort`, an index into
+    EFFORT_LEVELS) or the sub-agents menu (`agents`, an index into the agents in flight) — never
+    both. The two opens go through `open_effort` / `open_agents`, each closing the other; the
+    bindings, the completion list and the widgets read the picks (`Repl.effort_pick`,
+    `Repl.agents_pick`) and `none_open`."""
+
+    effort: int | None = None
+    agents: int | None = None
+
+    @property
+    def none_open(self) -> bool:
+        return self.effort is None and self.agents is None
+
+    def open_effort(self, index: int) -> None:
+        self.agents = None  # one popup at a time
+        self.effort = index
+
+    def open_agents(self, index: int = 0) -> None:
+        self.effort = None  # one popup at a time
+        self.agents = index
+
+
 class Repl:
     def __init__(
         self,
@@ -229,14 +252,10 @@ class Repl:
         self._convo_down = False  # … after a scroll down: the cursor then goes on the last line that fits below it
         self._convo_head = 0  # `Printer.lines` before the first message: the banner, said above the transcript
         self._echoed: list[str] = []  # under `metro`: inputs echoed before their message is in the list
-        # the viewer's rows per message (thinking included), by message index, warmed in the background
-        # from the end backwards; only the last VIEWER_TAIL messages are kept (the rest renders while the
-        # viewer is open and is dropped again when it closes — 54 MB for one session otherwise)
-        self._viewer_done: dict[int, tuple[Message, list[StyleAndTextTuples]]] = {}
-        self._viewer_open = False
-        self._viewer_key: tuple[Any, ...] | None = None
-        self._viewer_memo: list[StyleAndTextTuples] = []
-        self._warm_task: asyncio.Task | None = None
+        # the Ctrl-O viewer's rows per message (thinking included), warmed in the background from the
+        # end backwards (`transcript.ViewerCache`); its callbacks read the runtime and the printer as
+        # they are — both change under it (a swap, `/theme`)
+        self.viewer = ViewerCache(messages=lambda: self.rt.loop.messages, printer=lambda: self.printer, stopping=lambda: self.exiting)
         self.printer = Printer(
             out,
             ask=self._ask,
@@ -258,8 +277,7 @@ class Repl:
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
         self._tasks: set[asyncio.Task] = set()
         self._draft = ""  # typed text kept across the Ctrl-O detour
-        self.effort_pick: int | None = None  # index into EFFORT_LEVELS while the slider is open
-        self.agents_pick: int | None = None  # index into the sub-agents in flight while the menu is
+        self.popups = Popups()  # the effort slider and the sub-agents menu, one at a time (`effort_pick`, `agents_pick`)
         self._agent_history: SubAgent | None = None  # the one Enter opened, for the detour
         self._drawn = {self.rt.session.id}  # sessions whose rows this screen shows (live or replayed)
         self.rt.agents.on_change = self._agents_changed  # the bar, the menu: redraw on every change
@@ -346,6 +364,24 @@ class Repl:
 
             renderer.reset = stashing_reset  # type: ignore[method-assign]
             app._redraw = redraw  # type: ignore[method-assign]
+
+    # -- the popups -----------------------------------------------------------------------
+
+    @property
+    def effort_pick(self) -> int | None:  # the slider's index while open: what the bindings and the widgets read
+        return self.popups.effort
+
+    @effort_pick.setter
+    def effort_pick(self, index: int | None) -> None:
+        self.popups.effort = index
+
+    @property
+    def agents_pick(self) -> int | None:
+        return self.popups.agents
+
+    @agents_pick.setter
+    def agents_pick(self, index: int | None) -> None:
+        self.popups.agents = index
 
     # -- bindings -----------------------------------------------------------------------
 
@@ -669,7 +705,7 @@ class Repl:
         scrolled output above moves up while the list is open — and, a terminal being unable to
         unscroll, blank rows stay there after it closes, until the next output. Not a `Float`
         over those rows: a float cannot leave the layout region, which ends where the output
-        begins. Shown only while the input has the focus, the list is open and no effort slider
+        begins. Shown only while the input has the focus, the list is open and no popup
         covers the block; prompt_toolkit's own menu floats at the cursor inside the input
         container and is dropped in `_create_layout`."""
 
@@ -678,8 +714,7 @@ class Repl:
             return control is not None and get_app().layout.current_control is control
 
         popup = completion_menu(self.theme, max_rows=COMPLETION_ROWS)
-        slider = Condition(lambda: self.effort_pick is None)
-        open_ = Condition(focused) & has_completions & ~is_done & slider
+        open_ = Condition(focused) & has_completions & ~is_done & Condition(lambda: self.popups.none_open)  # no popup over the block
         return ConditionalContainer(popup, filter=open_)
 
     def _slash_input(self) -> Condition:
@@ -736,9 +771,8 @@ class Repl:
         if self.effort_pick is not None:
             self.effort_pick = None
         else:
-            self.agents_pick = None  # one popup at a time
             current = self.model.effort
-            self.effort_pick = EFFORT_LEVELS.index(current) if current in EFFORT_LEVELS else 0
+            self.popups.open_effort(EFFORT_LEVELS.index(current) if current in EFFORT_LEVELS else 0)
         self._invalidate()
 
     def _slide_effort(self, delta: int) -> None:
@@ -818,8 +852,7 @@ class Repl:
         if self.agents_pick is not None:
             self.agents_pick = None
         elif self.rt.agents.active:
-            self.effort_pick = None  # one popup at a time
-            self.agents_pick = 0
+            self.popups.open_agents()
         else:
             self.printer.message("no sub-agents running")
         self._invalidate()
@@ -1136,15 +1169,16 @@ class Repl:
             for note in await self.rt.session_start():
                 self.printer.note(f"metro: {note}")
             self._refresh_mcp_status()
-            # under `metro`: everything said so far — the banner, the resumed or restarted line, the MCP
-            # and hook notes — sits above the transcript and scrolls away with it; a tail note would
-            # stand under every output for the rest of the session
-            self._convo_head = len(self.printer.lines)
-            self._schedule_warm()  # the viewer's rows, rendered before the first Ctrl-O
+            self._anchor_head()  # the banner, the resumed or restarted line, the MCP and hook notes: the head
+            self.viewer.schedule_warm()  # the viewer's rows, rendered before the first Ctrl-O
             while not self.exiting:
                 if self.serialize_prompts:
                     await self._wait_idle()
-                self.model.refresh_git()
+                await asyncio.to_thread(self.model.refresh_git)  # two git calls: off the event loop, as the session scan is
+                if self.restart_why is not None and not self._running():  # due between prompts: no app was up to exit
+                    if await self._restart(self.restart_why, carry_draft=False):
+                        break
+                    continue
                 if not self._running():
                     self.model.set_activity(None)  # a turn still running keeps its indicator
                 self._sessions = None  # /resume completes the sessions as they are now
@@ -1179,14 +1213,12 @@ class Repl:
                     continue  # refused: the REPL goes on
         finally:
             self.exiting = True
-            if self._warm_task is not None:
-                self._warm_task.cancel()  # the viewer's background render: not needed on the way out
+            self.viewer.cancel()  # the viewer's background render: not needed on the way out
             if self._running():
                 self._cancel()
             await self._wait_idle()
             if not self._runtime_closed:  # a restart closed it on its way out (SessionEnd's reason: "restart")
-                await self.rt.session_end()
-                await self.rt.aclose()
+                await self.rt.aclose("exit")
             # the prompt block is gone: the last line says how to come back to this conversation
             # (a session that recorded nothing was never saved — there is no way back)
             if self.rt.session.started:
@@ -1242,131 +1274,42 @@ class Repl:
         """Ctrl-O: everything so far — prompts, full thinking, calls with results, the live turn,
         refreshed while the viewer is open. The Printer's writes wait behind it (`suspend`): the
         viewer owns the terminal, and a row written now would land on it. The lines come from the
-        per-message cache the warm-up fills (`_viewer_lines`): a cold open rendered every thinking
+        per-message cache the warm-up fills (`ViewerCache.lines`): a cold open rendered every thinking
         block through rich at once — 1.3 s on a 777-message session — and the 0.4 s poll re-rendered
         the lot each time; now the first frame joins the warmed tail, the rest renders in the
         background while the viewer is open (a dim row says how much is still coming), and the poll is
         a key compare."""
-        self._viewer_open = True  # the warm-up may render past the tail until the viewer closes
-        self._schedule_warm()
+        self.viewer.open = True  # the warm-up may render past the tail until the viewer closes
+        self.viewer.schedule_warm()
         self.printer.suspend()
         try:
             await show_transcript(
-                self._viewer_lines(),
+                self.viewer.lines(),
                 title=f" transcript · session {self.rt.session.id[:8]} ",
                 theme=self.printer.theme,
-                refresh=self._viewer_lines,
+                refresh=self.viewer.lines,
             )
         finally:
             self.printer.resume()
-            self._viewer_closed()
-
-    def _render_viewer_message(self, m: Message) -> list[StyleAndTextTuples]:
-        return render_transcript_lines(
-            [m],
-            color=rich_color_system(),
-            code_theme=self.printer.code_theme,  # `/theme` may have changed it since startup
-            theme=self.printer.theme,
-            thinking=True,
-        )
-
-    def _viewer_lines(self) -> list[StyleAndTextTuples]:
-        """The viewer's lines — thinking included — from the per-message cache (`_viewer_done`, by
-        message index), the live turn on top, memoised on the key and the cache's size. The end is
-        warmed first; what is not rendered yet is one dim row saying how much is still coming, filled
-        in by `_warm_viewer` while the viewer is open (the refresh poll picks it up)."""
-        printer = self.printer
-        messages = self.rt.loop.messages
-        key = (
-            len(messages),
-            len(printer.live_text),
-            len(printer.uncommitted_thinking),
-            printer.code_theme,
-            id(printer.theme),
-            len(self._viewer_done),
-        )
-        if key != self._viewer_key:
-            have = self._viewer_done
-            # rows of another list (a /resume, a /clear, a compaction) are not this one's: an index
-            # holds its message, or nothing
-            for i, (m, _) in list(have.items()):
-                if i >= len(messages) or messages[i] is not m:
-                    del have[i]
-            first = min(have) if have else len(messages)
-            body: list[StyleAndTextTuples] = []
-            if first > 0:
-                body += note_lines([(f"… {first} earlier messages are still rendering — the end is shown first", True)])
-            for i in range(first, len(messages)):
-                entry = have.get(i)
-                if entry is None:
-                    entry = (messages[i], self._render_viewer_message(messages[i]))
-                    have[i] = entry
-                body += entry[1]
-            body += render_transcript_lines(
-                [],
-                live_thinking=printer.uncommitted_thinking,
-                live_text=printer.live_text,
-                color=rich_color_system(),
-                code_theme=printer.code_theme,
-                theme=printer.theme,
-            )
-            self._viewer_memo = body
-            # the key as the cache stands after the fill, not as it was found: the rows rendered on
-            # demand changed its size, and the next ask must find the memo
-            self._viewer_key = (*key[:-1], len(have))
-        return self._viewer_memo
-
-    def _schedule_warm(self) -> None:
-        """Render the messages the viewer will show (thinking through rich) in the background, one
-        message per thread hop, newest first — the end it opens at; only the last VIEWER_TAIL while
-        the viewer is closed, the rest while it is open. Both scroll modes: the viewer is the same."""
-        task = self._warm_task
-        if task is None or task.done():
-            self._warm_task = asyncio.create_task(self._warm_viewer())
-
-    async def _warm_viewer(self) -> None:
-        color = rich_color_system()
-        while not self.exiting:
-            messages = self.rt.loop.messages
-            have = self._viewer_done
-            limit = 0 if self._viewer_open else max(0, len(messages) - VIEWER_TAIL)
-            index = next(
-                (i for i in range(len(messages) - 1, limit - 1, -1) if i not in have or have[i][0] is not messages[i]),
-                None,
-            )
-            if index is None:
-                return
-            m = messages[index]
-            lines = await asyncio.to_thread(
-                render_transcript_lines, [m], color=color, code_theme=self.printer.code_theme, theme=self.printer.theme, thinking=True
-            )
-            if (
-                index < len(self.rt.loop.messages)
-                and self.rt.loop.messages[index] is m
-                and self._viewer_done.get(index, (None,))[0] is not m
-            ):
-                self._viewer_done[index] = (m, lines)  # nobody rendered it meanwhile: take it
-            await asyncio.sleep(0.005)  # rich holds the GIL: spread the warm-up so the UI keeps its frames
-
-    def _viewer_closed(self) -> None:
-        """The viewer is gone: the rows rendered for it beyond the tail go too — the memo with them, it
-        held every line — and the lru keeps the blocks it can (the rest renders again next time)."""
-        self._viewer_open = False
-        self._viewer_memo = []
-        self._viewer_key = None
-        keep_from = max(0, len(self.rt.loop.messages) - VIEWER_TAIL)
-        self._viewer_done = {i: entry for i, entry in self._viewer_done.items() if i >= keep_from}
+            self.viewer.closed()
 
     def _reset_caches(self) -> None:
         """Another message list is in place (a swapped runtime, a resumed context): the rows rendered
         for the old one go — the caches check identity too, but holding another session's rows is
         memory for nothing."""
-        self._viewer_done = {}
-        self._viewer_key = None
-        self._viewer_memo = []
+        self.viewer.reset()
         self._convo_key = None
         self._convo_done = []
         self._echoed.clear()
+
+    def _anchor_head(self) -> None:
+        """A transcript begins — at the start of `run`, behind `/clear`, `/resume` — and everything
+        said so far is its head: the banner, the swap's own notes (the MCP servers reconnect and say
+        so again), the line naming the session. Under `scroll = metro` the head sits above the
+        messages and scrolls away with them; as tail notes they stood under every output for the
+        rest of the session."""
+        self._convo_head = len(self.printer.lines)
+        self._convo_key = None
 
     # -- restart: the sources are live in a new process, the session kept ---------------------------------
 
@@ -1392,7 +1335,7 @@ class Repl:
             return
         app.exit(result=_RESTART)
 
-    async def _restart(self, why: str) -> bool:
+    async def _restart(self, why: str, *, carry_draft: bool = True) -> bool:
         """Replace this process by `metro --resume <id>` (`restart_argv`, this start's flags): the
         session is closed as an exit closes it — SessionEnd hooks with the reason, MCP down — the
         terminal is left as it is: under `scroll = terminal` the page on screen is the context the
@@ -1411,10 +1354,11 @@ class Repl:
             return False
         sid = self.rt.session.id if self.rt.session.started else None  # nothing recorded: a fresh session, nothing to resume
         self.exiting = True
-        await self.rt.session_end(reason="restart")
-        await self.rt.aclose()
+        await self.rt.aclose("restart")
         self._runtime_closed = True
-        self.restart_draft = self.pt.default_buffer.text or None  # what was on the line: it goes along
+        # what was on the line goes along — unless no prompt is up (a restart that came due between
+        # prompts): the buffer then still holds the accepted input, which is no draft
+        self.restart_draft = (self.pt.default_buffer.text or None) if carry_draft else None
         self.printer.note(f"restarting metro ({why})" + (f" · session {sid}" if sid else ""))
         argv = list(self.restart_command) if self.restart_command is not None else restart_argv(sid)
         carry = {RESTART_ENV: "1", **({RESTART_DRAFT_ENV: self.restart_draft} if self.restart_draft else {})}
@@ -1592,22 +1536,9 @@ class Repl:
         ticker = asyncio.create_task(self._ticker())
         try:
             async for ev in loop.run_turn(text):
-                if isinstance(ev, TurnStep):
-                    self.model.api_turn = ev.api_turn
-                    self.model.step_started(ev.context_used)
-                elif isinstance(ev, StepUsage):
-                    self.model.step_usage(ev.usage, done=ev.done, chars=loop.streamed_chars)
-                elif isinstance(ev, Compaction):
-                    self.model.cached = 0  # a new prefix: nothing of it is in the cache yet, the next stand-in is the whole context
-                elif isinstance(ev, TurnFinished):
-                    u = ev.usage
-                    self.model.ctx_used = ev.context_used
-                    self.model.tokens_in += u.total_input
-                    self.model.tokens_out += u.output_tokens
-                    self.model.cache_read += u.cache_read_input_tokens
-                    self.model.cost_usd += ev.cost_usd
-                    if ev.cancelled:
-                        self.exit_code = 130
+                self.model.observe(ev, chars=loop.streamed_chars)  # the counts every front-end keeps
+                if isinstance(ev, TurnFinished) and ev.cancelled:
+                    self.exit_code = 130
                 elif isinstance(ev, LoopError):
                     self.exit_code = 1
                 if isinstance(ev, UserInjected):  # its message is in the list now: its pending echo goes, the others stay
@@ -1617,7 +1548,7 @@ class Repl:
                 elif isinstance(ev, TurnStarted):
                     self._echoed.clear()
                 if isinstance(ev, (TurnStarted, TurnStep)):
-                    self._schedule_warm()  # a message landed: its thinking renders in the background
+                    self.viewer.schedule_warm()  # a message landed: its thinking renders in the background
                 await self.printer.handle(ev)
                 self._invalidate()
         finally:
@@ -1751,9 +1682,9 @@ class Repl:
         return False
 
     async def _cmd_clear(self, args: str) -> bool:
-        self.rt.session.append("session_end", reason="clear")
-        await self._rebuild(build_runtime(self.cfg, self.cwd, on_activity=self._on_activity))
+        await self._rebuild(build_runtime(self.cfg, self.cwd, on_activity=self._on_activity), reason="clear")
         self.printer.message("started a new session")
+        self._anchor_head()
         return False
 
     async def _cmd_usage(self, args: str) -> bool:
@@ -1925,6 +1856,7 @@ class Repl:
             self._reset_caches()
             self._invalidate()
             self.printer.message(f"resumed the context {args} ({n} messages)")
+            self._anchor_head()
             return False
         try:  # a session by id, the latest by default
             meta = find_session(args or "latest", cwd=self.cwd if not args else None)
@@ -1932,8 +1864,9 @@ class Repl:
             self.printer.message(f"cannot resume: {e}")
             return False
         fresh = meta.id not in self._drawn  # a transcript this screen has not shown: draw it below
-        await self._rebuild(resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity))
+        await self._rebuild(resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity), reason="switch")
         self.printer.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
+        self._anchor_head()
         if fresh:
             self._replay()
         return False
@@ -1987,6 +1920,28 @@ class Repl:
                         self.printer.message(f"{where}: {hook.command}" + (f"  [{', '.join(notes)}]" if notes else ""))
             for problem in hooks.problems:
                 self.printer.message(f"  ! {problem}")
+        return False
+
+    async def _cmd_trust(self, args: str) -> bool:
+        """Mark this directory trusted (`config.trust_file`) and start a session that loads what
+        trust allows: the servers of `<cwd>/.mcp.json` and the project's settings hooks — a cloned
+        repo's own executable config, which no permission mode starts untrusted. The marker lives
+        under metro's home, not here (a repo cannot ship its own trust) and outside `allow_paths`
+        (the model cannot grant it). The session before stays on disk: `/resume <id>`."""
+        if cwd_trusted(self.cwd):
+            self.printer.message(f"already trusted: {self.cwd}")
+            return False
+        old = self.rt.session.id if self.rt.session.started else None
+        trust_file(self.cwd).parent.mkdir(parents=True, exist_ok=True)
+        trust_file(self.cwd).write_text(f"{self.cwd}\n")
+        settings = [d / name for d in project_dirs(self.cwd) for name in ("settings.json", "settings.local.json")]
+        if not (self.cwd / ".mcp.json").is_file() and not any(p.is_file() for p in settings):
+            self.printer.message(f"trusted {self.cwd} (no project config here yet: nothing new to load)")
+            return False
+        await self._rebuild(build_runtime(self.cfg, self.cwd, on_activity=self._on_activity), reason="trust")
+        back = f" (the one before: /resume {old})" if old else ""
+        self.printer.message(f"trusted {self.cwd} · started a new session with the project's config{back}")
+        self._anchor_head()
         return False
 
     def _saved_list(self) -> str:
@@ -2073,23 +2028,24 @@ class Repl:
             self.model.set_activity(None)
             self._invalidate()
 
-    async def _rebuild(self, runtime: Runtime) -> None:
-        """Swap in a fresh runtime: close the old one (MCP servers included), reconnect, rebind.
+    async def _rebuild(self, runtime: Runtime, *, reason: str = "exit") -> None:
+        """Swap in a fresh runtime: end the old one with `reason` (the session_end record and the
+        SessionEnd hooks, MCP down), reconnect, rebind.
 
         A Ctrl-C landing mid-swap (a queued /clear reconnecting MCP servers) waits for the swap
         and then takes effect: a half-swapped runtime is worse than a late cancel."""
         inside_drain = self.turn_task is asyncio.current_task()  # a queued /clear runs there
-        task = asyncio.ensure_future(self._swap(runtime, wait_idle=not inside_drain))
+        task = asyncio.ensure_future(self._swap(runtime, wait_idle=not inside_drain, reason=reason))
         try:
             await asyncio.shield(task)
         except asyncio.CancelledError:
             await task
             raise
 
-    async def _swap(self, runtime: Runtime, *, wait_idle: bool) -> None:
+    async def _swap(self, runtime: Runtime, *, wait_idle: bool, reason: str = "exit") -> None:
         if wait_idle:  # from the prompt loop: let a running drain finish first
             await self._wait_idle()
-        await self.rt.aclose()
+        await self.rt.aclose(reason)
         self.rt = runtime
         self._reset_caches()
         self.last_prompt = None
@@ -2149,6 +2105,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "btw": Repl._cmd_btw,
     "save": Repl._cmd_save,
     "hooks": Repl._cmd_hooks,
+    "trust": Repl._cmd_trust,
 }
 _unhandled = set(COMMANDS) - set(_HANDLERS)
 if _unhandled:

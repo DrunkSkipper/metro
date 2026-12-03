@@ -206,3 +206,21 @@ async def test_status_model_resumes_from_loop(tmp_path: Path) -> None:
     m.step_started(expected_input=160)
     assert m.step_counts(0) == (110, 0)  # the context less the cached prefix
     assert m.cost_usd == loop.cost_usd
+
+
+def test_observe_is_the_frontends_intake(tmp_path: Path) -> None:
+    """`observe` does what the REPL and the chat each did on the same events — the step's counts, the
+    session's totals; a front-end adds only what is its own (an exit code, an error line)."""
+    from metro.types import CompactionFinished, StepUsage, StopReason, TurnFinished, TurnStep, Usage
+
+    m = StatusModel(cwd=tmp_path)
+    m.observe(TurnStep(3, 160))
+    assert m.api_turn == 3 and m.step_counts(0) == (160, 0)
+    m.observe(StepUsage(Usage(input_tokens=10, cache_read_input_tokens=50), done=False))
+    m.observe(StepUsage(Usage(input_tokens=100, output_tokens=5, cache_read_input_tokens=50), done=True), chars=20)
+    assert (m.step_in, m.step_out, m.streaming) == (100, 5, False)
+    m.observe(TurnFinished(StopReason.END_TURN, Usage(100, 5, 50), 0.5, 2, False, 155))
+    assert (m.ctx_used, m.tokens_in, m.tokens_out, m.cache_read, m.cost_usd) == (155, 150, 5, 50, 0.5)
+    m.observe(CompactionFinished(155, 40))  # a new prefix: the next ↓ stand-in is the whole context, not less the old cache
+    m.observe(TurnStep(4, 40))
+    assert m.step_counts(0) == (40, 0)

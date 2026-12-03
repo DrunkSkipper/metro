@@ -1,5 +1,6 @@
 """Terminal text geometry: sanitising, display width, wrapping and cutting, the diff box's rows,
-markdown reduced to plain lines, and rich's markdown dressed in the theme.
+markdown reduced to plain lines, rich's markdown dressed in the theme, and a user message split
+into the typed words and the hooks' context.
 
 Pure functions over strings, shared by the `Printer` (`render.py`), the transcript viewer
 (`transcript.py`) and Telegram's converter: nothing here writes to a terminal.
@@ -31,6 +32,7 @@ __all__ = [
     "plain_markdown",
     "rich_theme",
     "safe_text",
+    "split_hook_note",
     "terminal_size",
     "thinking_lines",
 ]
@@ -319,3 +321,19 @@ def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
         first = lines[0]
         lines[0] = "…" + (first if cwidth(first) + 1 <= width else _tail(first, width - 1))
     return lines
+
+
+_HOOK_NOTE = re.compile(r"\n\nContext from a (\w+) hook, not typed by the user:\n")  # `HOOK_CONTEXT_NOTE`
+
+
+def split_hook_note(text: str) -> tuple[str, list[str]]:
+    """A user message with the hooks' context under it (what the model reads — a SessionStart note
+    follows the UserPromptSubmit one in the first message after a restart): the typed words, and each
+    context as its own row — `<event> hook: <text>` — so no renderer shows the plumbing as the
+    user's prompt."""
+    parts = _HOOK_NOTE.split(text)  # the typed words, then event, context, event, context…
+    notes = []
+    for i in range(1, len(parts), 2):
+        context = " ".join(part.strip() for part in parts[i + 1].split("\n") if part.strip())
+        notes.append(f"{parts[i]} hook: {context}")
+    return parts[0], notes

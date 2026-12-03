@@ -286,10 +286,13 @@ class MCPManager:
 # --- server specs: the JSON files + metro's config -----------------------------------
 
 
-def load_server_specs(cfg: Config, cwd: Path, home: Path | None = None, notes: list[str] | None = None) -> list[ServerSpec]:
+def load_server_specs(
+    cfg: Config, cwd: Path, home: Path | None = None, notes: list[str] | None = None, *, trusted: bool = False
+) -> list[ServerSpec]:
     """metro `[mcp.servers.*]` wins by name; otherwise the JSON files: `~/.metro/mcp.json` — user
     scope `mcpServers`, and `projects/<cwd>.mcpServers` (Claude Code's local scope, same shape) —
-    then `<cwd>/.mcp.json`."""
+    then `<cwd>/.mcp.json`, only in a trusted directory (`config.cwd_trusted`): a cloned repo can
+    carry one, and a server is a process metro starts before any permission check."""
     notes = notes if notes is not None else []
     raw: dict[str, tuple[dict[str, Any], str]] = {}
     config_file = (home or metro_dir()) / "mcp.json"
@@ -302,7 +305,11 @@ def load_server_specs(cfg: Config, cwd: Path, home: Path | None = None, notes: l
             _absorb(raw, notes, _object(project.get("mcpServers"), notes, f"{config_file}: projects.mcpServers"), "local")
     project_file = cwd / ".mcp.json"
     if project_file.is_file():
-        _absorb(raw, notes, _object(_read_object(project_file, notes).get("mcpServers"), notes, f"{project_file}: mcpServers"), "project")
+        servers = _object(_read_object(project_file, notes).get("mcpServers"), notes, f"{project_file}: mcpServers")
+        if trusted:
+            _absorb(raw, notes, servers, "project")
+        elif servers:
+            notes.append(f"{project_file}: skipped, the directory is not trusted (/trust)")
     specs: dict[str, ServerSpec] = {}
     for name, (s, scope) in raw.items():
         if name in cfg.mcp_disabled:

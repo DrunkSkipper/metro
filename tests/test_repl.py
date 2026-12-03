@@ -479,12 +479,11 @@ async def test_clear_and_resume_swap_the_runtime_completely(tmp_path: Path) -> N
 
 
 async def test_resume_resets_model_and_closes_old_runtime(tmp_path: Path) -> None:
-    from conftest import Say
+    from conftest import driver
 
-    first = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("one")]))
+    first = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
     out = io.StringIO()
-    repl = ScriptedRepl(Config(), tmp_path, script=["hi", ""], runtime=first, out=out, history=None)
-    await repl.run()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=first, out=out, history=None)  # never run(): the swap ends it
     old_mcp = FakeMCP()
     repl.rt.mcp = old_mcp
     repl.model.tokens_out = 999
@@ -494,9 +493,44 @@ async def test_resume_resets_model_and_closes_old_runtime(tmp_path: Path) -> Non
     second = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("two")]))
     second.mcp = FakeMCP()
     second.loop.messages = list(first.loop.messages)
-    await repl._rebuild(second)
+    await driver(repl).rebuild(second)
     assert old_mcp.closes == 1 and second.mcp.connects == 1
     assert repl.model.tokens_out == 0 and repl.model.cost_usd == 0.0 and repl.last_prompt is None
+
+
+async def test_trust_loads_the_project_s_hooks_in_a_new_session(tmp_path: Path) -> None:
+    """Untrusted, the project's settings hooks are not loaded and a note says so; `/trust` writes the
+    marker under metro's home and swaps in a session that loads them."""
+    from metro.config import cwd_trusted
+
+    (tmp_path / ".metro").mkdir()
+    (tmp_path / ".metro" / "settings.json").write_text('{"hooks": {"Stop": [{"hooks": [{"command": "true"}]}]}}')
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(no_mcp=True), tmp_path, script=["/trust", ""], out=out, history=None)
+    assert not repl.rt.hooks.has("Stop") and any("not trusted" in n for n in repl.rt.hook_notes)
+    await repl.run()
+    assert cwd_trusted(tmp_path) and repl.rt.hooks.has("Stop") and repl.rt.hook_notes == []
+    assert "trusted" in out.getvalue()
+
+
+def test_popups_exclude_each_other(tmp_path: Path) -> None:
+    """One popup at a time, written in one place: opening the slider closes the menu and the other way
+    round; the Repl's `effort_pick` / `agents_pick` are the same state."""
+    from metro.repl import Popups
+
+    popups = Popups()
+    assert popups.none_open
+    popups.open_agents(2)
+    popups.open_effort(1)
+    assert (popups.effort, popups.agents, popups.none_open) == (1, None, False)
+    popups.open_agents()
+    assert (popups.effort, popups.agents) == (None, 0)
+    popups.agents = None
+    assert popups.none_open
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], out=out, history=None)
+    repl.effort_pick = 2  # what the slider test does to prove a binding's filter: the pick is the popup's state
+    assert repl.popups.effort == 2 and not repl.popups.none_open
 
 
 async def test_compact_is_cancel_safe_and_refreshes_ctx(tmp_path: Path) -> None:
@@ -2266,15 +2300,68 @@ async def test_under_scroll_metro_the_stream_stays_empty_and_the_window_holds_th
     assert out.getvalue() == "" and "> hi" in "\n".join(fragment_list_to_text(line) for line in repl2._conversation_lines())
 
 
+async def test_under_scroll_metro_a_new_transcript_anchors_the_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`scroll = metro`: `/clear` and `/resume` begin a transcript, and what they say — the MCP servers
+    reconnect and say so again, `started a new session`, `resumed …` — is its head, above the new
+    messages as the startup notes are (`_anchor_head`); left as tail notes they stood under every
+    output for the rest of the session."""
+    from conftest import collect
+
+    import metro.repl as repl_mod
+
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
+
+    # /clear: the head ends with its line; the new session's turn is under it, the old one's rows gone
+    fake = FakeProvider([Call("Bash", {"command": "echo hi"}), Say("hello there"), Say("hello again")])
+    monkeypatch.setattr(
+        repl_mod, "build_runtime", lambda c, cwd, on_activity=None, **kw: build_runtime(c, cwd, provider=fake, on_activity=on_activity)
+    )
+    repl = ScriptedRepl(
+        cfg,
+        tmp_path,
+        script=["hi", "/clear", "again", "/exit"],
+        scroll="metro",
+        runtime=build_runtime(cfg, tmp_path, provider=fake),
+        out=io.StringIO(),
+        history=None,
+    )
+    assert await repl.run() == 0
+    rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
+    head = repl._convo_head
+    assert head == len(repl.printer.lines) == 3 and rows[head - 1] == "started a new session"
+    assert rows[0].startswith("metro 0.1.0") and "> again" in rows[head:] and "hello again" in rows[head:]
+    assert "> hi" not in rows and "hello there" not in rows
+
+    # /resume <id>: the other session's transcript is under the `resumed` line, as the head's last row
+    a = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("one")]))
+    await collect(a.loop, "hi")
+    await a.aclose()
+    fake = FakeProvider([Say("two"), Say("back again")])
+    monkeypatch.setattr(repl_mod, "resume_runtime", lambda c, meta, **kw: resume_runtime(c, meta, provider=fake, **kw))
+    repl = ScriptedRepl(
+        cfg,
+        tmp_path,
+        script=["two", f"/resume {a.session.id}", "back", "/exit"],
+        scroll="metro",
+        runtime=build_runtime(cfg, tmp_path, provider=fake),
+        out=io.StringIO(),
+        history=None,
+    )
+    assert await repl.run() == 0
+    rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
+    head = repl._convo_head
+    assert head == len(repl.printer.lines) and rows[head - 1] == f"resumed {a.session.id} (2 messages)"
+    assert "> hi" in rows[head:] and "back again" in rows[head:] and "> two" not in rows
+
+
 async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
-    """The viewer's lines are rendered per message in the background (`_warm_viewer`): newest first,
+    """The viewer's lines are rendered per message in the background (`ViewerCache`): newest first,
     and only the last VIEWER_TAIL messages while the viewer is closed — a few screens, not the
     session; the rest renders while it is open and is dropped when it closes. What the viewer shows
     is exactly `render_transcript_lines` over the whole list with the thinking (the gaps render on
     demand, under a dim row saying how much is still coming), and the open poll (0.4 s) is a key
     compare, not a re-render."""
-    from metro.repl import VIEWER_TAIL
-    from metro.transcript import render_transcript_lines, rich_color_system
+    from metro.transcript import VIEWER_TAIL, render_transcript_lines, rich_color_system
     from metro.types import Role, TextBlock, Usage, user_message
 
     # a resumed session past the tail: the warm-up renders the newest VIEWER_TAIL, nothing older
@@ -2284,22 +2371,22 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
     rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]), messages=many)
     repl = Repl(replace(cfg, scroll="terminal"), tmp_path, runtime=rt, out=io.StringIO(), history=None)
-    repl._schedule_warm()
-    await repl._warm_task
+    repl.viewer.schedule_warm()
+    await repl.viewer.task
     n = len(many)
-    assert sorted(repl._viewer_done) == list(range(n - VIEWER_TAIL, n))  # the end, newest first; nothing older
-    lines = repl._viewer_lines()
+    assert sorted(repl.viewer.done) == list(range(n - VIEWER_TAIL, n))  # the end, newest first; nothing older
+    lines = repl.viewer.lines()
     color = rich_color_system()
     assert fragment_list_to_text(lines[0]).startswith(f"… {n - VIEWER_TAIL} earlier messages are still rendering")
     tail = render_transcript_lines(many[n - VIEWER_TAIL :], color=color, code_theme=repl.printer.code_theme, theme=repl.printer.theme)
     assert lines[1:] == tail  # the warmed tail under the row, as the whole-list render would show it
-    repl._viewer_open = True  # the viewer is up: the rest renders in the background
-    repl._schedule_warm()
-    await repl._warm_task
+    repl.viewer.open = True  # the viewer is up: the rest renders in the background
+    repl.viewer.schedule_warm()
+    await repl.viewer.task
     whole = render_transcript_lines(many, color=color, code_theme=repl.printer.code_theme, theme=repl.printer.theme)
-    assert repl._viewer_lines() == whole  # the row is gone, everything is there
-    repl._viewer_closed()
-    assert sorted(repl._viewer_done) == list(range(n - VIEWER_TAIL, n)) and repl._viewer_memo == []  # back to the tail, the memo gone
+    assert repl.viewer.lines() == whole  # the row is gone, everything is there
+    repl.viewer.closed()
+    assert sorted(repl.viewer.done) == list(range(n - VIEWER_TAIL, n)) and repl.viewer.memo == []  # back to the tail, the memo gone
 
     # a live turn: the warmed rows are what the viewer shows, thinking included
     rt = build_runtime(
@@ -2307,8 +2394,8 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     )
     live = ScriptedRepl(cfg, tmp_path, script=["hi", "/exit"], runtime=rt, out=io.StringIO(), history=None)
     await live.run()
-    lines = live._viewer_lines()
-    first = min(live._viewer_done) if live._viewer_done else len(rt.loop.messages)  # the warm-up stopped at exit
+    lines = live.viewer.lines()
+    first = min(live.viewer.done) if live.viewer.done else len(rt.loop.messages)  # the warm-up stopped at exit
     shown = lines[1:] if first else lines
     whole = render_transcript_lines(
         rt.loop.messages[first:], color=rich_color_system(), code_theme=live.printer.code_theme, theme=live.printer.theme
@@ -2316,4 +2403,4 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     assert shown == whole and (not first or "earlier messages are still rendering" in fragment_list_to_text(lines[0]))
     text = "\n".join(fragment_list_to_text(line) for line in lines)
     assert "✻ let me think" in text and "hello there" in text
-    assert live._viewer_lines() is lines  # memoised: the poll compares the key, not the rows
+    assert live.viewer.lines() is lines  # memoised: the poll compares the key, not the rows

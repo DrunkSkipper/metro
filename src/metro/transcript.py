@@ -52,7 +52,7 @@ from rich.console import Console
 
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
-from metro.text import diff_box, model_markdown, rich_theme, safe_text
+from metro.text import diff_box, model_markdown, rich_theme, safe_text, split_hook_note
 from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
     SUMMARY_OPEN,
@@ -213,23 +213,6 @@ def _plain(lines: Sequence[str], cls: str) -> list[StyleAndTextTuples]:
     return [[(_class(cls), line.expandtabs(4))] for line in lines]
 
 
-_HOOK_NOTE = re.compile(r"\n\nContext from a (\w+) hook, not typed by the user:\n")
-
-
-def _split_hook_note(text: str) -> tuple[str, list[str]]:
-    """A user message with the hooks' context under it (`HOOK_CONTEXT_NOTE`, what the model reads —
-    a SessionStart note follows the UserPromptSubmit one in the first message after a restart): the
-    typed words, and each context as its own row — `<event> hook: <text>` — so the viewer and the
-    conversation window do not show the plumbing as the user's prompt (the printed REPL echoed the
-    typed words alone; the window renders the message)."""
-    parts = _HOOK_NOTE.split(text)  # the typed words, then event, context, event, context…
-    notes = []
-    for i in range(1, len(parts), 2):
-        context = " ".join(part.strip() for part in parts[i + 1].split("\n") if part.strip())
-        notes.append(f"{parts[i]} hook: {context}")
-    return parts[0], notes
-
-
 def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTextTuples]:
     """A write tool's result whole (`ToolResultBlock.diff` — never cut at MAX_RESULT_LINES, the
     change is the point): the summary as the `⎿` line, then the box of `diff_box` like the
@@ -261,6 +244,133 @@ def _diff_block(r: ToolResultBlock, width: int | None = None) -> list[StyleAndTe
     return out
 
 
+VIEWER_TAIL = 40  # messages whose viewer rows (thinking included) stay rendered: the end it opens at, a few screens past it
+
+
+class ViewerCache:
+    """The Ctrl-O viewer's rows, per message: `done` keeps (message, lines) by index — rendered in
+    the background newest first (`warm`), only the last VIEWER_TAIL while the viewer is closed —
+    and `lines()` joins them under the live turn, memoised on the key and the cache's size. The
+    callbacks lend the message list (the loop's, read as it is), the Printer (the live text, the
+    thinking, the themes) and the stopping flag. A cold open rendered every thinking block through
+    rich at once — 1.3 s on a 777-message session, 54 MB for one session's rows: the first frame
+    joins the warmed tail, the rest renders while the viewer is open (a dim row says how much is
+    still coming), and the viewer's poll is a key compare."""
+
+    def __init__(self, *, messages: Callable[[], list[Message]], printer: Callable[[], Any], stopping: Callable[[], bool]) -> None:
+        self._messages, self._printer, self._stopping = messages, printer, stopping
+        self.open = False  # the viewer is up: the warm-up may render past the tail until it closes
+        self.done: dict[int, tuple[Message, list[StyleAndTextTuples]]] = {}
+        self.memo: list[StyleAndTextTuples] = []
+        self._key: tuple[Any, ...] | None = None
+        self._task: asyncio.Task[None] | None = None
+
+    @property
+    def task(self) -> asyncio.Task[None] | None:
+        return self._task
+
+    def render(self, m: Message) -> list[StyleAndTextTuples]:
+        printer = self._printer()  # `/theme` may have changed them since startup
+        return render_transcript_lines([m], color=rich_color_system(), code_theme=printer.code_theme, theme=printer.theme, thinking=True)
+
+    def lines(self) -> list[StyleAndTextTuples]:
+        """The viewer's lines — thinking included — from the cache, the live turn on top, memoised on
+        the key and the cache's size. The end is warmed first; what is not rendered yet is one dim
+        row saying how much is still coming, filled in by `warm` while the viewer is open (the
+        refresh poll picks it up)."""
+        printer = self._printer()
+        messages = self._messages()
+        key = (
+            len(messages),
+            len(printer.live_text),
+            len(printer.uncommitted_thinking),
+            printer.code_theme,
+            id(printer.theme),
+            len(self.done),
+        )
+        if key != self._key:
+            have = self.done
+            # rows of another list (a /resume, a /clear, a compaction) are not this one's: an index
+            # holds its message, or nothing
+            for i, (m, _) in list(have.items()):
+                if i >= len(messages) or messages[i] is not m:
+                    del have[i]
+            first = min(have) if have else len(messages)
+            body: list[StyleAndTextTuples] = []
+            if first > 0:
+                body += note_lines([(f"… {first} earlier messages are still rendering — the end is shown first", True)])
+            for i in range(first, len(messages)):
+                entry = have.get(i)
+                if entry is None:
+                    entry = (messages[i], self.render(messages[i]))
+                    have[i] = entry
+                body += entry[1]
+            body += render_transcript_lines(
+                [],
+                live_thinking=printer.uncommitted_thinking,
+                live_text=printer.live_text,
+                color=rich_color_system(),
+                code_theme=printer.code_theme,
+                theme=printer.theme,
+            )
+            self.memo = body
+            # the key as the cache stands after the fill, not as it was found: the rows rendered on
+            # demand changed its size, and the next ask must find the memo
+            self._key = (*key[:-1], len(have))
+        return self.memo
+
+    def schedule_warm(self) -> None:
+        """Render the messages the viewer will show (thinking through rich) in the background, one
+        message per thread hop, newest first — the end it opens at; only the last VIEWER_TAIL while
+        the viewer is closed, the rest while it is open. Both scroll modes: the viewer is the same."""
+        if self._task is None or self._task.done():
+            self._task = asyncio.create_task(self._warm())
+
+    async def _warm(self) -> None:
+        color = rich_color_system()
+        while not self._stopping():
+            messages = self._messages()
+            printer = self._printer()
+            have = self.done
+            limit = 0 if self.open else max(0, len(messages) - VIEWER_TAIL)
+            index = next(
+                (i for i in range(len(messages) - 1, limit - 1, -1) if i not in have or have[i][0] is not messages[i]),
+                None,
+            )
+            if index is None:
+                return
+            m = messages[index]
+            lines = await asyncio.to_thread(
+                render_transcript_lines, [m], color=color, code_theme=printer.code_theme, theme=printer.theme, thinking=True
+            )
+            now = self._messages()
+            if index < len(now) and now[index] is m and self.done.get(index, (None,))[0] is not m:
+                self.done[index] = (m, lines)  # nobody rendered it meanwhile: take it
+            await asyncio.sleep(0.005)  # rich holds the GIL: spread the warm-up so the UI keeps its frames
+
+    def closed(self) -> None:
+        """The viewer is gone: the rows rendered for it beyond the tail go too — the memo with them,
+        it held every line — and the lru keeps the blocks it can (the rest renders again next time)."""
+        self.open = False
+        self.memo = []
+        self._key = None
+        keep_from = max(0, len(self._messages()) - VIEWER_TAIL)
+        self.done = {i: entry for i, entry in self.done.items() if i >= keep_from}
+
+    def reset(self) -> None:
+        """Another message list is in place (a swapped runtime, a resumed context): the rows rendered
+        for the old one go — the cache checks identity too, but holding another session's rows is
+        memory for nothing."""
+        self.done = {}
+        self._key = None
+        self.memo = []
+
+    def cancel(self) -> None:
+        """The way out: the background render is not needed anymore."""
+        if self._task is not None:
+            self._task.cancel()
+
+
 def render_transcript_lines(
     messages: Sequence[Message],
     *,
@@ -273,8 +383,9 @@ def render_transcript_lines(
 ) -> list[StyleAndTextTuples]:
     """The transcript as fragment lines; `live_*` is the turn in progress, `color` rich's colour
     system for the markdown (None = structure without colour), `theme` the one its rules wear;
-    `thinking=False` leaves the thought entries out (the REPL's conversation window: its block has
-    the live tail, Ctrl-O the rest)."""
+    `thinking=False` leaves the thought entries and the hooks' context rows out (the REPL's
+    conversation window: its block has the live tail, Ctrl-O the rest — and the plumbing the model
+    reads; the iTerm status hook answers every prompt, and its row stood under each one)."""
     md = markdown_lines
     out: list[StyleAndTextTuples] = []
     for m in messages:
@@ -296,13 +407,14 @@ def render_transcript_lines(
                 out += _plain(["⚙ compacted — the summary the context carries:", *body.split("\n")], NOTE)
                 out.append([("", "")])
             elif text.strip():
-                typed, hooks = _split_hook_note(text)
+                typed, hooks = split_hook_note(text)
                 out += [
                     [("", "")],
                     *_marked(_plain(typed.strip().split("\n"), USER), "> ", USER),
                 ]
-                for note in hooks:  # each hook's context rides on the message: one dim row, not the user's words
-                    out += _marked(_plain([note], HOOK), "⚙ ", HOOK)
+                if thinking:  # each hook's context rides on the message: the viewer's dim row, as the thinking is
+                    for note in hooks:
+                        out += _marked(_plain([note], HOOK), "⚙ ", HOOK)
                 out.append([("", "")])
             continue
         for b in m.content:

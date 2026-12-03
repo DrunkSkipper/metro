@@ -48,7 +48,9 @@ the one thing metro still reads under `~/.claude`) at another, and strips the ke
   `collect(loop, prompt)` runs a turn and auto-answers permission asks (`answer=False` denies).
 - `build_runtime(Config(), tmp_path, provider=fake)` wires the *real* runtime around a fake
   provider (used by the REPL tests via `ScriptedRepl`, which overrides `_prompt()` and writes
-  to `io.StringIO()`). `FakeTool` (`is_read_only`, `delay`, `block`, `error`), `AllowAll`,
+  to `io.StringIO()`); a test that must drive `Repl` internals goes through `ReplDriver`
+  (`driver(repl)` in conftest: start_turn, cancel, wait_idle, submit_during_turn, enqueue, run_input,
+  answer, rebuild) — the one place that knows their names. `FakeTool` (`is_read_only`, `delay`, `block`, `error`), `AllowAll`,
   `retryable()`.
 - `fast_sleep` fixture makes `asyncio.sleep` instant and records the requested delays —
   `retry_call` resolves `sleep` per call for exactly this reason; never bind it as a default arg.
@@ -102,7 +104,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **`app.py` is the wiring** every frontend goes through: config → provider → skills →
   instructions/memory → *frozen* system prompt → tools → `PermissionPolicy` (with
   `AutoModeClassifier` attached as `.auto`) → `MCPManager` → `Compactor` → `AgentLoop` →
-  `Runtime`. `resume_runtime` reuses the session's frozen prompt and repairs the transcript tail.
+  `Runtime`. `resume_runtime` reuses the session's frozen prompt and repairs the transcript tail. Every way a
+  runtime ends is `Runtime.aclose(reason=…)` — the `session_end` record, the SessionEnd hooks, then
+  the closes; never a by-hand record or a second close (it is idempotent); a project's executable
+  config (`.mcp.json` servers, settings hooks) loads only where `config.cwd_trusted(cwd)` is true.
   A frontend built around an existing loop gets the loop's activity through `AgentLoop.on_activity`
   (a property; the REPL and Telegram both set it).
   Permission asks reach the frontend as `PermissionRequest.future`; each frontend resolves it
@@ -166,8 +171,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `to_sdk_tools`) because tools render before the system prompt. Don't introduce per-request
   variation into anything that precedes the message list.
 - **Sessions** are append-only JSONL under `$METRO_DIR/sessions/` (default `~/.metro`): records
-  `session_start`, `turn_start`, `message`, `tool_result`, `turn_end`, `compaction`,
-  `session_resume`. `replay()` rebuilds the message list (applying compaction records); the
+  `session_start`, `turn_start`, `message`, `tool_result`, `turn_end`, `turn_error` (every
+  `LoopError`: the audit log says why a turn ended), `hook_error`, `compaction`, `session_resume`,
+  `session_end` (`Runtime.aclose(reason=…)` — the one way a runtime ends: the record, the SessionEnd
+  hooks, then the closes; a bare `aclose()` only closes, the Telegram front-end's path until phase 2).
+  `replay()` rebuilds the message list (applying compaction records); the
   transcript is also the audit log (`metro sessions <id> --dump`). A `tool_result` block records its
   `duration_ms` and `truncated` with the message, as it does `summary` and `diff` — the frontends'
   rows, never on the wire. A new session's file is
@@ -185,12 +193,16 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   close the exit stack from another task; tools become
   `mcp__<server>__<tool>` with `$ref`-stripped schemas; server stderr →
   `~/.metro/logs/mcp-<name>.log`. Server specs: metro's `[mcp.servers.*]` wins by name over
-  `~/.metro/mcp.json` (user + `projects/<cwd>` local scope) and `<cwd>/.mcp.json`;
+  `~/.metro/mcp.json` (user + `projects/<cwd>` local scope) and `<cwd>/.mcp.json` — the project
+  file only in a trusted directory (`config.cwd_trusted`; `/trust` writes the marker
+  `projects/<slug>/trusted` under `~/.metro`, outside `allow_paths`, and swaps in a session that loads
+  it; untrusted: read, skipped, a note at the start — the same gate as the project's hook files);
   stdio transport only.
 - **Hooks** (`hooks.py`) are Claude Code's format, from metro's own settings files
   (`~/.metro/settings.json`, then `<cwd>/.metro/settings.json`, `<cwd>/.claude/settings.json`,
   `.metro/settings.local.json`, `.claude/settings.local.json`; `Hooks.load`, concatenated per
-  event; malformed entries → `problems`, said at startup). `Hooks.run(event, data, tool_name=)`
+  event — the project's files only in a trusted directory, untrusted they are `Hooks.skipped`, a
+  note at the start; malformed entries → `problems`, said at startup). `Hooks.run(event, data, tool_name=)`
   fires the matching commands (`matcher`, `async`) with Claude Code's JSON + newline on stdin,
   bounded by `timeout`, in the hook's own process group, and returns a `HookOutcome`: all hooks
   run, the **first** block (exit 2) is kept (`message`), exits 0 give `context` and a JSON
@@ -198,7 +210,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   metro cannot ask after its rules — and Stop/SubagentStop's top-level `decision: block`), the
   rest are `errors` → `HookNotice` events (a dim `⚠` line). The loop's moments: UserPromptSubmit
   at the top of `run_turn` (a block → `LoopError`, nothing appended; context → `HOOK_CONTEXT_NOTE`
-  under the prompt), PreToolUse after the permission decisions (a denial is `finished[i]` with an
+  under the prompt), PreToolUse after the permission decisions — one run per call, in parallel, the
+  answers in model order (a denial is `finished[i]` with an
   error output, permission `"hook"` in the record, so the pairing holds), PostToolUse in `one(i)`
   (a block appended to the content as `[PostToolUse hook]`), PermissionRequest + Notification
   before a `PermissionRequest` is yielded, Stop after `_steps` ended with END_TURN (`block` →
@@ -403,10 +416,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   rows); `layout.BottomPromptSession(conversation=…, conversation_cursor=…)` builds the filler as a
   `Window(ConversationControl)` over the rows above the block, and `Repl._conversation` renders them
   — memoised on (messages, live text, notes, theme) — message by message through
-  `render_transcript_lines([m], thinking=False)` (the viewer's rows; the block's pane keeps the live
-  thinking tail, Ctrl-O the rest; each hook's context under a prompt is one dim `⚙ <event> hook: …`
-  row, `_split_hook_note` — a SessionStart note follows the UserPromptSubmit one after a restart —
-  the printed REPL echoed the typed words alone), the finished messages'
+  `render_transcript_lines([m], thinking=False)` (the viewer's rows minus what only Ctrl-O shows:
+  the thinking — the block's pane keeps the live tail — and a hook's context under a prompt, which is
+  one dim `⚙ <event> hook: …` row there (`text.split_hook_note`; a SessionStart note follows the
+  UserPromptSubmit one after a restart); the window shows the typed words alone, as the printed REPL
+  echoed them — the iTerm status hook answers every prompt, and its row stood under each one), the
+  finished messages'
   lines kept across rebuilds (`_convo_done`: a streaming delta re-renders the live message alone;
   re-rendering 500 messages per delta was 32 ms), and `ConversationControl` (a `UIControl`) reads
   the lines per frame as they are (`conversation=_conversation_lines`: no joined text to split —
@@ -429,12 +444,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   no-op: the window has the list) and a restart's successor hard-clears like a fresh start (the
   window has the list too); the viewer's block classes ride the app style (`_ui_style` merges
   `viewer_style`). **What the window shows besides the list**: the startup notes — banner, the
-  resumed/restarted line, the MCP and hook notes — are head notes (`_convo_head`, set after the last
-  of them): above the transcript, gone with the scroll (as tail notes they stood under every output);
+  resumed/restarted line, the MCP and hook notes — are head notes (`_anchor_head`, after the last of
+  them — and again after the line `/clear` or `/resume` names a transcript, whose reconnected MCP
+  notes and `started a new session` were tail notes under every output): above the transcript, gone
+  with the scroll (as tail notes they stood under every output);
   a prompt typed during a turn is a pending `> … (joins the running turn)` row at once (`_echoed`,
   `echo_lines`; cleared when its message lands — the printed REPL echoed it, the window renders the
-  list, where it lands a step later); each hook's context under a prompt is one dim `⚙ <event> hook: …`
-  row. **Enter must not move the screen**: the layout owns the whole screen, so before every prompt
+  list, where it lands a step later); a hook's context under a prompt is not a row here — Ctrl-O's, like
+  the thinking. **Enter must not move the screen**: the layout owns the whole screen, so before every prompt
   `Printer.home()` puts the cursor on the top row (`erase_when_done` off: the block is not erased),
   the app's done-state redraw is skipped (its `\r\n` below the layout scrolls the page up one row
   per Enter), and the renderer's last screen is kept across its per-run reset and handed back

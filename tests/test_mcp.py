@@ -76,7 +76,7 @@ def test_load_server_specs_merges_the_json_scopes(tmp_path: Path, monkeypatch: p
     cfg.mcp_disabled = ["disabled-one"]
     cfg.mcp_servers = {"gitlab": {"command": "my-gitlab", "trust": "read_only"}}
     notes: list[str] = []
-    specs = {s.name: s for s in load_server_specs(cfg, cwd, home, notes)}
+    specs = {s.name: s for s in load_server_specs(cfg, cwd, home, notes, trusted=True)}
     assert set(specs) == {"codegraph", "gitlab", "local-only", "proj"}
     assert specs["gitlab"].command == "my-gitlab" and specs["gitlab"].trust == "read_only"  # metro wins
     assert specs["codegraph"].env == {"K": "1"} and specs["codegraph"].args == [
@@ -110,8 +110,11 @@ def test_load_server_specs_survives_json_that_is_not_an_object(tmp_path: Path) -
     (home / "mcp.json").write_text(json.dumps({"mcpServers": "nope", "projects": {str(cwd.resolve()): {"mcpServers": 7}}}))
     (cwd / ".mcp.json").write_text(json.dumps({"mcpServers": {"late": {"command": "true"}}}))
     notes = []
-    assert [s.name for s in load_server_specs(Config(), cwd, home, notes)] == ["late"]
+    assert [s.name for s in load_server_specs(Config(), cwd, home, notes, trusted=True)] == ["late"]
     assert sum("not an object" in n for n in notes) == 2
+    notes = []
+    assert load_server_specs(Config(), cwd, home, notes) == []  # untrusted (the default): read, said, never started
+    assert notes[-1] == f"{cwd / '.mcp.json'}: skipped, the directory is not trusted (/trust)"
 
 
 @pytest.mark.slow

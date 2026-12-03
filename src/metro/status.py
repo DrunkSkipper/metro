@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from metro.types import Usage
+from metro.types import CompactionFinished, StepUsage, TurnFinished, TurnStep, UIEvent, Usage
 
 if TYPE_CHECKING:
     from prompt_toolkit.styles import BaseStyle
@@ -145,6 +145,25 @@ class StatusModel:
         self.cost_usd = loop.cost_usd
         self.turn = loop.turn
         self.cached = loop.last_cached_input
+
+    def observe(self, ev: UIEvent, *, chars: int = 0) -> None:
+        """What every front-end does with a turn's events: the step's counts as the API reports
+        them (`TurnStep`, `StepUsage` — `chars` the loop's streamed estimate between reports), the
+        cache gone after a compaction, and the session's totals at the end. What a front-end adds on
+        top — an exit code, a chat's error line — is its own."""
+        if isinstance(ev, TurnStep):
+            self.api_turn = ev.api_turn
+            self.step_started(ev.context_used)
+        elif isinstance(ev, StepUsage):
+            self.step_usage(ev.usage, done=ev.done, chars=chars)
+        elif isinstance(ev, CompactionFinished):
+            self.cached = 0  # a new prefix: nothing of it is in the cache yet, the next stand-in is the whole context
+        elif isinstance(ev, TurnFinished):
+            self.ctx_used = ev.context_used
+            self.tokens_in += ev.usage.total_input
+            self.tokens_out += ev.usage.output_tokens
+            self.cache_read += ev.usage.cache_read_input_tokens
+            self.cost_usd += ev.cost_usd
 
     def refresh_git(self) -> None:
         """Called once per prompt (two git calls), never on a tick."""

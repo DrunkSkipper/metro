@@ -1714,3 +1714,73 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   plus a heredoc and more `sed -i` on /tmp scripts. Wrong on both counts (the rule, and the user's
   new one about /tmp); the memory now says `notes/scratch/` and `Update` only.
 - next: the exit replay + `/export`; port the pty suite to the viewer's rows.
+
+## 2026-12-03 — `/clear` and `/resume` anchor the head; an architecture-review skill
+- did: the user reported the startup notes at the end of the screen "no matter what": `_swap`
+  reconnects the MCP servers and reprints their notes, `/clear` says `started a new session` — both
+  after `_convo_head` was fixed at startup, so tail notes under every output of the new session.
+  `Repl._anchor_head()` (the head is everything said so far; the memo key dropped), called from
+  `run`, `/clear`, `/resume <id>` and `/resume <context>`;
+  `test_under_scroll_metro_a_new_transcript_anchors_the_head` pins both commands (the old code
+  fails it: head 2, lines 3). Also `~/.metro/skills/architecture-review/SKILL.md` — the architect's
+  review as a skill: the map from the code, the drivers, six views, scenarios, each finding's origin
+  (deliberate / accidental / expired), what to preserve, a JSON block.
+- learned: an index "set once at startup" into an append-only list is wrong the moment a second
+  transcript can begin on the same screen — anchor it where the transcript begins, not the screen.
+- broke: nothing.
+- next: the exit replay + `/export`; port the pty suite to the viewer's rows (unchanged).
+
+## 2026-12-03 — the hook row is the viewer's, not the window's
+- did: the user: "I still see this after every prompt" — `⚙ UserPromptSubmit hook: Session status
+  updated.` under every prompt, the third report of that row (the first two were read as "it is shown
+  as my words" and "two notes in one row", and restyled). The iTerm status hook (`cc-status`, on
+  every event in `~/.metro/settings.json`) prints that line to stdout — Claude Code's UserPromptSubmit
+  context — so each prompt carried it and the window rendered the message. The rows follow `thinking`
+  now: `render_transcript_lines(…, thinking=False)` — the conversation window — shows the typed
+  words alone, the viewer one dim row per hook. The printed replay (`Printer.replay`, under
+  `--scroll terminal`) still had the first bug: it printed the whole message as the prompt; it splits
+  too now. The split moved to `text.split_hook_note` (both renderers; `text.py` imports neither).
+  Tests: `test_a_hook_note_under_a_prompt_is_the_viewers_row`, the replay test's second prompt.
+  Docs: CLAUDE.md, README (the hooks section, a decisions-log row).
+- learned: a complaint seen twice about the same row was a request to remove it, not to restyle it —
+  when the third arrives, read the two before it as one ask. A flag named for one hidden thing
+  (`thinking`) is the viewer's contract with the window; a second hidden thing belongs under it, not
+  beside it. And an empty heredoc slipped out of habit (`cat >> file <<'EOF'` with nothing in it —
+  zero bytes appended, checked with `od`); the memory says `Update` only.
+- broke: nothing.
+- next: the exit replay + `/export`; port the pty suite to the viewer's rows (unchanged).
+
+## 2026-12-03 — the architecture review's fixes
+- did: the review's list minus the Telegram MCP/hook lifecycle and the `/btw` pop-up (phase-2 items
+  now): the trust gate for a project's executable config (`config.cwd_trusted` / `trust_file`, the
+  marker under `~/.metro/projects/<slug>/trusted`; `load_server_specs(trusted=)` and
+  `Hooks.load(trusted=)` skip the project scope with a note; `/trust` writes the marker and swaps in a
+  session that loads it), `Runtime.aclose(reason=…)` as the one shutdown path (idempotent; the REPL
+  and the one-shot pass a reason, Telegram stays bare), `turn_error` / `hook_error` records and their
+  `dump` lines, `read_roots` gone and `[tools]` strict, `--config` layering over the user's file,
+  `XDG_CONFIG_HOME` isolated in conftest and the pty child, `refresh_git` in a thread, the
+  `prompt-toolkit<3.1` pin, `StatusModel.observe`, `types.is_prompt`, `Printer.replay` on
+  `turn_usage_lines`, `Popups`, `transcript.ViewerCache` out of `repl.py` (100 lines fewer there),
+  `ReplDriver` in conftest, the concurrency test on an event handshake. Docs: README (a Trust section,
+  the diagram with app.py and hooks.py, two phase-2 items, eight decisions rows), CLAUDE.md (the
+  records, MCP, hooks, the wiring, the test harness).
+- learned: measure before moving a test mark — the 24 "subprocess" hook and bash tests take 4 s in
+  one process, 20 of them under 0.1 s, so the marker's definition was wrong, not the marks; a
+  survey's dead branch was real (`isinstance(ev, Compaction)` is never yielded in either front-end —
+  the dedup dropped it, and `cached` is still not zeroed after a compaction: asked, not done); a test
+  that runs a Repl to the end and then swaps its runtime closes a closed file — `aclose` is
+  idempotent now; the sub-agents here are read-only (the Agent tool builds them with the read-only
+  tools), so an orchestrated refactor is "they inventory, I edit". And an added await is a new
+  interleaving: the thread hop for `refresh_git` let the turn's end callback land between the turn
+  and the prompt, where `_restart_if_due` finds no app to exit — the auto-restart waited for the
+  next input (a pty scenario caught it); `run()` now acts on a restart that came due there — with no
+  draft carried, for the buffer between prompts still holds the accepted input (the successor
+  seeded it and died: the pty fixture builds a Repl outside the loop, where prompt_toolkit's
+  text-change validation needs one).
+- broke: the auto-restart after a self-change, for one `make check` (above).
+- next: the Telegram lifecycle and the `/btw` pop-up (phase 2); port the rest of `test_repl.py`'s
+  private-method tests to `ReplDriver` as they are touched; the exit replay + `/export` (unchanged).
+- did (the same day, the four asks on a yes): `cached = 0` on `CompactionFinished` in `observe`; the
+  pty fixture builds its Repls inside the loop; `[tools] shell` gone (top-level `shell` is the key);
+  PreToolUse hooks of one step in parallel (`asyncio.gather`, answers in model order; a test with
+  two hooks waiting for each other's file).

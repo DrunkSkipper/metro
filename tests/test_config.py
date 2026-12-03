@@ -55,7 +55,6 @@ cache_read = 0.4
 allow_bash = ["ls"]
 deny_tools = ["mcp__gitlab__*"]
 [tools]
-read_roots = ["~/src"]
 write_roots = ["/tmp/w"]
 [mcp.servers.echo]
 command = "echo"
@@ -71,7 +70,7 @@ allowed_chats = ["123"]
     assert cfg.prices["glm-5.4[1m]"] == Prices(2.0, 8.0, 0.4)
     assert cfg.permissions["allow_bash"] == ["ls"] and cfg.permissions["deny_tools"] == ["mcp__gitlab__*"]
     assert cfg.permissions["allow_tools"]  # defaults survive partial sections
-    assert cfg.read_roots == [Path.home() / "src"] and cfg.write_roots == [Path("/tmp/w")]
+    assert cfg.write_roots == [Path("/tmp/w")]
     assert cfg.mcp_servers["echo"]["args"] == ["s3cret"]
     assert cfg.telegram["allowed_chats"] == ["123"] and cfg.telegram["status_interval"] == 2.0
     assert cfg.config_paths == [f]
@@ -88,11 +87,42 @@ def test_unknown_provider_and_keys(tmp_path: Path) -> None:
         apply_toml(Config(), {"permissions": {"bogus": []}})
     with pytest.raises(ConfigError, match="not found"):
         load_config([tmp_path / "missing.toml"])
+    with pytest.raises(ConfigError, match=r"\[tools\] unknown keys: read_roots"):  # accepted since phase 1, never enforced
+        apply_toml(Config(), {"tools": {"read_roots": ["/x"]}})
+    with pytest.raises(ConfigError, match="shell — `shell` is a top-level key"):  # one key for one setting
+        apply_toml(Config(), {"tools": {"shell": "/bin/sh"}})
+    assert apply_toml(Config(), {"shell": "/bin/sh"}).shell == "/bin/sh"
+
+
+def test_config_files_layer_over_the_users_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`--config FILE` adds a layer; it never replaces the user's file, and only the explicit one must exist."""
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    (tmp_path / "xdg" / "metro").mkdir(parents=True)
+    (tmp_path / "xdg" / "metro" / "config.toml").write_text('effort = "low"\nkeep_turns = 3\n')
+    extra = tmp_path / "extra.toml"
+    extra.write_text('effort = "max"\n')
+    cfg = load_config([extra])
+    assert (cfg.effort, cfg.keep_turns) == ("max", 3)  # the later file wins a key, keeps the rest
+    assert [p.name for p in cfg.config_paths] == ["config.toml", "extra.toml"]
+    assert load_config().effort == "low"  # the user's file alone, as before
 
 
 def test_missing_explicit_config_but_default_optional(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    assert load_config().config_paths == []
+    assert load_config().config_paths == []  # no user file: nothing to read, nothing said
+
+
+def test_trust_marker_lives_under_the_home_by_slug(tmp_path: Path) -> None:
+    """`/trust` writes `projects/<slug>/trusted` under metro's home — never in the directory, never under
+    the memory dir's `allow_paths`: the model cannot grant it, a repo cannot ship it."""
+    from metro.config import cwd_trusted, project_slug, trust_file
+
+    home, proj = tmp_path / "home", tmp_path / "proj"
+    marker = trust_file(proj, home)
+    assert marker == home / "projects" / project_slug(proj) / "trusted" and not cwd_trusted(proj, home)
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    assert cwd_trusted(proj, home) and not cwd_trusted(tmp_path / "other", home)
 
 
 def test_key_resolution_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

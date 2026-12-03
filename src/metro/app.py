@@ -12,7 +12,7 @@ from pathlib import Path
 from metro import __version__
 from metro.auto_mode import AutoModeClassifier
 from metro.compact import Compactor
-from metro.config import SCRATCH, Config, ProviderConfig, metro_config_paths, metro_dir
+from metro.config import SCRATCH, Config, ProviderConfig, cwd_trusted, metro_config_paths, metro_dir
 from metro.hooks import Hooks
 from metro.instructions import (
     load_instructions,
@@ -50,6 +50,7 @@ class Runtime:
     agents: AgentRegistry = field(default_factory=AgentRegistry)  # sub-agents in flight, for the UI
     hooks: Hooks | None = None  # Claude Code's lifecycle hooks; None with --no-hooks
     hook_notes: list[str] = field(default_factory=list)  # malformed settings entries, start notes
+    _closed: bool = False  # aclose() ran: a second call is a no-op (a frontend's second finally, a test)
 
     async def connect_mcp(self) -> list[str]:
         """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""
@@ -77,7 +78,17 @@ class Runtime:
         await self.hooks.run("SessionEnd", {"reason": reason})
         await self.hooks.close()
 
-    async def aclose(self) -> None:
+    async def aclose(self, reason: str | None = None) -> None:
+        """The one way a runtime ends. With a `reason` the `session_end` record and the SessionEnd
+        hooks come first — exit, a restart, a `/clear` or `/resume` that leaves this transcript —
+        then MCP, the provider and the session file. Without one, only the closes: the Telegram
+        front-end's path until its lifecycle is a phase-2 item."""
+        if self._closed:
+            return
+        self._closed = True
+        if reason is not None:
+            self.session.append("session_end", reason=reason)
+            await self.session_end(reason)
         if self.mcp is not None:
             await self.mcp.aclose()
         await self.provider.close()
@@ -206,15 +217,19 @@ def build_runtime(
     agents = AgentRegistry()  # before the tools: the Agent tool registers its sub-agents here
     permissions = build_permissions(cfg)
     permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model)  # resolved by `active_provider`
+    trusted = cwd_trusted(cwd)  # the project's own executable config — .mcp.json servers, settings hooks — loads only here
     mcp: MCPManager | None = None
     notes: list[str] = []
     if not cfg.no_mcp:
         try:
-            specs = load_server_specs(cfg, cwd, notes=notes)
+            specs = load_server_specs(cfg, cwd, notes=notes, trusted=trusted)
         except ValueError as e:
             specs, notes = [], [f"mcp: {e}"]
         mcp = MCPManager(specs, log_dir=metro_dir() / "logs", warn=notes.append)
-    hooks = None if cfg.no_hooks else Hooks.load(cwd, session.id, session.path)
+    hooks = None if cfg.no_hooks else Hooks.load(cwd, session.id, session.path, trusted=trusted)
+    hook_notes = list(hooks.problems) if hooks is not None else []
+    if hooks is not None and hooks.skipped:  # said at the start, with the MCP notes
+        hook_notes.append(f"hooks: not loaded, the directory is not trusted (/trust): {', '.join(hooks.skipped)}")
     loop = AgentLoop(
         provider=provider,
         model=pc.model,
@@ -251,7 +266,7 @@ def build_runtime(
         mcp_notes=notes,
         agents=agents,
         hooks=hooks,
-        hook_notes=list(hooks.problems) if hooks is not None else [],
+        hook_notes=hook_notes,
     )
 
 

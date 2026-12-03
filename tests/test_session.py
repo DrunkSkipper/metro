@@ -180,6 +180,13 @@ def test_list_and_find(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert "[user] first prompt" in text and "[assistant] → echo" in text and "⎿ ok" in text
     assert "turn 1 · end_turn · in 30 · out 7 · cache 0 · $0.0012" in text
     assert format_usage(1, 2, 0, 0.0) == "in 1 · out 2 · cache 0"
+    errors = dump(
+        [
+            {"type": "turn_error", "turn": 2, "message": "ProviderError: 529"},
+            {"type": "hook_error", "event": "Stop", "message": "sleep 5: timed out"},
+        ]
+    )
+    assert errors == "--- turn 2 · error · ProviderError: 529\n--- Stop hook · sleep 5: timed out"  # the audit log says why
 
 
 async def test_resume_runtime_appends_to_same_transcript(tmp_path: Path) -> None:

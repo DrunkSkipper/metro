@@ -67,7 +67,7 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
     """The REPL process: one turn of two bash calls (ok, error) and a final message, then /exit —
     or, with `mode=transcript`, a turn whose thinking and answer are markdown, for Ctrl-O; with
     `mode=inject`, a `sleep 4` call first, so a second prompt can join the turn."""
-    os.environ.update(METRO_DIR=metro_dir, CLAUDE_CONFIG_DIR=config_dir)
+    os.environ.update(METRO_DIR=metro_dir, CLAUDE_CONFIG_DIR=config_dir, XDG_CONFIG_HOME=config_dir + "-xdg")
     for key in ("ZAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         os.environ.pop(key, None)
     sys.path.insert(0, str(ROOT))
@@ -135,7 +135,11 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
         # a fresh screen; the model is never asked — the script says so
         meta = find_session("latest", cwd=work)
         rt = resume_runtime(cfg, meta, cwd=work, provider=c.FakeProvider([c.Say("never asked")]))
-        return asyncio.run(Repl(cfg, work, runtime=rt).run())
+
+        async def resumed() -> int:  # built inside the loop, as `cli._run` builds it: a carried draft is seeded at once
+            return await Repl(cfg, work, runtime=rt).run()
+
+        return asyncio.run(resumed())
     rt = build_runtime(cfg, work, provider=c.FakeProvider(script))
     if mode == "agents":
         add = rt.agents.add
@@ -163,7 +167,11 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "") -> int:
         if mode in ("restart", "metro-restart")
         else {}
     )
-    return asyncio.run(Repl(cfg, work, runtime=rt, **restart).run())
+
+    async def run() -> int:  # built inside the loop, as `cli._run` builds it (a draft is seeded at construction)
+        return await Repl(cfg, work, runtime=rt, **restart).run()
+
+    return asyncio.run(run())
 
 
 def dump(screen: pyte.Screen, label: str) -> str:

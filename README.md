@@ -14,17 +14,21 @@ hooks and MCP formats, metro's own copies; a project's `.claude/` is read too. B
    cli.py ────────────────► repl.py + layout.py + commands.py      telegram_ui.py
                                 + render.py + text.py + status.py
      │                                         │            │
+     ▼                                         ▼            ▼
+   app.py ─ build_runtime() → Runtime: config → provider → frozen prompt → tools → permissions
+     │        → MCP → hooks → AgentLoop; resume_runtime() the same around a loaded transcript
      ▼                                         ▼ UIEvents   ▼
-   loop.py  AgentLoop.run_turn()  ◄────────────────────────────┘
+   loop.py  AgentLoop.run_turn()  ◄── both frontends drive it, render its events, resolve its asks
      ├─► provider/       Provider protocol → AnthropicProvider (SDK streaming, cache_control, retries)
      ├─► compact.py      token metering, trigger, split point, fast-model summary
-     ├─► permissions.py  pure rules → Allow | Deny | Ask (ask callback injected per frontend)
+     ├─► permissions.py  pure rules → Allow | Deny | Ask (an Ask is a Future the frontend resolves)
      ├─► tools/          files, search, bash, Skill (+ MCPTool wrappers) → ToolOutput
      ├─► skills.py       instructions.py   (CLAUDE.md hierarchy, rules, memory dir) → prompts.py
      ├─► session.py      JSONL transcript, resume repair, usage + cost totals
-     ├─► mcp_client.py   MCPManager: stdio Client per server; ~/.metro/mcp.json + <cwd>/.mcp.json
+     ├─► mcp_client.py   MCPManager: stdio Client per server; ~/.metro/mcp.json + <cwd>/.mcp.json (a trusted directory)
      └─► telegram_mcp.py `metro mcp telegram [--poll]`: the Telegram MCP server
                               └─► telegram_api.py  Bot API over httpx2, markdown→HTML, 3800-char splits
+   hooks.py — Claude Code's lifecycle hooks: sh commands from ~/.metro/settings.json and the project's (trusted) settings
    config.py — ~/.config/metro/config.toml (${VAR}, flag overrides, key resolution, prices)
    types.py  — the only shared vocabulary; loop/session/compact/UI never import `anthropic`
 ```
@@ -349,6 +353,19 @@ driver. Phase 2 is three things the harness leans on others for:
       (`prompts.py`: one `Update` per file per step, reads side by side, no re-read after an edit, the
       narrowest check while iterating), the Bash description's "no `cd` into the working directory".
       *Open:* ruff on the changed files only, the pty fixture's settle and boot, the effort note.
+- [ ] **The Telegram front-end's runtime lifecycle.** `telegram_ui.py` closes runtimes with a bare
+      `aclose()` and writes the `session_end` record by hand on `/new` and `/cd` — not on `/resume`,
+      not at shutdown — so the SessionEnd hooks never fire from a chat and the fire-and-forget hooks
+      are never waited for; its turn loop shows no tool call, retry or hook notice; and a chat has no
+      way to answer the trust ask for a project's `.mcp.json` servers and hooks (untrusted there, as
+      a one-shot is). `aclose(reason=…)` on every path, `allowed_dirs` doubling as the trusted
+      directories, a row per call and per retry. Accepted when a SessionEnd hook fires on `/new`,
+      `/cd`, `/resume` and shutdown from a chat, and a project server's tools arrive in a trusted one.
+- [ ] **`/btw` answers in a pop-up block.** The side answer prints inline today (`Printer.side_answer`
+      under `scroll = terminal`, a kept row under `scroll = metro`). A float over the input block, as
+      the effort slider is: the answer as markdown in a boxed block, Esc / Enter closes it, `j`/`k`
+      scroll a long one. Accepted when a side answer never moves the conversation window and closes
+      with Esc.
 
 ## Decisions log
 
@@ -462,6 +479,15 @@ driver. Phase 2 is three things the harness leans on others for:
 | 2026-12-02 | `scroll = metro` is the default (`--scroll terminal` / `[repl] scroll = "terminal"` is the older mode: printed rows, the terminal's scrollback, no mouse reporting); a restart's successor under `metro` clears like a fresh start (the window has the list; its `restarted metro …` note is a tail note, under the transcript). The automatic restart no longer waits for an empty line: `_restart` reads the draft off the buffer, `RESTART_DRAFT_ENV` carries it, the successor seeds its buffer — the user typed while metro worked, and the restart sat behind the draft | the user: "set scroll to metro by default, switch should be used for terminal scroll"; "on metro changes, call /restart automatically" — the restart was automatic already (end of the turn that changed `src/metro`), but a draft on the line held it until the next dispatch. The scripted unit tests and the older pty scenarios pin `terminal` (`ScriptedRepl(scroll=…)`, the fixture's `Config(scroll="terminal")`): they read printed rows; the default is covered by `run_metro`, `run_metro_resume`, `run_metro_restart` (a fresh screen with the transcript in the window and the note under it) |
 | 2026-12-03 | The conversation window's day-two fixes under `scroll = metro` (the default): scrolling down (a wrapped `Window` scrolls one direction per cursor line — the cursor sits on the first line after a scroll up, on the last that fits after a scroll down; a batch of notches moves from the REPL's state, not the last frame), `q` follows from insert mode while scrolled with the line empty, the call line is `● name (args)` with plain arguments in both renderers, frames cost the visible rows (`ConversationControl` keeps its split per version; `_convo_done` keeps the finished messages' lines), a hook's context under a prompt is one dim `⚙ <event> hook: …` row, the startup notes are head notes, a prompt typed during a turn is a pending row at once, Enter does not move the screen (home before the prompt, no done-state redraw, the renderer's last screen kept across its reset — the erase-down flashed the terminal's background, the `\r\n` below the layout scrolled a row per Enter), a restart's successor hard-clears, the exit line replaces the block | the user, in one sitting: "scroll works only backwards", "q to follow does not work - it just prints in terminal", "tool invocation command should not be colored as tool", "scroll is not smooth ideas?", "got garbage output when entered prompt" (the hook's context shown as their words), "this banner is shown after every output" (tail notes), "entered queued prompt is not visible" (no echo under `metro`), "screen blinks on prompt enter", "add a space between tool name & (". Measured on this session (551 messages): `FormattedTextControl` re-split 60k fragments per frame, 39 ms; the rebuild re-rendered every message per delta, 32 ms. In the pty (`run_metro`: the pending echo, three notches up, one down, the end, Ctrl-O with the thinking, a second prompt with nothing scrolled into the terminal's scrollback and the head notes gone) |
 | 2026-12-03 | The viewer renders a few screens, not the session: its rows are kept per message for the last `VIEWER_TAIL` (40) only, warmed newest first; the rest renders in the background while it is open under a dim `… N earlier messages are still rendering` row and is dropped on close. The cached rows are no longer copied per call (`markdown_lines` hands out the cached tuples), rich's per-token fragments are merged per style (a tenth of them, a fifth of the memory), the block lru is 128, and `ConversationControl` is a `UIControl` reading the window's lines as they are (no joined text, no split). Measured on this session (945 messages): steady state +9 MB (the window's caches ~8 MB, the viewer's tail 0.3 MB) against +69 MB before; a full open peaks at +26 MB and is released. Each hook's context under a prompt is its own `⚙ <event> hook: …` row (a SessionStart note follows the UserPromptSubmit one after a restart — they were run together into one) | the user: "how big is the cache? probably should not render more that a few screens", "why am i still seeing this?" (the merged hook rows), and "stop writing scripts in /tmp directory, so auto classifier can inspect them" — scratch scripts now go to `notes/scratch/` (gitignored). `notes/scratch/cache_size.py` re-measures |
+| 2026-12-03 | A hook's context under a prompt (`HOOK_CONTEXT_NOTE`: the stdout of `UserPromptSubmit` and `SessionStart`, what the model reads) is the viewer's: one dim `⚙ <event> hook: …` row per hook in Ctrl-O, none in the conversation window — a prompt is its typed words there, as the printed REPL echoes them and as `Printer.replay` now draws a loaded transcript (it printed the note as the user's words). The split is `text.split_hook_note`, shared by both renderers | the user, the third time round: "got garbage output when entered prompt" (the note as their words), "why am i still seeing this?" (two notes in one row), "I still see this after every prompt" — the iTerm status hook (`cc-status`) answers every event with "Session status updated.", so the row stood under every prompt; restyling it was not what was asked. Claude Code's contract is the model's — the stdout is context; what the screen makes of plumbing the model reads is metro's call, and it belongs with the thinking |
+| 2026-12-03 | A per-cwd trust gate for a project's executable config: the servers of `<cwd>/.mcp.json` and the `hooks` of the project's settings files load only in a trusted directory (`config.cwd_trusted`; the marker `projects/<slug>/trusted` under `~/.metro`, written by `/trust`, which then swaps in a session that loads them); untrusted, the files are read and skipped with a note at the start; the user's own files always load; the marker is outside `allow_paths` | an architecture review: a cloned repo's `.mcp.json` started processes with the whole environment before the first prompt, in every permission mode, and its hooks ran on every prompt — Claude Code gates both (the workspace trust, the `.mcp.json` approval). The marker lives under metro's home so a repo cannot ship its own trust, and where the model cannot write it. The Telegram front-end's ask is a phase-2 item |
+| 2026-12-03 | `Runtime.aclose(reason=…)` is the one way a runtime ends — the `session_end` record, the SessionEnd hooks, then MCP, the provider, the file — and idempotent; the REPL passes `exit`, `restart`, `clear`, `switch` and `trust`, the one-shot `exit`; a bare `aclose()` only closes (the Telegram front-end until its phase-2 item) | six shutdown paths, four of them skipping the hooks or the record: a SessionEnd hook ran on exit and restart only. A runtime asked to close twice raised on its closed file |
+| 2026-12-03 | A turn's failures are records: `turn_error` for every `LoopError`, `hook_error` for every hook notice, beside `turn_end`; `metro sessions --dump` prints them | the transcript is the audit log and could not say why a turn ended — `stop_reason = unknown`, the message gone with the scrollback; metro logs nothing |
+| 2026-12-03 | Config honesty: `[tools] read_roots` is gone (accepted since phase 1, enforced nowhere — an unknown key now, said); `[tools]` rejects unknown keys; `--config FILE` layers over the user's file as its help always said, only the explicit file must exist; the suite isolates `XDG_CONFIG_HOME` | a knob that promises a confinement it does not keep is worse than none; a user's `keep_turns` silently reverted under `--config`; the tests read the real `~/.config/metro/config.toml` whenever one existed |
+| 2026-12-03 | `refresh_git` runs in a thread at the prompt, and a restart that comes due between prompts (the turn's end callback then finds no app to exit) restarts at once, carrying no draft — the buffer there still holds the accepted input; `prompt-toolkit>=3.0.51,<3.1`; the `slow` marker is defined as what it is (seconds each: the pty scenarios, a real MCP server) and the 24 bash and hook subprocess tests stay in the fast loop | two blocking `git` calls on the event loop before every prompt (the session scan got the same fix on 2026-11-30); the REPL patches prompt_toolkit's private renderer and only `uv.lock` held the version; measured, the 24 take 4 s in one process, 20 of them under 0.1 s — moving them out of `make fast` would cut the edit loop's bash and hook coverage for about a second |
+| 2026-12-03 | `StatusModel.observe(ev, chars=)` is the front-ends' event intake (the REPL and the chat each wrote it; a dead `Compaction` branch went from both); `types.is_prompt` is the renderers' turn boundary and `Printer.replay` reads `turn_usage_lines` instead of walking again; `Popups` owns the two popups (one open at a time, the completion list under `none_open`); `transcript.ViewerCache` owns the Ctrl-O rows, out of `repl.py`; `ReplDriver` in conftest names the internals the tests drive | the review: the same ten lines in two front-ends, the turn walk twice in `render.py`, the popup exclusion pairwise in two toggles, 15 concerns in one class. The call line and the diff box stay two implementations on purpose — SGR rows and viewer fragments, different widths. The viewer's test drives the cache's names, not the Repl's |
+| 2026-12-03 | The read-only concurrency test proves it with an event handshake, not a 40 ms wall-clock bound | a bound that tight flakes under xdist load; a handshake cannot |
+| 2026-12-03 | Four follow-ups, each asked for first: `StatusModel.observe` zeroes `cached` on `CompactionFinished`; the pty fixture builds its Repls inside the loop; `[tools] shell` is gone (the top-level `shell` is the key, said in the error); a step's PreToolUse hooks run in parallel, one run per call, the answers in model order | the `Compaction` branch both front-ends carried was never yielded, so after an in-turn compaction the `↓` stand-in subtracted a stale cache; the fixture's `resume` children constructed a Repl outside `asyncio.run`, where a carried draft dies on prompt_toolkit's validation (the real path, `cli._run`, is inside); two keys for one setting since phase 2; hooks ran one after the other, each up to its timeout, before any tool started — Claude Code runs them at once (a test with two hooks waiting for each other's file pins it) |
 
 ## Home (`~/.metro`)
 
@@ -493,15 +519,29 @@ dir first, Claude Code's as the fallback through which a repo's skills, rules an
 a later source wins a skills clash, hooks concatenate in that order, each ancestor's `CLAUDE.md`
 candidates are the plain file, then `.metro/CLAUDE.md`, then `.claude/CLAUDE.md`.
 
+## Trust
+
+A project directory's own executable config — the servers of `<cwd>/.mcp.json` and the `hooks` tables of
+the `<cwd>/.metro/` and `<cwd>/.claude/` settings files — loads only once the directory is **trusted**:
+a cloned repo can carry either, and both are processes metro would start before any permission check.
+The default is untrusted: the files are read and skipped with a note at the start (`… skipped, the
+directory is not trusted (/trust)`). `/trust` in the REPL writes the marker and starts a session that
+loads them (the one before stays on disk: `/resume <id>`); `already trusted` otherwise. The marker is
+`projects/<slug>/trusted` under `~/.metro` (the memory dir's slug), never in the directory itself and
+outside `allow_paths` — the model cannot grant it. A one-shot has no way to ask, so it stays untrusted
+there; the Telegram front-end's trust is a phase-2 item. The user's own files (`~/.metro/mcp.json`,
+`~/.metro/settings.json`) always load.
+
 ## Hooks
 
 Claude Code's hooks, the same format, metro's own files: the `hooks` tables of `~/.metro/settings.json`, then the
 project's `<cwd>/.metro/settings.json`, `<cwd>/.claude/settings.json`, `.metro/settings.local.json` and
 `<cwd>/.claude/settings.local.json` (one event's lists are concatenated in that
-order). A hook is a shell command that gets Claude Code's JSON on stdin — `session_id`, `transcript_path` (metro's
+order; the project's files load only in a trusted directory — Trust above). A hook is a shell command that gets Claude Code's JSON on stdin — `session_id`, `transcript_path` (metro's
 JSONL session file), `cwd`, `hook_event_name` and the event's fields (`prompt`; `tool_name`, `tool_input`,
 `tool_response`; `message`) — and answers with its exit code: 0 is success (stdout is context for `UserPromptSubmit`
-and `SessionStart`, appended to the user's message and marked as a hook's; a JSON `hookSpecificOutput.permissionDecision`
+and `SessionStart`, appended to the user's message and marked as a hook's — Ctrl-O shows it as a dim
+`⚙ <event> hook: …` row under the prompt, the conversation window and the printed replay the typed words alone; a JSON `hookSpecificOutput.permissionDecision`
 denies a `PreToolUse` with its reason, a top-level `decision: block` sends a `Stop` or `SubagentStop` on with its
 `reason`, five times a turn at most), 2 blocks — stderr goes to the model as the call's result (`PreToolUse`,
 `PostToolUse`), to the user as a line while the prompt is not sent (`UserPromptSubmit`), or to the model as the next

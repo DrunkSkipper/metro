@@ -475,7 +475,8 @@ def test_replay_draws_a_loaded_transcript_as_the_live_repl_did(monkeypatch: pyte
     its text, its calls as finished `●` lines (green or red at once, never bold: nothing to recolour),
     the results under them with their duration rows and diffs, the usage line summing the turn's steps
     and timed by the timestamps; no thinking. A result without a duration (a denial, a record from
-    before the field) has no time row; a compaction's summary is a `⚙` note and its text."""
+    before the field) has no time row; a compaction's summary is a `⚙` note and its text; a hook's
+    context under a prompt is not the prompt's (the typed words alone, as the live REPL echoed them)."""
     monkeypatch.setenv("COLUMNS", "60")
     t0 = 1_000.0
 
@@ -508,7 +509,7 @@ def test_replay_draws_a_loaded_transcript_as_the_live_repl_did(monkeypatch: pyte
         t0 + 3,
     )
     a2 = said([TextBlock("All done.")], t0 + 12, Usage(input_tokens=50, output_tokens=10), 2)
-    u3 = at(user_message("second"), t0 + 20)
+    u3 = at(user_message("second\n\nContext from a UserPromptSubmit hook, not typed by the user:\nSession status updated.\n"), t0 + 20)
     a3 = said([ToolUseBlock("c", "Write", {"file_path": "f"})], t0 + 21, Usage(input_tokens=10, output_tokens=2), 1)
     u4 = at(
         user_message(blocks=[ToolResultBlock("c", "Created f\n+hello", False, "Created f (1 line)", "@@ -0,0 +1 @@\n+hello\n", 5.0)]),
@@ -529,6 +530,7 @@ def test_replay_draws_a_loaded_transcript_as_the_live_repl_did(monkeypatch: pyte
     assert rows[1] == "  ⎿ Created f (1 line)" and rows[2].startswith("  ╭") and "│" in rows[3]  # the diff as its box
     assert plain.endswith("    0.0s\n\nWritten.\nin 20  · out 5  · ctx 13/1.0M  · 2 api turns  · 5.0s  · $20.0000\n")
     assert "a plan" not in plain  # the thinking is Ctrl-O's
+    assert "Session status" not in plain and "not typed by the user" not in plain  # the hook's context too
 
 
 async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.MonkeyPatch) -> None:

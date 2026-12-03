@@ -471,14 +471,18 @@ def test_window_motions_do_nothing_before_a_render() -> None:
     assert view.scroll == 0 and _at(pager) == (0, 0)
 
 
-def test_a_hook_note_under_a_prompt_is_one_dim_row() -> None:
+def test_a_hook_note_under_a_prompt_is_the_viewers_row() -> None:
     """The UserPromptSubmit hook's context rides on the user's message (`HOOK_CONTEXT_NOTE`, what the
-    model reads): the viewer — and the conversation window — show the typed words as the prompt and the
-    context as one `⚙ <event> hook: …` row, not as the user's own words (the window renders the message,
-    where the printed REPL echoed the typed words alone)."""
+    model reads): the viewer shows the typed words as the prompt and the context as one
+    `⚙ <event> hook: …` row, not as the user's own words; the conversation window (`thinking=False`)
+    shows the typed words alone — the plumbing is Ctrl-O's, like the thinking. The iTerm status hook
+    answers every event with "Session status updated.", and its row stood under every prompt (the user,
+    the third time round: "I still see this after every prompt")."""
     text = "scroll is not smooth\n\nContext from a UserPromptSubmit hook, not typed by the user:\nSession status updated.\n"
     lines = render_transcript([user_message(text)])
     assert "> scroll is not smooth" in lines and "⚙ UserPromptSubmit hook: Session status updated." in lines
+    window = "\n".join(fragment_list_to_text(line) for line in render_transcript_lines([user_message(text)], thinking=False))
+    assert "> scroll is not smooth" in window and "⚙" not in window and "Session status" not in window
     assert "not typed by the user" not in lines and "⚙" not in render_transcript([user_message("plain")])
 
 

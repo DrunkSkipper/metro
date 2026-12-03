@@ -514,7 +514,7 @@ dev = [
 requires-dist = [
     { name = "anthropic", specifier = ">=2.14,<3" },
     { name = "mcp", specifier = ">=2.3,<3" },
-    { name = "prompt-toolkit", specifier = ">=3.0.51" },
+    { name = "prompt-toolkit", specifier = ">=3.0.51,<3.1" },
     { name = "rich", specifier = ">=13.9" },
 ]
 

@@ -41,6 +41,7 @@ def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     settings.json, mcp.json, skills, plugins, memory) — and off Claude Code's session registry."""
     monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))  # the user's config.toml: never read in a test
     monkeypatch.delenv("ZAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
@@ -240,6 +241,43 @@ class FakeTool:
         if self.error is not None:
             raise self.error
         return ToolOutput(self.output, summary=self.summary, diff=self.diff)
+
+
+class ReplDriver:
+    """The Repl internals a scripted test drives, by intent — the one place that knows their names,
+    so a rename in `repl.py` touches this class and not the tests. `driver(repl)` wraps a Repl; what
+    it does not cover (the layout tree, prompt_toolkit's bindings) a test reads for itself."""
+
+    def __init__(self, repl: Any) -> None:
+        self.repl = repl
+
+    def start_turn(self, text: str) -> None:
+        self.repl._start_turn(text)
+
+    async def wait_idle(self) -> None:
+        await self.repl._wait_idle()
+
+    def cancel(self) -> None:
+        self.repl._cancel()
+
+    async def submit_during_turn(self, text: str) -> None:
+        await self.repl._submit_during_turn(text)
+
+    def enqueue(self, text: str) -> None:
+        self.repl._enqueue(text)
+
+    async def run_input(self, text: str) -> bool:
+        return await self.repl._run_input(text, drain=False)
+
+    async def answer(self, value: str) -> None:
+        await self.repl._answer(value)
+
+    async def rebuild(self, runtime: Any) -> None:
+        await self.repl._rebuild(runtime)
+
+
+def driver(repl: Any) -> ReplDriver:
+    return ReplDriver(repl)
 
 
 class Tty(io.StringIO):

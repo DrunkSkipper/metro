@@ -142,8 +142,7 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
                 code = 130
             await printer.handle(ev)
     finally:
-        await rt.session_end()
-        await rt.aclose()
+        await rt.aclose("exit")  # the session_end record and hooks, then the closes
     return code
 
 

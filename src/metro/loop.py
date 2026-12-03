@@ -132,11 +132,6 @@ def _result_preview(content: str, summary: str = "", width: int = 160) -> str:
     return summary if summary else summary_of(content, width)
 
 
-def _hook_notices(outcome: HookOutcome) -> list[HookNotice]:
-    """A hook run's non-blocking troubles as events: said once, the turn goes on."""
-    return [HookNotice(f"{outcome.event} hook: {error}") for error in outcome.errors]
-
-
 def _with_hook_context(text: str, context: str, event: str) -> str:
     """A user message with a hook's context under it, marked as not the user's (`HOOK_CONTEXT_NOTE`)."""
     return f"{text}\n\n{HOOK_CONTEXT_NOTE.format(event=event, text=context)}" if context else text
@@ -229,6 +224,21 @@ class AgentLoop:
         self.messages.append(message)
         self.session.append_message(message)
 
+    def _error(self, message: str) -> LoopError:
+        """A turn's failure as the event the frontends show — and a `turn_error` record: the
+        transcript says why a turn ended, which `turn_end`'s `stop_reason` alone cannot."""
+        self.session.append("turn_error", turn=self.turn, message=message)
+        return LoopError(message)
+
+    def _hook_notices(self, outcome: HookOutcome) -> list[HookNotice]:
+        """A hook run's non-blocking troubles as events: said once, the turn goes on — and kept in
+        the transcript (`hook_error`), the dim line being gone with the scrollback."""
+        notices = []
+        for error in outcome.errors:
+            self.session.append("hook_error", event=outcome.event, message=error)
+            notices.append(HookNotice(f"{outcome.event} hook: {error}"))
+        return notices
+
     # -- mid-turn prompts ----------------------------------------------------------------
 
     def inject(self, text: str) -> None:
@@ -290,14 +300,14 @@ class AgentLoop:
             blocked = False
             if self.hooks is not None:  # the prompt may be refused, or given context
                 outcome = await self.hooks.run("UserPromptSubmit", {"prompt": user_text})
-                for notice in _hook_notices(outcome):
+                for notice in self._hook_notices(outcome):
                     yield notice
                 blocked = outcome.blocked
                 if not blocked:
                     user_text = _with_hook_context(user_text, outcome.context, "UserPromptSubmit")
             if blocked:
                 st.stop = StopReason.UNKNOWN
-                yield LoopError(f"prompt blocked by a UserPromptSubmit hook: {outcome.message}")
+                yield self._error(f"prompt blocked by a UserPromptSubmit hook: {outcome.message}")
             else:
                 if self.hook_context:  # SessionStart's hooks: context for the first turn only
                     user_text = _with_hook_context(user_text, self.hook_context, "SessionStart")
@@ -314,28 +324,28 @@ class AgentLoop:
                     if self.hooks is None or st.stop is not StopReason.END_TURN:
                         break
                     outcome = await self.hooks.run("Stop", {"stop_hook_active": attempt > 0})
-                    for notice in _hook_notices(outcome):
+                    for notice in self._hook_notices(outcome):
                         yield notice
                     if not outcome.blocked:
                         break
                     if attempt == STOP_HOOK_CONTINUATIONS:
-                        yield LoopError(f"a Stop hook keeps blocking ({outcome.reason[:200]}): stopping")
+                        yield self._error(f"a Stop hook keeps blocking ({outcome.reason[:200]}): stopping")
                         break
                     self._append(user_message(STOP_HOOK_NOTE.format(reason=outcome.reason)))
         except asyncio.CancelledError:
             cancelled = True
         except MaxTurnsReached:
             st.stop = StopReason.UNKNOWN
-            yield LoopError(f"{MAX_TURNS_REACHED} ({self.max_turns}); raise --max-turns")
+            yield self._error(f"{MAX_TURNS_REACHED} ({self.max_turns}); raise --max-turns")
         except ProviderError as e:
             st.stop = StopReason.UNKNOWN
-            yield LoopError(str(e))
+            yield self._error(str(e))
         except PairingError as e:
             st.stop = StopReason.UNKNOWN
-            yield LoopError(f"transcript invariant violated: {e}")
+            yield self._error(f"transcript invariant violated: {e}")
         except Exception as e:
             st.stop = StopReason.UNKNOWN
-            yield LoopError(f"{type(e).__name__}: {e}")
+            yield self._error(f"{type(e).__name__}: {e}")
         finally:
             self._close_open_tool_uses(
                 "Interrupted: the turn was cancelled" if cancelled else "Interrupted: the turn ended before this tool call completed"
@@ -452,7 +462,7 @@ class AgentLoop:
         assert compactor is not None
         if self.hooks is not None:
             outcome = await self.hooks.run("PreCompact", {"trigger": "auto", "custom_instructions": None})
-            for notice in _hook_notices(outcome):
+            for notice in self._hook_notices(outcome):
                 yield notice
         async for ev in compactor.compact(self):
             yield ev
@@ -539,7 +549,7 @@ class AgentLoop:
                     }
                     for event in ("PermissionRequest", "Notification"):
                         outcome = await self.hooks.run(event, ask, tool_name=tool.name)
-                        for notice in _hook_notices(outcome):
+                        for notice in self._hook_notices(outcome):
                             yield notice
                 try:
                     yield PermissionRequest(call, d.preview, fut, d.reason)
@@ -568,15 +578,16 @@ class AgentLoop:
             else:
                 run.append(i)
         blocked: dict[int, str] = {}
-        if self.hooks is not None:  # PreToolUse, in model order: a denial answers the call
-            kept: list[int] = []
-            for i in run:
-                outcome = await self.hooks.run(
-                    "PreToolUse",
-                    {"tool_name": calls[i].name, "tool_input": calls[i].input},
-                    tool_name=calls[i].name,
+        if self.hooks is not None:  # PreToolUse: one run per call, all at once (as Claude Code runs them), the answers in model order
+            outcomes = await asyncio.gather(
+                *(
+                    self.hooks.run("PreToolUse", {"tool_name": calls[i].name, "tool_input": calls[i].input}, tool_name=calls[i].name)
+                    for i in run
                 )
-                for notice in _hook_notices(outcome):
+            )
+            kept: list[int] = []
+            for i, outcome in zip(run, outcomes, strict=True):
+                for notice in self._hook_notices(outcome):
                     yield notice
                 if outcome.blocked:
                     blocked[i] = outcome.reason or outcome.message or "denied by a hook"
@@ -603,7 +614,7 @@ class AgentLoop:
                     {"tool_name": calls[i].name, "tool_input": calls[i].input, "tool_response": out.content},
                     tool_name=calls[i].name,
                 )
-                post_notes.extend(_hook_notices(outcome))
+                post_notes.extend(self._hook_notices(outcome))
                 if outcome.blocked:
                     out = dataclasses.replace(out, content=f"{out.content}\n\n[PostToolUse hook] {outcome.message}".strip())
             finished[i] = (out, ms)

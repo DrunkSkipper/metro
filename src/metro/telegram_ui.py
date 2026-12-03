@@ -19,7 +19,6 @@ from pathlib import Path
 from typing import Any
 
 from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
-from metro.compact import Compaction
 from metro.config import Config, expand_path, metro_dir
 from metro.mcp_client import MCPManager, ServerSpec
 from metro.permissions import PermissionPolicy
@@ -29,15 +28,13 @@ from metro.telegram_api import TelegramError, read_chat_id, resolve_token
 from metro.types import (
     LoopError,
     PermissionRequest,
-    StepUsage,
     TextDelta,
     TurnFinished,
-    TurnStep,
 )
 
 HELP = (
-    "commands: /start (bind this chat to a session) · /new · /cd <dir> · /mode ask|yolo · "
-    "/stop (cancel the running turn) · /mode auto|ask|yolo · /status · /usage · /sessions\n"
+    "commands: /start (bind this chat to a session) · /new · /cd <dir> · /mode auto|ask|yolo · "
+    "/stop (cancel the running turn) · /status · /usage · /sessions\n"
     "/resume <id> · /help\n"
     "anything else is a prompt; `/skill args` loads a skill"
 )
@@ -444,26 +441,13 @@ class TelegramFrontend:
         error: str | None = None
         try:
             async for ev in loop.run_turn(text):
-                if isinstance(ev, TurnStep):
-                    model.api_turn = ev.api_turn
-                    model.step_started(ev.context_used)
-                elif isinstance(ev, StepUsage):
-                    model.step_usage(ev.usage, done=ev.done, chars=loop.streamed_chars)
-                elif isinstance(ev, Compaction):
-                    model.cached = 0  # a new prefix: nothing of it is in the cache yet
+                model.observe(ev, chars=loop.streamed_chars)  # the counts every front-end keeps
+                if isinstance(ev, TurnFinished) and ev.cancelled:
+                    error = "cancelled"
                 elif isinstance(ev, TextDelta):
                     pieces.append(ev.text)
                 elif isinstance(ev, PermissionRequest):
                     await self._permission(state, ev)
-                elif isinstance(ev, TurnFinished):
-                    u = ev.usage
-                    model.ctx_used = ev.context_used
-                    model.tokens_in += u.total_input
-                    model.tokens_out += u.output_tokens
-                    model.cache_read += u.cache_read_input_tokens
-                    model.cost_usd += ev.cost_usd
-                    if ev.cancelled:
-                        error = "cancelled"
                 elif isinstance(ev, LoopError):
                     error = ev.message
         finally:

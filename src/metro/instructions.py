@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from pathlib import Path
 
-from metro.config import claude_dir, expand_path, metro_dir, project_dirs
+from metro.config import claude_dir, expand_path, metro_dir, project_dirs, project_slug
 
 # `@path` import tokens: ~/, ./, ../, /abs or relative with a slash; emails and inline code excluded
 _IMPORT_RE = re.compile(r"(?<![\w`])@(~[^\s`]+|\.{0,2}/[^\s`]+|[\w.-]+/[\w./-]+)")
@@ -25,8 +25,8 @@ class LoadedDoc:
 
 
 def slug(path: Path) -> str:
-    """The project-directory slug (Claude Code's): absolute path with / and . replaced by '-'."""
-    return str(path.resolve()).replace("/", "-").replace(".", "-")
+    """The project-directory slug (Claude Code's): `config.project_slug`, shared with the trust marker."""
+    return project_slug(path)
 
 
 def memory_dir(cwd: Path, home: Path | None = None) -> Path:

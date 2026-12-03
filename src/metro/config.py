@@ -45,6 +45,24 @@ def project_dirs(cwd: Path) -> list[Path]:
     return [cwd / ".metro", cwd / ".claude"]
 
 
+def project_slug(path: Path) -> str:
+    """The project-directory slug (Claude Code's): the absolute path with / and . replaced by '-'."""
+    return str(Path(path).expanduser().resolve()).replace("/", "-").replace(".", "-")
+
+
+def trust_file(cwd: Path, home: Path | None = None) -> Path:
+    """The marker that a project directory is trusted (`/trust`): what lets its own executable
+    config load — `<cwd>/.mcp.json` servers and the project's settings hooks, which no permission
+    mode starts without it. Under metro's home, never in the directory (a cloned repo cannot ship
+    its own trust) and outside `allow_paths` (the model cannot grant it); read per call, like
+    `metro_dir()`."""
+    return (home or metro_dir()) / "projects" / project_slug(cwd) / "trusted"
+
+
+def cwd_trusted(cwd: Path, home: Path | None = None) -> bool:
+    return trust_file(cwd, home).is_file()
+
+
 def default_config_path() -> Path:
     xdg = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
     return xdg / "metro" / "config.toml"
@@ -261,7 +279,6 @@ class Config:
     compact_at: float = 0.8
     keep_turns: int = 2
     permissions: dict[str, list[str]] = field(default_factory=default_permissions)
-    read_roots: list[Path] = field(default_factory=list)  # empty = reads unrestricted
     write_roots: list[Path] = field(default_factory=list)  # extra roots beyond cwd + memory dir
     shell: str = "/bin/zsh"
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
@@ -373,11 +390,12 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
     cfg = replace(cfg, permissions=perms)
     tools = data.get("tools") or {}
     if tools:
+        if unknown := set(tools) - {"write_roots"}:  # `read_roots` was accepted and never enforced; `shell` is a top-level key
+            hint = " — `shell` is a top-level key" if "shell" in unknown else ""
+            raise ConfigError(f"[tools] unknown keys: {', '.join(sorted(unknown))}{hint}")
         cfg = replace(
             cfg,
-            read_roots=[expand_path(p) for p in tools.get("read_roots", cfg.read_roots)],
             write_roots=[expand_path(p) for p in tools.get("write_roots", cfg.write_roots)],
-            shell=tools.get("shell", cfg.shell),
         )
     mcp = data.get("mcp") or {}
     if mcp:
@@ -461,10 +479,13 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
 
 
 def load_config(paths: Sequence[str | Path] = ()) -> Config:
+    """Defaults, then the user's file when there is one, then each of `paths` in order — a missing
+    `--config` file is an error, the user's own may be absent."""
     cfg = Config()
-    files = [expand_path(p) for p in paths] if paths else [default_config_path()]
+    extra = [expand_path(p) for p in paths]
+    files = [default_config_path(), *extra]
     for f in files:
-        if not f.is_file() and paths:
+        if not f.is_file() and f in extra:
             raise ConfigError(f"config file not found: {f}")
         # the theme files come first, so the config's own [themes.*] may extend and override them;
         # read even without a config file — a theme needs no config

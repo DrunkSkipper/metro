@@ -24,7 +24,19 @@ from typing import Any, TextIO
 from rich.console import Console
 
 from metro.status import human_tokens
-from metro.text import ANSI, CONTROL, cwidth, diff_box, model_markdown, paragraph_end, rich_theme, safe_text, terminal_size, thinking_lines
+from metro.text import (
+    ANSI,
+    CONTROL,
+    cwidth,
+    diff_box,
+    model_markdown,
+    paragraph_end,
+    rich_theme,
+    safe_text,
+    split_hook_note,
+    terminal_size,
+    thinking_lines,
+)
 from metro.theme import Theme, default_theme
 from metro.tools import summary_of
 from metro.types import (
@@ -53,6 +65,7 @@ from metro.types import (
     TurnStep,
     UIEvent,
     Usage,
+    is_prompt,
     is_summary,
     preview_of,
 )
@@ -560,7 +573,7 @@ class Printer:
         last_i = None
         for i, m in enumerate(messages):
             if m.role is Role.USER:
-                if m.text.strip() and not m.tool_results() and not is_summary(m):  # a prompt of the user's own: the turn before closes here
+                if is_prompt(m):  # a prompt of the user's own: the turn before closes here
                     close_turn()
                     started, turns, last, last_i, total = m.ts, 0, None, None, Usage()
                 continue
@@ -577,19 +590,20 @@ class Printer:
         (coloured at once — nothing to recolour, the rows may be many screens up by the end), the
         results under the calls as the `⎿` previews with their diffs and durations, the usage line
         closing each turn — its seconds the timestamps', its cost from `prices`. Thinking is not
-        printed: the REPL never prints it, Ctrl-O has it. A compaction's summary is a `⚙` note and
+        printed: the REPL never prints it, Ctrl-O has it; nor is a hook's context under a prompt —
+        the typed words alone, as the live REPL echoed them. A compaction's summary is a `⚙` note and
         its text, as the model reads it."""
         results = {r.tool_use_id: r for m in messages for r in m.tool_results()}
-        started, turns, last = 0.0, 0, None
-        total = Usage()
+        usage = self.turn_usage_lines(messages, prices)  # each turn's line, by the index of its last message
+        pending: str | None = None  # a closed turn's line: under the next prompt of the user's own
 
         def close_turn() -> None:
-            if last is not None and last.usage is not None:  # the turn's steps summed, as `TurnFinished` sums them
-                cost = total.cost_usd(prices) if prices else 0.0
-                ev = TurnFinished(last.stop_reason or StopReason.UNKNOWN, total, cost, turns, False, last.usage.next_context)
-                self._line(self._c(self.theme.dim_code, self._usage_line(ev, max(0.0, last.ts - started))))
+            nonlocal pending
+            if pending is not None:
+                self._line(self._c(self.theme.dim_code, pending))
+                pending = None
 
-        for m in messages:
+        for i, m in enumerate(messages):
             if m.role is Role.USER:
                 for r in m.tool_results():
                     self._result(r)
@@ -598,16 +612,14 @@ class Printer:
                 if is_summary(m):
                     self._line(self._c(self.theme.dim_code, "⚙ compacted — the summary the context carries:"))
                     self.block(safe_text(m.text.strip().removeprefix(SUMMARY_OPEN).removesuffix("</summary>"), tabs=False))
-                elif m.text.strip() and not m.tool_results():  # a prompt of the user's own: the turn before closes here
+                elif is_prompt(m):  # a prompt of the user's own: the turn before closes here
                     close_turn()
-                    self.prompt(m.text)
-                    started, turns, last, total = m.ts, 0, None, Usage()
+                    self.prompt(split_hook_note(m.text)[0])
                 elif m.text.strip():  # a prompt injected into the running turn rides on its results message
-                    self.prompt(m.text)
+                    self.prompt(split_hook_note(m.text)[0])
                 continue
-            turns += 1
-            last = m
-            total = total + (m.usage or Usage())
+            if i in usage:
+                pending = usage[i]
             for b in m.content:
                 if isinstance(b, TextBlock) and b.text.strip():
                     self.block(safe_text(b.text, tabs=False))

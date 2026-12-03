@@ -274,6 +274,12 @@ def is_summary(m: Message) -> bool:
     return m.role is Role.USER and m.text.startswith(SUMMARY_OPEN)
 
 
+def is_prompt(m: Message) -> bool:
+    """A prompt of the user's own — a user message that is neither a results message nor a
+    compaction summary, and not empty: the renderers' turn boundary."""
+    return m.role is Role.USER and not m.tool_results() and not is_summary(m) and bool(m.text.strip())
+
+
 # --- tools ----------------------------------------------------------------------
 
 

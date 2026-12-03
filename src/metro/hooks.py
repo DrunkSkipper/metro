@@ -112,6 +112,7 @@ class Hooks:
         self.session_id = session_id
         self.transcript_path = transcript_path
         self.problems: list[str] = []  # malformed entries skipped while loading, with their reasons
+        self.skipped: list[str] = []  # project settings files with hooks, not loaded: the directory is not trusted
         self._background: set[asyncio.Task[None]] = set()
 
     # -- loading ---------------------------------------------------------------------------
@@ -140,18 +141,18 @@ class Hooks:
         return hooks
 
     @classmethod
-    def load(cls, cwd: Path, session_id: str, transcript_path: Path) -> Hooks:
+    def load(cls, cwd: Path, session_id: str, transcript_path: Path, *, trusted: bool = False) -> Hooks:
         """The user's settings (`~/.metro/settings.json`), then the project's — the shared
         `settings.json` of each config dir (metro's, Claude Code's), then each local one —
-        concatenated per event."""
+        concatenated per event. The project's files are hooks only in a trusted directory
+        (`config.cwd_trusted`): a cloned repo can carry them, and a hook is a command metro would
+        run; untrusted, the files that carry hooks are read and `skipped`, for the frontends to say."""
         project = project_dirs(cwd)
-        files = [
-            metro_dir() / "settings.json",
-            *[d / "settings.json" for d in project],
-            *[d / "settings.local.json" for d in project],
-        ]
+        user_file = metro_dir() / "settings.json"
+        files = [user_file, *[d / "settings.json" for d in project], *[d / "settings.local.json" for d in project]]
         merged: dict[str, list[HookGroup]] = {}
         problems: list[str] = []
+        skipped: list[str] = []
         for path in files:
             try:
                 data = json.loads(path.read_text())
@@ -159,12 +160,17 @@ class Hooks:
                 continue  # absent, or not JSON: Claude Code would say so; nothing to run
             if not isinstance(data, dict):
                 continue
+            if path != user_file and not trusted:
+                if data.get("hooks"):
+                    skipped.append(str(path))
+                continue
             loaded = cls.from_settings(data, cwd=cwd, session_id=session_id, transcript_path=transcript_path)
             for event, parsed in loaded.groups.items():
                 merged.setdefault(event, []).extend(parsed)
             problems += [f"{path}: {p}" for p in loaded.problems]
         hooks = cls({e: tuple(g) for e, g in merged.items()}, cwd=cwd, session_id=session_id, transcript_path=transcript_path)
         hooks.problems = problems
+        hooks.skipped = skipped
         return hooks
 
     # -- running ---------------------------------------------------------------------------
