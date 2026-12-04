@@ -191,7 +191,7 @@ class Bash:
         text += f"\n[{elapsed:.1f}s]"
         content, truncated = truncate(text.rstrip("\n"), MAX_OUTPUT_CHARS)
         if truncated:
-            content += "\n[narrow the command, or read a file with Read (offset, limit)]"
+            content += "\n[Bash: output truncated at 10k chars — narrow the command, or read a file with Read (offset, limit)]"
         # a non-zero exit is a failed call: an error tool_result for the model, a red bullet
         return ToolOutput(
             content,

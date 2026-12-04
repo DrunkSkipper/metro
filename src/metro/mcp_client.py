@@ -296,6 +296,27 @@ class MCPManager:
         content, truncated = truncate(format_content(list(result.content or []), result.structured_content), MAX_RESULT_CHARS)
         return ToolOutput(content, bool(result.is_error), truncated)
 
+    async def reload(self, specs: list[ServerSpec]) -> tuple[list[str], list[MCPTool]]:
+        """The specs as the config files have them now: the old stack closed, every server connected
+        again with its new spec — all of them, the stack is one anyio scope (a single server's
+        context cannot be exited alone) — and the tools re-listed. What changed is said by name
+        (`reconnected telegram`, `added wiki`, `removed x`); an unchanged server reconnects silently.
+        The trust level is per spec, so a `trust` edit in `mcp.json` is live after this (the user:
+        "I've added telegram mcp to trusted, why it still asks permission?" — the specs were read
+        once at build, 2026-12-04)."""
+        old = {s.name: s for s in self.specs}
+        new = {s.name: s for s in specs}
+        notes = [f"reconnected {n}" for n, s in new.items() if n in old and old[n] != s]
+        notes += [f"added {n}" for n in new if n not in old]
+        notes += [f"removed {n}" for n in old if n not in new]
+        self.specs = list(specs)
+        return notes, await self._owned(self._reload)
+
+    async def _reload(self) -> list[MCPTool]:
+        await self._aclose()
+        self.status.clear()
+        return await self._connect_all()
+
     async def aclose(self) -> None:
         if self._owner is None:
             return

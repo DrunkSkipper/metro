@@ -49,6 +49,7 @@ ARG_HINTS = {
     "compact": " [focus]",
     "model": " <id>",
     "resume": " [name|id]",
+    "mcp": " [reload]",
     "save": " <name>",
     "sessions": " [all]",
     "queue": " [clear]",
@@ -62,7 +63,7 @@ ARG_HINTS = {
 # one line per command for the completion popup; a command without one fails at startup
 COMMAND_HELP = {
     "help": "list the commands and keys",
-    "mcp": "MCP server status",
+    "mcp": "MCP server status (reload: re-read mcp.json, reconnect every server, trust included)",
     "exit": "leave the REPL",
     "quit": "leave the REPL",
     "restart": "start metro again on the current sources, this session kept (also automatic after a turn that changed them)",

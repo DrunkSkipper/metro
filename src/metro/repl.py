@@ -2207,6 +2207,8 @@ class Repl:
 
     async def _cmd_mcp(self, args: str) -> bool:
         mcp = self.rt.mcp
+        if args.strip() == "reload":
+            return await self._mcp_reload()
         if mcp is None:
             self.printer.message("MCP is disabled (--no-mcp)")
         elif not mcp.connected:
@@ -2214,6 +2216,22 @@ class Repl:
         else:
             for line in mcp.summary():
                 self.printer.message(safe_text(line))  # server names and exception text are external
+        return False
+
+    async def _mcp_reload(self) -> bool:
+        """`/mcp reload`: the config files as they are now — every server reconnected with its new
+        spec (a `trust` edit in `mcp.json` included), the tools re-registered. Between prompts: a
+        turn running holds the old wrappers, so it waits behind it as any command does."""
+        if self._running():
+            self.printer.message("a turn is running — /mcp reload waits for it")
+            return False
+        for note in await self.rt.reload_mcp():
+            self.printer.note(f"mcp: {safe_text(note)}")
+        self._refresh_mcp_status()
+        self.printer.tool_names = frozenset(self.rt.loop.tools.names())
+        self._invalidate()
+        for line in self.rt.mcp.summary() if self.rt.mcp is not None else []:
+            self.printer.message(safe_text(line))
         return False
 
     async def _cmd_sessions(self, args: str) -> bool:

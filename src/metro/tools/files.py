@@ -29,7 +29,9 @@ MAX_DIR_ENTRIES = 2000
 MAX_DIFF_LINES = 100  # the hunks the frontends show; the summary line carries the totals
 DIFF_CONTEXT = 3
 _NUMBERED = re.compile(r"^\s*(\d+)\t(.*)$")  # Read's line: `cat -n` style, a tab after the number
-_TOTAL = re.compile(r"^\[showing lines \d+-\d+ of (\d+)")  # a partial read's note names the file's line count
+_TOTAL = re.compile(
+    r"^\[(?:Read: )?showing lines \d+-\d+ of (\d+)"
+)  # a partial read's note names the file's line count (the prefix is new; old transcripts parse)
 
 _PATH = {
     "type": "string",
@@ -107,9 +109,11 @@ class ReadFile:
         content, truncated = truncate(numbered, MAX_READ_CHARS)
         last = offset - 1 + len(selected)
         if last < total:
-            content += f"\n[showing lines {offset}-{last} of {total}; continue with offset={last + 1}]"
+            # the note names its tool: drawn as the last `⎿` row of a result, a bare `[showing lines…]`
+            # read as the header of the block under it (the user, 2026-12-04)
+            content += f"\n[Read: showing lines {offset}-{last} of {total}; continue with offset={last + 1}]"
         elif truncated:
-            content += f"\n[output truncated; continue with offset={offset + len(selected) // 2}]"
+            content += f"\n[Read: output truncated; continue with offset={offset + len(selected) // 2}]"
         return ToolOutput(content, truncated)
 
 

@@ -5,7 +5,7 @@ permissions, session, loop. Everything a frontend (one-shot, REPL, Telegram) nee
 from __future__ import annotations
 
 import datetime as dt
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -21,7 +21,7 @@ from metro.instructions import (
     render_instructions,
 )
 from metro.loop import AgentLoop
-from metro.mcp_client import MCPManager, load_server_specs
+from metro.mcp_client import MCPManager, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
 from metro.prompts import compose_system_prompt, own_checkout
 from metro.provider import AnthropicProvider
@@ -49,6 +49,7 @@ class Runtime:
     mcp_notes: list[str] = field(default_factory=list)
     agents: AgentRegistry = field(default_factory=AgentRegistry)  # sub-agents in flight, for the UI
     hooks: Hooks | None = None  # Claude Code's lifecycle hooks; None with --no-hooks
+    trusted: bool = True  # the project's executable config loads (cwd_trusted): the gate `reload_mcp` keeps
     hook_notes: list[str] = field(default_factory=list)  # malformed settings entries, start notes
     _closed: bool = False  # aclose() ran: a second call is a no-op (a frontend's second finally, a test)
 
@@ -60,6 +61,26 @@ class Runtime:
         for tool in tools:
             self.loop.tools.add(tool)
         return list(self.mcp_notes)
+
+    async def reload_mcp(self) -> list[str]:
+        """`/mcp reload`: the config files as they are now. The specs re-read (`mcp.json`, metro's
+        table), the manager reloaded — every server reconnected with its new spec, the tools
+        re-registered, the policy's trust re-seeded from the specs. Between prompts: the Agent tool's
+        sub-agents and any call in flight hold the old wrappers; a turn running is `/mcp`'s caller's
+        to refuse (`_cmd_mcp`)."""
+        if self.mcp is None:
+            return ["mcp: --no-mcp"]
+        notes: list[str] = []
+        try:
+            specs = load_server_specs(self.cfg, self.cwd, notes=notes, trusted=self.trusted)
+        except ValueError as e:
+            return [f"mcp: {e}"]
+        changed, tools = await self.mcp.reload(specs)
+        self.loop.tools.discard_prefix("mcp__")  # the old wrappers hold the closed clients
+        for tool in tools:
+            self.loop.tools.add(tool)
+        self.loop.permissions.trust = trust_of(specs)  # the specs are the truth, mcp.json's trust included
+        return notes + changed
 
     async def session_start(self) -> list[str]:
         """The SessionStart hooks, once: their stdout becomes the first turn's context, their
@@ -161,6 +182,14 @@ def attach_agent(tools: ToolRegistry, loop: AgentLoop) -> None:
     agent.attach(loop)
 
 
+def trust_of(specs: Sequence[ServerSpec]) -> dict[str, str]:
+    """The policy's trust table from the specs as loaded — metro's `[mcp.servers.*]` and Claude's
+    `mcp.json` alike (`load_server_specs` merges both into one `ServerSpec.trust`). The policy used
+    to read metro's table alone, so a `trust` in `mcp.json` was ignored even after a restart (the
+    user: "I've added telegram mcp to trusted, why it still asks permission?", 2026-12-04)."""
+    return {s.name: str(s.trust) for s in specs if s.trust}
+
+
 def build_permissions(cfg: Config) -> PermissionPolicy:
     rules = {k: v for k, v in cfg.permissions.items() if k != "mode"}
     trust = {name: str(spec["trust"]) for name, spec in cfg.mcp_servers.items() if isinstance(spec, dict) and spec.get("trust")}
@@ -229,6 +258,7 @@ def build_runtime(
         except ValueError as e:
             specs, notes = [], [f"mcp: {e}"]
         mcp = MCPManager(specs, log_dir=metro_dir() / "logs", warn=notes.append)
+        permissions.trust.update(trust_of(specs))  # the specs are the truth: mcp.json's trust included
     hooks = None if cfg.no_hooks else Hooks.load(cwd, session.id, session.path, trusted=trusted)
     hook_notes = list(hooks.problems) if hooks is not None else []
     if hooks is not None and hooks.skipped:  # said at the start, with the MCP notes
@@ -261,6 +291,7 @@ def build_runtime(
     attach_agent(loop.tools, loop)
     return Runtime(
         cfg=cfg,
+        trusted=trusted,
         cwd=cwd,
         provider=provider,
         session=session,

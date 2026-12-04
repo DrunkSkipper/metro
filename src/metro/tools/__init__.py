@@ -164,6 +164,14 @@ class ToolRegistry:
     def get(self, name: str) -> Tool | None:
         return self._tools.get(name)
 
+    def discard_prefix(self, prefix: str) -> int:
+        """Drop every tool whose name starts with `prefix` (`mcp__<server>__`): a server's wrappers
+        hold its client, and after a reload that client is closed. How many went."""
+        gone = [n for n in self._tools if n.startswith(prefix)]
+        for n in gone:
+            del self._tools[n]
+        return len(gone)
+
     def names(self) -> list[str]:
         return sorted(self._tools)
 

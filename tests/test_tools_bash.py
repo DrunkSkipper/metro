@@ -52,7 +52,9 @@ async def test_independent_calls_have_no_shared_state(ctx: ToolContext) -> None:
 async def test_truncation(ctx: ToolContext) -> None:
     out = await Bash().run({"command": "python3 -c \"print('x' * 100000)\""}, ctx)
     assert out.truncated and "chars truncated" in out.content and len(out.content) < 11_000
-    assert out.content.endswith("[narrow the command, or read a file with Read (offset, limit)]")  # the cut says the way out
+    assert out.content.endswith(
+        "[Bash: output truncated at 10k chars — narrow the command, or read a file with Read (offset, limit)]"
+    )  # the cut names its tool and says the way out
     small = await Bash().run({"command": "echo ok"}, ctx)
     assert "narrow" not in small.content
 

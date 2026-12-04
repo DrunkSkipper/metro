@@ -129,7 +129,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   failure *after* visible deltas into non-retryable `StreamInterrupted` — text already on screen
   is never duplicated.
 - **Permissions are pure rules** (`permissions.py`): deny rules > allow rules > session grants
-  > MCP trust > class default (`is_read_only` → allow, else ask). Bash: an allow-prefix must
+  > MCP trust > class default (`is_read_only` → allow, else ask). The trust table is the specs'
+  (`app.trust_of`: metro's `[mcp.servers.*]` and `mcp.json`'s `trust` alike — it read metro's table
+  alone, so a `trust` in `mcp.json` was ignored; the user, 2026-12-04), seeded into the policy at
+  build and re-seeded by `/mcp reload`. Bash: an allow-prefix must
   cover *every* shell segment, a deny prefix any one (including inside `$(...)`/backticks), and
   a command with substitution, backticks, redirection, a background job or a newline is never
   auto-allowed by a prefix — a session prefix included; double quotes do not suppress `$(...)`,
@@ -177,7 +180,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `[mcp.servers.*]` wins by name over `~/.metro/mcp.json` and `<cwd>/.mcp.json` — the project file
   only in a trusted directory (`config.cwd_trusted`; `/trust` writes the marker
   `projects/<slug>/trusted` under `~/.metro`, outside `allow_paths`; untrusted: read, skipped, a
-  note at start). Two transports: stdio (`command`, `args`, `env`, `cwd`) and streamable-HTTP
+  note at start). **`/mcp reload`** (`Runtime.reload_mcp`): the specs re-read from the files as they
+  are now — every server reconnected with its new spec (the stack is one anyio scope: a single
+  server cannot be closed alone; unchanged ones reconnect silently), the old `mcp__*` wrappers
+  discarded, the tools re-registered, the trust re-seeded; what changed is said by name. Between
+  prompts only (a turn holds the old wrappers). Two transports: stdio (`command`, `args`, `env`, `cwd`) and streamable-HTTP
   (`type: "http"`, `url`, `headers` — a URL without a `type` is one too; Claude Code's shape), the
   same `Client` over the SDK's `streamable_http_client`, the headers on its httpx client,
   `terminate_on_close`; any other `type` is a note and skipped. `metro doctor` connects every

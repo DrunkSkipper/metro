@@ -7,9 +7,12 @@ import json
 import sys
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
+from conftest import FakeProvider
 
+from metro.app import build_runtime
 from metro.config import Config
 from metro.mcp_client import (
     MCPManager,
@@ -18,6 +21,9 @@ from metro.mcp_client import (
     load_server_specs,
     sanitize_schema,
 )
+from metro.permissions import Allow, Ask
+from metro.tools import ToolContext
+from metro.types import ToolCall
 
 FIXTURE = Path(__file__).parent / "fixtures" / "echo_mcp_server.py"
 
@@ -229,3 +235,44 @@ async def test_real_http_server(tmp_path: Path) -> None:
     finally:
         proc.kill()
         await asyncio.wait_for(proc.wait(), 5)
+
+
+@pytest.mark.slow
+async def test_trust_in_mcp_json_reaches_the_policy_and_mcp_reload_makes_an_edit_live(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `trust` in `~/.metro/mcp.json` is the policy's: the specs are the truth. `echo` has no
+    read-only annotation, so without trust it asks; with `trust: all` in the file it runs unasked —
+    and `/mcp reload` (`Runtime.reload_mcp`) makes a later edit live without a restart (the user:
+    "I've added telegram mcp to trusted, why it still asks permission?" — the specs were read once
+    at build, and the policy read metro's table alone, 2026-12-04)."""
+
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
+    home = tmp_path / "metro"
+    cwd = tmp_path / "proj"
+    mcp_json = home / "mcp.json"
+
+    def write_spec(trust: str | None) -> None:  # pathlib in a thread: the test is async (ASYNC240)
+        home.mkdir(exist_ok=True)
+        cwd.mkdir(exist_ok=True)
+        server = {"command": sys.executable, "args": [str(FIXTURE)]} | ({"trust": trust} if trust else {})
+        mcp_json.write_text(json.dumps({"mcpServers": {"echo": server}}))
+
+    await asyncio.to_thread(write_spec, None)
+
+    def decision(rt: Any) -> Any:
+        tool = rt.loop.tools.get("mcp__echo__echo")
+        assert tool is not None
+        return rt.loop.permissions.decide(ToolCall("c1", "mcp__echo__echo", {"text": "x"}), tool, ToolContext(root=cwd))
+
+    rt = build_runtime(Config(no_hooks=True), cwd, provider=FakeProvider([]))
+    await rt.connect_mcp()
+    try:
+        assert isinstance(decision(rt), Ask) and "echo" not in rt.loop.permissions.trust  # no trust in the file yet: asks
+        await asyncio.to_thread(write_spec, "all")
+        notes = await rt.reload_mcp()
+        assert any("reconnected echo" in n for n in notes)
+        assert isinstance(decision(rt), Allow) and rt.loop.permissions.trust == {"echo": "all"}  # live: no restart
+        assert rt.loop.tools.get("mcp__echo__echo") is not None  # re-registered
+    finally:
+        await rt.aclose("test")

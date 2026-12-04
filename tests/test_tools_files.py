@@ -195,7 +195,7 @@ async def test_seed_read_files_registers_what_the_transcript_read_while_it_match
     (ctx.root / "sub" / "b.txt").write_text("x\ny\n")  # two lines, so a one-line read is partial
     whole = await ReadFile().run({"path": "a.txt"}, ctx)
     partial = await ReadFile().run({"path": "sub/b.txt", "offset": 1, "limit": 1}, ctx)
-    assert "[showing lines 1-1 of 2" in partial.content
+    assert "[Read: showing lines 1-1 of 2" in partial.content  # the note names its tool: never the next block's header
     written = await WriteFile().run({"path": "w.txt", "content": "new\n"}, ctx)
     assert not written.is_error
     messages = [
@@ -246,7 +246,7 @@ async def test_seed_read_files_registers_what_the_transcript_read_while_it_match
 
 def test_seed_read_files_skips_truncated_and_foreign_results(ctx: ToolContext) -> None:
     rows = "\n".join(f"{i:>6}\tline {i}" for i in range(1, 4))
-    cut = f"{rows}\n… [1000 chars truncated] …\n   900\tline 900\n[output truncated; continue with offset=2]"
+    cut = f"{rows}\n… [1000 chars truncated] …\n   900\tline 900\n[Read: output truncated; continue with offset=2]"
     messages = [
         Message(role=Role.ASSISTANT, content=[ToolUseBlock("t", "Read", {"path": "a.txt"})]),
         user_message(blocks=[ToolResultBlock("t", cut, truncated=True)]),
