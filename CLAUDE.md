@@ -351,7 +351,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `layout.BottomPromptSession(conversation=…, conversation_cursor=…)` over `ConversationControl`,
   the rows from `Repl._conversation` (per message through `render_transcript_lines([m],
   thinking=False)`, finished messages' lines kept across rebuilds, the startup notes as head notes
-  above). Traps: a Window with line wrapping scrolls only to its cursor — `conversation_cursor`
+  above). **Whole answers only** (the user, 2026-12-03: "streamed process … duplicate, before being
+  erased"): the live message renders with `live=""` — nothing of a streaming answer is in the window
+  until its message is done, then it lands once; the memo key has no live length in it, so no
+  per-delta rebuild. The block's row says what the turn is doing meanwhile; Ctrl-O keeps the live
+  text. Traps: a Window with line wrapping scrolls only to its cursor — `conversation_cursor`
   drives it (the last line while following, `_convo_first` after a scroll up — re-anchored to the
   top row's text on every rebuild while scrolled (`_keep_top`): rows landing *above* the viewport
   (a usage line, a `[denied]`) moved the transcript under the reader); mouse reporting is

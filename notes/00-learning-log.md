@@ -2047,3 +2047,21 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   only `up -d` recreates onto the new one (two probe rounds were against the old build).
 - next: forum topics; `/reload` of the env file; the REPL receiving Telegram messages itself (a
   `metro telegram` terminal is the only receiver today).
+
+## 2026-12-03 — the receiver that fought the daemon; whole answers in the window
+- did: `run_telegram` finds the daemon in `mcp.json` when nothing names it (it started a stdio
+  poller beside the daemon — my own receiver was the "second poller" I hunted); a receiver's
+  empty-session poll is allowed (it claims only the unclaimed); a default whose session is not
+  live holds nothing (`Router(live=…)`) — the stale `probe` default from the smoke test had been
+  routing every message of the user's chat to a dead session, and the sweep answered "No metro
+  instance took…" 120 s later, every time. Then the REPL: under `metro` the window shows whole
+  answers only (`live=""` for the live message, no live length in the memo key) — streamed, the
+  answer was re-rendered per delta and the eye read it twice; the window follows the end as
+  before, so a long transcript opens at its bottom and nothing crawls.
+- learned: **three of today's Telegram failures were stale state from my own probes** (the `probe`
+  default, the forgotten chat, the smoke offset). A probe must clean its state or use a scratch
+  store. The `send_telegram` tool takes *markdown*: `<b>` in its text is escaped literally — my
+  invitation went out as raw HTML once. "Scrolling slowly to the bottom" was the streaming
+  re-render, not the follow logic.
+- next: the user's prompt to the live receiver (the permission ask end to end), then the
+  turn-economy remainder.

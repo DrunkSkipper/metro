@@ -2393,6 +2393,52 @@ async def test_under_scroll_metro_the_stream_stays_empty_and_the_window_holds_th
     assert out.getvalue() == "" and "> hi" in "\n".join(fragment_list_to_text(line) for line in repl2._conversation_lines())
 
 
+async def test_under_scroll_metro_the_window_shows_whole_answers_only(tmp_path: Path) -> None:
+    """Under `metro` a streaming answer is not drawn as it arrives: the window holds none of its
+    text while the stream is open (the block's row says what the turn is doing), and the whole
+    answer once the message is done — rendered once, laid out once. Streamed, it was re-rendered on
+    every delta and the eye read it twice (the user: "duplicate, before being erased"). The Ctrl-O
+    viewer still has the live text; the printed REPL (`terminal`) streams as before."""
+    streaming = asyncio.Event()
+    answer = "The whole answer, " * 3
+
+    class SlowSay(FakeProvider):
+        async def stream(self, **kw: Any) -> AsyncIterator[ProviderEvent]:
+            if not self.requests:
+                self.requests.append(kw)
+                yield MessageStart(Usage(input_tokens=10))
+                yield TextDelta(answer[:12])
+                await streaming.wait()
+                yield MessageDone(
+                    Message(
+                        role=Role.ASSISTANT,
+                        content=[TextBlock(answer)],
+                        stop_reason=StopReason.END_TURN,
+                        usage=Usage(input_tokens=10, output_tokens=5),
+                    )
+                )
+                return
+            async for ev in super().stream(**kw):
+                yield ev
+
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=SlowSay([]))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=out, history=None)
+    repl._start_turn("go")
+    async with asyncio.timeout(5):
+        while not rt.loop.streamed_chars:  # noqa: ASYNC110 — the delta is in the printer's buffer
+            await asyncio.sleep(0.01)
+    window = fragment_list_to_text([f for line in repl._conversation_lines() for f in line])
+    assert rt.loop.streamed_chars == 12 and "The whole" not in window  # streaming: nothing of the answer in the window
+    streaming.set()
+    await repl._wait_idle()
+    window = fragment_list_to_text([f for line in repl._conversation_lines() for f in line])
+    assert (
+        window.count("The whole answer") == 3 and "in 10" in window and repl.following
+    )  # done: the answer whole (its three phrases), once, at the end
+
+
 async def test_under_scroll_metro_a_new_transcript_anchors_the_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`scroll = metro`: `/clear` and `/resume` begin a transcript, and what they say — the MCP servers
     reconnect and say so again, `started a new session`, `resumed …` — is its head, above the new

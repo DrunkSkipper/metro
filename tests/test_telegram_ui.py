@@ -376,7 +376,7 @@ async def test_a_retry_and_a_hook_notice_reach_the_chat(tmp_path: Path) -> None:
     h = await Harness(tmp_path, [Fail(retryable("overloaded")), Say("ok")]).start()
     try:
         h.bus.push_message("hi")
-        await wait_until(lambda: "ok" in h.bus.texts())
+        await wait_until(lambda: "ok" in h.bus.texts(), limit=12.0)  # the retry's real backoff (1 to 1.5 s) under a loaded parallel run
         texts = "\n".join(h.bus.texts())
         assert "⟳ retry 1 in 1s — overloaded" in texts and "⚠ UserPromptSubmit hook: " in texts
     finally:

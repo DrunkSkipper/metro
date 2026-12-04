@@ -1048,7 +1048,13 @@ class Repl:
         the cursor line — what the Window scrolls to — is the last one, whatever the rows do."""
         printer = self.printer
         messages = self.rt.loop.messages
-        key = (len(messages), len(printer.live_text), len(printer.lines), len(self._echoed), printer.code_theme, id(printer.theme))
+        key = (
+            len(messages),
+            len(printer.lines),
+            len(self._echoed),
+            printer.code_theme,
+            id(printer.theme),
+        )  # not the live text: the window shows whole answers
         if key != self._convo_key:
             top = self._top_text() if not self.following else None  # scrolled: the row shown at the top, to keep it there
             notes = printer.lines
@@ -1079,7 +1085,10 @@ class Repl:
                 body += (
                     done[i][1]
                     if i < len(done)
-                    else self._message_lines(messages[i], usage.get(i), live=printer.live_text, pinned=i in pinned, paths=paths)
+                    # whole answers only: the live message renders without its text until it is done —
+                    # streamed, re-rendered and re-laid-out on every delta, it crawled and the eye read
+                    # it twice (the user, 2026-12-03); the block's row says what the turn is doing
+                    else self._message_lines(messages[i], usage.get(i), live="", pinned=i in pinned, paths=paths)
                 )
             # after the last message: a resumed or restarted line (`Printer.tail_note`), filed at the
             # message count — an index the loop above never visits, so it vanished (2026-12-03)
