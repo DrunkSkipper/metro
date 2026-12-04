@@ -2085,3 +2085,90 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   prompt while the inbox had already taken the record.
 - next: the user's look at the window after the restart (whole answers + the preset);
   `metro telegram` stays for headless use; the turn-economy remainder.
+
+## 2026-12-04 — the Allow button: routed to a session called `allow`
+- did: from the Telegram front-end session, on the user's "got this on allow button press":
+  `ask_permission` no longer prefixes the session into the button data — it never did: every real
+  caller's `<decision>:<call id>` has a colon, the one case the stamping skipped — and records the
+  ask's message in `sent` instead; `Router.route` takes a callback's session from that message and
+  falls back to the data's prefix only for a message it does not remember. One daemon test.
+- learned: **the routing read the button data as a session name** — `allow:<call id>` went to a
+  session called `allow`, nobody polled for it, and the sweep answered "No metro instance took a
+  button press"; no test covered a tap with the callers' real data shape. The `metro telegram`
+  front-end polls during its own turn (`run()` is free while the worker runs it); the REPL's inbox
+  does not (`busy` takes nothing) — a tap can resolve the front-end's ask, never the REPL's own.
+- broke: `docker logs` and a read of `~/.metro/telegram/*.json` were denied (auto mode) — the
+  diagnosis went through the code and the session records; the daemon rebuild and the restart of
+  both clients are the user's to run (metro's MCP client never reconnects on its own).
+- next: `MCPManager.call` after a daemon restart; the turn-economy remainder.
+
+## 2026-12-04 — Markdown at every Telegram boundary; a tap arrives while the turn runs
+- did: on the user's "Go": every Telegram tool takes Markdown and `markdown_to_html` is the one
+  conversion (`post_status`, `ask_permission` and the daemon's own words through `Daemon.say` too);
+  the callers' escaping is gone (`_escape`, `tg_escape`), `code_span` wraps a preview whatever its
+  backticks; the converter gained `*italic*`, `~~strike~~`, blockquotes (italic), multi-backtick
+  spans, and a line of the text that looks like `<pre>` is escaped (the table pass let one through).
+  A busy poll brings back the session's taps and nothing else; the REPL's inbox and the front-end's
+  heartbeat dispatch them.
+- learned: **a split contract is read from the neighbours** — the tools' descriptions disagreed
+  (markdown / HTML / "HTML, no header stamp") and the code around them showed `<b>`, so the model
+  wrote tags into `send_telegram` and the server escaped them. And the REPL's inbox took *nothing*
+  while a turn ran: a Telegram-origin turn's ask had no terminal prompt and no tap could arrive —
+  a deadlock, not a delay.
+- broke: two `Update` batches refused whole (an anchor with one blank line where the file had two;
+  12 spaces of indent where the `if` made 16) — all-or-nothing kept the tree importable, but for
+  a minute `telegram_ui.py` imported a `code_span` that did not exist yet: the importers go last.
+- next: rebuild the daemon and restart both clients (the user's); `MCPManager.call` after a daemon
+  restart; the turn-economy remainder.
+- learned, an hour later: the same "No metro instance took a button press" again — nothing was ever
+  rebuilt (the container still the 12:51 build, the REPL the Dec-2 process): a fix that needs a
+  deploy is not done until the live state says so (the container's build time, the process's start
+  time — one read-only check each), and from a Telegram turn the deploy cannot be approved while the
+  daemon is the old build: it is the user's, said first and alone.
+
+## 2026-12-04 — `read-only`, and `/mode` as a keyboard
+- did: on the user's "Add /mode switch to telegram bot, so I can switch to yolo or read-only": a
+  fourth permission mode, `read-only` (`permissions.py`: after yolo, before every rule — a read-only
+  tool runs, the rest is denied without an ask; `-p read-only`, `permission_mode`); Telegram's bare
+  `/mode` is an inline keyboard (`MODE_LABELS`, the current one marked), its tap a `mode:<name>`
+  callback `_set_mode` applies mid-turn too; the footer, the banner and `/usage` name it. Tests: the
+  policy rule, the chat's read-only turn (no ask, the write denied in the transcript), the keyboard
+  and its mid-turn tap.
+- learned: **the fake's schema is the model's** — a `FakeTool("Read")` requires `text`, so
+  `{"path": …}` died in `validate_args` before any permission was consulted and the tool never ran;
+  and the runtime is built lazily, `h.runtimes[0]` exists only once a turn started. Read the harness
+  before writing against it: three red rounds were the test's, not the code's.
+- next: the daemon rebuild and the two restarts (the user's); `MCPManager.call` after a daemon
+  restart; the turn-economy remainder.
+
+## 2026-12-04 — the bot's menu and `/help`, from one table
+- did: on the user's "mode command is not in bot menu, also, /sessions help command shows Claude":
+  `BOT_COMMANDS` in the daemon — one table for `setMyCommands` at start (never called before: the
+  client's `/` menu was an older bridge's), for `/help` (the daemon's own now, so it never queues
+  behind a running turn) and for the dispatch; the instance's commands (`/mode`, `/new`, `/cd`…)
+  are listed there too. The front-end's `HELP` names `/sessions` as the saved sessions it lists.
+- learned: **a client's menu outlives the process that set it** — `setMyCommands` is state on
+  Telegram's side; a daemon that never calls it shows whatever came before. And an indentation slip
+  in a `def` line (`Update`'s `old_string` matched, the `new_string` lost 4 spaces) left the tree
+  unimportable for one round under a REPL that restarts into it: `uv run python -c 'import …'`
+  before any check, after every edit to a module's top level.
+- next: the daemon rebuild and the two restarts (the user's); `MCPManager.call` after a daemon
+  restart; the turn-economy remainder.
+
+## 2026-12-04 — deployed; the client survives the daemon's restart
+- did: on the user's "Mode is yolo, go with docker commands": the reconnect experiment first — a
+  second daemon (another port, a fake token, its own state dir) restarted under a live
+  `MCPManager`; then `compose up -d --build` on the real one; the menu read back from Telegram
+  (`getMyCommands`: ours). The probe's container, image and state removed. Before that: `set_menu`
+  awaited in the lifespan held the bind for the client's whole 30 s timeout with the network down
+  (the probe daemon logged "listening" and never bound) — a task of its own now, retried.
+- learned: **"it cannot reconnect" was said three times and never tested** — read off the code's
+  shape (nothing named reconnect, one exit stack). The SDK's streamable-HTTP client opens a session
+  per request; three calls after the restart answered in a second. A claim about live behaviour is
+  an experiment, not a reading — above all when it is the reason to tell the user "don't". And:
+  the probe daemon without the proxy could not reach Telegram (as compose says: blocked from this
+  network), which is what exposed the lifespan bug — a difference from the real deployment that
+  turned out to be the useful part.
+- next: the REPL (the Dec-2 process) is still on the old tree with a hung turn — Ctrl-C, `/restart`;
+  `MCPManager.call` after a *lost* daemon (the REPL's 40-minute `send_telegram`);
+  the turn-economy remainder.

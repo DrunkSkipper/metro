@@ -276,10 +276,16 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   tool bodies are the state's methods, so the stdio server `metro mcp telegram` shares them), and
   **the one long-poller** in the lifespan (`getUpdates`; Telegram answers a second with 409 — the
   old bridge ran beside it for an hour). Routing by reply-to (`sent: {message_id → session}`), else
-  the chat's default session (`/sessions`, an inline keyboard; a tap sets it), callbacks by the
-  session in their data; a whitelist of Telegram *users* (`whitelist.json` on the volume;
+  the chat's default session (`/sessions`, an inline keyboard; a tap sets it), a button tap to the
+  session whose ask posted that message (`sent` again — the button data is the caller's
+  `<decision>:<call id>`, never a session: 2026-12-04); a whitelist of Telegram *users*
+  (`whitelist.json` on the volume;
   `/allow`, `/revoke` the admin's); the first line of every message is the instance's name
-  (`config.session_label`, plain text — `split_parts` bolds it). Secrets: `~/.metro/mcp/telegram.env`
+  (`config.session_label`, plain text — `split_parts` bolds it). **Every tool takes Markdown** and
+  `markdown_to_html` is the one conversion (`parse_mode` is HTML; a `<tag>` typed into a text shows
+  literally; `Daemon.say` for the daemon's own words, `code_span` for a preview with backticks —
+  2026-12-04: the tools split markdown/HTML between them and `<b>` reached the chat literally).
+  Secrets: `~/.metro/mcp/telegram.env`
   (`load_env_file`: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_HTTP_PROXY`, `ALLOWED_TELEGRAM_USER_IDS`),
   mounted read-only; **the URL carries the token, so no log may quote it** (`TelegramError` names
   the method and the error type only; `redact`; httpx2 at WARNING; a 409 is said, not hidden).
@@ -288,13 +294,18 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   stdio child is the server and `metro telegram` polls through it. What the daemon does around the
   tools (claude-tg's lessons, 2026-12-03): a taken message gets a 🫡 reaction (`Daemon.react`, on
   the poll that takes it); a busy session — its front-end's `pulse` during a turn, `poll_telegram`
-  with `busy`, which takes nothing — gets `typing` in its chat every 4 s (its own `_typer` task:
+  with `busy`, which takes only the session's own taps (an ask waits on them, 2026-12-04) and none
+  of its messages — gets `typing` in its chat every 4 s (its own `_typer` task:
   the poller sits in a 25 s long poll) and outlives the TTL; a message nobody takes is answered, not
   lost (`Router.orphaned`: its session left the TTL; `expired`: unclaimed for 120 s — a sweep
   between polls); `/model /permissions /agents /mcp /hooks /doctor /export /queue` and a bare
   `/effort /theme /keys` are refused before routing (`_refuse`: they open a TTY-only picker — with
-  an argument they set directly and pass). `/oneshot <q>` is the front-end's: `loop.ask`, on
-  `turn_task` so `/stop` cancels it, nothing kept. Every way a chat leaves a runtime is
+  an argument they set directly and pass). `/help` is the daemon's (`help_text`, and `setMyCommands`
+  at its start — both from the one `BOT_COMMANDS` table, the instance's commands listed too: nothing
+  set the menu before, an older bridge's stayed, 2026-12-04). `/oneshot <q>` is the front-end's: `loop.ask`, on
+  `turn_task` so `/stop` cancels it, nothing kept. A bare `/mode` is an inline keyboard over the four
+  modes (`auto / ask / yolo / read-only`; the tap a `mode:<name>` callback, `_set_mode` applies it
+  mid-turn too). Every way a chat leaves a runtime is
   `aclose(reason=…)` (`/new`, `/cd`, `/resume`, shutdown — the cancelled turns awaited first), the
   front-end's `pulse` sleeps through `_real_sleep` (bound before a test's `fast_sleep` can make it
   a hot loop), and `⟳ retry` / `⚠ hook` notices go to the chat as messages. **The inline keyboard is
@@ -320,7 +331,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   daemon configured (`telegram_daemon_url`: `[telegram] url`, the env var, or `mcp.json`'s `http`
   server) and no `--no-telegram`, `Repl.run` starts an inbox over the REPL's own MCP client
   (`rt.mcp`) — `poll_telegram(session, 40)` while the prompt is idle, the `busy` heartbeat while a
-  turn runs (nothing taken: the turn is not reading). A record ends the idle prompt with
+  turn runs (its messages stay queued: the turn is not reading; a tap on the turn's own ask comes
+  back with it and resolves the ask — before 2026-12-04 a Telegram turn's ask waited forever). A record ends the idle prompt with
   `_InputSignal` (`app.exit`, or `_telegram_pending` between prompts) and runs as the next turn
   with a `↘ from telegram` row and `turn_origin = "telegram"`; a callback resolves the pending ask.
   **Asks follow "report to tg"**: with the inbox on, *every* permission ask is posted to the chat
@@ -350,7 +362,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   own. Ctrl-C cancels a running turn, clears a non-empty buffer, and on an empty prompt arms the
   quit guard (`_quit`: the first press says "press it again to quit", the second within
   `_QUIT_AGAIN_S` quits, any edit disarms — a Ctrl-C that cleared the line does not arm it). Esc
-  never denies a permission ask (vim's key); y/n/a answer; Shift+Tab cycles the permission mode.
+  never denies a permission ask (vim's key); y/n/a answer; Shift+Tab cycles the permission mode
+  (`auto → ask → yolo`; the fourth, `read-only`, is `-p` and the Telegram `/mode read-only`: only
+  read-only tools run, the rest is denied without an ask — never on the cycle, one key-press must not
+  land on it).
   The run opens with `Printer.clear_screen()` — a *soft* clear into the scrollback
   (`[repl] clear_screen`, `--no-clear`); never the alternate screen: the conversation must land in
   the terminal's scrollback. The last line of a run names the way back (`metro --resume [id]`,
@@ -372,6 +387,17 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   long transcript down a screen at a time), and the window is gated on the height being known like
   the block (`layout`: the painted ground until then) — the pty resume scenario keeps every whole
   frame (`_Pty.record`, a frame = 30 ms of silence) and none may show the head without the end.
+  **The recap** (`recap.py`, the user: "add recap to the end of each turn — with summary what's been
+  done", 2026-12-03): the ledger of what the turn's tool calls *did*, a dim `  ↳ ` line a kind under
+  the usage line — `files: a.py (+3 -1)`, `checks: ✓ make check`, `bash: docker ×2`,
+  `mcp: telegram 2`, `agents: 1`, `errors: 1` — from the transcript's `ToolUseBlock`s and their
+  results' summaries (the path from the input, or the summary's when the input's is empty); a
+  prose-only turn has none. `turn_recaps` keys it like `turn_usage_lines` (the turn's last assistant
+  message), so the window and `replay` draw the two together; under `terminal` `_turn` prints it at
+  the end; Telegram's closing status edit carries it. **A cancelled turn never auto-restarts**: Ctrl-C
+  is a stop, not a continuation (`turn_cancelled`, set in `_cancel` — the task's `CancelledError`
+  never reaches `_turn`'s loop — and on a cancelled `TurnFinished`); the fingerprint baseline moves
+  on, so the next turn that ends on its own restarts if the tree moved again.
   Traps: a Window with line wrapping scrolls only to its cursor — `conversation_cursor`
   drives it (the last line while following, `_convo_first` after a scroll up — re-anchored to the
   top row's text on every rebuild while scrolled (`_keep_top`): rows landing *above* the viewport

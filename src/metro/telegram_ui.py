@@ -23,9 +23,10 @@ from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
 from metro.config import Config, cwd_trusted, expand_path, metro_dir, session_label
 from metro.mcp_client import MCPManager, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
+from metro.recap import recap_lines
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_telegram
-from metro.telegram_api import TelegramError, read_chat_id, resolve_token
+from metro.telegram_api import TelegramError, code_span, read_chat_id, resolve_token
 from metro.types import (
     HookNotice,
     LoopError,
@@ -35,10 +36,13 @@ from metro.types import (
     TurnFinished,
 )
 
+PERMISSION_MODES = ("auto", "ask", "yolo", "read-only")
+
 HELP = (
-    "commands: /start (bind this chat to a session) · /new · /cd <dir> · /mode auto|ask|yolo · "
-    "/stop (cancel the running turn) · /status · /usage · /sessions\n"
-    "/oneshot <question> (answered outside the session, nothing kept) · /resume <id> · /help\n"
+    "commands: /start (bind this chat to a session) · /new · /cd <dir> · /mode [auto|ask|yolo|read-only] · "
+    "/stop (cancel the running turn) · /status · /usage · /sessions (the saved ones of this directory) · "
+    "/resume <id>\n"
+    "/oneshot <question> (answered outside the session, nothing kept) · /help\n"
     "anything else is a prompt; `/skill args` loads a skill"
 )
 POLL_SECONDS = 40
@@ -59,8 +63,8 @@ class Bus:
     async def poll(self, seconds: int) -> list[dict[str, Any]]:
         raise NotImplementedError
 
-    async def pulse(self, seconds: int) -> None:  # the busy heartbeat; the daemon's bus is the one that has it
-        return None
+    async def pulse(self, seconds: int) -> list[dict[str, Any]]:  # the busy heartbeat; only the daemon's bus has it
+        return []
 
     async def send(self, text: str, header: str | None = None) -> None:
         raise NotImplementedError
@@ -132,12 +136,14 @@ class MCPBus(Bus):
     async def poll(self, seconds: int) -> list[dict[str, Any]]:
         return json.loads(await self._call("poll_telegram", {"poll_seconds": seconds}))
 
-    async def pulse(self, seconds: int) -> None:
+    async def pulse(self, seconds: int) -> list[dict[str, Any]]:
         """A heartbeat while this instance's turn runs: the same call with `busy` — the daemon keeps the
-        session live past its TTL and shows `typing` in the chat; nothing is taken (the turn is not
-        polling for updates, so the queue keeps them until it ends)."""
-        if self.url:
-            await self._call("poll_telegram", {"poll_seconds": seconds, "busy": True})
+        session live past its TTL and shows `typing` in the chat; the messages stay queued (the turn
+        is not reading) and a tap on its own ask comes back (2026-12-04), handed to the caller."""
+        if not self.url:
+            return []
+        out = await self._call("poll_telegram", {"poll_seconds": seconds, "busy": True})
+        return json.loads(out) if out.strip().startswith("[") else []
 
     async def send(self, text: str, header: str | None = None) -> None:
         args: dict[str, Any] = {"text": text}
@@ -181,6 +187,14 @@ class ChatState:
     model: StatusModel | None = None
     pending: dict[str, tuple[asyncio.Future[str], int]] = field(default_factory=dict)  # call id -> (future, msg)
     session_id: str | None = None
+
+
+MODE_LABELS = (
+    ("auto", "auto — a classifier approves safe calls"),
+    ("ask", "ask — every risky call asks"),
+    ("yolo", "yolo — nothing asks"),
+    ("read-only", "read-only — only read-only tools run"),
+)
 
 
 def unwrap_quote(text: str) -> str:
@@ -401,14 +415,11 @@ class TelegramFrontend:
                     await self.bus.send(f"not allowed: {target} is outside {', '.join(map(str, self.allowed_dirs))}")
                 self._bind(state)
             elif name == "mode":
-                if args in ("auto", "ask", "yolo"):
-                    state.mode = args
-                    if state.runtime is not None:
-                        state.runtime.loop.permissions.mode = args
-                    await self.bus.send(f"mode set to {args}")
-                    self._bind(state)
+                if not args.strip():
+                    rows = [[f"{'● ' if m == state.mode else ''}{label}", f"mode:{m}"] for m, label in MODE_LABELS]
+                    await self.bus.ask("Permission mode:", rows)  # a tap: `_callback` reads `mode:<name>`
                 else:
-                    await self.bus.send("usage: /mode auto|ask|yolo")
+                    await self._set_mode(state, args)
             elif name == "stop":
                 if state.turn_task and not state.turn_task.done():
                     state.turn_task.cancel()
@@ -492,6 +503,7 @@ class TelegramFrontend:
         model = state.model
         assert model is not None
         loop = rt.loop
+        first = len(loop.messages)  # the turn's messages: the recap's range
         model.turn = loop.turn + 1
         model.api_turn = 0
         model.set_activity("thinking…")
@@ -512,9 +524,9 @@ class TelegramFrontend:
                 elif isinstance(ev, LoopError):
                     error = ev.message
                 elif isinstance(ev, RetryScheduled):
-                    await self._swallow(lambda ev=ev: self.bus.send(f"⟳ retry {ev.attempt} in {ev.delay_s:.0f}s — {_escape(ev.reason)}"))
+                    await self._swallow(lambda ev=ev: self.bus.send(f"⟳ retry {ev.attempt} in {ev.delay_s:.0f}s — {ev.reason}"))
                 elif isinstance(ev, HookNotice):
-                    await self._swallow(lambda ev=ev: self.bus.send(f"⚠ {_escape(ev.text)}"))
+                    await self._swallow(lambda ev=ev: self.bus.send(f"⚠ {ev.text}"))
         finally:
             ticker.cancel()
             pulse.cancel()
@@ -533,6 +545,8 @@ class TelegramFrontend:
             )
             if model.cost_usd:
                 summary += f" · ${model.cost_usd:.4f}"
+            # the turn's ledger under the receipt ("report to tg"): what its tool calls did, a line a kind
+            summary += "".join(f"\n  ↳ {line}" for line in recap_lines(loop.messages[first:]))
             await self._swallow(lambda: self.bus.edit(status_id, summary))
 
     async def _ticker(self, state: ChatState, status_id: int | None) -> None:
@@ -546,11 +560,14 @@ class TelegramFrontend:
 
     async def _pulse_loop(self, state: ChatState) -> None:
         """While the turn runs: the busy heartbeat every quarter of the daemon's TTL (the typing
-        indicator and the session's liveness ride it); it ends with the turn. Its sleep is the real
+        indicator and the session's liveness ride it); it ends with the turn. A tap the heartbeat
+        brings back is dispatched here — never dropped. Its sleep is the real
         one (`_real_sleep`): a test that makes `sleep` instant would turn this into a hot loop that
         starves the turn it beats for (2026-12-03)."""
         while True:
-            await self._swallow(lambda: self.bus.pulse(0))
+            for rec in await self._swallow(lambda: self.bus.pulse(0)) or []:
+                if rec.get("kind") == "callback":  # won from the worker's poll: the ask is waiting on it
+                    self._callback(rec)
             await _real_sleep(PULSE_EVERY_S)
 
     async def _oneshot(self, state: ChatState, rt: Runtime, question: str) -> None:
@@ -587,6 +604,8 @@ class TelegramFrontend:
         if state.mode == "yolo":
             req.future.set_result(True)
             return
+        if state.mode == "read-only":
+            req.future.set_result(False)  # the policy denies the rest; an ask is never posted in this mode
         hint = policy.always_hint(req.call)
         buttons = [
             ("Allow", f"allow:{req.call.id}"),
@@ -595,10 +614,8 @@ class TelegramFrontend:
         ]
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[str] = loop.create_future()
-        why = f"\nauto-check: {_escape(req.reason)}" if req.reason else ""
-        msg_id = await self._swallow(
-            lambda: self.bus.ask(f"⚠ <b>{req.call.name}</b>\n<code>{_escape(req.preview)}</code>{why}\nAllow?", buttons)
-        )
+        why = f"\n*auto-check: {req.reason}*" if req.reason else ""  # Markdown: the server converts
+        msg_id = await self._swallow(lambda: self.bus.ask(f"⚠ **{req.call.name}**\n{code_span(req.preview)}{why}\nAllow?", buttons))
         if msg_id is None:
             req.future.set_result(False)  # no TTY equivalent here: a chat we cannot reach cannot allow
             return
@@ -614,7 +631,9 @@ class TelegramFrontend:
         if decision == "always":
             policy.grant(req.call)
         await self._swallow(
-            lambda: self.bus.edit(msg_id, f"⚠ {req.call.name}: {_escape(req.preview)[:200]}\n→ {decision.upper()}", clear_keyboard=True)
+            lambda: self.bus.edit(
+                msg_id, f"⚠ **{req.call.name}**: {code_span(req.preview[:200])}\n→ {decision.upper()}", clear_keyboard=True
+            )
         )
         if not req.future.done():
             req.future.set_result(allowed)
@@ -623,6 +642,11 @@ class TelegramFrontend:
         data = str(upd.get("data") or "")
         action, _, call_id = data.partition(":")
         state = self._state(str(upd["chat_id"]))
+        if data.startswith("mode:"):  # a tap on `/mode`'s keyboard: no permission ask of this chat's is it
+            mode = data[len("mode:") :]
+            self._spawn(self._swallow(lambda: self.bus.answer(str(upd["callback_id"]), mode)))
+            self._spawn(self._set_mode(state, mode))
+            return
         entry = state.pending.get(call_id)
         if entry is None:
             self._spawn(self._swallow(lambda: self.bus.answer(str(upd["callback_id"]), "expired")))
@@ -638,6 +662,18 @@ class TelegramFrontend:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
+    async def _set_mode(self, state: ChatState, mode: str) -> None:
+        """`/mode <name>`'s body, shared with the keyboard's callback: the live policy takes it at once
+        (a turn that is asking right now is unaffected — its ask was decided under the old mode)."""
+        if mode not in PERMISSION_MODES:
+            await self.bus.send(f"usage: /mode {'|'.join(PERMISSION_MODES)}")
+            return
+        state.mode = mode
+        if state.runtime is not None and state.runtime.loop.permissions is not None:
+            state.runtime.loop.permissions.mode = mode
+        await self.bus.send(f"mode set to {mode}")
+        self._bind(state)
+
     async def _swallow(self, coro_factory: Callable[[], Awaitable[Any]]) -> Any:
         """Telegram delivery problems must never break a turn; None means 'not delivered'."""
         try:
@@ -645,10 +681,6 @@ class TelegramFrontend:
         except (BusError, TelegramError) as e:
             self._out(f"telegram: {e}")
             return None
-
-
-def _escape(text: str) -> str:
-    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
 async def run_telegram(cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus: Bus | None = None) -> int:
@@ -706,9 +738,10 @@ class TelegramInbox:
     """The REPL's Telegram ear: polls the daemon while the prompt is idle and hands each record to
     the REPL as an input — a message runs as the next turn (a prompt, a `/command`, a `!` line, as
     if typed; its `> ` echo says it came from Telegram), a callback resolves the pending permission
-    ask. Nothing polls while a turn runs: the daemon keeps the updates (the `busy` heartbeat holds
-    the session in `/sessions`) and the inbox takes them when the prompt is idle again — so a
-    message sent during a turn is the *next* turn, as a queued command is. Over the REPL's own MCP
+    ask. While a turn runs only the `busy` heartbeat goes out: the daemon keeps the messages (and
+    holds the session in `/sessions`) and the inbox takes them when the prompt is idle again — so a
+    message sent during a turn is the *next* turn, as a queued command is — and it brings back a
+    tap on the turn's own ask, which resolves it (the ask waits on that tap). Over the REPL's own MCP
     client (`rt.mcp`): the daemon is already connected for `send_telegram`; this adds no connection.
     """
 
@@ -752,9 +785,16 @@ class TelegramInbox:
             self._wake.clear()
             try:
                 if self.busy():
-                    # a turn runs: nothing is taken (the turn is not reading); a heartbeat keeps the
-                    # session in `/sessions` and the typing indicator going, then wait to be asked again
+                    # a turn runs: its messages stay queued (the turn is not reading); the heartbeat keeps
+                    # the session in `/sessions` and the typing indicator going — and brings back a tap on
+                    # the turn's own ask, which resolves it. Nothing came back until 2026-12-04, so the
+                    # REPL's own ask waited for a tap that could not arrive before the turn ended
                     out = await self.mcp.call("telegram", "poll_telegram", {"session": self.session, "poll_seconds": 0, "busy": True})
+                    if out.is_error:
+                        raise RuntimeError(out.content)
+                    for rec in json.loads(out.content):
+                        if rec.get("kind") == "callback":  # never a message: the turn is not reading it
+                            self.on_callback(rec)
                     await asyncio.sleep(self.pulse_seconds)
                     continue
                 out = await self.mcp.call("telegram", "poll_telegram", {"session": self.session, "poll_seconds": self.poll_seconds})

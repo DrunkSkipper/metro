@@ -2351,6 +2351,39 @@ async def test_a_turn_that_changed_the_sources_restarts_at_once_carrying_a_draft
     assert repl.restart_why is None
 
 
+async def test_a_cancelled_turn_never_auto_restarts_even_if_it_changed_the_sources(tmp_path: Path) -> None:
+    """Ctrl-C on a turn that wrote metro's own sources: no restart — the user stopped it, and a
+    restart is a continuation they did not ask for (the user: "metro is restarted on ctrl-c, when
+    cancelling the turn", 2026-12-03). The baseline moves on, so the next turn that ends on its
+    own compares against now and restarts if the tree moved again; a `/restart` queued behind the
+    cancelled turn still goes — that one was asked for."""
+    from types import SimpleNamespace
+
+    import metro.repl as repl_mod
+
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "a.py").write_text("x = 1\n")
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None, sources_dir=src)
+    exits: list[object] = []
+    repl.pt = SimpleNamespace(  # type: ignore[assignment]
+        app=SimpleNamespace(is_running=True, exit=lambda **kw: exits.append(kw["result"])), default_buffer=SimpleNamespace(text="")
+    )
+    repl._restart_if_due()
+    (src / "b.py").write_text("y = 2\n")  # the turn wrote the sources before the Ctrl-C
+    repl.turn_cancelled = True
+    repl._restart_if_due()
+    assert repl.restart_why is None and exits == []
+    repl.turn_cancelled = False
+    repl._restart_if_due()  # the next turn's end, nothing new written: the baseline had moved on
+    assert repl.restart_why is None and exits == []
+    (src / "c.py").write_text("z = 3\n")
+    repl._restart_if_due()
+    assert repl.restart_why == "the sources changed" and exits == [repl_mod._RESTART]
+
+
 async def test_a_restarted_successor_keeps_the_screen_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`RESTART_ENV` in the environment marks the successor of a restart: no clear, no banner — the
     predecessor's page stays as the context — the note says `restarted metro <version> · session …`

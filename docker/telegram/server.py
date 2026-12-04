@@ -14,9 +14,11 @@ One process, one bot token, any number of metro instances and Claude Code sessio
 - **routing** (`Router`): a reply to a message an instance sent goes to that instance (the daemon
   sees every send: `sent: {message_id → session}`); a message that replies to nothing goes to the
   *default* session of its chat (the first to appear, or the one `/sessions` picked); a callback
-  goes to the session whose `ask_user` created the buttons (the session id is in the callback data).
-  A session is *live* while it polls (a heartbeat on every `poll_telegram`); silent for
-  `SESSION_TTL_S`, it leaves the list.
+  goes to the session whose `ask_permission` posted the message it taps (that send is recorded
+  too — the button data stays the caller's `<decision>:<call id>`). A session is *live* while it
+  polls (a heartbeat on every `poll_telegram`); silent for `SESSION_TTL_S`, it leaves the list. A busy
+  poll — a heartbeat — takes the session's taps and nothing else: an ask waits on its tap, its
+  messages wait for the turn.
 - **the bot's own commands** are answered here, not by any instance: `/sessions` (an inline keyboard
   of the live ones; a tap makes it the default), `/allow <id|@name>` and `/revoke <id|@name>` —
   admin-only: the first whitelisted user is the admin.
@@ -37,7 +39,6 @@ from __future__ import annotations
 import argparse
 import asyncio
 import contextlib
-import html
 import json
 import logging
 import os
@@ -49,14 +50,16 @@ from typing import Any
 from mcp.server.mcpserver.exceptions import ToolError
 
 from metro import __version__
-from metro.telegram_api import TelegramAPI, TelegramError, redact, resolve_proxy, resolve_token, split_parts
-from metro.telegram_mcp import TelegramState
+from metro.telegram_api import TelegramAPI, TelegramError, code_span, markdown_to_html, redact, resolve_proxy, resolve_token, split_parts
+from metro.telegram_mcp import ASK_DESCRIPTION, POST_STATUS_DESCRIPTION, TelegramState
 
 log = logging.getLogger("metro.telegram")
 
 SESSION_TTL_S = 600  # a session silent for this long leaves /sessions
 SENT_MAX = 4000  # message ids remembered for reply-to routing; older replies fall to the default
 ROUTED_TIMEOUT_S = 120  # an update nobody claims for this long is answered in the chat: no instance picked it up
+MENU_ATTEMPTS = 5  # `setMyCommands` at start: retried with a backoff, in a task of its own
+MENU_RETRY_S = 2.0
 TYPING_EVERY_S = 4.0  # `sendChatAction(typing)` lives ~5 s on the client: refreshed while a session is busy
 # The commands that without an argument open a picker, a float or a TTY-only viewer in the REPL: over
 # Telegram there is nothing to show them in, and the instance would sit waiting on a prompt nobody
@@ -64,6 +67,33 @@ TYPING_EVERY_S = 4.0  # `sendChatAction(typing)` lives ~5 s on the client: refre
 # with an argument they set directly and go through (`/effort low`, `/theme monokai`, `/keys vi`).
 BLOCKED_COMMANDS = frozenset({"model", "permissions", "agents", "mcp", "hooks", "doctor", "export", "queue"})
 BLOCKED_BARE = frozenset({"effort", "theme", "keys"})
+
+# The bot's own commands: `setMyCommands` at start (the `/` menu of the client), `/help`, and the
+# dispatch of the ones the daemon answers itself. The instance's (`/new`, `/cd`, `/mode`…) go on to
+# it untouched — they are its front-end's to run (`telegram_ui.TelegramFrontend._command`), but
+# listed here so the menu and `/help` name them. `(name, description, handled-here)`.
+BOT_COMMANDS: tuple[tuple[str, str, bool], ...] = (
+    ("start", "bind this chat to a metro session and show its commands", False),
+    ("new", "a fresh session in the same directory", False),
+    ("cd", "work in another allowed directory (next prompt: a new session)", False),
+    ("mode", "permission mode: auto | ask | yolo | read-only (bare: a keyboard)", False),
+    ("stop", "cancel the running turn", False),
+    ("status", "the current turn, model and cost", False),
+    ("usage", "this session's turns, tokens and cost", False),
+    ("sessions", "the live instances — pick which one gets new messages", True),
+    ("resume", "resume a saved session of this directory (id, or the latest)", False),
+    ("oneshot", "ask outside the session; nothing is kept", False),
+    ("help", "the commands", True),
+)
+
+
+def help_text() -> str:
+    """The bot's commands, one a line: the daemon's and the instance's alike — `/help` said only the
+    instance's and a user looking for `/sessions` found nothing (2026-12-04). The instance's own
+    `/help` (`telegram_ui.HELP`) says the same, built from this list: one source for both texts."""
+    lines = [f"`/{name}` {desc}" for name, desc, _ in BOT_COMMANDS]
+    lines.append("anything else is a prompt to the instance")
+    return "\n".join(lines)
 
 
 class Store:
@@ -144,8 +174,10 @@ class Router:
     `sent` maps a message id to the session that sent it (the daemon records every send); a reply
     to one of those goes to that session. Anything else goes to the chat's default session — the
     first to register there, or the one `/sessions` picked — and, with no default yet, to whoever
-    claims it first (the first reader that asks). Callbacks carry their session in the data
-    (`ask_user` prefixes it: `f"{session}:{data}"`).
+    claims it first (the first reader that asks). A callback goes by its message first: the ask
+    that posted it is a recorded send. Only a tap on a message the daemon does not remember falls
+    back to a session named in the data (`<session>:<data>`) — a button's own `<decision>:<call
+    id>` read that way went to a session called `allow` (2026-12-04).
     """
 
     def __init__(self, defaults: dict[str, str] | None = None, live: Callable[[], set[str]] | None = None) -> None:
@@ -169,8 +201,12 @@ class Router:
 
     def route(self, upd: dict[str, Any], chat_id: str) -> str | None:
         """The session an update is for, or None: unrouted (claimed by the first reader)."""
-        if upd["kind"] == "callback" and ":" in upd.get("data", ""):
-            return upd["data"].split(":", 1)[0]
+        if upd["kind"] == "callback":
+            owner = self.sent.get(upd.get("message_id"))
+            if owner is not None:
+                return owner
+            if ":" in upd.get("data", ""):
+                return upd["data"].split(":", 1)[0]
         reply_to = upd.get("reply_to")
         if reply_to is not None and reply_to in self.sent:
             return self.sent[reply_to]
@@ -217,6 +253,13 @@ class Router:
             else:
                 rest.append(upd)
         self.queue = rest
+        return mine
+
+    def take_callbacks(self, session: str) -> list[dict[str, Any]]:
+        """The taps routed to a *busy* session: its ask waits on them, so a heartbeat takes them and
+        leaves the messages (the turn is not reading). Never an unclaimed one."""
+        mine = [u for u in self.queue if u.get("session") == session and u["kind"] == "callback"]
+        self.queue = [u for u in self.queue if u not in mine]
         return mine
 
 
@@ -281,6 +324,12 @@ class Daemon(TelegramState):
 
     def current_chat_id(self) -> str | None:  # the write tools' "where to": the newest whitelisted user's chat
         return next(reversed(self.chats.values()), None)
+
+    async def say(self, chat_id: str, markdown: str) -> dict[str, Any]:
+        """The daemon's own words to a chat: Markdown through the one conversion, as every tool's. Sent
+        raw before, a `<` in a `/allow <x>` argument was an unsupported tag to Telegram — a 400 that
+        lost the reply (2026-12-04)."""
+        return await self.api.send_message(chat_id, markdown_to_html(markdown))
 
     def _allow(self, chat_id: str) -> bool:
         return chat_id in self.chats.values()  # the poller filters by user, see `shape`
@@ -399,15 +448,27 @@ class TelegramDaemon:
     @contextlib.asynccontextmanager
     async def _lifespan(self, _server: Any) -> AsyncIterator[None]:
         tasks = [asyncio.create_task(self._poller(), name="telegram-poller"), asyncio.create_task(self._typer(), name="telegram-typer")]
+        # not awaited: the menu is a call to Telegram, and with the network down it would hold the
+        # lifespan — the bind — for the client's whole timeout (the probe daemon's start, 2026-12-04)
+        menu = asyncio.create_task(self.set_menu(), name="telegram-menu")
         try:
             yield
         finally:
-            for task in tasks:
+            for task in (*tasks, menu):
                 task.cancel()
             for task in tasks:
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
             self.store.write("sessions.json", self.router.defaults)
+
+    async def set_menu(self) -> bool:
+        """The client's `/` menu: our list, replaced whole (an older bridge's was still showing, 2026-12-04).
+        Retried while it fails — a task of its own, so it never holds the start."""
+        for attempt in range(MENU_ATTEMPTS):
+            if await self.daemon.api.set_my_commands([{"command": n, "description": d} for n, d, _ in BOT_COMMANDS]):
+                return True
+            await asyncio.sleep(MENU_RETRY_S * 2**attempt)
+        return False
 
     async def _poller(self) -> None:
         """The one long-poller per bot token. Errors back off; the offset advances past everything
@@ -456,10 +517,10 @@ class TelegramDaemon:
             gone += self.router.expired(now)
             for rec in gone:
                 self.store.write("offset.json", self.daemon.offset)
-                what = (rec.get("text") or "a button press")[:80]
-                await self.daemon.api.send_message(
+                what = " ".join((rec.get("text") or "a button press").split())[:80]
+                await self.daemon.say(
                     rec["chat_id"],
-                    f"⚠ No metro instance took <code>{html.escape(what)}</code> — is one running? <code>/sessions</code> lists them.",
+                    f"⚠ No metro instance took {code_span(what)} — is one running? `/sessions` lists them.",
                 )
         except TelegramError as e:
             log.warning("sweep: %s", redact(str(e)))
@@ -484,7 +545,7 @@ class TelegramDaemon:
             return False
         if cmd in BLOCKED_BARE and arg.strip():
             return False  # sets directly: on to the instance
-        await self.daemon.api.send_message(rec["chat_id"], f"<code>/{cmd}</code> needs the terminal — not available over Telegram.")
+        await self.daemon.say(rec["chat_id"], f"`/{cmd}` needs the terminal — not available over Telegram.")
         return True
 
     async def _pick_session(self, rec: dict[str, Any]) -> None:
@@ -493,7 +554,7 @@ class TelegramDaemon:
         self.store.write("sessions.json", self.router.defaults)
         name = self.sessions.table.get(session, {}).get("name", session)
         await self.daemon.api.answer_callback_query(rec["callback_id"], f"→ {name}")
-        await self.daemon.api.send_message(rec["chat_id"], f"New messages go to <b>{html.escape(name)}</b>.")
+        await self.daemon.say(rec["chat_id"], f"New messages go to {code_span(name)}.")
 
     async def _command(self, rec: dict[str, Any], text: str) -> bool:
         """The bot's own commands, answered here. False when it is not one (an instance's `/new`,
@@ -504,7 +565,7 @@ class TelegramDaemon:
         if cmd == "sessions":
             live = self.sessions.live(chat)
             if not live:
-                await self.daemon.api.send_message(chat, "No metro instance is live.")
+                await self.daemon.say(chat, "No metro instance is live.")
                 return True
             # a list of rows: one session a row (the flat list was a 400 from Telegram, 2026-12-03)
             keyboard = {
@@ -515,12 +576,15 @@ class TelegramDaemon:
             }
             await self.daemon.api.send_message(chat, "Send new messages to:", reply_markup=keyboard)
             return True
+        if cmd == "help":
+            await self.daemon.say(chat, help_text())
+            return True
         if cmd in ("allow", "revoke"):
             if rec["from"] != self.whitelist.admin:
                 return True  # silently: not yours to do
             uid = self.whitelist.add(arg, added_by=rec["from"]) if cmd == "allow" else self.whitelist.revoke(arg)
-            reply = f"{cmd} {uid}." if uid else f"Unknown user: {arg}. They must have written to the bot once."
-            await self.daemon.api.send_message(chat, reply)
+            reply = f"{cmd} {uid}." if uid else f"Unknown user: {code_span(arg)}. They must have written to the bot once."
+            await self.daemon.say(chat, reply)
             return True
         return False
 
@@ -551,7 +615,11 @@ class TelegramDaemon:
                 # updates only (`Router.take`), registers no default, and binds itself on the first one
                 _touch(router, sessions, session, sessions.table.get(session, {}).get("name") or session, chat, busy=busy)
             if busy:
-                return "[]"  # a heartbeat only: the turn is not reading, the queue keeps its updates until it ends
+                # a heartbeat: the turn is not reading, its messages stay queued — but a tap on its own ask
+                # is taken now (the ask waits on it; until 2026-12-04 nothing came back before the turn
+                # ended, so an instance could not allow its own ask from the chat while its turn ran)
+                taps = self.router.take_callbacks(session) if session else []
+                return json.dumps(taps, ensure_ascii=False)
             if session:
                 sessions.idle(session)
             out = await self.poll_for(session, max(1, min(int(poll_seconds), 50)))
@@ -561,20 +629,22 @@ class TelegramDaemon:
                     await daemon.react(rec.get("message_id"))  # the receipt: this one was taken
             return json.dumps(out, ensure_ascii=False)
 
-        @self.mcp.tool(name="post_status", description="Post a plain status line (HTML, no header stamp); returns its message id.")
+        @self.mcp.tool(name="post_status", description=POST_STATUS_DESCRIPTION)
         async def post_status(text: str) -> str:
             return await daemon.post_status(text)
 
-        @self.mcp.tool(
-            name="ask_permission",
-            description="Post a permission question with inline buttons ([[label, callback_data], ...]); returns its message id.",
-        )
+        @self.mcp.tool(name="ask_permission", description=ASK_DESCRIPTION)
         async def ask_permission(text: str, buttons: list[list[str]], session: str = "") -> str:
             chat = daemon.current_chat_id()
             if not chat:
                 raise ToolError("error: no whitelisted chat known yet")
-            stamped = [[label, f"{session}:{data}" if session and ":" not in data else data] for label, data in buttons]
-            return await daemon.ask(text, stamped)
+            msg_id = await daemon.ask(text, buttons)
+            # the data stays the caller's: the tap's reader parses `<decision>:<call id>`. The message
+            # is what routes the tap (`Router.route` reads `sent`) — read as a session, the data sent
+            # every tap to one called `allow` (2026-12-04)
+            if session and msg_id.isdigit():
+                router.record_send(int(msg_id), session)
+            return msg_id
 
         @self.mcp.tool(name="answer_callback", description="Acknowledge an inline-keyboard press; optional text.")
         async def answer_callback(callback_id: str, text: str | None = None) -> str:

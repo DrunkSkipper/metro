@@ -66,11 +66,12 @@ from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, fil
 from metro.loop import AgentLoop
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.prompts import own_checkout
+from metro.recap import recap_lines, turn_recaps
 from metro.render import Printer, always_choice
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
+from metro.telegram_api import code_span
 from metro.telegram_ui import TelegramInbox, telegram_daemon_url
-from metro.telegram_ui import _escape as tg_escape
 from metro.text import cut, cwidth, safe_text
 from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
@@ -310,6 +311,7 @@ class Repl:
         self._quit_at = 0.0  # the first quit key on an empty prompt: a warning, not an exit
         self.last_prompt: str | None = None
         self.exit_code = 0
+        self.turn_cancelled = False  # the turn that just ended was Ctrl-C'd: it never auto-restarts (the user stopped it)
         self.exiting = False
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
         self._tasks: set[asyncio.Task] = set()
@@ -733,8 +735,9 @@ class Repl:
             "auto": "⏵ auto mode",
             "ask": "⏵ ask mode · every risky call asks (y/n/a)",
             "yolo": "⏵ yolo mode · nothing asks",
+            "read-only": "⏵ read-only mode · only read-only tools run",
         }.get(mode, f"⏵ {mode} mode")
-        colour = {"auto": self.theme.pt_style("yellow"), "yolo": "ansibrightred"}.get(mode, dim)
+        colour = {"auto": self.theme.pt_style("yellow"), "yolo": "ansibrightred", "read-only": self.theme.pt_style("cyan")}.get(mode, dim)
         rows: StyleAndTextTuples = []
         if self.metro_scroll and not self.following:
             rows += [(self.theme.pt_style("yellow"), " ↑ scrolled · q to follow"), (dim, " ·")]
@@ -746,7 +749,8 @@ class Repl:
         ]
 
     def _cycle_permission_mode(self) -> None:
-        """Shift+Tab: auto → ask → yolo → auto, for the rest of the session."""
+        """Shift+Tab: auto → ask → yolo → auto, for the rest of the session (read-only is `/permissions`
+        and the Telegram `/mode` — one key-press should not land on it)."""
         modes = ("auto", "ask", "yolo")
         mode = modes[(modes.index(self.model.mode) + 1) % len(modes)] if self.model.mode in modes else "auto"
         self.cfg = replace(self.cfg, permission_mode=mode)
@@ -1077,6 +1081,7 @@ class Repl:
             notes = printer.lines
             loop = self.rt.loop
             usage = printer.turn_usage_lines(messages, loop.prices_for(loop.model))
+            recaps = turn_recaps(messages)  # the turn's ledger: what its tool calls did, a line a kind
             if loop.running and usage:
                 usage.pop(len(messages) - 1, None)  # the open turn gets its line when it closes, as the printed one
             at: dict[int, list[int]] = {}  # message index → the kept rows that precede it (a row kept mid-turn, or a `!` run's output)
@@ -1092,7 +1097,13 @@ class Repl:
             done = done[:keep]
             paths = tool_paths(messages)  # once per rebuild: a result rendered alone finds its call's file
             for i in range(keep, len(messages) - 1):  # message by message: each turn's usage line closes it
-                done.append((messages[i], self._message_lines(messages[i], usage.get(i), pinned=i in pinned, paths=paths), i in pinned))
+                done.append(
+                    (
+                        messages[i],
+                        self._message_lines(messages[i], usage.get(i), pinned=i in pinned, paths=paths, recap=recaps.get(i)),
+                        i in pinned,
+                    )
+                )
             self._convo_done = done
             body: list[StyleAndTextTuples] = []
             for i in range(len(messages)):
@@ -1105,7 +1116,7 @@ class Repl:
                     # whole answers only: the live message renders without its text until it is done —
                     # streamed, re-rendered and re-laid-out on every delta, it crawled and the eye read
                     # it twice (the user, 2026-12-03); the block's row says what the turn is doing
-                    else self._message_lines(messages[i], usage.get(i), live="", pinned=i in pinned, paths=paths)
+                    else self._message_lines(messages[i], usage.get(i), live="", pinned=i in pinned, paths=paths, recap=recaps.get(i))
                 )
             # after the last message: a resumed or restarted line (`Printer.tail_note`), filed at the
             # message count — an index the loop above never visits, so it vanished (2026-12-03)
@@ -1145,7 +1156,14 @@ class Repl:
         return self._convo_lines
 
     def _message_lines(
-        self, m: Message, usage_line: str | None, *, live: str = "", pinned: bool = False, paths: dict[str, str] | None = None
+        self,
+        m: Message,
+        usage_line: str | None,
+        *,
+        live: str = "",
+        pinned: bool = False,
+        paths: dict[str, str] | None = None,
+        recap: list[str] | None = None,
     ) -> list[StyleAndTextTuples]:
         """One message as the conversation window shows it: the viewer's rows (no thinking), the turn's
         usage line under the message that closed it, the live answer text under the last one. `pinned`:
@@ -1165,7 +1183,9 @@ class Repl:
             tool_names=self._tool_names(self.rt.loop),
             paths=paths if paths is not None else tool_paths(self.rt.loop.messages),
         )
-        return [*lines, *note_lines([(usage_line, True)])] if usage_line else lines
+        closing = [(usage_line, True)] if usage_line else []
+        closing += [(f"  ↳ {line}", True) for line in recap or []]  # the turn's ledger under its usage line
+        return [*lines, *note_lines(closing)] if closing else lines
 
     def _tool_names(self, loop: AgentLoop) -> frozenset[str]:
         """The loop's tool names, for the renderers: a tool named in the model's prose (`` `Bash` ``)
@@ -1307,6 +1327,7 @@ class Repl:
             for t in self.btw_tasks:  # a side question goes with the turn it was asked beside
                 t.cancel()
             if self.turn_task is not None and not self.turn_task.done():
+                self.turn_cancelled = True  # the task's CancelledError never reaches `_turn`'s loop: set here
                 self.turn_task.cancel()
             dropped = len(self.queue) + len(self.rt.loop.pending_injections)
             self.queue.clear()
@@ -1366,8 +1387,8 @@ class Repl:
         mcp = self.rt.mcp
         assert mcp is not None
         call_id = req.call.id
-        why = f"\n<i>auto-check: {tg_escape(req.reason)}</i>" if req.reason else ""
-        text = f"⚠ <b>{tg_escape(req.call.name)}</b>\n<code>{tg_escape(req.preview)[:200]}</code>{why}"
+        why = f"\n*auto-check: {req.reason}*" if req.reason else ""  # Markdown: the server converts
+        text = f"⚠ **{req.call.name}**\n{code_span(req.preview)}{why}"
         buttons = [["Allow", f"allow:{call_id}"], ["Deny", f"deny:{call_id}"], ["Always (session)", f"always:{call_id}"]]
         self._telegram_ask = req  # what a tap's callback resolves
         if self.turn_origin == "telegram":
@@ -1391,7 +1412,7 @@ class Repl:
                 "edit_telegram",
                 {
                     "message_id": int(msg_id),
-                    "text": f"⚠ {tg_escape(req.call.name)}\n→ {decision}",
+                    "text": f"⚠ **{req.call.name}**\n→ {decision}",
                     "clear_keyboard": True,
                     "session": self.rt.session.id,
                 },
@@ -1645,8 +1666,16 @@ class Repl:
         so it runs between prompts with the terminal restored by prompt_toolkit (an `execve` under a
         live prompt would leave the tty in raw mode). A draft on the line does not hold it back: the
         text is carried to the successor (`RESTART_DRAFT_ENV`), which puts it on the line again."""
-        if self.restart_why is None and self.cfg.auto_restart and self._sources_changed():
+        # a cancelled turn never auto-restarts: the user stopped it, and a restart is a continuation
+        # they did not ask for — the sources it wrote are picked up by the next turn that ends on its
+        # own (the user: "metro is restarted on ctrl-c, when cancelling the turn", 2026-12-03). A
+        # `/restart` queued behind the turn still goes: that one was asked for.
+        if self.restart_why is None and self.cfg.auto_restart and not self.turn_cancelled and self._sources_changed():
             self.restart_why = "the sources changed"
+        elif self.restart_why is None and self.turn_cancelled:
+            self._sources = (
+                source_fingerprint(self._sources_dir) or self._sources
+            )  # the baseline moves on: the next turn compares against now
         app = self.pt.app
         if self.restart_why is None or self.exiting or self._running() or not app.is_running:
             return
@@ -1851,6 +1880,8 @@ class Repl:
     async def _turn(self, text: str) -> None:
         self.last_prompt = text
         loop = self.rt.loop
+        first = len(loop.messages)  # the turn's messages: from here to its end, the recap's range
+        self.turn_cancelled = False
         self.model.turn = loop.turn + 1
         self.model.api_turn = 0
         self.model.set_activity("thinking…")
@@ -1861,6 +1892,7 @@ class Repl:
                 self.model.observe(ev, chars=loop.streamed_chars)  # the counts every front-end keeps
                 if isinstance(ev, TurnFinished) and ev.cancelled:
                     self.exit_code = 130
+                    self.turn_cancelled = True
                 elif isinstance(ev, LoopError):
                     self.exit_code = 1
                 if isinstance(ev, UserInjected):  # its message is in the list now: its pending echo goes, the others stay
@@ -1876,6 +1908,11 @@ class Repl:
         finally:
             ticker.cancel()
             self.printer.close_calls()  # a turn that died in the handler leaves its ●s to no one
+            if (
+                not self.metro_scroll and loop.turn
+            ):  # under `terminal`: the ledger after the usage line; the window renders it from the list
+                for line in recap_lines(loop.messages[first:]):
+                    self.printer.note(f"  ↳ {line}")
             self.model.end_turn()
             self.model.set_activity(None)
             self._invalidate()

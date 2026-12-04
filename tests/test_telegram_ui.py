@@ -16,6 +16,7 @@ from conftest import Call, Fail, FakeProvider, FakeTool, Say, retryable
 from metro.app import Runtime, build_runtime
 from metro.config import Config
 from metro.telegram_ui import Bus, MCPBus, TelegramFrontend, TelegramInbox, unwrap_quote
+from metro.types import ToolUseBlock
 
 CHAT = "4242"
 
@@ -287,10 +288,70 @@ async def test_commands_and_safety(tmp_path: Path) -> None:
     h.bus.push_message("write it")  # yolo: no buttons
     await wait_until(lambda: "wrote" in h.bus.texts())
     assert h.bus.asks == [] and tool.calls
+    h.bus.push_message("/mode bogus")
+    await wait_until(lambda: any(t.startswith("usage: /mode auto|ask|yolo|read-only") for t in h.bus.texts()))
+    h.bus.push_message("/mode read-only")  # the alias too
+    await wait_until(lambda: "mode set to read-only" in h.bus.texts())
     h.bus.push_message("> line one\n> line two")
     await wait_until(lambda: "answered" in h.bus.texts())
     assert h.fake.requests[-1]["messages"][-1].text == "line one\nline two"
     await h.stop()
+
+
+async def test_read_only_mode_denies_the_rest_without_asking(tmp_path: Path) -> None:
+    """`read-only`: the policy lets a read-only tool through and denies the rest without an ask — never
+    a button, never the 5-minute wait (the AFK case: nothing can change, nothing needs an answer)."""
+    writer, reader = FakeTool("Write", output="Wrote"), FakeTool("Read", output="contents", is_read_only=True)
+    h = await Harness(
+        tmp_path,
+        [Call("Read", {"text": "a"}), Call("Write", {"text": "a"}), Say("done")],
+        tools=[writer, reader],
+    ).start()
+    h.bus.push_message("/mode read-only")
+    await wait_until(lambda: "mode set to read-only" in h.bus.texts())
+    h.bus.push_message("look, don't touch")
+    await wait_until(lambda: "done" in h.bus.texts())
+    assert reader.calls == [{"text": "a"}] and writer.calls == [] and h.bus.asks == []
+    results = [b for m in h.runtimes[0].loop.messages for b in m.tool_results()]
+    assert len(results) == 2 and not results[0].is_error and results[1].is_error and "read-only mode" in results[1].content
+    bindings = json.loads((tmp_path / "telegram.json").read_text())
+    assert bindings[CHAT]["mode"] == "read-only"  # kept: the next start opens in it
+    await h.stop()
+
+
+async def test_a_bare_mode_shows_a_keyboard_and_a_tap_sets_it(tmp_path: Path) -> None:
+    """`/mode` alone is a keyboard, one row a mode with the current one marked; the tap is routed like any
+    other callback (the data is the daemon's to pass, the instance's to read) and sets the mode — while
+    a turn runs too. `mode:` is nobody's permission ask: no "expired" answer, no timeout."""
+    gate = asyncio.Event()
+    h = await Harness(tmp_path, [Call("Write", {"text": "a"}), Say("done")], tools=[FakeTool("Write", block=gate)]).start()
+    try:
+        h.bus.push_message("/mode")
+        await wait_until(lambda: bool(h.bus.asks))
+        text, buttons = h.bus.asks[-1]
+        assert text == "Permission mode:" and [b[0] for b in buttons] == [
+            "auto — a classifier approves safe calls",
+            "● ask — every risky call asks",
+            "yolo — nothing asks",
+            "read-only — only read-only tools run",
+        ]  # `MODE_LABELS`' order, the current one marked
+        assert [b[1] for b in buttons] == ["mode:auto", "mode:ask", "mode:yolo", "mode:read-only"]
+        h.bus.push_callback("mode:yolo")
+        await wait_until(lambda: "mode set to yolo" in h.bus.texts())
+        assert h.bus.answers[-1] == ("cb1", "yolo")
+        h.bus.push_message("go")
+        await wait_until(
+            lambda: bool(h.runtimes) and any(isinstance(b, ToolUseBlock) for m in h.runtimes[0].loop.messages for b in m.content)
+        )
+        h.bus.push_callback("mode:read-only")  # mid-turn: the policy flips under the running one
+        await wait_until(lambda: "mode set to read-only" in h.bus.texts())
+        assert h.runtimes[0].loop.permissions is not None and h.runtimes[0].loop.permissions.mode == "read-only"
+        assert all(t != "expired" for _, t in h.bus.answers)  # `mode:` is no permission ask: nothing to expire
+        gate.set()
+        await wait_until(lambda: "done" in h.bus.texts())
+    finally:
+        gate.set()
+        await h.stop()
 
 
 async def test_session_end_hooks_fire_on_every_way_a_chat_leaves_a_runtime(tmp_path: Path) -> None:
@@ -378,7 +439,10 @@ async def test_a_retry_and_a_hook_notice_reach_the_chat(tmp_path: Path) -> None:
         h.bus.push_message("hi")
         await wait_until(lambda: "ok" in h.bus.texts(), limit=12.0)  # the retry's real backoff (1 to 1.5 s) under a loaded parallel run
         texts = "\n".join(h.bus.texts())
-        assert "⟳ retry 1 in 1s — overloaded" in texts and "⚠ UserPromptSubmit hook: " in texts
+        # the backoff is 1 s plus a jitter of up to 0.5 s, rounded to 0.1 — 1.5 prints as 2 one run in ten
+        assert ("⟳ retry 1 in 1s — overloaded" in texts or "⟳ retry 1 in 2s — overloaded" in texts) and (
+            "⚠ UserPromptSubmit hook: " in texts
+        )
     finally:
         await h.stop()
 
@@ -613,6 +677,29 @@ async def test_the_inbox_hands_messages_and_callbacks_to_the_repl_and_takes_noth
         assert (
             all(c == ("poll_telegram", {"session": "S", "poll_seconds": 0, "busy": True}) for c in mcp.calls[n:]) and mcp.batches == []
         )  # untouched
+    finally:
+        inbox.stop()
+
+
+async def test_the_inbox_hands_a_tap_to_the_repl_while_a_turn_runs() -> None:
+    """A busy heartbeat brings back the turn's own tap — the ask waits on it — and nothing else: a
+    message in that answer is never an input (the turn is not reading it). Until 2026-12-04 the
+    inbox took nothing while busy, so a Telegram turn's ask waited on a tap that could not arrive."""
+    mcp = FakeMCP([[{"kind": "message", "text": "later"}, {"kind": "callback", "data": "allow:toolu_1", "callback_id": "cb9"}]])
+    inputs: list[str] = []
+    callbacks: list[dict[str, Any]] = []
+    tapped = asyncio.Event()
+
+    def tap(rec: dict[str, Any]) -> None:
+        callbacks.append(rec)
+        tapped.set()
+
+    inbox = TelegramInbox(mcp, "S", on_input=inputs.append, on_callback=tap, busy=lambda: True, pulse_seconds=0.01)
+    inbox.start()
+    try:
+        await asyncio.wait_for(tapped.wait(), 5)
+        assert [c["data"] for c in callbacks] == ["allow:toolu_1"] and inputs == []
+        assert mcp.calls[0] == ("poll_telegram", {"session": "S", "poll_seconds": 0, "busy": True})
     finally:
         inbox.stop()
 

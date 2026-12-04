@@ -62,8 +62,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "-p",
         "--permission-mode",
-        choices=("auto", "ask", "yolo"),
-        help=("auto: a classifier model approves safe calls (default); ask: always prompt; yolo: never ask"),
+        choices=("auto", "ask", "yolo", "read-only"),
+        help=(
+            "auto: a classifier model approves safe calls (default); ask: always prompt; yolo: never ask; "
+            "read-only: only read-only tools run"
+        ),
     )
     p.add_argument(
         "--resume",

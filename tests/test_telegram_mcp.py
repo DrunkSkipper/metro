@@ -13,6 +13,7 @@ import metro.telegram_mcp as tm
 from metro.telegram_api import (
     TelegramAPI,
     TelegramError,
+    code_span,
     markdown_to_html,
     redact,
     resolve_proxy,
@@ -70,6 +71,27 @@ def test_markdown_to_html_renders_tables_as_aligned_pre_blocks() -> None:
     assert markdown_to_html(text) == "before <b>x</b>\n<pre>  a       longer\n  1       22</pre>\nafter"
     assert markdown_to_html("| 1 | 2 |\nno rule") == "| 1 | 2 |\nno rule"
     assert markdown_to_html("a | b\n---") == "a | b\n---"  # not a table: no pipes on the rule
+
+
+def test_markdown_to_html_italics_strike_quotes_and_literal_tags() -> None:
+    """`*italic*` (a lone `*` of arithmetic or a list bullet stays text), `~~strike~~`, a blockquote in
+    italics (Telegram's HTML has none); a tag written in the text is shown literally — the text is
+    markdown, never HTML — and a line that happens to start with `<pre>` too (the table pass used to
+    let one through as a real tag)."""
+    assert markdown_to_html("*it* and ~~gone~~") == "<i>it</i> and <s>gone</s>"
+    assert markdown_to_html("2*3*4 * item\n**/*.py a*b*c") == "2*3*4 * item\n**/*.py a*b*c"
+    assert markdown_to_html("> quoted **x**\n>\nafter") == "<i>quoted <b>x</b></i>\n&gt;\nafter"
+    assert markdown_to_html("<b>not html</b> & <pre>x</pre>\n<pre>literal</pre>") == (
+        "&lt;b&gt;not html&lt;/b&gt; &amp; &lt;pre&gt;x&lt;/pre&gt;\n&lt;pre&gt;literal&lt;/pre&gt;"
+    )
+
+
+def test_code_span_holds_any_text() -> None:
+    """A permission ask's preview is a shell command: backticks inside need a longer fence with
+    CommonMark's padding, which the conversion strips back."""
+    assert code_span("ls -la") == "`ls -la`"
+    assert code_span("echo `date`") == "`` echo `date` ``"
+    assert markdown_to_html(f"⚠ **Bash**\n{code_span('echo `date`')}") == "⚠ <b>Bash</b>\n<code>echo `date`</code>"
 
 
 def test_split_parts_header_and_numbering() -> None:
@@ -213,10 +235,13 @@ async def test_poll_tools_filter_and_learn(tmp_path: Path, monkeypatch: pytest.M
         # the permission keyboard is a list of rows: the [label, data] pairs are one row's columns.
         # A flat list of buttons is Telegram's 400 "expected an Array of InlineKeyboardButton" — the
         # live daemon's ask never worked until 2026-12-03, and no fake had noticed.
-        r = await client.call_tool("ask_permission", {"text": "⚠ Bash (ls)", "buttons": [["Allow", "allow"], ["Deny", "deny"]]})
+        r = await client.call_tool("ask_permission", {"text": "⚠ **Bash** (ls)", "buttons": [["Allow", "allow"], ["Deny", "deny"]]})
         assert not r.is_error and fake.posts[-1][0] == "sendMessage"
+        assert fake.posts[-1][1]["text"] == "⚠ <b>Bash</b> (ls)"  # Markdown in, as every tool: converted here
         kb = fake.posts[-1][1]["reply_markup"]["inline_keyboard"]
         assert kb == [[{"text": "Allow", "callback_data": "allow"}, {"text": "Deny", "callback_data": "deny"}]]
+        r = await client.call_tool("post_status", {"text": "⏳ glm · **turn 2**"})
+        assert not r.is_error and fake.posts[-1][1]["text"] == "⏳ glm · <b>turn 2</b>"  # converted, no header
     # explicit allow list: no learning, others dropped
     fake2 = FakeTelegram(updates=[[{"update_id": 1, "message": {"message_id": 1, "chat": {"id": 5}, "text": "x"}}]])
     server2, _ = tm.build_server(

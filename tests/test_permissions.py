@@ -67,6 +67,21 @@ def test_deny_tools_beat_allow_and_yolo_beats_everything() -> None:
     assert yolo.decide(call("Bash", command="sudo x"), bash, None).source == "yolo"
 
 
+def test_read_only_mode_lets_read_only_tools_through_and_denies_the_rest() -> None:
+    """`read-only` comes after yolo and before every rule: a read-only tool runs whatever the rules
+    say of it, everything else is denied with the mode's name and never asks — the classifier neither
+    (only the "ask" bucket reaches it, and this mode makes none)."""
+    p = policy(mode="read-only", ask_tools=["Read"])
+    assert p.decide(call("Read", path="x"), read, None).source == "read-only"
+    assert p.decide(call("Grep", pattern="x"), type("T", (), {"name": "Grep", "is_read_only": True})(), None).source == "read-only"
+    write = type("T", (), {"name": "Write", "is_read_only": False})()
+    assert (
+        p.decide(call("Write", path="/tmp/x"), write, ToolContext(root=Path("/tmp"), write_roots=[Path("/tmp")])).reason == "read-only mode"
+    )
+    assert isinstance(p.decide(call("Bash", command="ls"), bash, None), Deny)
+    assert isinstance(p.decide(call("mcp__x__y"), type("T", (), {"name": "mcp__x__y", "is_read_only": False})(), None), Deny)
+
+
 def test_session_grants(tmp_path: Path) -> None:
     """`a` on a bash command grants it exactly and its first plain word as a session prefix: a
     later simple command whose every segment is covered — the prefix, the configured prefixes —

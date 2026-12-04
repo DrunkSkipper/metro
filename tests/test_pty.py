@@ -29,7 +29,7 @@ def _fixture() -> ModuleType:
 
 @pytest.mark.slow
 def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() -> None:
-    screen, shots = _fixture().run_repl(80, 16)  # tall enough to keep both bullets on screen
+    screen, shots = _fixture().run_repl(80, 20)  # tall enough to keep both bullets on screen, over the turn's recap rows
     rows = [r.rstrip() for r in screen.display]
     # the block is the last five rows: rule / input / rule / toolbar / hint row; output above
     y = next(i for i, r in enumerate(rows) if r.startswith("›"))  # noqa: RUF001
@@ -161,11 +161,12 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     def toolbar(shot: Any) -> str | None:
         return next((r for r in rows(shot) if r.startswith("✻")), None)
 
-    shots: dict[str, Any] = _fixture().run_completion(80, 12)
+    shots: dict[str, Any] = _fixture().run_completion(80, 14)  # the recap's two rows sit under the usage line
     y = input_y(shots["turn"])
     assert y == len(rows(shots["turn"])) - 4  # rule / input / rule / toolbar / hint row
     assert (
-        "done" in "\n".join(rows(shots["turn"])[: y - 1]) and "api turn" in rows(shots["turn"])[y - 2]
+        "done" in "\n".join(rows(shots["turn"])[: y - 1])
+        and "api turn" in rows(shots["turn"])[y - 4]  # the usage line, the recap's two rows under it, the block
     )  # the screen is full: the summary is the last output row
     open_ = shots["open"]
     assert input_y(open_) == y and input_row(open_) == "› /"  # noqa: RUF001 — the block stays
@@ -205,8 +206,8 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     values = shots["values"]
     assert input_row(values) == "› /effort"  # plus a trailing space the screen does not show  # noqa: RUF001
     assert above_rule(values)[1:] == ["  low", "  medium", "  high", "  xhigh", "  max"] and above_rule(values)[0].startswith(
-        "in 300"
-    )  # the window's row above the five levels
+        "  ↳ errors: 1"
+    )  # the window's row above the five levels: the turn's recap, the transcript's last rows
     # every cell of the popup's rows and of the hint row sits on the theme's ground: the list's
     # Window is painted like the rest of the block, so a short row (`low`, `max`) leaves no strip of
     # the terminal's own background to the right of its text
@@ -325,7 +326,7 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
     terminal's scrollback; three notches up bring the banner back with `↑ scrolled · q to follow` in
     the footer, notches down past the end follow again; Ctrl-O still has the thinking; and `--resume`
     shows the loaded transcript the same way — nothing replayed, the model never asked."""
-    r: dict[str, Any] = _fixture().run_metro(80, 12)  # a 7-row window: three lines of scroll room past a notch
+    r: dict[str, Any] = _fixture().run_metro(80, 14)  # a 9-row window: three lines of scroll room past a notch, over the recap
     assert r["mouse_asked"] and not any(row.strip() for row in r["scrolled_rows"])
 
     def rows(shot: Any) -> list[str]:
@@ -343,7 +344,7 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
     assert followed[:-1] == turn[:-1] and "scrolled" not in followed[-1]  # the end again, the hint gone
     assert " x = 1" in followed
     assert "Plan first." in "\n".join(r["shots"]["thinking"].display) and "q / Ctrl-O closes" in "\n".join(r["shots"]["viewer"].display)
-    resumed: dict[str, Any] = _fixture().run_metro_resume(80, 17)  # the transcript, the resumed line after it, the block
+    resumed: dict[str, Any] = _fixture().run_metro_resume(80, 19)  # the transcript, its recap, the resumed line after it, the block
     rows_ = rows(resumed["shots"]["resumed"])
     assert "> run the command" in rows_ and "⎿ ok" in rows_ and " x = 1" in rows_ and "2 api turns" in "\n".join(rows_)
     # a restart under the default: the successor is a fresh screen whose window has the transcript, the
@@ -356,7 +357,12 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
     # the line is after the resumed transcript — the last row before the prompt block, where the eye
     # lands; as a head note it scrolled away above it (the user, 2026-12-03)
     at = next(i for i, row in enumerate(again) if row.startswith("restarted metro 0.1.0 · session "))
-    assert again[at - 1].startswith("in 300") and again[at + 1].startswith("─") and "1 turns · 4 messages" in again[at]
+    assert (
+        again[at - 2].startswith("in 300")
+        and again[at - 1] == "  ↳ bash: mkdir"
+        and again[at + 1].startswith("─")
+        and "1 turns · 4 messages" in again[at]
+    )
 
 
 @pytest.mark.slow

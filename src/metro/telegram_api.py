@@ -7,6 +7,7 @@ from __future__ import annotations
 import html
 import os
 import re
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -57,16 +58,21 @@ def read_chat_id(path: Path | None) -> str | None:
 
 
 # --- markdown -> Telegram HTML --------------------------------------------------------
+# Every tool takes Markdown and `markdown_to_html` is the one conversion (`parse_mode: HTML`); no
+# caller writes HTML. The contract used to be split — `send_telegram` took markdown, `post_status`
+# and `ask_permission` HTML — and a `<b>` typed into the former reached the chat literally
+# (2026-12-04, twice in a day).
 
 
 _TABLE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
 
 
-def _tables(segment: str) -> str:
+def _tables(segment: str, hold: Callable[[str], str]) -> str:
     """GFM tables to one `<pre>` each: Telegram has no tables, and a wide one wrapped into soup.
     A table is a `| a | b |` row, a `|---|---|` rule, then rows; cells are padded to the widest so
-    the rows line up in a monospace block. Lines that are not a table pass through."""
+    the rows line up in a monospace block. The `<pre>` goes through `hold` (a placeholder that
+    `markdown_to_html` restores after the inline pass). Lines that are not a table pass through."""
     lines = segment.split("\n")
     out: list[str] = []
     i = 0
@@ -80,7 +86,7 @@ def _tables(segment: str) -> str:
             cells = [[c.strip() for c in _TABLE_ROW.match(r).group(1).split("|")] for r in rows]
             width = max(len(c) for r in cells for c in r)
             body = "\n".join("  " + "  ".join(c.ljust(width) for c in r).rstrip() for r in cells)
-            out.append(f"<pre>{html.escape(body)}</pre>")
+            out.append(hold(f"<pre>{html.escape(body)}</pre>"))
             i = j
         else:
             out.append(lines[i])
@@ -89,33 +95,36 @@ def _tables(segment: str) -> str:
 
 
 def markdown_to_html(text: str) -> str:
-    """Fenced blocks become <pre><code class="language-…">; GFM tables one <pre> of aligned rows
-    (`_tables`); everything else is inline markdown."""
+    """Markdown → Telegram HTML: fenced blocks and GFM tables (`_tables`) become `<pre>`s, held out
+    of the inline pass (a placeholder, restored at the end — a stray backtick or `*` around one
+    must not swallow it); every other line is inline markdown (`_inline`). A `<tag>` written in the
+    text is shown literally: the text is markdown, never HTML."""
+    held: list[str] = []
+
+    def hold(block: str) -> str:
+        held.append(block)
+        return f"\x01{len(held) - 1}\x01"
+
     out: list[str] = []
     for i, segment in enumerate(text.split("```")):
         if i % 2 == 0:
-            lines: list[str] = []
-            in_pre = False  # inside a table's `<pre>` (`_tables`): already HTML, escaped once
-            for line in _tables(segment).split("\n"):
-                if in_pre or line.startswith("<pre>"):
-                    lines.append(line)
-                    in_pre = "</pre>" not in line
-                else:
-                    lines.append(_inline(line))
-            out.append("\n".join(lines))
+            out.append("\n".join(_inline(line) for line in _tables(segment, hold).split("\n")))
         else:
             lang, _, code = segment.partition("\n")
             lang = html.escape(lang.strip())
             open_tag = f'<pre><code class="language-{lang}">' if lang else "<pre><code>"
-            out.append(f"{open_tag}{html.escape(code.rstrip(chr(10)))}</code></pre>")
-    return "".join(out)
+            out.append(hold(f"{open_tag}{html.escape(code.rstrip(chr(10)))}</code></pre>"))
+    return re.sub(r"\x01(\d+)\x01", lambda m: held[int(m.group(1))], "".join(out))
 
 
 def _inline(line: str) -> str:
     s = html.escape(line)
-    m = re.match(r"^(#{1,6})\s+(.*)$", s)
-    if m:
+    if m := re.match(r"^(#{1,6})\s+(.*)$", s):
         return f"<b>{_rest(m.group(2))}</b>"
+    if m := re.match(r"^\s*>+\s?(.*)$", line):  # the raw line: a `>` is `&gt;` once escaped
+        if not m.group(1).strip():
+            return s  # a bare `>` is text
+        return f"<i>{_rest(html.escape(m.group(1)))}</i>"  # a blockquote: Telegram's HTML has none, italics carry it
     out = _rest(s)
     if is_question(line):  # a question to the user is bold; nested <b> is rejected, so flattened
         out = f"<b>{out.replace('<b>', '').replace('</b>', '')}</b>"
@@ -123,17 +132,34 @@ def _inline(line: str) -> str:
 
 
 def _rest(s: str) -> str:
+    """The inline marks of one escaped line: code spans (`code_span`'s fence rule), `**bold**`,
+    `__italic__` / `*italic*` (a lone `*` of arithmetic or a list bullet is text), `~~strike~~`, links."""
     spans: list[str] = []
 
     def code(m: re.Match[str]) -> str:
-        spans.append(f"<code>{m.group(1)}</code>")
+        body = m.group(2)
+        if body.startswith(" ") and body.endswith(" "):
+            body = body[1:-1]  # CommonMark's padding (`code_span` adds it around a backtick)
+        spans.append(f"<code>{body}</code>")
         return f"\x00{len(spans) - 1}\x00"
 
-    s = re.sub(r"`([^`\n]+)`", code, s)
+    s = re.sub(r"(?<!`)(`+)(?!`)((?:(?!\x01).)+?)(?<!`)\1(?!`)", code, s)
     s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
     s = re.sub(r"(?<![\w_])__(.+?)__(?![\w_])", r"<i>\1</i>", s)
+    s = re.sub(r"(?<![\w*\\])\*(?![\s*])(.+?)(?<![\s\\])\*(?![\w*])", r"<i>\1</i>", s)
+    s = re.sub(r"~~(?!\s)(.+?)(?<!\s)~~", r"<s>\1</s>", s)
     s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', s)
     return re.sub(r"\x00(\d+)\x00", lambda m: spans[int(m.group(1))], s)
+
+
+def code_span(text: str) -> str:
+    """`text` as one markdown code span whatever it holds — a permission ask's preview is a shell
+    command, backticks included: a fence one backtick longer than the text's longest run, with the
+    CommonMark padding when an edge is a backtick or a space (`_rest` strips that padding back)."""
+    text = text or " "
+    fence = "`" * (max((len(m.group(0)) for m in re.finditer(r"`+", text)), default=0) + 1)
+    padded = text.startswith("`") or text.endswith("`") or text != text.strip()
+    return f"{fence} {text} {fence}" if padded else f"{fence}{text}{fence}"
 
 
 def _hard_cut(text: str, limit: int) -> int:
@@ -247,6 +273,14 @@ class TelegramAPI:
         if text:
             payload["text"] = text
         return bool(await self._call("answerCallbackQuery", payload))
+
+    async def set_my_commands(self, commands: list[dict[str, str]]) -> bool:
+        """The bot's menu (the `/` list in the client): one call at start, replaced whole. False on a
+        failure — the menu is a convenience, never worth a start."""
+        try:
+            return bool(await self._call("setMyCommands", {"commands": commands}))
+        except TelegramError:
+            return False
 
     async def send_chat_action(self, chat_id: str, action: str = "typing") -> bool:
         try:

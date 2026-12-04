@@ -246,6 +246,8 @@ class PermissionPolicy:
     def decide(self, call: ToolCall, tool: Tool, ctx: ToolContext) -> Decision:
         if self.mode == "yolo":
             return Allow("yolo")
+        if self.mode == "read-only":
+            return Allow("read-only") if tool.is_read_only else Deny("read-only mode")
         name = tool.name
         if _name_match(name, self.deny_tools):
             return Deny("denied by rule (tool)")

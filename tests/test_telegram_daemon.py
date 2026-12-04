@@ -26,6 +26,11 @@ class FakeAPI:
         self.calls: list[tuple[str, dict]] = []
         self.next_id = 100
 
+    async def get_updates(self, offset, long_poll):
+        self.calls.append(("getUpdates", {"offset": offset}))
+        await asyncio.sleep(3600)  # a long poll that never returns: the tests drive the router themselves
+        return []
+
     async def send_message(self, chat_id, text, reply_markup=None):
         self.calls.append(("send", {"chat": chat_id, "text": text, "markup": reply_markup}))
         self.next_id += 1
@@ -45,6 +50,10 @@ class FakeAPI:
 
     async def send_chat_action(self, chat_id, action="typing"):
         self.calls.append(("typing", {"chat": chat_id}))
+        return True
+
+    async def set_my_commands(self, commands):
+        self.calls.append(("menu", {"commands": commands}))
         return True
 
 
@@ -213,6 +222,8 @@ async def test_allow_and_revoke_are_the_admin_s_and_a_command_of_an_instance_pas
     assert await d._command({"chat_id": "1", "from": "1"}, "/allow @bob") is True
     assert "allow 2" in api.calls[-1][1]["text"] and d.whitelist.allows("2")
     assert await d._command({"chat_id": "1", "from": "1"}, "/revoke 2") is True and not d.whitelist.allows("2")
+    assert await d._command({"chat_id": "1", "from": "1"}, "/allow <x>") is True  # the daemon's own words: Markdown, converted
+    assert api.calls[-1][1]["text"] == "Unknown user: <code>&lt;x&gt;</code>. They must have written to the bot once."
     assert await d._command({"chat_id": "1", "from": "1"}, "/new") is False  # an instance's command: on to the default session
     assert await d._command({"chat_id": "1", "from": "1"}, "/sessions@mybot") is True  # the group form
 
@@ -231,6 +242,26 @@ async def test_send_records_every_part_for_routing_and_stamps_the_instance_name(
     assert (await d.daemon.send("x", None, session="")).startswith("sent 1/1") and d.router.sent == before  # anonymous: not recorded
     d.router.push({"kind": "message", "reply_to": first_id}, "1")
     assert d.router.take("A")[0]["session"] == "A"  # a reply to any part comes back
+
+
+@pytest.mark.asyncio
+async def test_a_tap_goes_to_the_session_whose_ask_posted_it(tmp_path: Path) -> None:
+    """The button data is the caller's `<decision>:<call id>` — what the tap's reader parses — and
+    never a session name: read as one, every tap was routed to a session called `allow` and answered
+    "No metro instance took a button press" (2026-12-04). The ask's message is the key, as a reply's."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    d.daemon.shape(wire(1, user=1, chat=1))
+    msg_id = await _tool(d, "ask_permission", {"text": "⚠ Bash\nAllow?", "buttons": [["Allow", "allow:c1"]], "session": "A"})
+    assert msg_id.isdigit() and d.router.sent[int(msg_id)] == "A"
+    assert [b["callback_data"] for b in api.calls[-1][1]["markup"]["inline_keyboard"][0]] == ["allow:c1"]  # the data as given
+    tap = d.daemon.shape(callback(2, user=1, chat=1, data="allow:c1"))[0]
+    tap["message_id"] = int(msg_id)
+    await d._command_or_queue(tap)
+    assert [u["session"] for u in d.router.queue] == ["A"]  # never `allow`
+    assert [u["data"] for u in await d.poll_for("A", 1)] == ["allow:c1"] and d.router.queue == []
+    # a tap on a message the daemon does not remember (a restart: `sent` is memory only): the data's prefix, as before
+    assert d.router.route({"kind": "callback", "message_id": 5, "data": "B:yes"}, "1") == "B"
 
 
 @pytest.mark.asyncio
@@ -277,7 +308,69 @@ async def test_the_chat_survives_a_restart(tmp_path: Path) -> None:
     assert stranger.daemon.current_chat_id() is None and not (tmp_path / "other" / "chats.json").exists()  # never a stranger's
 
 
-# -- the receipt, the typing indicator, the messages nobody takes, the refused commands ------------
+# -- the menu, /help, the receipt, the typing indicator, the messages nobody takes, the refused commands ------
+
+
+def test_the_menu_and_help_come_from_one_list_and_name_the_instances_commands(tmp_path: Path) -> None:
+    """`setMyCommands` at start from `BOT_COMMANDS`, the `/` menu of the client: nothing set it, so an
+    older bridge's list stayed there and `/mode` was not in it (2026-12-04). `/help` is the same list
+    — the instance's commands included (`/mode`, `/new`), where it said only the latter's before."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    assert asyncio.run(d.set_menu()) is True
+    menu = api.calls[-1][1]["commands"]
+    assert [c["command"] for c in menu] == [
+        "start",
+        "new",
+        "cd",
+        "mode",
+        "stop",
+        "status",
+        "usage",
+        "sessions",
+        "resume",
+        "oneshot",
+        "help",
+    ]
+    assert all(c["description"] and len(c["description"]) <= 256 for c in menu)
+    text = tg.help_text()
+    assert "`/mode`" in text and "`/sessions`" in text and "read-only" in text and "`/usage`" in text
+
+
+@pytest.mark.asyncio
+async def test_help_is_answered_by_the_daemon_and_goes_to_no_instance(tmp_path: Path) -> None:
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    await d._command_or_queue(d.daemon.shape(wire(1, user=1, chat=1, text="/help"))[0])
+    assert d.router.queue == []  # the daemon's own: never queued for an instance
+    assert api.calls[-1][0] == "send" and api.calls[-1][1]["text"].startswith("<code>/start</code> bind this chat")
+    assert "<code>/mode</code>" in api.calls[-1][1]["text"]  # Markdown through the one conversion
+
+
+@pytest.mark.asyncio
+async def test_the_menu_is_set_in_a_task_of_its_own_and_retried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A hung or failing `setMyCommands` never holds the start: the lifespan spawns it and yields at
+    once (awaited, it held the bind for the client's whole 30 s timeout — the probe daemon, 2026-12-04);
+    a failure is retried with a backoff, five times."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    monkeypatch.setattr(tg, "MENU_RETRY_S", 0.0)
+    calls: list[int] = []
+    real_sleep = asyncio.sleep  # bound before any fixture could make it instant
+
+    async def flaky(commands):
+        calls.append(len(commands))
+        await real_sleep(0)  # a real call yields to the loop; so must the fake
+        return len(calls) >= 3  # fails twice, then takes
+
+    api.set_my_commands = flaky  # type: ignore[method-assign]
+    async with d._lifespan(None):
+        for _ in range(200):
+            if len(calls) >= 3:
+                break
+            await real_sleep(0.01)
+        assert len(calls) == 3  # yielded before the menu: the retries ran beside the start
+    assert not [t for t in asyncio.all_tasks() if t.get_name() == "telegram-menu"]  # cancelled with the lifespan
 
 
 @pytest.mark.asyncio
@@ -289,9 +382,11 @@ async def _tool(d: Any, name: str, args: dict[str, Any]) -> str:
 
 
 @pytest.mark.asyncio
-async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_nothing(tmp_path: Path) -> None:
+async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_only_taps(tmp_path: Path) -> None:
     """The receipt: the poll that takes a message reacts to it (🫡). A busy heartbeat (`busy=True`)
-    keeps the session live and marked busy, but takes nothing — the turn is not reading."""
+    keeps the session live and marked busy and takes no message — the turn is not reading — but a
+    tap on its own ask comes back: the ask waits on it (2026-12-04, an instance could not allow its
+    own ask from the chat while its turn ran)."""
     api = FakeAPI()
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
     rec = d.daemon.shape(wire(1, user=1, chat=1, text="run it"))[0]
@@ -301,8 +396,11 @@ async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_noth
     assert d.sessions.table["A"]["busy"] is False
     await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True})
     d.router.push({"kind": "message", "text": "later"}, "1")
+    d.router.record_send(77, "A")
+    d.router.push({"kind": "callback", "message_id": 77, "data": "allow:c1", "callback_id": "cb1"}, "1")
     out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True}))
-    assert out == [] and d.router.queue and d.sessions.table["A"]["busy"] is True
+    assert [u["data"] for u in out] == ["allow:c1"] and [u["text"] for u in d.router.queue] == ["later"]
+    assert d.sessions.table["A"]["busy"] is True
     await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A"})
     assert d.sessions.table["A"]["busy"] is False and not d.router.queue
 

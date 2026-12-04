@@ -25,6 +25,7 @@ from prompt_toolkit.formatted_text.utils import fragment_list_to_text
 from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console
 
+from metro.recap import turn_recaps
 from metro.status import human_tokens
 from metro.text import (
     ANSI,
@@ -651,13 +652,14 @@ class Printer:
         its text, as the model reads it."""
         results = {r.tool_use_id: r for m in messages for r in m.tool_results()}
         usage = self.turn_usage_lines(messages, prices)  # each turn's line, by the index of its last message
-        pending: str | None = None  # a closed turn's line: under the next prompt of the user's own
+        recaps = turn_recaps(messages)  # …and its ledger, the same key
+        pending: list[str] = []  # a closed turn's rows: under the next prompt of the user's own
 
         def close_turn() -> None:
             nonlocal pending
-            if pending is not None:
-                self._line(self._c(self.theme.dim_code, pending))
-                pending = None
+            for row in pending:
+                self._line(self._c(self.theme.dim_code, row))
+            pending = []
 
         for i, m in enumerate(messages):
             if m.role is Role.USER:
@@ -675,7 +677,7 @@ class Printer:
                     self.prompt(split_hook_note(m.text)[0])
                 continue
             if i in usage:
-                pending = usage[i]
+                pending = [usage[i], *(f"  ↳ {line}" for line in recaps.get(i, []))]
             for b in m.content:
                 if isinstance(b, TextBlock) and b.text.strip():
                     self.block(safe_text(b.text, tabs=False))

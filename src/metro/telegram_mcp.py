@@ -7,6 +7,10 @@ adds the receive side used only by `metro telegram` — Telegram allows one long
 and where the container runs, its poller is the one.
 
 The tool bodies are `TelegramState`'s methods: a server is the state plus a transport.
+
+Every text a tool takes is Markdown, converted once here (`markdown_to_html`; Telegram's `parse_mode`
+is HTML). No tool takes HTML: `post_status` and `ask_permission` did, beside the markdown
+`send_telegram`, and a `<b>` typed into the latter reached the chat literally (2026-12-04).
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ from metro.config import claude_dir, metro_dir
 from metro.telegram_api import (
     TelegramAPI,
     TelegramError,
+    markdown_to_html,
     read_chat_id,
     resolve_proxy,
     resolve_token,
@@ -42,13 +47,19 @@ SEND_DESCRIPTION = (
     "numbered parts automatically. This session's name is always "
     "stamped first in the header; an explicit header is appended "
     "after it — don't repeat the session name yourself. "
-    "Pre-format for Telegram: bold "
-    "headings, code refs in backticks, no wide tables (use labeled "
-    "lists instead)."
+    "Markdown only, converted here: **bold**, *italic*, `code`, "
+    "fenced blocks, links, lists — an HTML tag would show literally. "
+    "No wide tables (labeled lists instead)."
 )
 POLL_DESCRIPTION = (
     "Long-poll Telegram for the next updates (messages and callback queries) as a JSON list; "
     "empty when nothing arrives within `poll_seconds` seconds. Only allowed chats are delivered."
+)
+POST_STATUS_DESCRIPTION = "Post a plain status line (Markdown, no header stamp); returns its message id."
+ASK_DESCRIPTION = (
+    "Post a permission question with inline buttons ([[label, callback_data], ...] — a list of rows); "
+    "returns its message id. Markdown in. The tap arrives on poll_telegram as a callback record with "
+    "that data — while busy too."
 )
 
 _ident: tuple[str | None, str | None] | None = None
@@ -236,7 +247,7 @@ class TelegramState:
         if not chat_id:
             raise ToolError("error: no Telegram chat known yet")
         try:
-            msg = await self.api.send_message(chat_id, text)
+            msg = await self.api.send_message(chat_id, markdown_to_html(text))
         except TelegramError as e:
             raise ToolError(f"error: {e}") from e
         return str(msg.get("message_id"))
@@ -250,7 +261,7 @@ class TelegramState:
         # — the shape every fake accepted and the live daemon never got right until 2026-12-03.
         keyboard = {"inline_keyboard": [[{"text": str(b[0]), "callback_data": str(b[1])} for b in buttons]]}
         try:
-            msg = await self.api.send_message(chat_id, text, reply_markup=keyboard)
+            msg = await self.api.send_message(chat_id, markdown_to_html(text), reply_markup=keyboard)
         except TelegramError as e:
             raise ToolError(f"error: {e}") from e
         return str(msg.get("message_id"))
@@ -299,17 +310,11 @@ def build_server(
         async def poll_telegram(poll_seconds: int = 50) -> str:
             return json.dumps(await state.poll(poll_seconds), ensure_ascii=False)
 
-        @mcp.tool(
-            name="post_status",
-            description="Post a plain status line (HTML, no header stamp); returns its message id.",
-        )
+        @mcp.tool(name="post_status", description=POST_STATUS_DESCRIPTION)
         async def post_status(text: str) -> str:
             return await state.post_status(text)
 
-        @mcp.tool(
-            name="ask_permission",
-            description="Post a permission question with inline buttons ([[label, callback_data], ...]); returns its message id.",
-        )
+        @mcp.tool(name="ask_permission", description=ASK_DESCRIPTION)
         async def ask_permission(text: str, buttons: list[list[str]]) -> str:
             return await state.ask(text, buttons)
 
