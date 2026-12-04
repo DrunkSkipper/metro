@@ -85,7 +85,9 @@ def recap_lines(messages: Sequence[Message]) -> list[str]:
             bash.append(use.name + (" ✗" if failed else ""))  # an unknown tool counts as an action
     out: list[str] = []
     if files:
-        out.append("files: " + ", ".join(files))
+        # the names while they are few (a small turn's files are the point); a count past that — a
+        # list of ten paths is no recap (the user: "too big with all filenames", 2026-12-04)
+        out.append("files: " + (", ".join(files) if len(files) <= 3 else f"{len(files)} files"))
     if checks:
         out.append("checks: " + " · ".join(checks))
     if bash:

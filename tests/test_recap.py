@@ -41,6 +41,9 @@ def test_a_turn_with_files_bash_checks_mcp_and_agents_lists_one_line_a_kind() ->
         "mcp: telegram 2",
         "agents: 1",
     ]
+    # past three files the names give way to a count: a list of ten paths is no recap (the user)
+    more = [*msgs, *turn(*[(use(10 + n, "Write", path=f"src/m{n}.py"), f"Created m{n}.py (1 line)", False) for n in (3, 4, 5)])]
+    assert recap_lines(more)[0] == "files: 5 files"
 
 
 def test_errors_are_marked_and_counted_and_a_talking_turn_has_no_recap() -> None:

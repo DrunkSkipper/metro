@@ -391,7 +391,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   frame (`_Pty.record`, a frame = 30 ms of silence) and none may show the head without the end.
   **The recap** (`recap.py`, the user: "add recap to the end of each turn — with summary what's been
   done", 2026-12-03): the ledger of what the turn's tool calls *did*, a dim `  ↳ ` line a kind under
-  the usage line — `files: a.py (+3 -1)`, `checks: ✓ make check`, `bash: docker ×2`,
+  the usage line — `files: a.py (+3 -1)` (the names up to three, then `files: 5 files`: a list of
+  ten paths is no recap, the user, 2026-12-04), `checks: ✓ make check`, `bash: docker ×2`,
   `mcp: telegram 2`, `agents: 1`, `errors: 1` — from the transcript's `ToolUseBlock`s and their
   results' summaries (the path from the input, or the summary's when the input's is empty); a
   prose-only turn has none. `turn_recaps` keys it like `turn_usage_lines` (the turn's last assistant
