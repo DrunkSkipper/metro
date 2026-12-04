@@ -390,10 +390,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   erased"): the live message renders with `live=""` — nothing of a streaming answer is in the window
   until its message is done, then it lands once; the memo key has no live length in it, so no
   per-delta rebuild. The block's row says what the turn is doing meanwhile; Ctrl-O keeps the live
-  text. **The window opens at its end, once**: while following, `_conversation_cursor` presets the
-  window's `vertical_scroll` to the line count inside the frame (`create_content` runs before the
-  Window's scroll rule, which only *raises* the offset from the last render's heights and crawled a
-  long transcript down a screen at a time), and the window is gated on the height being known like
+  text. **The window opens at its end, once**: `_follow_conversation` (on `G`, on resume, when a
+  scroll reaches the end) presets the window's `vertical_scroll` once — in *rows*, the last render's
+  `line_count` — and never per frame: a preset on every invalidation fought the cursor rule as the
+  wrapped heights settled, and the window crept while idle and `G` never landed (the user, 2026-12-04).
+  The window is gated on the height being known like
   the block (`layout`: the painted ground until then) — the pty resume scenario keeps every whole
   frame (`_Pty.record`, a frame = 30 ms of silence) and none may show the head without the end.
   **The recap** (`recap.py`, the user: "add recap to the end of each turn — with summary what's been

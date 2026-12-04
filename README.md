@@ -427,6 +427,23 @@ driver. Phase 2 is three things the harness leans on others for:
       load. A `restart` tool: queues `restart_why` exactly as the command does and ends the turn
       (the `_restart_if_due` path), after the `startable` import check; the model's own turn ends
       first, so the transcript keeps its `turn_end`. The user, 2026-12-04.
+- [ ] **A better architect prompt, then the system and sub-agent prompts reworked on it.** The
+      2026-12-04 architecture pass ran as three sub-agents with long briefs; two timed out, and the
+      one that returned found what the day's bugs had already shown — the Telegram ask path twice,
+      the trust rule three times, the restart state hand-threaded through seven flags — none of it
+      visible from the docs. A prompt that makes the *map* first (modules, fan-in, co-change), then
+      asks for the duplicated rule rather than the smell, and that survives a sub-agent timeout
+      (a map the orchestrator keeps, findings as leads to re-read). Then `prompts.py` and
+      `SUBAGENT_PROMPT` on its findings: the day's 8300 `sed/head/cut/tail` segments say the
+      Read/Update contract is the prompt's biggest cost. The user, 2026-12-04.
+- [ ] **The transcript viewer: a full architecture sweep.** The scroll mechanics live in four
+      places — `Repl._conversation*` (the rows, the memo, `_convo_first`, `following`),
+      `layout.ConversationControl` (the per-frame read), `transcript._Pager` (the Ctrl-O viewer's own
+      cursor), and the `vertical_scroll`/`render_info` coupling with prompt_toolkit's
+      `_scroll_when_linewrapping` (a cursor-driven rule that only raises). The day's bugs all lived
+      on those seams: the crawl (a per-frame preset fighting the rule), `G` not landing, whole
+      answers vs streamed re-renders, the recap's anchor, the head-without-end frame. One owner for
+      "where the window is and why", in rows; the viewer and the window share it. The user, 2026-12-04.
 
 ## Decisions log
 

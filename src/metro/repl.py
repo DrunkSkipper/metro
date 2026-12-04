@@ -1047,8 +1047,6 @@ class Repl:
     def _invalidate(self) -> None:
         app = getattr(self.pt, "app", None)
         if app is not None:
-            if self.metro_scroll and self.following:
-                self._follow_conversation()
             try:
                 app.invalidate()
             except Exception:
@@ -1201,16 +1199,13 @@ class Repl:
         keeps a cursor *below* the window visible (the cursor's line becomes the last whole row) and
         lowered only as far as a cursor *above* it (the cursor's line becomes the first). So the
         cursor sits on the first line to show after a scroll up, on the last line that fits below it
-        after a scroll down (`_cursor_line`), and on the very last line while following — and while
-        following the offset is preset to the end here, *inside the frame* (`create_content` runs
-        before the Window's scroll rule): raised only by the rule, from the last render's heights, a
-        long transcript's first frames under-counted the wrapped rows and the window crawled down a
-        screen at a time (the user, 2026-12-03; the pty resume scenario keeps every frame and none
-        may show the head without the end)."""
+        after a scroll down (`_cursor_line`), and on the very last line while following. The offset's
+        The offset's preset lives in `_follow_conversation` — once per follow, in rows.
+        Raised only by the rule, from the last render's heights, a long transcript's first frames
+        under-counted the wrapped rows and the window crawled down a screen at a time (the user,
+        2026-12-03; the pty resume scenario keeps every frame and none may show the head without the
+        end) — hence the preset, in rows, when a follow begins."""
         line = self._cursor_line()
-        window = self.pt.conversation_window
-        if self.following and window is not None:
-            window.vertical_scroll = len(self._convo_lines)  # the rule clamps it to the exact end
         return Point(0, line)
 
     def _cursor_line(self) -> int:
@@ -1242,17 +1237,19 @@ class Repl:
 
     def _follow_conversation(self) -> None:
         """The window to the end, and following from here on: the cursor line is the last one, whatever
-        the rows do — and the offset starts *at* the end. prompt_toolkit's wrapping rule only raises
-        the offset to what keeps the cursor's whole line in view, measured from the *last* render's
-        heights: on a long transcript the first frames under-count the wrapped rows, land short, and
-        the window crawls down a screen at a time (the user: "slowly scrolls there by itself",
-        2026-12-03). Presetting it to the line count lets the same rule clamp it to the exact end with
-        the real heights — one frame."""
+        the rows do — and the offset starts *at* the end, preset once here (on `G`, on resume, when a
+        scroll reaches the end), never per frame: a preset on every invalidation fought the cursor
+        rule as the wrapped heights settled between frames, and the window crept a row at a time
+        while idle, and `G` never landed (the user, 2026-12-04). Counted in *rows* — the last render's
+        `line_count`, the wrapped total — when there is one; a line count overshoots and clamps
+        differently each frame. Without a render yet (the first frame), the rule raises the offset
+        itself from the cursor line."""
         self.following = True
         self._conversation()
         window = self.pt.conversation_window
-        if window is not None:
-            window.vertical_scroll = len(self._convo_lines)
+        info = window.render_info if window is not None else None
+        if info is not None and info.ui_content.line_count:
+            window.vertical_scroll = info.ui_content.line_count  # past the end: the rule clamps to the exact end
 
     def _scroll_conversation(self, lines: int) -> None:
         """The window up (`lines` negative) or down from where it is; down past the end follows again.
