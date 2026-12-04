@@ -282,6 +282,19 @@ class TelegramAPI:
         except TelegramError:
             return False
 
+    async def delete_my_commands(self, scope: str, chat_id: str | int | None = None) -> bool:
+        """One scope's list, dropped whole. A client reads the narrowest scope that has a list before the
+        default one — the list an older bridge left in `all_private_chats` is what a private chat showed
+        while ours sat unseen in the default scope (2026-12-05), and its per-chat list (`chat` + the
+        `chat_id`) outranks them all. False on a failure: the next start tries."""
+        target: dict[str, Any] = {"type": scope}
+        if chat_id is not None:
+            target["chat_id"] = chat_id
+        try:
+            return bool(await self._call("deleteMyCommands", {"scope": target}))
+        except TelegramError:
+            return False
+
     async def send_chat_action(self, chat_id: str, action: str = "typing") -> bool:
         try:
             return bool(await self._call("sendChatAction", {"chat_id": chat_id, "action": action}))

@@ -56,6 +56,10 @@ class FakeAPI:
         self.calls.append(("menu", {"commands": commands}))
         return True
 
+    async def delete_my_commands(self, scope, chat_id=None):
+        self.calls.append(("unmenu", {"scope": scope, "chat_id": chat_id}))
+        return True
+
 
 def wire(update_id: int, *, user: int, chat: int, text: str = "hi", reply_to: int | None = None, username: str = "u") -> dict:
     msg = {"message_id": update_id * 10, "chat": {"id": chat}, "from": {"id": user, "username": username}, "text": text, "date": 0}
@@ -318,7 +322,7 @@ def test_the_menu_and_help_come_from_one_list_and_name_the_instances_commands(tm
     api = FakeAPI()
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
     assert asyncio.run(d.set_menu()) is True
-    menu = api.calls[-1][1]["commands"]
+    menu = next(c for c in api.calls if c[0] == "menu")[1]["commands"]
     assert [c["command"] for c in menu] == [
         "start",
         "new",
@@ -333,8 +337,32 @@ def test_the_menu_and_help_come_from_one_list_and_name_the_instances_commands(tm
         "help",
     ]
     assert all(c["description"] and len(c["description"]) <= 256 for c in menu)
+    # then the narrower scopes' lists dropped: a private chat reads `all_private_chats` before the default
+    # scope, and the old claude-tg list there (`/sessions — List running Claude sessions`) is what the
+    # client kept showing after our menu was set (2026-12-05)
+    assert [c for c in api.calls if c[0] in ("menu", "unmenu")] == [
+        ("menu", {"commands": menu}),
+        *[("unmenu", {"scope": s, "chat_id": None}) for s in ("all_private_chats", "all_group_chats", "all_chat_administrators")],
+    ]
     text = tg.help_text()
     assert "`/mode`" in text and "`/sessions`" in text and "read-only" in text and "`/usage`" in text
+
+
+@pytest.mark.asyncio
+async def test_the_per_chat_command_lists_are_dropped_too(tmp_path: Path) -> None:
+    """The old claude-tg bridge set its list per chat (`scope: chat`), the narrowest scope — read before
+    every other, so the client kept showing `/sessions — List running Claude sessions` after the three
+    `all_*` lists were dropped (2026-12-05). A known chat's list goes at `set_menu`; a chat newly
+    remembered (`note_user`) gets its own drop at once."""
+    api = FakeAPI()
+    (tmp_path / "chats.json").write_text(json.dumps({"7": "99"}))  # a chat the daemon already answers in
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1", "7", "5"))  # type: ignore[arg-type]
+    assert await d.set_menu() is True
+    per_chat = [c[1] for c in api.calls if c[0] == "unmenu" and c[1]["scope"] == "chat"]
+    assert per_chat == [{"scope": "chat", "chat_id": "99"}]
+    d.daemon.note_user({"id": 5, "username": "v"}, "55")  # a new chat: its list dropped now, not at the next start
+    await asyncio.sleep(0.01)  # the drop is fire-and-forget: one tick for the task
+    assert api.calls[-1] == ("unmenu", {"scope": "chat", "chat_id": "55"})
 
 
 @pytest.mark.asyncio

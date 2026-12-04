@@ -60,6 +60,12 @@ SENT_MAX = 4000  # message ids remembered for reply-to routing; older replies fa
 ROUTED_TIMEOUT_S = 120  # an update nobody claims for this long is answered in the chat: no instance picked it up
 MENU_ATTEMPTS = 5  # `setMyCommands` at start: retried with a backoff, in a task of its own
 MENU_RETRY_S = 2.0
+# The scopes an older bridge may have left its list in: a client reads the narrowest scope with a list
+# before the default one, so the old claude-tg menu (`/sessions — List running Claude sessions`) is what a
+# private chat showed while ours sat unseen in the default scope (2026-12-05). Dropped at start, and the
+# per-chat lists too (`chat` + each known chat): that scope outranks every other, and it was where the
+# old bridge's list actually was — the first fix dropped the three `all_*` and the chat kept showing it.
+MENU_SCOPES = ("all_private_chats", "all_group_chats", "all_chat_administrators")
 TYPING_EVERY_S = 4.0  # `sendChatAction(typing)` lives ~5 s on the client: refreshed while a session is busy
 # The commands that without an argument open a picker, a float or a TTY-only viewer in the REPL: over
 # Telegram there is nothing to show them in, and the instance would sit waiting on a prompt nobody
@@ -309,6 +315,7 @@ class Daemon(TelegramState):
         self.router = router
         self.sessions = sessions
         self.chats: dict[str, str] = store.read("chats.json", {})  # user id → the chat to answer in; kept across restarts
+        self._fire: set[asyncio.Future[Any]] = set()  # fire-and-forget sends, kept so none is collected mid-flight
         self.offset: int | None = store.read("offset.json", None)
         self.store = store
         self.busy_chats: dict[str, float] = {}  # chat → when `typing` was last sent there (a busy session's)
@@ -321,6 +328,22 @@ class Daemon(TelegramState):
         if uid and self.whitelist.allows(uid) and self.chats.get(uid) != chat_id:
             self.chats[uid] = chat_id
             self.store.write("chats.json", self.chats)  # a restart must not forget where to answer (2026-12-03)
+            # its own command list dropped — the narrowest scope, where an older bridge left its list
+            # (2026-12-05); from a sync caller with no loop (the tests) the next start's set_menu does it
+            try:
+                task = asyncio.get_running_loop().create_task(self.drop_chat_menu(chat_id))
+            except RuntimeError:
+                return  # no loop here (a sync caller, the tests): the next start's set_menu drops it
+            self._fire.add(task)  # kept so none is collected mid-flight
+            task.add_done_callback(self._fire.discard)
+
+    async def drop_chat_menu(self, chat_id: str) -> None:
+        """A chat just remembered: its own command list dropped — the narrowest scope, read before every
+        other; the old claude-tg bridge left its list exactly there (2026-12-05)."""
+        try:
+            await self.api.delete_my_commands("chat", chat_id)
+        except TelegramError:
+            pass  # the next start's set_menu tries again
 
     def current_chat_id(self) -> str | None:  # the write tools' "where to": the newest whitelisted user's chat
         return next(reversed(self.chats.values()), None)
@@ -462,10 +485,17 @@ class TelegramDaemon:
             self.store.write("sessions.json", self.router.defaults)
 
     async def set_menu(self) -> bool:
-        """The client's `/` menu: our list, replaced whole (an older bridge's was still showing, 2026-12-04).
-        Retried while it fails — a task of its own, so it never holds the start."""
+        """The client's `/` menu: our list, replaced whole (an older bridge's was still showing, 2026-12-04),
+        then the lists left in the other scopes dropped — the `all_*` ones (`MENU_SCOPES`; the default
+        scope's is not what a private chat reads while one of those has its own) and each known chat's
+        own list, the narrowest scope of all (2026-12-05: the old claude-tg list lived exactly there
+        after the first fix). Retried while the set fails — a task of its own, so it never holds the start."""
         for attempt in range(MENU_ATTEMPTS):
             if await self.daemon.api.set_my_commands([{"command": n, "description": d} for n, d, _ in BOT_COMMANDS]):
+                for scope in MENU_SCOPES:
+                    await self.daemon.api.delete_my_commands(scope)
+                for chat_id in set(self.daemon.chats.values()):
+                    await self.daemon.api.delete_my_commands("chat", chat_id)
                 return True
             await asyncio.sleep(MENU_RETRY_S * 2**attempt)
         return False

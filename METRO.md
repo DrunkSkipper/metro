@@ -1,6 +1,6 @@
 # METRO.md
 
-This file is metro's own instructions file (`src/metro/instructions.py`: `METRO.md` at the user level `~/.metro/`, in a project's root, in `.metro/`; Claude Code's `CLAUDE.md` beside it is the fallback, loaded where metro's is not — a repo keeps working through either; where both sit in one directory, metro's wins). All edits go here; `CLAUDE.md` is a frozen copy for Claude Code.
+This file is metro's own instructions file (`src/metro/instructions.py`: `METRO.md` at the user level `~/.metro/`, in a project's root, in `.metro/`; Claude Code's `CLAUDE.md` beside it is the fallback, loaded where metro's is not — a repo keeps working through either; where both sit in one directory, metro's wins). All edits go here; `CLAUDE.md` is a frozen copy for Claude Code — refreshed by hand when wanted, never mirrored (the user, 2026-12-05).
 
 ## What this is
 
@@ -184,7 +184,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   are now — every server reconnected with its new spec (the stack is one anyio scope: a single
   server cannot be closed alone; unchanged ones reconnect silently), the old `mcp__*` wrappers
   discarded, the tools re-registered, the trust re-seeded; what changed is said by name. Between
-  prompts only (a turn holds the old wrappers). Two transports: stdio (`command`, `args`, `env`, `cwd`) and streamable-HTTP
+  prompts only (a turn holds the old wrappers). **A dead transport is marked, not fatal** (2026-12-05):
+  `call` sets `dead` on `CONNECTION_CLOSED` — the SDK's client has no reconnect; a daemon restart
+  *under a call in flight* (the inbox's 40 s poll, its normal idle state) makes every later call answer
+  `Connection closed` in 0 ms — and `connect_all()` drops the dead stack first (the close in the owner
+  task under `DEAD_CLOSE_S`; the owner is never abandoned, a hung close goes on in its own task) and
+  reconnects; `aclose()` on a dead manager is bounded the same way; the REPL's `TelegramInbox` calls
+  `connect_all()` when its manager is dead. Two transports: stdio (`command`, `args`, `env`, `cwd`) and streamable-HTTP
   (`type: "http"`, `url`, `headers` — a URL without a `type` is one too; Claude Code's shape), the
   same `Client` over the SDK's `streamable_http_client`, the headers on its httpx client,
   `terminate_on_close`; any other `type` is a note and skipped. `metro doctor` connects every
@@ -238,7 +244,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   is refused with *what* changed (`_since_read` over `ToolContext.read_texts`: whitespace only — a
   formatter? — or the first differing line, or `+N lines`). A tool declares its one line,
   the loop and the frontends read it — no result is parsed by tool name. Bash output is cut at
-  10k chars with a hint toward Read. The call line is `● name (args)` in both renderers; the REPL
+  10k chars with a hint toward Read. The call line is `● name (args)` in both renderers — an MCP tool's
+  `name` is its display one (`text.display_tool_name`: `Telegram::send_telegram`; the wire name stays
+  `mcp__telegram__send_telegram`); a blank row stands after prose that leads into a call; the REPL
   prints the summary and the diff as a box (`text.diff_box`), the Ctrl-O viewer the same rows by
   class; a line of an answer ending in `?` is bold (`text.model_markdown`).
 - **Themes** (`theme.py`): a `Theme` is hex colours by role (`fg`, `bg` the ground under
@@ -311,7 +319,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `/effort /theme /keys` are refused before routing (`_refuse`: they open a TTY-only picker — with
   an argument they set directly and pass). `/help` is the daemon's (`help_text`, and `setMyCommands`
   at its start — both from the one `BOT_COMMANDS` table, the instance's commands listed too: nothing
-  set the menu before, an older bridge's stayed, 2026-12-04). `/oneshot <q>` is the front-end's: `loop.ask`, on
+  set the menu before, an older bridge's stayed, 2026-12-04; then the lists left in the narrower scopes
+  dropped — `all_private_chats` is what a private chat reads, 2026-12-05 — and the per-chat lists,
+  `scope: chat` + each known `chat_id`: the narrowest, where the old bridge's actually was; a newly
+  remembered chat's at once, `Daemon.note_user`). `/oneshot <q>` is the front-end's: `loop.ask`, on
   `turn_task` so `/stop` cancels it, nothing kept. A bare `/mode` is an inline keyboard over the four
   modes (`auto / ask / yolo / read-only`; the tap a `mode:<name>` callback, `_set_mode` applies it
   mid-turn too). Every way a chat leaves a runtime is
@@ -347,6 +358,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   **Asks follow "report to tg"**: with the inbox on, *every* permission ask is posted to the chat
   (Allow / Deny / Always; `_post_telegram_ask`) — a typed turn's too, the user may be away — and
   prompted in the terminal when the turn came from one; whichever resolves the future first wins,
+  and a tap's answer is a kept row in the terminal (`→ Write: allow via Telegram`, 2026-12-05 — the
+  ask row vanished with no word and the user pressed three times),
   `_close_telegram_ask` edits the message to the decision with its buttons cleared.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
@@ -466,7 +479,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   **The recap sits on the turn's *answer*** — the assistant message without a tool use — so an
   open turn shows none (it was drawn under every call while the turn ran, the user: "recap is being
   shown after every tool invocation"); the names up to three files, then a count; a write whose
-  summary names no file is no file. A refused
+  summary names no file is no file. **The usage line follows the viewer's step**: a turn ending on a
+  tool step (cancelled, `max_tokens`) has its results after its last assistant message, and the line
+  goes under *them* (`turn_usage_lines` keys it to the results message) — keyed to the assistant, it
+  landed between the `●`s and the `⎿`s of the step it closed (2026-12-05). A refused
   restart (the tree does not import) is a kept row under `metro` — a raw line was painted over, and
   a REPL went a day on an old tree without saying so. `/btw` is
   `AgentLoop.ask` — the session prompt plus `SIDE_QUESTION_PROMPT`, no tools, nothing recorded.

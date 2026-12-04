@@ -2192,3 +2192,83 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   refused-restart simulation cleared the flag without moving the baseline.
 - next: the user's look at the button press (the tree's fix is in: the busy heartbeat takes
   callbacks, the daemon routes by message id — the running REPL was old); the turn-economy remainder.
+
+## 2026-12-05 — `/sessions` said "Claude": the menu's scope, not its text
+- did: on the user's "remove claude code mention from /sessions telegram mcp command": the code was
+  clean (`help_text`, `BOT_COMMANDS`, the default scope's menu — all metro's); `getMyCommands` per
+  scope found the old claude-tg list (`/sessions — List running Claude sessions, pick target`) still
+  in `all_private_chats`, which a private chat reads *before* the default scope — so the daemon's
+  menu of 2026-12-04 was set and never seen. Deleted by hand (`deleteMyCommands`, three scopes);
+  `set_menu` now drops `MENU_SCOPES` after its set (`TelegramAPI.delete_my_commands`), a test pins
+  the order.
+- learned: **"the menu is set" and "the client shows it" are two facts** — Telegram keeps one list
+  per scope and the client reads the narrowest that has one; `setMyCommands` with no scope writes
+  the default one and overrides nothing. Check with `getMyCommands` per scope, never with the bare
+  call. And the stale list was an *older bridge's* state on Telegram's side, not anything in this
+  tree — no grep could have found it.
+- next: the daemon rebuild (`docker compose up -d --build` in `docker/telegram`, the user's); the
+  HTML-in-answers question, split off by the user as its own task; the tool renames.
+
+## 2026-12-05 — the tool's display name; the blank line after prose
+- did: on the user's "haven't we renamed mcp__telegram__send_telegram?" (announced in a Telegram
+  report the night before, never started) and "add blank line after prose output & after tool
+  invocations": `text.display_tool_name` (`mcp__telegram__send_telegram` → `Telegram::send_telegram`,
+  `SERVER_NAMES` for the server's pretty spelling) read by every renderer — `transcript.py`'s call
+  line, the printed REPL's `_call_line` and its `⚠` ask row, the Telegram front-end's ask and its
+  resolution edit, the REPL's `_post_telegram_ask` — while the wire name stays what the model sends
+  and what every rule matches on (permissions' `mcp__` prefix, the recap's server count, `/mcp`).
+  The viewer's rows: a blank after prose that leads into a `ToolUseBlock` (a results group ended
+  with one already); "only after call+result" was the user's own line, so none between `●` and `⎿`.
+  Two tests pin it. The daemon rebuilt (01:04) with the same tree.
+- learned: **"it's just a rename" is two contracts** — the wire name is the model's `tool_use.name`
+  and every rule's key; the display name is the user's. An `Update` whose `new_string` carries a
+  stray `\n` in its first line reads as not-found; a sed-written branch left a dead duplicate in an
+  elif chain and broke the indentation of the block after it — read the function after a structural
+  edit, not just the hunk. And the full suite is the oracle: 173 transcript/repl/telegram tests
+  ran green with the blank in, because none of them asserted a row sequence through prose→call.
+- next: the inbox fix (`MCPManager.call` reconnects a dead transport: a poll in flight as the daemon
+  restarts kills the inbox's client for good — the 00:34 rebuild is why `/sessions` was empty);
+  the HTML-in-answers question (the user's own task); the turn-economy remainder.
+
+## 2026-12-05 — the dead client; the per-chat menu; the tap's word in the terminal
+- did: "all three" (the user, after a status report). **(1) The inbox's dead client** — `MCPManager.call`
+  marks a server dead on `MCPError(code=CONNECTION_CLOSED)` (`dead`, `connected` false while any is);
+  `connect_all()` drops a dead stack first (`_drop_dead`: the close in the owner task under
+  `DEAD_CLOSE_S`; the owner is never abandoned — anyio's rule — so a hung close goes on in its own
+  task and the next queued call runs there after it) and reconnects every server; `aclose()` on a dead
+  manager is bounded the same way; `TelegramInbox._run` calls `connect_all()` when `mcp.dead`, its
+  backoff reset. **(2) The per-chat menu scope**: `set_menu` drops `chat`+`chat_id` lists for every
+  known chat too, and `Daemon.note_user` drops a newly remembered chat's list at once (`_fire` keeps
+  the task). **(3)** `_telegram_callback` writes a kept row `→ <tool>: allow via Telegram` before the
+  future resolves (`printer.note`). Tests: a real transport death (`echo_mcp_server.py`'s `die` tool
+  → `os._exit(0)` mid-call), the inbox's reopen on a fake `dead`, the per-chat drops, the row.
+- learned: **a daemon restart under a call in flight is the inbox's normal state** (a 40 s poll while
+  idle) — the Dec-4 "the client survives the restart" was a client with nothing in flight. And the
+  SDK's `ClientSession` has no reconnect: `Connection closed` is terminal, every later call answers
+  it in 0 ms. The keep-alive reuse race (a 5 s cadence against uvicorn's 5 s keep-alive) kills a
+  client the same way, by chance. `asyncio.get_running_loop()` *raises* with no loop — the
+  non-raising `get_event_loop` is deprecated; `asyncio.ensure_future` outside a loop is a
+  DeprecationWarning that xdist turns into a neighbour's failure. A test's fake that lacks a new
+  attribute: `getattr(mcp, "dead", [])` keeps every existing fake valid. The SDK's "cancel scope in
+  a different task" trace at interpreter shutdown on a *clean* close is pre-existing (the baseline
+  tree shows it too). `mcp_types.CONNECTION_CLOSED` is the constant's home, not `mcp`.
+- next: the HTML-in-answers question (the user's own task); the deterministic live run of the
+  recovery (a daemon restart under the probe's poll — declined once, it drops the live link for ~3 s);
+  the turn-economy remainder.
+
+## 2026-12-05 — the usage line inside the step it closes
+- did: on the user's "in this tool call chain, diff is not in correct place" — a Ctrl-C'd turn's
+  `● ● ●`, then the usage line, then the `⎿` rows. `turn_usage_lines` keyed the line to the turn's
+  last assistant message, and the window draws a step as its calls then its results: a turn ending
+  on a tool step (cancelled, `max_tokens`) has its results *after* that message, so the line landed
+  between the two halves of the step. Now keyed to the results message when one follows
+  (`close_turn`: `after = last_i + 1`, a results message → `key = after`); a turn ending on prose is
+  as before. A test pins the three shapes; the real transcript's turn 61/62 shows the line under
+  the diffs.
+- learned: the *window's* step grouping (calls together, then results) is a layout rule the
+  per-message rows know nothing about — anything keyed "to the last assistant message" must ask what
+  the viewer draws *after* it. And a probe that rebuilt messages from flat records dropped their
+  `usage`: the honest oracle is `session.replay`, never a hand-rolled `from_dict` over records. A
+  closure that assigns to an enclosing name makes it local: `last_i = after` inside `close_turn`
+  read unbound — a fresh local for the key.
+- next: the HTML-in-answers question (the user's own task); the live recovery run; the turn economy.
