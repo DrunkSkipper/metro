@@ -534,6 +534,35 @@ def test_run_telegram_refuses_to_start_a_poller_beside_the_daemon(tmp_path: Path
     assert made and made[0].url == "http://127.0.0.1:8765/mcp" and made[0].manager.specs[0].is_http
 
 
+def test_run_telegram_finds_the_daemon_in_mcp_json(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No `[telegram] url`, no env var — but `~/.metro/mcp.json` registers the daemon as an `http`
+    server (the way the REPL's own client reaches it): the receiver uses it and starts no poller.
+    It used to fall back to a stdio poller beside the daemon, and the two fought over every
+    update with 409s (2026-12-03)."""
+    import json
+
+    monkeypatch.delenv("METRO_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_BOT_TOKEN", raising=False)
+    monkeypatch.delenv("TELEGRAM_MCP_URL", raising=False)
+    monkeypatch.setenv("METRO_DIR", str(tmp_path))
+    (tmp_path / "mcp.json").write_text(json.dumps({"mcpServers": {"telegram": {"type": "http", "url": "http://127.0.0.1:8765/mcp"}}}))
+    made: list[MCPBus] = []
+
+    async def fake_run(frontend: TelegramFrontend) -> int:
+        made.append(frontend.bus)  # type: ignore[arg-type]
+        return 0
+
+    import metro.telegram_ui as ui
+
+    original = ui.TelegramFrontend.run
+    ui.TelegramFrontend.run = fake_run  # type: ignore[method-assign]
+    try:
+        assert asyncio.run(ui.run_telegram(Config(), tmp_path)) == 0
+    finally:
+        ui.TelegramFrontend.run = original  # type: ignore[method-assign]
+    assert made and made[0].url == "http://127.0.0.1:8765/mcp" and made[0].manager.specs[0].is_http
+
+
 def test_unwrap_quote() -> None:
     assert unwrap_quote("> a\n> b") == "a\nb"
     assert unwrap_quote("> a\n\n> b") == "a\n\nb"

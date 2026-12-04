@@ -21,7 +21,7 @@ from typing import Any
 
 from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
 from metro.config import Config, cwd_trusted, expand_path, metro_dir, session_label
-from metro.mcp_client import MCPManager, ServerSpec
+from metro.mcp_client import MCPManager, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_telegram
@@ -657,6 +657,12 @@ async def run_telegram(cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus
     # one is a 409 from Telegram), it holds the token, and its whitelist is the gate: nothing below
     # needs the token or the chat filter then
     url = str(tg.get("url") or os.environ.get("TELEGRAM_MCP_URL") or "").strip()
+    if bus is None and not url:
+        # the daemon as the REPL's MCP client knows it: an `http` server named telegram in `mcp.json`.
+        # Without this the receiver started a stdio poller beside the daemon — a 409 storm, and the
+        # two fought over every update (2026-12-03)
+        registered = [s for s in load_server_specs(cfg, cwd) if s.name == "telegram" and s.is_http]
+        url = registered[0].url if registered else ""
     token = ""
     if bus is None and not url:
         try:

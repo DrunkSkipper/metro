@@ -42,7 +42,7 @@ import json
 import logging
 import os
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
@@ -148,11 +148,12 @@ class Router:
     (`ask_user` prefixes it: `f"{session}:{data}"`).
     """
 
-    def __init__(self, defaults: dict[str, str] | None = None) -> None:
+    def __init__(self, defaults: dict[str, str] | None = None, live: Callable[[], set[str]] | None = None) -> None:
         self.sent: dict[int, str] = {}
         self.defaults: dict[str, str] = dict(defaults or {})
         self.queue: list[dict[str, Any]] = []  # shaped updates, routed or not yet
         self.claimed: set[int] = set()  # update ids handed out
+        self.live = live  # which sessions are live, or None: every default counts (the tests')
 
     def record_send(self, message_id: int, session: str) -> None:
         self.sent[message_id] = session
@@ -173,7 +174,13 @@ class Router:
         reply_to = upd.get("reply_to")
         if reply_to is not None and reply_to in self.sent:
             return self.sent[reply_to]
-        return self.defaults.get(chat_id)
+        default = self.defaults.get(chat_id)
+        # a default whose instance is gone must not hold the chat's messages hostage: they go
+        # unclaimed, for a fresh receiver's empty-session poll to take (a stale `probe` default
+        # answered every message with "No metro instance took …" for an evening, 2026-12-03)
+        if default is not None and self.live is not None and default not in self.live():
+            return None
+        return default
 
     def push(self, upd: dict[str, Any], chat_id: str) -> None:
         session = self.route(upd, chat_id)
@@ -381,8 +388,8 @@ class TelegramDaemon:
 
         self.store = Store(store_dir)
         self.whitelist = Whitelist(self.store, seed=seed_users, chat_id_file=chat_id_file)
-        self.router = Router(self.store.read("sessions.json", {}))
         self.sessions = Sessions(ttl)
+        self.router = Router(self.store.read("sessions.json", {}), live=lambda: {s for s, _ in self.sessions.live()})
         self.daemon = Daemon(api, self.store, self.whitelist, self.router, self.sessions)
         self.long_poll = long_poll
         self.wake: asyncio.Event = asyncio.Event()  # set when the poller queues something
@@ -539,13 +546,14 @@ class TelegramDaemon:
 
         @self.mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
         async def poll_telegram(poll_seconds: int = 50, session: str = "", busy: bool = False) -> str:
-            if not session:
-                raise ToolError("error: poll_telegram needs `session` — the caller's session id")
             chat = daemon.current_chat_id() or ""
-            _touch(router, sessions, session, sessions.table.get(session, {}).get("name") or session, chat, busy=busy)
+            if session:  # an empty session is a receiver before its first message: it claims unclaimed
+                # updates only (`Router.take`), registers no default, and binds itself on the first one
+                _touch(router, sessions, session, sessions.table.get(session, {}).get("name") or session, chat, busy=busy)
             if busy:
                 return "[]"  # a heartbeat only: the turn is not reading, the queue keeps its updates until it ends
-            sessions.idle(session)
+            if session:
+                sessions.idle(session)
             out = await self.poll_for(session, max(1, min(int(poll_seconds), 50)))
             self.store.write("offset.json", daemon.offset)
             for rec in out:

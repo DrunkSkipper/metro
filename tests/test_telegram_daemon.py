@@ -108,6 +108,21 @@ def test_router_defaults_come_back_from_the_volume(tmp_path: Path) -> None:
     assert store.read("nothing.json", [1]) == [1]  # a missing file: the default
 
 
+def test_a_default_whose_instance_is_gone_does_not_hold_the_chats_messages() -> None:
+    """The default names a session that is not live: the chat's messages go unclaimed — a fresh
+    receiver's empty-session poll takes them — instead of waiting 120 s for an orphan answer.
+    The default stays in the table (the instance may come back); once it is live, it routes again.
+    A stale `probe` default ate an evening of messages this way (2026-12-03)."""
+    live: set[str] = set()
+    r = tg.Router({"1": "probe"}, live=lambda: live)
+    r.push({"kind": "message", "text": "hi"}, "1")
+    assert r.queue[0].get("session") is None and [u["text"] for u in r.take("")] == ["hi"]  # unclaimed
+    live.add("probe")
+    r.push({"kind": "message", "text": "again"}, "1")
+    assert r.queue[0]["session"] == "probe" and r.take("") == [] and [u["text"] for u in r.take("probe")] == ["again"]
+    assert tg.Router({"1": "probe"}).route({"kind": "message"}, "1") == "probe"  # no live fact: every default counts (the tests')
+
+
 # -- Whitelist -------------------------------------------------------------------------------
 
 
@@ -222,11 +237,28 @@ async def test_send_records_every_part_for_routing_and_stamps_the_instance_name(
 async def test_poll_for_waits_for_this_session_and_leaves_the_others(tmp_path: Path) -> None:
     api = FakeAPI()
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
-    d.router.register("A", "1")
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1")  # A: live, and chat 1's default
     d.router.push({"kind": "message"}, "1")  # routed to A, the default
     assert [u.get("session") for u in await d.poll_for("B", 1)] == []  # B: nothing of B's, and not claimable — it is A's
     assert len(await d.poll_for("A", 1)) == 1
     assert await d.poll_for("A", 1) == []  # drained
+
+
+@pytest.mark.asyncio
+async def test_a_receiver_before_its_first_message_polls_without_a_session(tmp_path: Path) -> None:
+    """`metro telegram` polls with an empty session until its first message gives it a runtime: it
+    claims the *unclaimed* updates (none routed yet), registers no default in `/sessions`, and a
+    message routed to a live session stays for it. (The guard used to refuse it — the receiver
+    could never take its first message, 2026-12-03.)"""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1")
+    d.router.push({"kind": "message", "text": "for A"}, "1")  # routed: A is chat 1's default
+    d.router.push({"kind": "message", "text": "anyone", "chat_id": "7"}, "7")  # unclaimed: no default in chat 7
+    out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0}))
+    assert [u["text"] for u in out] == ["anyone"]  # the unclaimed one is taken — that is how a first message arrives
+    assert [u["text"] for u in d.router.queue] == ["for A"]  # A's routed one stays for A
+    assert [s for s, _ in d.sessions.live()] == ["A"] and "" not in d.router.defaults  # an anonymous poll registers nothing
 
 
 @pytest.mark.asyncio

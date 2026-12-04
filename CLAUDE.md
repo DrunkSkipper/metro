@@ -309,6 +309,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   of its own. **The test harness** (`tests/test_telegram_ui.py`) stops every started harness on
   teardown (an autouse async fixture, `_LIVE`): a failed assert before `h.stop()` left the
   frontend polling and pytest-asyncio's loop close hung the worker with no failure text.
+  `run_telegram` finds the daemon in `mcp.json` (an `http` server named telegram) when neither
+  `[telegram] url` nor the env var names it — it started a stdio poller beside the daemon otherwise,
+  and the two fought over every update with 409s. A receiver polls with an empty session until
+  its first message gives it a runtime (claims the unclaimed, registers nothing), and **a default
+  whose session is not live holds nothing** (`Router(live=…)`): its chat's messages go unclaimed
+  for a fresh receiver — a stale `probe` default answered every message "No metro instance took…"
+  for an evening.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
   the mode, the effort — Ctrl-T's slider or `/effort [level]`), and the prompt block's first row
