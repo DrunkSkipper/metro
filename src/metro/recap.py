@@ -40,7 +40,10 @@ def _file_change(name: str, summary: str) -> tuple[str, str]:
     name — Claude Code's `file_path`)."""
     path = str(name or "").strip()
     if not path:
-        path = summary.split(" (")[0].replace("Updated ", "").replace("Created ", "")
+        # only a summary that names the file stands in (`Updated x.py`, `Created x`); any other
+        # first word is not a path (a fake tool's "Wrote" became `files: Wrote`)
+        named = re.match(r"(?:Updated|Created) (.+?)(?: \(|$)", summary)
+        path = named.group(1) if named else ""
     m = _COUNT.search(summary)
     if m:
         return path, f"+{m.group(1) or m.group(4)} -{m.group(2) or m.group(5)}"
@@ -66,8 +69,8 @@ def recap_lines(messages: Sequence[Message]) -> list[str]:
             errors += 1
         if use.name in FILES:
             path, delta = _file_change(str(use.input.get("path", "")), summary)
-            if "(no changes)" in summary:
-                continue
+            if "(no changes)" in summary or not path:
+                continue  # nothing moved, or nothing names what did
             files.append(f"{path} ({delta})" if delta else path)
         elif use.name == "Bash":
             cmd = str(use.input.get("command", "")).strip().split("\n")[0]
@@ -120,8 +123,10 @@ def turn_recaps(messages: Sequence[Message]) -> dict[int, list[str]]:
             turn, last_i = [], None
             continue
         turn.append(m)
-        if m.role is Role.ASSISTANT:
-            last_i = i
+        if m.role is Role.ASSISTANT and not any(isinstance(b, ToolUseBlock) for b in m.content):
+            last_i = (
+                i  # the turn's answer, never a call: a call's message is the recap of nothing yet (the user: "after every tool invocation")
+            )
     if last_i is not None:
         lines = recap_lines(turn)
         if lines:

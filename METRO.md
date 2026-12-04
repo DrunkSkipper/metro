@@ -452,7 +452,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   2026-12-04). A **cancelled** turn never auto-restarts (`turn_cancelled`, set in `_cancel` — the
   task's `CancelledError` never reaches `_turn`'s loop — and on a cancelled `TurnFinished`; the user:
   "metro is restarted on ctrl-c"): a stop is not a continuation; if it wrote the sources, the next
-  turn that ends on its own brings them in (`_sources_dirty`). A refused
+  turn that ends on its own brings them in (`_sources_dirty`) — and it is **said** (`_say_now`: a
+  kept row, "the sources changed during the cancelled turn — /restart loads them now"), not silent:
+  two hours of cancelled turns left a REPL on an old tree with nothing on screen (2026-12-04).
+  **The recap sits on the turn's *answer*** — the assistant message without a tool use — so an
+  open turn shows none (it was drawn under every call while the turn ran, the user: "recap is being
+  shown after every tool invocation"); the names up to three files, then a count; a write whose
+  summary names no file is no file. A refused
   restart (the tree does not import) is a kept row under `metro` — a raw line was painted over, and
   a REPL went a day on an old tree without saying so. `/btw` is
   `AgentLoop.ask` — the session prompt plus `SIDE_QUESTION_PROMPT`, no tools, nothing recorded.

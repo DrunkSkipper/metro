@@ -1685,8 +1685,13 @@ class Repl:
             self._sources_dirty = False
         elif self.restart_why is None and self.turn_cancelled and self._sources_changed():
             # a Ctrl-C'd turn may have written sources before the stop: not a restart now, but the tree
-            # moved — the next turn that ends on its own brings it in (`_sources_dirty`)
+            # moved — the next turn that ends on its own brings it in (`_sources_dirty`). Said, not
+            # silent: two hours of cancelled turns left the REPL on an old tree with nothing on screen
+            # (2026-12-04). A `/restart` typed now queues behind whatever runs (`_drain_rest`).
             self._sources_dirty = True
+            self._say_now(
+                "the sources changed during the cancelled turn — /restart loads them now, or the next turn that ends on its own will"
+            )
         app = self.pt.app
         if self.restart_why is None or self.exiting or self._running() or not app.is_running:
             return

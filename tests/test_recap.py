@@ -55,3 +55,26 @@ def test_errors_are_marked_and_counted_and_a_talking_turn_has_no_recap() -> None
     )
     assert recap_lines(msgs) == ["checks: ✗ pytest -q", "bash: ls", "errors: 1"]
     assert recap_lines([user_message("hi"), Message(role=Role.ASSISTANT, content=[])]) == []
+
+
+def test_the_recap_sits_on_the_turn_s_answer_once_never_on_a_call() -> None:
+    """A turn's recap is keyed by its *answer* — the assistant message without a tool use — so an
+    open turn (a call made, its result back, no answer yet) shows none: it was drawn under every
+    call while the turn ran (the user: "recap is being shown after every tool invocation",
+    2026-12-04). A write whose summary names no file is no file (`files: Wrote`)."""
+    from metro.recap import turn_recaps
+    from metro.types import TextBlock
+
+    call = Message(role=Role.ASSISTANT, content=[use(1, "Write", path="src/a.py")])
+    results = Message(
+        role=Role.USER, content=[ToolResultBlock(tool_use_id="toolu_1", content="ok", summary="Updated a.py (+2 -1)", is_error=False)]
+    )
+    answer = Message(role=Role.ASSISTANT, content=[TextBlock("done")])
+    assert turn_recaps([user_message("go"), call, results]) == {}  # open: no recap under the call
+    assert list(turn_recaps([user_message("go"), call, results, answer])) == [3]  # closed: on the answer
+    unnamed = Message(
+        role=Role.ASSISTANT,
+        content=[ToolUseBlock("toolu_9", "Write", {"file_path": "x"})],
+    )
+    unnamed_res = Message(role=Role.USER, content=[ToolResultBlock(tool_use_id="toolu_9", content="Wrote", summary="Wrote")])
+    assert 3 not in turn_recaps([user_message("go"), unnamed, unnamed_res, answer])  # no path named: no file, no entry

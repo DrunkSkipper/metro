@@ -2369,7 +2369,8 @@ async def test_a_cancelled_turn_never_auto_restarts_even_if_it_changed_the_sourc
     (src / "a.py").write_text("x = 1\n")
     cfg = replace(Config(), no_hooks=True)
     rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
-    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None, sources_dir=src)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None, sources_dir=src)
     exits: list[object] = []
     repl.pt = SimpleNamespace(  # type: ignore[assignment]
         app=SimpleNamespace(is_running=True, exit=lambda **kw: exits.append(kw["result"])), default_buffer=SimpleNamespace(text="")
@@ -2379,6 +2380,7 @@ async def test_a_cancelled_turn_never_auto_restarts_even_if_it_changed_the_sourc
     repl.turn_cancelled = True
     repl._restart_if_due()
     assert repl.restart_why is None and exits == []
+    assert "the sources changed during the cancelled turn" in out.getvalue()  # said, not silent: /restart loads them
     repl.turn_cancelled = False
     repl._turn_sources = repl_mod.source_fingerprint(src)  # the next turn's start, as `_turn` sets it
     repl._restart_if_due()  # its end, nothing new written: the cancelled turn's write comes in now

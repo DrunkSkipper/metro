@@ -410,6 +410,23 @@ driver. Phase 2 is three things the harness leans on others for:
       there (idle: buffered, no longer streamed into the window; beside a turn: as before), the
       usage line a dim row under the question. A pty scenario drives the real keys (`run_btw`:
       the box over the turn's open ●, the window not moved, `j` inert on one row, Esc closes).
+- [ ] **What the transcripts say the tools should be.** Over `~/.metro/sessions` (2026-12-04,
+      3468 Bash calls): `rg` 2296, `head` 1777, `sed` 1743, `cut` 1457, `tail` 1033 — the top five
+      segments are one thing, *reading lines out of files* (`sed -n 'Np'`, `head | tail`), 8300
+      segments, most of them retries because a multi-line `Update` anchor missed. Then `uv run` 694
+      (tests and probes), `cd` 668, `echo` 645, `timeout` 449, `git` ~300 (status, log, add, commit).
+      The cuts: **a lines tool** (`Read` with a line range that *replaces* the sed/head/tail dance,
+      and `Update` anchors that land on the first try — the Read tool's verbatim lines as the
+      anchor source, which all day only single-line anchors did); a **test runner tool** (`uv run
+      pytest -k …` with the output cut to the failures — 694 raw calls today); a **commit tool**
+      (`git add/commit/push` with the message from a file — ~300 calls, one decision each). The
+      user, 2026-12-04: "go to transcripts, find the most used commands — convert them to tools".
+- [ ] **A tool that restarts the REPL itself.** `/restart` is a slash command: only the prompt loop
+      can run it, so the model cannot restart the process it runs in — and when every turn ends by
+      Ctrl-C (two hours on 2026-12-04), the auto-restart never fires either, and the fixes never
+      load. A `restart` tool: queues `restart_why` exactly as the command does and ends the turn
+      (the `_restart_if_due` path), after the `startable` import check; the model's own turn ends
+      first, so the transcript keeps its `turn_end`. The user, 2026-12-04.
 
 ## Decisions log
 
