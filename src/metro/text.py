@@ -27,6 +27,7 @@ __all__ = [
     "cwidth",
     "diff_box",
     "diff_rows",
+    "display_tool_name",
     "is_question",
     "model_markdown",
     "paragraph_end",
@@ -324,6 +325,24 @@ def plain_markdown(text: str, width: int | None = None) -> list[str]:
 # A prose line ending in a question mark (a closing quote or bracket may follow) is the model
 # asking the user something; such a line is set bold, so the question stands out in the answer.
 _QUESTION = re.compile(r"\?[\"'”’)\]]*$")  # noqa: RUF001 — the curly quotes are matched on purpose
+
+
+def display_tool_name(name: str) -> str:
+    """The name the rows show for a tool call — the wire name with an MCP tool's server as its namespace:
+    `mcp__telegram__send_telegram` reads `Telegram::send` (`SERVER_NAMES`: `telegram` → `Telegram`, its
+    verb dropped when the rest still names the act). The model sends the wire name and every rule
+    matches on it (the `mcp__` prefix: permissions, recaps, `/mcp`); this is the name the user reads —
+    the call line, the permission question, the recap (the user, 2026-12-05: "haven't we renamed
+    mcp__telegram__send_telegram?")."""
+    m = re.fullmatch(r"mcp__([a-z0-9_-]+?)__(.+)", name)
+    if m is None:
+        return name
+    server, tool = m.group(1), m.group(2)
+    pretty = SERVER_NAMES.get(server, server[:1].upper() + server[1:])
+    return f"{pretty}::{tool}"
+
+
+SERVER_NAMES = {"telegram": "Telegram"}
 
 
 def is_question(line: str) -> bool:

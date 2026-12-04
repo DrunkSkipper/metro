@@ -32,6 +32,7 @@ from metro.text import (
     CONTROL,
     cwidth,
     diff_box,
+    display_tool_name,
     model_markdown,
     paragraph_end,
     rich_theme,
@@ -625,7 +626,15 @@ class Printer:
             if last_i is not None and last is not None and last.usage is not None:
                 cost = total.cost_usd(prices) if prices else 0.0
                 ev = TurnFinished(last.stop_reason or StopReason.UNKNOWN, total, cost, turns, False, last.usage.next_context)
-                out[last_i] = self._usage_line(ev, max(0.0, last.ts - started))
+                # a turn that ended on a tool step (cancelled, `max_tokens`, a fault): its results are the
+                # message after the last assistant one, and the window draws a step as its calls then its
+                # results — the line goes under THEM, or it lands between the `●`s and the `⎿`s of the
+                # step it closes (the user: "diff is not in correct place", 2026-12-05)
+                after = last_i + 1
+                key = last_i
+                if after < len(messages) and messages[after].role is Role.USER and messages[after].tool_results():
+                    key = after
+                out[key] = self._usage_line(ev, max(0.0, last.ts - started))
 
         last_i = None
         for i, m in enumerate(messages):
@@ -698,9 +707,9 @@ class Printer:
 
     def _call_line(self, name: str, preview: str, bullet: str) -> str:
         """`● Bash (echo ok)`: the name in the tool colour, a space, the arguments plain in parentheses —
-        as the viewer's rows."""
+        as the viewer's rows. An MCP tool shows its display name (`display_tool_name`)."""
         tool = self.theme.tool_code  # not dim: a call
-        return f"{self._c(bullet, '●')} {self._c(tool, name)} ({preview})"
+        return f"{self._c(bullet, '●')} {self._c(tool, display_tool_name(name))} ({preview})"
 
     def _diff_block(self, diff: str) -> None:
         """A write tool's diff under the `⎿` line: the box of `diff_box`, two cells in. The frame
@@ -792,7 +801,7 @@ class Printer:
             self._line(self._call_line(ev.name, ev.preview, _BOLD))
         elif isinstance(ev, PermissionRequest):
             self._flush_text()
-            name = safe_text(ev.call.name)  # the ToolCall is shared with the loop; never mutate it
+            name = safe_text(display_tool_name(ev.call.name))  # the ToolCall is shared with the loop; never mutate it
             self._line(f"  {self._c(self.theme.warn_code, '⚠')} {self._c(_BOLD, name)}: {ev.preview}")
             if ev.reason:  # the classifier's own "ask": why the user is asked, dim under the call
                 self._line(self._c(self.theme.dim_code, f"  auto-check: {safe_text(ev.reason)}"))

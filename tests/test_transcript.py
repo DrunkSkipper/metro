@@ -11,6 +11,7 @@ from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import StyleAndTextTuples, fragment_list_to_text
 
 from metro.commands import shell_echo, shell_prompt
+from metro.text import display_tool_name
 from metro.theme import MONOKAI, Theme
 from metro.transcript import (
     QUIT,
@@ -637,3 +638,28 @@ def test_untrusted_text_reaches_the_rows_sanitised() -> None:
     result = ToolResultBlock("t", "ok\x1b[2J wiped\tcode", False)
     lines = render_transcript([user_message(blocks=[result])])
     assert "\x1b" not in lines and "ok wiped" in lines and "\t" not in lines  # the sequence gone whole, the tab spaces
+
+
+def test_an_mcp_tool_shows_its_display_name() -> None:
+    """The wire name stays (`mcp__telegram__send_telegram`: the model sends it, the rules match on it) and the
+    rows show `Telegram::send_telegram` — the call line and the `⎿` result's pairing untouched (the user:
+    "haven't we renamed mcp__telegram__send_telegram?", 2026-12-05)."""
+    assert display_tool_name("mcp__telegram__send_telegram") == "Telegram::send_telegram"
+    assert display_tool_name("mcp__gitlab__get_issue") == "Gitlab::get_issue"
+    assert display_tool_name("Bash") == "Bash" and display_tool_name("mcp__x__") == "mcp__x__"
+    m = Message(
+        role=Role.ASSISTANT,
+        content=[TextBlock("Sending."), ToolUseBlock("t1", "mcp__telegram__send_telegram", {"text": "hi"})],
+    )
+    lines = render_transcript_lines([m], thinking=False)
+    texts = [fragment_list_to_text(line) for line in lines]
+    assert texts == ["Sending.", "", '● Telegram::send_telegram ({"text": "hi"})']  # the prose's blank, the display name on the call line
+
+
+def test_the_answer_stands_apart_from_the_call_it_leads_into() -> None:
+    """Prose then a tool call in one message: a blank row between them, as a results group ends with one
+    (the user: "add blank line after prose output & after tool invocations" — and only after the whole
+    call+result unit, never between the `●` line and its `⎿` result)."""
+    m = Message(role=Role.ASSISTANT, content=[TextBlock("Looking at it now."), ToolUseBlock("t1", "Bash", {"command": "ls"})])
+    texts = [fragment_list_to_text(line) for line in render_transcript_lines([m], thinking=False)]
+    assert texts == ["Looking at it now.", "", "● Bash (ls)"]

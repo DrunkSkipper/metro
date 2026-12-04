@@ -2569,6 +2569,7 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     assert edit["clear_keyboard"] is True and "→ ALLOW" in edit["text"]
     answered = next(a for n, a in rt.mcp.calls if n == "answer_callback")  # type: ignore[union-attr]
     assert answered["callback_id"] == "cb1" and answered["text"] == "Always"  # the toast
+    assert "Write: always via Telegram" in out.getvalue()  # the terminal says what answered its question (2026-12-05)
     assert repl.turn_origin == "terminal"  # reset at the turn's end: the next typed turn asks in the terminal
 
     # --no-telegram: no inbox even with the daemon configured

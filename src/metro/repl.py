@@ -72,7 +72,7 @@ from metro.session import SessionError, find_session, format_usage, list_session
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
 from metro.telegram_api import code_span
 from metro.telegram_ui import MCPBus, TelegramInbox, telegram_daemon_url
-from metro.text import cut, cwidth, safe_text
+from metro.text import cut, cwidth, display_tool_name, safe_text
 from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
 from metro.tools.skill import SkillTool
@@ -1389,11 +1389,11 @@ class Repl:
         assert mcp is not None
         call_id = req.call.id
         why = f"\n*auto-check: {req.reason}*" if req.reason else ""  # Markdown: the server converts
-        text = f"⚠ **{req.call.name}**\n{code_span(req.preview)}{why}"
+        text = f"⚠ **{display_tool_name(req.call.name)}**\n{code_span(req.preview)}{why}"
         buttons = [["Allow", f"allow:{call_id}"], ["Deny", f"deny:{call_id}"], ["Always (session)", f"always:{call_id}"]]
         self._telegram_ask = req  # what a tap's callback resolves
         if self.turn_origin == "telegram":
-            self.model.set_activity(f"waiting for Telegram · {req.call.name}")
+            self.model.set_activity(f"waiting for Telegram · {display_tool_name(req.call.name)}")
             self._invalidate()
         out = await mcp.call("telegram", "ask_permission", {"text": text, "buttons": buttons, "session": self.rt.session.id})
         self._telegram_ask_msg = out.content.strip() if not out.is_error else ""
@@ -1413,7 +1413,7 @@ class Repl:
                 "edit_telegram",
                 {
                     "message_id": int(msg_id),
-                    "text": f"⚠ **{req.call.name}**\n→ {decision}",
+                    "text": f"⚠ **{display_tool_name(req.call.name)}**\n→ {decision}",
                     "clear_keyboard": True,
                     "session": self.rt.session.id,
                 },
@@ -1595,6 +1595,9 @@ class Repl:
             return
         if action == "always" and self.rt.loop.permissions is not None:
             self.rt.loop.permissions.grant(req.call)
+        # the terminal showed the question too: say what answered it — a tap resolved it from the chat,
+        # and the row vanishing with no word looked like nothing happened (the user, 2026-12-05)
+        self.printer.note(f"  → {display_tool_name(req.call.name)}: {action} via Telegram")
         req.future.set_result(action in ("allow", "always"))
 
     def pending_ask_for(self, call_id: str) -> PermissionRequest | None:

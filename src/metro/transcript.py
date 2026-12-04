@@ -53,7 +53,7 @@ from rich.console import Console
 from metro.commands import injected_echo, shell_echo
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
-from metro.text import diff_box, highlight_diff, model_markdown, rich_theme, safe_text, split_hook_note
+from metro.text import diff_box, display_tool_name, highlight_diff, model_markdown, rich_theme, safe_text, split_hook_note
 from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
     SUMMARY_OPEN,
@@ -483,12 +483,14 @@ def render_transcript_lines(
                 out.append([("", "")])  # the thought entry stands alone
             elif isinstance(b, TextBlock) and b.text.strip():
                 out += md(b.text, color=color, code_theme=code_theme, questions=True, theme=theme, tool_names=names)
+                if any(isinstance(x, ToolUseBlock) for x in m.content[m.content.index(b) + 1 :]):
+                    out.append([("", "")])  # the answer stands apart from the call it leads into
             elif isinstance(b, ToolUseBlock):
                 head = _class(TOOL)
                 out.append(
                     [
                         (head, "● "),
-                        (f"{head} bold", b.name),
+                        (f"{head} bold", display_tool_name(b.name)),
                         ("", " (" + preview_of(b.name, b.input) + ")"),  # a space, then the arguments plain, as the printed call line
                     ]
                 )

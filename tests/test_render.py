@@ -674,3 +674,16 @@ def test_turn_usage_lines_close_each_turn_by_its_last_message() -> None:
     lines = p.turn_usage_lines([user_message("first"), a1, user_message("second"), a2])
     assert list(lines) == [1, 3] and lines[1].startswith("in 10") and lines[3].startswith("in 20")
     assert p.turn_usage_lines([user_message("first"), Message(Role.ASSISTANT, [TextBlock("x")])]) == {}
+
+
+def test_a_turn_ending_on_a_tool_step_puts_its_usage_line_under_the_results() -> None:
+    """The window draws a step as its calls, then its results — so a turn whose last assistant message
+    carries tool uses (a Ctrl-C, `max_tokens`) has its `⎿` rows AFTER that message. The usage line keyed
+    to the assistant message landed between the `●`s and the `⎿`s, splitting the step (the user:
+    "diff is not in correct place", 2026-12-05): it goes under the results message instead."""
+    p = Printer(out=io.StringIO(), color=False)
+    a = Message(Role.ASSISTANT, [ToolUseBlock("t1", "Bash", {"command": "ls"})], usage=Usage(input_tokens=10, output_tokens=1))
+    results = Message(Role.USER, [ToolResultBlock("t1", "[cancelled]", is_error=True)])
+    assert list(p.turn_usage_lines([user_message("go"), a, results])) == [2]  # the results, not the assistant message
+    assert list(p.turn_usage_lines([user_message("go"), a])) == [1]  # no results followed: the assistant, as before
+    assert list(p.turn_usage_lines([user_message("go"), a, results, user_message("next")])) == [2]
