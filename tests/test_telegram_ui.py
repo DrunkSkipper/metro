@@ -759,6 +759,42 @@ async def test_the_inbox_never_waits_behind_a_call_in_flight_on_the_turn_s_clien
     assert shared > 0.3, shared  # on the turn's client it waited behind the 0.4 s call — the bug
 
 
+async def test_the_inbox_reopens_a_dead_client_and_polls_again() -> None:
+    """The daemon restarted under a poll in flight: the client is dead for good (`MCPManager.dead` names
+    it) and every poll would answer `Connection closed` in 0 ms against a daemon that is back — the
+    REPL's inbox was deaf for an evening (2026-12-05). The loop sees `dead`, calls `connect_all()` (the
+    stack reopened, bounded), and its next poll goes through the new client."""
+    mcp = FakeMCP([])
+    mcp.gate.set()
+    mcp.dead = ["telegram"]  # type: ignore[attr-defined]
+    reconnects = 0
+    real_call = mcp.call
+
+    async def call(server: str, name: str, args: dict[str, Any]) -> Any:
+        if mcp.dead:
+            from metro.types import ToolOutput
+
+            return ToolOutput("MCP error from telegram/poll_telegram: Connection closed", True)
+        return await real_call(server, name, args)
+
+    async def connect_all() -> list[Any]:
+        nonlocal reconnects
+        reconnects += 1
+        mcp.dead = []  # type: ignore[attr-defined]
+        return []
+
+    mcp.call = call  # type: ignore[method-assign]
+    mcp.connect_all = connect_all  # type: ignore[attr-defined]
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: True, pulse_seconds=0.01)
+    inbox.start()
+    try:
+        # the poll that found the client dead, the reopen, then two more polls on the new client
+        await wait_until(lambda: reconnects == 1 and sum(1 for n, _ in mcp.calls if n == "poll_telegram") >= 3, limit=5)
+    finally:
+        inbox.stop()
+    assert reconnects == 1 and mcp.dead == []  # one reopen, then the loop went on polling on the new client
+
+
 async def test_the_inbox_backs_off_when_the_daemon_is_down_and_never_dies() -> None:
     mcp = FakeMCP([])
     mcp.gate.set()

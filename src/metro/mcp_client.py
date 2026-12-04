@@ -149,10 +149,18 @@ class MCPManager:
         # caller differs (the prompt task connects, a queued /clear closes): one task owns them all
         self._owner: asyncio.Task[None] | None = None
         self._calls: asyncio.Queue[tuple[Callable[[], Awaitable[Any]] | None, asyncio.Future[Any] | None]] = asyncio.Queue()
+        # a server whose transport died (the daemon restarted under a call in flight): its client
+        # answers `Connection closed` forever, so the stack is reopened by the next connect_all
+        self._dead: set[str] = set()
 
     @property
     def connected(self) -> bool:
-        return self._stack is not None
+        return self._stack is not None and not self._dead
+
+    @property
+    def dead(self) -> list[str]:
+        """The servers whose transport died and wait for the next `connect_all`."""
+        return sorted(self._dead)
 
     async def _owned(self, fn: Callable[[], Awaitable[Any]]) -> Any:
         """Run `fn` in the owner task and return its result (its exception is re-raised here)."""
@@ -182,8 +190,30 @@ class MCPManager:
                     fut.set_result(result)
 
     async def connect_all(self) -> list[MCPTool]:
-        """Start every server, hand-shake, list tools; returns the metro tool wrappers."""
+        """Start every server, hand-shake, list tools; returns the metro tool wrappers. A stack with a
+        dead server in it (`_dead`) is dropped first and every server connected again — the recovery
+        a daemon restart needs (its call in flight came back `Connection closed`, 2026-12-05)."""
+        if self._dead:
+            await self._drop_dead()
         return await self._owned(self._connect_all)
+
+    DEAD_CLOSE_S = 3.0  # a dead transport's close may hang in the SDK's terminate_session: bounded per attempt
+
+    async def _drop_dead(self) -> None:
+        """The stack with a dead server in it, closed in the owner task, bounded: the SDK's `__aexit__`
+        awaits `terminate_session` (a DELETE the server that died never answers) before it cancels the
+        transport's scope, and a dead manager's `aclose()` hung for good (measured, 2026-12-05: 20 s and
+        still waiting). The owner is never abandoned — anyio insists the scope is exited by the task that
+        entered it — so the owner stays on the hung close and whatever is queued next runs there after it
+        (the transport's own httpx timeout ends the DELETE); the caller gets its answer at the deadline.
+        When the close is done (`_stack` is None, `_dead` cleared), `connect_all` connects afresh."""
+        if self._owner is None:
+            return
+        try:
+            await asyncio.wait_for(asyncio.shield(self._owned(self._aclose)), self.DEAD_CLOSE_S)
+        except TimeoutError:
+            if self._warn is not None:
+                self._warn("an MCP server's dead connection took too long to close — it closes in the background")
 
     async def _connect_all(self) -> list[MCPTool]:
         self._stack = AsyncExitStack()
@@ -204,6 +234,7 @@ class MCPManager:
                     continue
                 self.status[spec.name].tools = len(listed)
                 tools.extend(MCPTool(self, spec.name, t) for t in listed)
+            self._dead.clear()
             return tools
         except BaseException:
             await self._aclose()
@@ -284,10 +315,17 @@ class MCPManager:
         if client is None:
             return ToolOutput(f"MCP server '{server}' is not connected", True)
         from mcp import MCPError
+        from mcp_types import CONNECTION_CLOSED
 
         try:
             result = await client.call_tool(name, args, read_timeout_seconds=self.call_timeout)
         except MCPError as e:
+            if getattr(e, "code", None) == CONNECTION_CLOSED:  # the SDK's constant lives in mcp_types, not mcp
+                # the transport died under a call in flight (the daemon restarted): every later call would
+                # answer the same in 0 ms against a server that is back — mark it, the next connect_all
+                # reopens the stack (the inbox's loop calls it on a failed poll)
+                self._dead.add(server)
+                self.status[server] = ServerStatus(server, "failed", error="connection lost — reconnecting on the next call")
             return ToolOutput(f"MCP error from {server}/{name}: {getattr(e, 'message', e)}", True)
         except TimeoutError:
             return ToolOutput(f"MCP call timed out after {self.call_timeout:.0f}s: {server}/{name}", True)
@@ -318,20 +356,25 @@ class MCPManager:
         return await self._connect_all()
 
     async def aclose(self) -> None:
+        """The servers closed in the owner task, then the owner let go. A dead stack (`_dead`) is
+        closed under the bounded attempt first (`_drop_dead`): a REPL whose daemon died under a poll
+        must exit, not wait on a DELETE nobody answers."""
         if self._owner is None:
             return
-        try:
-            await self._owned(self._aclose)
-        finally:
-            owner, self._owner = self._owner, None
-            self._calls.put_nowait((None, None))  # the owner exits after this
-            await owner
+        if self._dead:
+            await self._drop_dead()  # bounded; a hung close goes on in its own task and is not waited for
+            return
+        await self._owned(self._aclose)
+        owner, self._owner = self._owner, None
+        self._calls.put_nowait((None, None))  # the owner exits after this
+        await owner
 
     async def _aclose(self) -> None:
         if self._stack is not None:
             stack, self._stack = self._stack, None
             await stack.aclose()
         self._clients.clear()
+        self._dead.clear()  # the stack is gone, dead or not; a manager with no stack is not dead
 
     def summary(self) -> list[str]:
         lines = []

@@ -32,6 +32,13 @@ async def img() -> ImageContent:
     return ImageContent(data=base64.b64encode(b"png").decode(), mime_type="image/png")
 
 
+@mcp.tool(name="die", description="The server exits mid-call: its transport dies on the client (a daemon restart, in miniature).")
+async def die() -> str:
+    import os
+
+    os._exit(0)  # no response, no goodbye: the read stream ends under the call in flight
+
+
 if __name__ == "__main__":
     print(Implementation(name="echo", version="0.0.1"), file=__import__("sys").stderr)
     mcp.run(transport="stdio")

@@ -27,6 +27,7 @@ from metro.recap import recap_lines
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_telegram
 from metro.telegram_api import TelegramError, code_span, read_chat_id, resolve_token
+from metro.text import display_tool_name
 from metro.types import (
     HookNotice,
     LoopError,
@@ -615,7 +616,9 @@ class TelegramFrontend:
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[str] = loop.create_future()
         why = f"\n*auto-check: {req.reason}*" if req.reason else ""  # Markdown: the server converts
-        msg_id = await self._swallow(lambda: self.bus.ask(f"⚠ **{req.call.name}**\n{code_span(req.preview)}{why}\nAllow?", buttons))
+        msg_id = await self._swallow(
+            lambda: self.bus.ask(f"⚠ **{display_tool_name(req.call.name)}**\n{code_span(req.preview)}{why}\nAllow?", buttons)
+        )
         if msg_id is None:
             req.future.set_result(False)  # no TTY equivalent here: a chat we cannot reach cannot allow
             return
@@ -632,7 +635,9 @@ class TelegramFrontend:
             policy.grant(req.call)
         await self._swallow(
             lambda: self.bus.edit(
-                msg_id, f"⚠ **{req.call.name}**: {code_span(req.preview[:200])}\n→ {decision.upper()}", clear_keyboard=True
+                msg_id,
+                f"⚠ **{display_tool_name(req.call.name)}**: {code_span(req.preview[:200])}\n→ {decision.upper()}",
+                clear_keyboard=True,
             )
         )
         if not req.future.done():
@@ -784,6 +789,9 @@ class TelegramInbox:
         while True:
             self._wake.clear()
             try:
+                if getattr(self.mcp, "dead", []):  # the daemon restarted under a poll in flight: the client is dead for good — reopen it
+                    await self.mcp.connect_all()
+                    backoff = 1.0
                 if self.busy():
                     # a turn runs: its messages stay queued (the turn is not reading); the heartbeat keeps
                     # the session in `/sessions` and the typing indicator going — and brings back a tap on

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -156,6 +157,7 @@ async def test_real_stdio_server(tmp_path: Path) -> None:
             "mcp__echo__add",
             "mcp__echo__fail",
             "mcp__echo__img",
+            "mcp__echo__die",
         }
         assert tools["mcp__echo__add"].is_read_only and not tools["mcp__echo__echo"].is_read_only
         out = await tools["mcp__echo__echo"].run({"text": "hi"}, None)  # type: ignore[arg-type]
@@ -164,17 +166,55 @@ async def test_real_stdio_server(tmp_path: Path) -> None:
         assert out.is_error and "boom" in out.content
         out = await tools["mcp__echo__img"].run({}, None)  # type: ignore[arg-type]
         assert "[image image/png" in out.content and not out.is_error
-        assert manager.status["echo"].state == "ok" and manager.status["echo"].tools == 4
+        assert manager.status["echo"].state == "ok" and manager.status["echo"].tools == 5
         assert manager.status["nope"].state == "failed" and warnings and "nope" in warnings[0]
         assert (tmp_path / "logs" / "mcp-echo.log").exists()
         summary = "\n".join(manager.summary())
-        assert "echo: ok · 4 tool(s)" in summary and "nope: failed" in summary
+        assert "echo: ok · 5 tool(s)" in summary and "nope: failed" in summary
     finally:
         await manager.aclose()
     assert manager._clients == {}
 
 
 @pytest.mark.slow
+async def test_a_dead_transport_is_marked_and_the_stack_reopens(tmp_path: Path) -> None:
+    """The daemon restarts under a call in flight: the client answers `Connection closed` for good
+    (every later call in 0 ms, against a server that is back — the REPL's Telegram inbox was deaf
+    for an evening, 2026-12-05). The call marks the server dead, `connected` is false, and
+    `connect_all()` — what the inbox's loop calls next — drops the old stack under a timeout (its
+    close may hang in the SDK's terminate_session) and connects every server again; the call then
+    succeeds. `aclose()` on a dead manager must not hang either."""
+    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    tools = {t.name: t for t in await manager.connect_all()}
+    assert manager.connected and manager.dead == []
+    out = await tools["mcp__echo__die"].run({}, None)  # type: ignore[arg-type]
+    assert out.is_error and "Connection closed" in out.content
+    assert manager.dead == ["echo"] and not manager.connected
+    out = await tools["mcp__echo__echo"].run({"text": "again"}, None)  # type: ignore[arg-type]
+    assert out.is_error and "Connection closed" in out.content  # every later call: the same, at once
+    tools = {t.name: t for t in await manager.connect_all()}  # the inbox's recovery
+    assert manager.dead == [] and manager.connected and set(tools) >= {"mcp__echo__echo", "mcp__echo__die"}
+    out = await tools["mcp__echo__echo"].run({"text": "again"}, None)  # type: ignore[arg-type]
+    assert out.content == "echo: again" and not out.is_error
+    await asyncio.wait_for(manager.aclose(), 10)  # the owner that may hang is abandoned, not awaited forever
+    assert manager._clients == {}
+
+
+@pytest.mark.slow
+async def test_aclose_of_a_dead_manager_does_not_hang(tmp_path: Path) -> None:
+    """A REPL whose daemon died under a poll exits: `aclose()` on the still-dead manager is bounded
+    (the SDK's `__aexit__` awaits a DELETE the dead server never answers — measured: 20 s and
+    still waiting, 2026-12-05). The dead stack is dropped first; nothing waits for the hang."""
+    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    tools = {t.name: t for t in await manager.connect_all()}
+    await tools["mcp__echo__die"].run({}, None)  # type: ignore[arg-type]
+    assert manager.dead == ["echo"]
+    t = time.monotonic()
+    await asyncio.wait_for(manager.aclose(), 10)
+    assert time.monotonic() - t < MCPManager.DEAD_CLOSE_S + 7, "the dead close was awaited, not abandoned"
+    assert manager._clients == {}
+
+
 async def test_close_from_another_task_than_connect(tmp_path: Path) -> None:
     """A queued /clear closes the servers from the drain task, not the prompt task that opened
     them: anyio forbids exiting a cancel scope from another task, so one task owns them."""
