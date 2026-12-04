@@ -2172,3 +2172,23 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the REPL (the Dec-2 process) is still on the old tree with a hung turn — Ctrl-C, `/restart`;
   `MCPManager.call` after a *lost* daemon (the REPL's 40-minute `send_telegram`);
   the turn-economy remainder.
+
+## 2026-12-04 — METRO.md; the restart that was someone else's; docker as metro's own source
+- did: the instructions file is `METRO.md` (user level, project root, `.metro/`), Claude Code's
+  `CLAUDE.md` the fallback — metro's wins where both sit; the two files copied byte-identical,
+  all edits to `METRO.md` from here (the user: "switch from claude.md to metro.md"). `docker/`
+  joins `OWN_SOURCE` and `docker compose` joins `allow_bash` (the user: "both"). The auto-restart
+  compares a turn's end against its **start** (`_turn_sources`), not the last look.
+- learned: **ten restarts in one session, and not one was a loop** — each a turn that wrote `.py`
+  files, by design. But one was a *read-only* turn of this REPL that restarted because the
+  **parallel session** had edited the tree: two REPLs share one source tree, and the fingerprint was
+  global. The user's "this repl restarted itself — there's something else" was exactly that. The
+  transcript answered it in one read (`session_end` reasons, the turn's writes per restart). An
+  `edits` batch that fails on one anchor applies **nothing** — a half-applied plan I did not
+  notice for an hour (`_sources_changed` kept comparing to the last look while the branch around it
+  had moved on). The Update tool's multi-line anchors missed all day on lines the Read tool shows
+  verbatim; single-line anchors always landed.
+- broke: `test_a_turn_that_changed_the_sources` modelled the old "last look" (no turn start); the
+  refused-restart simulation cleared the flag without moving the baseline.
+- next: the user's look at the button press (the tree's fix is in: the busy heartbeat takes
+  callbacks, the daemon routes by message id — the running REPL was old); the turn-economy remainder.

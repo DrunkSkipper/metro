@@ -249,6 +249,8 @@ class Repl:
         own = own_checkout()
         self._sources_dir = sources_dir if sources_dir is not None else (own / "src" / "metro" if own is not None else None)
         self._sources = source_fingerprint(self._sources_dir)
+        self._turn_sources = self._sources  # the turn's start, set again per turn (`_turn`)
+        self._sources_dirty = False  # a Ctrl-C'd turn wrote the sources: the next clean turn's end restarts
         self.restart_why: str | None = None  # set by /restart, or by a turn that changed the sources
         self._runtime_closed = False
         pc = cfg.active_provider()
@@ -1652,11 +1654,14 @@ class Repl:
     # -- restart: the sources are live in a new process, the session kept ---------------------------------
 
     def _sources_changed(self) -> bool:
-        """The fingerprint moved since the last look (a turn edited metro's own `.py` files — by a
-        write tool, a shell command, a checkout); remembered, so a refused restart is not retried
-        every turn until the tree changes again."""
+        """The fingerprint moved *during this turn* (it edited metro's own `.py` files — by a write
+        tool, a shell command, a checkout): the end against the turn's start, not the last look. Two
+        REPLs share one tree, and against the last look the other's edits restarted this one on every
+        turn it ended, writes or not (a read-only turn restarted after the parallel session's commit,
+        2026-12-04). The baseline is remembered too, so a refused restart is not retried every turn
+        until the tree changes again."""
         now = source_fingerprint(self._sources_dir)
-        changed = now is not None and now != self._sources
+        changed = now is not None and now != self._turn_sources
         self._sources = now
         return changed
 
@@ -1670,12 +1675,18 @@ class Repl:
         # they did not ask for — the sources it wrote are picked up by the next turn that ends on its
         # own (the user: "metro is restarted on ctrl-c, when cancelling the turn", 2026-12-03). A
         # `/restart` queued behind the turn still goes: that one was asked for.
-        if self.restart_why is None and self.cfg.auto_restart and not self.turn_cancelled and self._sources_changed():
+        if (
+            self.restart_why is None
+            and self.cfg.auto_restart
+            and not self.turn_cancelled
+            and (self._sources_dirty or self._sources_changed())
+        ):
             self.restart_why = "the sources changed"
-        elif self.restart_why is None and self.turn_cancelled:
-            self._sources = (
-                source_fingerprint(self._sources_dir) or self._sources
-            )  # the baseline moves on: the next turn compares against now
+            self._sources_dirty = False
+        elif self.restart_why is None and self.turn_cancelled and self._sources_changed():
+            # a Ctrl-C'd turn may have written sources before the stop: not a restart now, but the tree
+            # moved — the next turn that ends on its own brings it in (`_sources_dirty`)
+            self._sources_dirty = True
         app = self.pt.app
         if self.restart_why is None or self.exiting or self._running() or not app.is_running:
             return
@@ -1701,6 +1712,7 @@ class Repl:
             self.printer.note(f"not restarting: the sources do not import — {error}")
             self._say_now(f"not restarting: the sources do not import — {error}")
             self.restart_why = None
+            self._turn_sources = source_fingerprint(self._sources_dir)  # the turn's baseline moves on: the same tree does not ask again
             return False
         sid = self.rt.session.id if self.rt.session.started else None  # nothing recorded: a fresh session, nothing to resume
         self.exiting = True
@@ -1881,6 +1893,7 @@ class Repl:
         self.last_prompt = text
         loop = self.rt.loop
         first = len(loop.messages)  # the turn's messages: from here to its end, the recap's range
+        self._turn_sources = source_fingerprint(self._sources_dir)  # the turn's start: what its end is compared against
         self.turn_cancelled = False
         self.model.turn = loop.turn + 1
         self.model.api_turn = 0

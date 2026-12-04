@@ -158,6 +158,7 @@ def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytes
     assert own is not None  # the suite runs from a checkout
     assert cfg.permissions["allow_paths"] == [
         f"{other}/projects/*/memory/*",
+        f"{other}/METRO.md",
         f"{other}/CLAUDE.md",
         f"{other}/settings.json",
         f"{other}/mcp.json",
@@ -168,14 +169,25 @@ def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytes
         f"{own}/src/*",
         f"{own}/tests/*",
         f"{own}/notes/*",
+        f"{own}/METRO.md",
         f"{own}/CLAUDE.md",
         f"{own}/README.md",
         f"{own}/Makefile",
         f"{own}/pyproject.toml",
         f"{own}/metro.spec",
+        f"{own}/docker/*",  # the Telegram daemon's source: metro's own (the user, 2026-12-04)
         f"{SCRATCH}/*",
     ]
-    assert [p.name for p in metro_config_paths()] == ["CLAUDE.md", "settings.json", "mcp.json", "skills", "hooks", "plugins", "certs"]
+    assert [p.name for p in metro_config_paths()] == [
+        "METRO.md",
+        "CLAUDE.md",
+        "settings.json",
+        "mcp.json",
+        "skills",
+        "hooks",
+        "plugins",
+        "certs",
+    ]
     assert all(p.parent == other for p in metro_config_paths())  # the roots follow METRO_DIR too
     cfg = apply_toml(cfg, {"permissions": {"allow_paths": ["/x/*"]}})
     assert cfg.permissions["allow_paths"] == ["/x/*"]
@@ -187,7 +199,10 @@ def test_metro_dir_expands_and_the_telegram_default_follows_it(tmp_path: Path, m
     telegram` falls back to — one default, two entry points."""
     monkeypatch.setenv("METRO_DIR", "~/.metro-elsewhere")
     home = Path.home() / ".metro-elsewhere"
-    assert metro_dir() == home and Config().permissions["allow_paths"][1] == f"{home}/CLAUDE.md"
+    paths = Config().permissions["allow_paths"]
+    assert (
+        metro_dir() == home and f"{home}/METRO.md" in paths and f"{home}/CLAUDE.md" in paths
+    )  # metro's own file first, Claude's beside it
     assert Config().telegram["chat_id_file"] == f"{home}/telegram_chat_id"
     monkeypatch.setenv("METRO_DIR", str(tmp_path / "m"))
     assert Config().telegram["chat_id_file"] == str(tmp_path / "m" / "telegram_chat_id")

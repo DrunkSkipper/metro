@@ -2329,7 +2329,8 @@ async def test_a_turn_that_changed_the_sources_restarts_at_once_carrying_a_draft
     )
     repl._restart_if_due()
     assert repl.restart_why is None and not exits  # nothing moved
-    (src / "b.py").write_text("y = 2\n")
+    repl._turn_sources = repl_mod.source_fingerprint(src)  # a turn starts (`_turn`): its end is compared against this
+    (src / "b.py").write_text("y = 2\n")  # …and writes the sources
     repl.pt.default_buffer.text = "half a prompt"
     repl._restart_if_due()
     assert repl.restart_why == "the sources changed" and exits == [repl_mod._RESTART]  # the draft does not wait
@@ -2340,8 +2341,10 @@ async def test_a_turn_that_changed_the_sources_restarts_at_once_carrying_a_draft
     repl._restart_if_due()
     assert not exits
     repl.turn_task = None
-    # refused: the flag cleared, the fingerprint already taken — the same tree does not ask again
+    # refused: the flag cleared, the turn's baseline moved (`_restart`'s refused branch) — the same
+    # tree does not ask again
     repl.restart_why = None
+    repl._turn_sources = repl_mod.source_fingerprint(src)
     repl._restart_if_due()
     assert repl.restart_why is None
     # off by config: never looks
@@ -2377,9 +2380,20 @@ async def test_a_cancelled_turn_never_auto_restarts_even_if_it_changed_the_sourc
     repl._restart_if_due()
     assert repl.restart_why is None and exits == []
     repl.turn_cancelled = False
-    repl._restart_if_due()  # the next turn's end, nothing new written: the baseline had moved on
+    repl._turn_sources = repl_mod.source_fingerprint(src)  # the next turn's start, as `_turn` sets it
+    repl._restart_if_due()  # its end, nothing new written: the cancelled turn's write comes in now
+    assert repl.restart_why == "the sources changed" and exits == [repl_mod._RESTART]
+    repl.restart_why, exits = None, []
+    repl._turn_sources = repl_mod.source_fingerprint(src)
+    repl._restart_if_due()
+    assert (
+        repl.restart_why is None and exits == []
+    )  # a read-only turn after a parallel session's edits: no restart of this REPL (2026-12-04)
+    (src / "other.py").write_text("q = 0\n")  # the other session writes again
+    repl._turn_sources = repl_mod.source_fingerprint(src)  # …and this REPL's turn starts after it
+    repl._restart_if_due()
     assert repl.restart_why is None and exits == []
-    (src / "c.py").write_text("z = 3\n")
+    (src / "c.py").write_text("z = 3\n")  # this turn writes
     repl._restart_if_due()
     assert repl.restart_why == "the sources changed" and exits == [repl_mod._RESTART]
 

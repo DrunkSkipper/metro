@@ -1,7 +1,9 @@
-"""Instructions: the CLAUDE.md hierarchy, project rules, @imports, memory — from metro's own dirs.
+"""Instructions: the METRO.md hierarchy (CLAUDE.md as the fallback), project rules, @imports, memory — from metro's own dirs.
 
-The user level is metro's home (`~/.metro`, `METRO_DIR`): its `CLAUDE.md` is the global file, the
-per-project memory is `projects/<slug>/memory/`. In a project metro reads `.metro/` first and then
+The user level is metro's home (`~/.metro`, `METRO_DIR`): its `METRO.md` is the global file, the
+per-project memory is `projects/<slug>/memory/`. The instructions file is `METRO.md` — Claude Code's
+`CLAUDE.md` is the fallback where metro's is not (a repo keeps working through either). In a project
+metro reads `.metro/` first and then
 Claude Code's `.claude/` (`config.project_dirs`), so a repo's existing files keep working.
 """
 
@@ -34,7 +36,17 @@ def memory_dir(cwd: Path, home: Path | None = None) -> Path:
 
 
 def candidate_docs(cwd: Path, home: Path | None = None) -> list[tuple[Path, str]]:
-    docs: list[tuple[Path, str]] = [((home or metro_dir()) / "CLAUDE.md", "global")]
+    # metro's own file is METRO.md; Claude Code's CLAUDE.md is the fallback a repo keeps working
+    # through. Where both sit in one directory metro's wins: only that one is a candidate (the
+    # loaded set is per path, so a copy under the other name is never read twice).
+    docs: list[tuple[Path, str]] = [((home or metro_dir()) / "METRO.md", "global")]
+    if not docs[0][0].is_file():
+        docs[0] = ((home or metro_dir()) / "CLAUDE.md", "global")
+
+    def named(d: Path) -> Path:
+        own = d / "METRO.md"
+        return own if own.is_file() else d / "CLAUDE.md"
+
     cwd = cwd.resolve()
     # Claude Code's user-level file is its global one, not a project's: a project under $HOME has
     # ~/.claude on its ancestor walk, and metro has its own global — Claude's must not load twice.
@@ -43,8 +55,12 @@ def candidate_docs(cwd: Path, home: Path | None = None) -> list[tuple[Path, str]
     # ancestors from the root down to cwd, like Claude Code's lookup; in each the plain file, then
     # the ones in a config dir (metro's, Claude Code's)
     for d in reversed([cwd, *cwd.parents]):
-        docs.append((d / "CLAUDE.md", "project"))
-        docs.extend((p / "CLAUDE.md", "project") for p in project_dirs(d) if (p / "CLAUDE.md").resolve() not in claude_globals)
+        docs.append((named(d), "project"))
+        docs.extend(
+            (named(p) if p.name == ".metro" else p / "CLAUDE.md", "project")
+            for p in project_dirs(d)
+            if (p / "CLAUDE.md").resolve() not in claude_globals
+        )
     docs.append((cwd / "CLAUDE.local.md", "local"))
     for d in project_dirs(cwd):
         docs.extend((p, "rule") for p in sorted((d / "rules").glob("*.md")))

@@ -74,6 +74,25 @@ def test_metro_project_dir_comes_before_claudes(tmp_path: Path) -> None:
     ]
 
 
+def test_metro_md_wins_over_claude_md_where_both_exist(tmp_path: Path) -> None:
+    """metro's own instructions file is `METRO.md`; Claude Code's `CLAUDE.md` is the fallback where
+    metro's is not. Both in one directory: only `METRO.md` is loaded (the user, 2026-12-04: "switch
+    from claude.md to metro.md … apply all future edits to metro.md"). At both levels, in a
+    `.metro/` dir too; the Claude file still loads on its own."""
+    metro, proj = make_tree(tmp_path)
+    (metro / "METRO.md").write_text("global METRO.md\n")
+    (proj / "METRO.md").write_text("project METRO.md\n")
+    (proj / ".metro").mkdir()
+    (proj / ".metro" / "METRO.md").write_text("project .metro METRO.md\n")
+    docs = load_instructions(proj, metro)
+    joined = "\n".join(d.text for d in docs)
+    assert "global METRO.md" in joined and "project METRO.md" in joined and "project .metro METRO.md" in joined
+    assert "global instructions" not in joined and "project root" not in joined  # the Claude files under the same dirs: not loaded
+    (proj / "METRO.md").unlink()
+    docs = load_instructions(proj, metro)
+    assert any("project root" in d.text for d in docs)  # no METRO.md: the fallback loads
+
+
 def test_claudes_user_file_is_not_a_project_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Every project lives under $HOME, so `<home>/.claude/CLAUDE.md` — Claude Code's *user* file —
     sits on every ancestor walk as a `.claude/CLAUDE.md` candidate. metro has its own global and

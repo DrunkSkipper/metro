@@ -28,7 +28,8 @@ class ConfigError(Exception):
 
 def metro_dir() -> Path:
     """metro's home (`METRO_DIR`, default `~/.metro`): the sessions and logs, and the user-level
-    setup in Claude Code's layout — `CLAUDE.md`, `settings.json` (hooks, enabled plugins, `env`),
+    setup in Claude Code's layout — `METRO.md` (metro's own instructions file; `CLAUDE.md` the
+    fallback), `settings.json` (hooks, enabled plugins, `env`),
     `mcp.json`, `skills/`, `plugins/`, `projects/<slug>/memory/`, and metro's own `config.toml` with
     its `themes/` (2026-12-03: everything metro owns under the one roof — the XDG directory was the
     odd one out). An absolute path; `~` is expanded (the `allow_paths` patterns built from it are
@@ -162,6 +163,7 @@ DEFAULT_MAX_TURNS = 60  # steps a sub-agent (the Agent tool) may take before it 
 # plugins, the CA cert — by name, so the sessions, the history and the logs under the same home
 # stay out of the roots: the transcript is the audit log. (name, a directory?)
 METRO_CONFIG: tuple[tuple[str, bool], ...] = (
+    ("METRO.md", False),  # metro's own instructions file; CLAUDE.md beside it is the fallback copy
     ("CLAUDE.md", False),
     ("settings.json", False),
     ("mcp.json", False),
@@ -176,11 +178,13 @@ OWN_SOURCE: tuple[tuple[str, bool], ...] = (
     ("src", True),
     ("tests", True),
     ("notes", True),
+    ("METRO.md", False),  # metro's own instructions file; the edit target (CLAUDE.md stays the frozen copy)
     ("CLAUDE.md", False),
     ("README.md", False),
     ("Makefile", False),
     ("pyproject.toml", False),
     ("metro.spec", False),
+    ("docker", True),  # the Telegram daemon's source: metro's own, as much as src/ (the user, 2026-12-04)
 )
 
 
@@ -240,6 +244,7 @@ DEFAULT_PERMISSIONS: dict[str, list[str]] = {
         "make fast",
         "uv run pytest",
         "uv run ruff",
+        "docker compose",  # the daemon's rebuild: `up -d --build` recreates the running container; a grant the user made (2026-12-04)
     ],
     # find is deliberately absent: -delete/-exec run arbitrary commands under a plain prefix
     "deny_bash": [
