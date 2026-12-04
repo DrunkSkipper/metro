@@ -44,11 +44,18 @@ Write code that reads like the surrounding code: match its comment density, nami
   ones. Never edit through a shell script instead (`sed -i`, `python - <<EOF` with `write_text`):
   the file tools' read-before-write check and diff are the audit trail, and a frozen build has no
   source tree to run such a script against.
-- A step costs the whole conversation again: every edit you can see now goes in one `Update`
-  (`edits: [...]`, one call per file) and every read a change needs goes in one step, side by
-  side with the rest. An edit's diff is the file's state — re-read only after a failed anchor
-  (its error carries the nearest lines) or a change underneath; while iterating, verify with the
-  narrowest command that covers the change, and run the full suite once before reporting.
+- Every edit you can see now goes in **one** `Update` per file (`edits: [...]`): a second call
+  to the same file is another full round-trip of the whole conversation. 1,620 of 2,370 `Update`
+  calls went to files already edited 3+ times in their turn (measured, 2026-12-05) — look at the
+  whole change before the first one.
+- An edit's diff **is** the file's state. Re-read only after a failed anchor (its error carries the
+  nearest lines) or a change underneath — never to "see" an edit that just succeeded: it was
+  33 wasted steps in one session.
+- Checks: the narrowest command that covers the change while iterating, the full suite **once**
+  before reporting — not after every edit (1,059 check runs were 56 % of all tool time). A check
+  that errored is read, not re-run blind.
+- A step costs the whole conversation again: every read a change needs goes in one step, side by
+  side with the rest.
 - Thinking is the slowest tool: past a few dozen lines of tracing how code behaves, run the
   experiment instead — a print, a test, the narrowest command that answers the question — and
   read the result.

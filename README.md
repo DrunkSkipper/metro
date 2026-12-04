@@ -382,6 +382,15 @@ driver. Phase 2 is three things the harness leans on others for:
       (`prompts.py`: one `Update` per file per step, reads side by side, no re-read after an edit, the
       narrowest check while iterating), the Bash description's "no `cd` into the working directory".
       *Open:* ruff on the changed files only, the pty fixture's settle and boot, the effort note.
+      *Third reading (2026-12-05, 83 sessions, 262 turns, 7.1k steps, 30 h):* single-`Update` steps 12 %
+      (860), one-`Read`/`Grep` steps 9 % (615), 1,620 of 2,370 edits in files edited 3+ times, 358
+      reads right after an edit, checks 56 % of tool time (1,059 runs, 358 errored), the 89 turns of
+      ≥ 20 steps holding 92 % of the steps — the rules above were in the prompt the whole time, and one
+      day's own session broke all three (33 reads after an edit, 63 of 75 `Update`s in files edited 3+
+      times). *The rules rewritten with their prices* (`prompts.py`): one `Update` per file, the diff
+      is the file's state, the narrowest check while iterating and the suite once — each its own
+      bullet with the measured cost in it; "a step costs the conversation" kept for the reads rule.
+      Accepted by the fourth reading against these numbers.
 - [x] **The Telegram front-end's runtime lifecycle.** `telegram_ui.py` closes runtimes with a bare
       `aclose()` and writes the `session_end` record by hand on `/new` and `/cd` — not on `/resume`,
       not at shutdown — so the SessionEnd hooks never fire from a chat and the fire-and-forget hooks

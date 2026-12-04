@@ -2272,3 +2272,20 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   closure that assigns to an enclosing name makes it local: `last_i = after` inside `close_turn`
   read unbound — a fresh local for the key.
 - next: the HTML-in-answers question (the user's own task); the live recovery run; the turn economy.
+
+## 2026-12-05 — the turn-economy cut: the rules were there, the prices were not
+- did: on "go with all three" (one-`Update` steps, check discipline, read-after-edit): the baseline
+  over this day's own session — 33 reads right after an edit, 63 of 75 `Update`s in files edited 3+
+  times, 37 checks — while `prompts.py` had carried all three rules since 2026-12-02. So not a
+  missing rule: a weak one. Three behaviours in one 5-line bullet, the reason abstract ("a step
+  costs the whole conversation"). Rewritten as three bullets, each one behaviour with its measured
+  price in it (1,620 of 2,370; 33 wasted steps in one session; 1,059 runs = 56 % of tool time), the
+  reads rule keeping the abstract. No test pinned the old wording; the prompt is composed once per
+  session, so the cache prefix is unaffected; +7 lines.
+- learned: **a prompt rule without a number is a suggestion** — the model that wrote the rule broke
+  it 33 times in the session that wrote it. The price is what makes it bind (the Grep-over-`rg` nudge
+  with its 1,050:165 count was the one rule that held). Measure the behaviour in the transcript of
+  the session that edits the rule: it is the cheapest honest baseline. `turn-stats.py`'s acceptance
+  is the fourth reading against the third's numbers.
+- next: the fourth reading after a few sessions (the three numbers above); the HTML-in-answers
+  question; the live recovery run.
