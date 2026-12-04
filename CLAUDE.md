@@ -316,6 +316,17 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   whose session is not live holds nothing** (`Router(live=…)`): its chat's messages go unclaimed
   for a fresh receiver — a stale `probe` default answered every message "No metro instance took…"
   for an evening.
+  **The REPL receives too** (`TelegramInbox`, 2026-12-03 — no separate receiver needed): with a
+  daemon configured (`telegram_daemon_url`: `[telegram] url`, the env var, or `mcp.json`'s `http`
+  server) and no `--no-telegram`, `Repl.run` starts an inbox over the REPL's own MCP client
+  (`rt.mcp`) — `poll_telegram(session, 40)` while the prompt is idle, the `busy` heartbeat while a
+  turn runs (nothing taken: the turn is not reading). A record ends the idle prompt with
+  `_InputSignal` (`app.exit`, or `_telegram_pending` between prompts) and runs as the next turn
+  with a `↘ from telegram` row and `turn_origin = "telegram"`; a callback resolves the pending ask.
+  **Asks follow "report to tg"**: with the inbox on, *every* permission ask is posted to the chat
+  (Allow / Deny / Always; `_post_telegram_ask`) — a typed turn's too, the user may be away — and
+  prompted in the terminal when the turn came from one; whichever resolves the future first wins,
+  `_close_telegram_ask` edits the message to the decision with its buttons cleared.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
   the mode, the effort — Ctrl-T's slider or `/effort [level]`), and the prompt block's first row
@@ -355,7 +366,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   erased"): the live message renders with `live=""` — nothing of a streaming answer is in the window
   until its message is done, then it lands once; the memo key has no live length in it, so no
   per-delta rebuild. The block's row says what the turn is doing meanwhile; Ctrl-O keeps the live
-  text. Traps: a Window with line wrapping scrolls only to its cursor — `conversation_cursor`
+  text. **The window opens at its end, once**: while following, `_conversation_cursor` presets the
+  window's `vertical_scroll` to the line count inside the frame (`create_content` runs before the
+  Window's scroll rule, which only *raises* the offset from the last render's heights and crawled a
+  long transcript down a screen at a time), and the window is gated on the height being known like
+  the block (`layout`: the painted ground until then) — the pty resume scenario keeps every whole
+  frame (`_Pty.record`, a frame = 30 ms of silence) and none may show the head without the end.
+  Traps: a Window with line wrapping scrolls only to its cursor — `conversation_cursor`
   drives it (the last line while following, `_convo_first` after a scroll up — re-anchored to the
   top row's text on every rebuild while scrolled (`_keep_top`): rows landing *above* the viewport
   (a usage line, a `[denied]`) moved the transcript under the reader); mouse reporting is

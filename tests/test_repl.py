@@ -2439,6 +2439,142 @@ async def test_under_scroll_metro_the_window_shows_whole_answers_only(tmp_path: 
     )  # done: the answer whole (its three phrases), once, at the end
 
 
+async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_its_asks_go_to_the_chat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The REPL receives: a record the inbox takes at an idle prompt ends the prompt with
+    `_InputSignal` and runs as the next turn (the `↘ from telegram` row above it); the turn's
+    permission ask is posted to the chat with buttons, a tap's callback resolves it, and the
+    message is edited to the decision with its buttons cleared. A typed turn's ask stays in the
+    terminal. `--no-telegram` starts no inbox."""
+    import metro.repl as repl_mod
+
+    class TelegramMCP(FakeMCP):
+        """The REPL's MCPManager with a telegram server: every call recorded, the answers faked."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict]] = []
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            from metro.types import ToolOutput
+
+            self.calls.append((name, args))
+            return ToolOutput("4242" if name == "ask_permission" else "[]")
+
+    class Prompt(ScriptedRepl):
+        """The first prompt is ended by the inbox with the Telegram message, as `app.exit(_InputSignal)`
+        would; the second returns nothing (the run ends)."""
+
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts == 1:
+                raise repl_mod._InputSignal("write hello.txt")
+            raise repl_mod._ExitSignal
+
+    tool = FakeTool("Write", output="Wrote")
+    fake = FakeProvider([Call("Write", {"text": "hello.txt"}), Say("done")])
+    cfg = replace(Config(), no_hooks=True, permission_mode="ask")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(tool)
+    rt.mcp = TelegramMCP()  # type: ignore[assignment]
+    monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    out = io.StringIO()  # plain rows: the echo and the note are read as text
+    repl = Prompt(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    # the ask has no tap in this test: it would wait forever — answer it as the inbox's callback would,
+    # the moment it is posted (the handshake is the ask call itself)
+    posted = asyncio.Event()
+    real_call = rt.mcp.call  # type: ignore[union-attr]
+
+    async def call(server: str, name: str, args: dict) -> Any:
+        out_ = await real_call(server, name, args)
+        if name == "ask_permission":
+            posted.set()
+        return out_
+
+    rt.mcp.call = call  # type: ignore[union-attr]
+
+    async def tap() -> None:
+        await asyncio.wait_for(posted.wait(), 5)
+        await asyncio.sleep(0)
+        repl._telegram_callback({"kind": "callback", "data": "always:toolu_1", "callback_id": "cb1"})
+
+    tapper = asyncio.ensure_future(tap())
+    await repl.run()
+    tapper.cancel()
+    assert tool.calls == [{"text": "hello.txt"}] and "done" in out.getvalue()
+    assert "↘ from telegram" in out.getvalue() and "> write hello.txt" in out.getvalue()
+    assert not any("allow?" in line for line in out.getvalue().splitlines())  # the terminal was never asked: the ask went to the chat
+    ask = next(a for n, a in rt.mcp.calls if n == "ask_permission")  # type: ignore[union-attr]
+    assert [pair[0] for pair in ask["buttons"]] == ["Allow", "Deny", "Always (session)"] and "Write" in ask[
+        "text"
+    ]  # one row: the [label, data] pairs are its columns
+    # resolved by the callback the inbox hands over: the message edited to the decision, buttons cleared
+    edit = next(a for n, a in rt.mcp.calls if n == "edit_telegram")  # type: ignore[union-attr]
+    assert edit["clear_keyboard"] is True and "→ ALLOW" in edit["text"]
+    answered = next(a for n, a in rt.mcp.calls if n == "answer_callback")  # type: ignore[union-attr]
+    assert answered["callback_id"] == "cb1" and answered["text"] == "Always"  # the toast
+    assert repl.turn_origin == "terminal"  # reset at the turn's end: the next typed turn asks in the terminal
+
+    # --no-telegram: no inbox even with the daemon configured
+    repl2 = ScriptedRepl(
+        replace(cfg, no_telegram=True),
+        tmp_path,
+        script=[],
+        runtime=build_runtime(replace(cfg, no_telegram=True), tmp_path, provider=FakeProvider([Say("x")])),
+        out=io.StringIO(),
+        history=None,
+    )
+    repl2.rt.mcp = TelegramMCP()  # type: ignore[assignment]
+    assert repl2.telegram is None
+
+
+async def test_a_typed_turn_s_ask_is_duplicated_to_the_chat_and_either_side_answers(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ "Report to tg": a *typed* turn's ask is prompted in the terminal AND posted to the chat —
+    the user may be away. Whichever side answers first resolves it; here the terminal's `y` does,
+    and the chat's message is still edited to ALLOW with its buttons cleared. A tap on it afterwards
+    finds no pending ask and changes nothing."""
+    import metro.repl as repl_mod
+
+    class TelegramMCP(FakeMCP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict]] = []
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            from metro.types import ToolOutput
+
+            self.calls.append((name, args))
+            return ToolOutput("4242" if name == "ask_permission" else "[]")
+
+    tool = FakeTool("Write", output="Wrote")
+    fake = FakeProvider([Call("Write", {"text": "x"}), Say("done")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    rt.loop.tools.add(tool)
+    rt.mcp = TelegramMCP()  # type: ignore[assignment]
+    monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    repl = ScriptedRepl(Config(), tmp_path, script=["go", ""], runtime=rt, out=io.StringIO(), history=None)
+    repl.turn_origin = "terminal"  # typed
+
+    async def answerer() -> None:
+        async with asyncio.timeout(5):
+            while repl.pending is None or not repl._telegram_ask_msg:  # noqa: ASYNC110 — both sides have it
+                await asyncio.sleep(0.01)
+        repl._answer("y")  # the terminal answers first
+        await asyncio.sleep(0.02)
+        repl._telegram_callback({"kind": "callback", "data": "deny:toolu_1", "callback_id": "cb1"})  # a late tap: ignored
+
+    task = asyncio.ensure_future(answerer())
+    await repl.run()
+    task.cancel()
+    assert tool.calls == [{"text": "x"}] and any(n == "ask_permission" for n, _ in rt.mcp.calls)  # type: ignore[union-attr]
+    edit = next(a for n, a in rt.mcp.calls if n == "edit_telegram")  # type: ignore[union-attr]
+    assert "→ ALLOW" in edit["text"] and edit["clear_keyboard"] is True and repl.pending is None and repl._telegram_ask is None
+
+
 async def test_under_scroll_metro_a_new_transcript_anchors_the_head(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`scroll = metro`: `/clear` and `/resume` begin a transcript, and what they say — the MCP servers
     reconnect and say so again, `started a new session`, `resumed …` — is its head, above the new

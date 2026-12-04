@@ -74,6 +74,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--no-mcp", action="store_true", help="do not start MCP servers")
     p.add_argument("--no-hooks", action="store_true", help="do not run the lifecycle hooks")
+    p.add_argument("--no-telegram", action="store_true", help="REPL: do not receive Telegram messages (the daemon configured)")
     p.add_argument("--no-status", action="store_true", help="hide the status line")
     p.add_argument("--no-clear", action="store_true", help="REPL: do not clear the screen at start")
     p.add_argument(
@@ -118,6 +119,7 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         permission_mode=args.permission_mode or cfg.permission_mode,
         no_mcp=cfg.no_mcp or args.no_mcp,
         no_hooks=cfg.no_hooks or args.no_hooks,
+        no_telegram=cfg.no_telegram or args.no_telegram,
         no_status=cfg.no_status or args.no_status,
         clear_screen=cfg.clear_screen and not args.no_clear,
         auto_restart=cfg.auto_restart and not args.no_auto_restart,

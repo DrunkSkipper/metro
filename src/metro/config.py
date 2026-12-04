@@ -288,6 +288,7 @@ class Config:
     max_agent_turns: int = DEFAULT_MAX_TURNS  # steps a sub-agent may take at most: the ceiling on its `max_turns`
     no_mcp: bool = False
     no_hooks: bool = False  # do not load the lifecycle hooks from the settings files
+    no_telegram: bool = False  # REPL: do not receive Telegram messages, even with the daemon configured
     no_status: bool = False
     prices: dict[str, Prices] = field(default_factory=dict)
     compact_at: float = 0.8
@@ -371,6 +372,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "max_agent_turns",
         "no_mcp",
         "no_hooks",
+        "no_telegram",
         "no_status",
         "compact_at",
         "keep_turns",

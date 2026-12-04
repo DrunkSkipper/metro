@@ -2065,3 +2065,23 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   re-render, not the follow logic.
 - next: the user's prompt to the live receiver (the permission ask end to end), then the
   turn-economy remainder.
+
+## 2026-12-03 — the REPL receives; every ask to the chat; the window opens at its end
+- did: `TelegramInbox` over the REPL's own MCP client — polls while idle, the heartbeat while a
+  turn runs, a record ends the prompt (`_InputSignal` / `_telegram_pending` between prompts) and
+  runs as the next turn; **asks follow "report to tg"** (the user: "if report to tg is requested,
+  duplicate permission requests to tg, user maybe afk"): every ask is posted to the chat, a typed
+  turn's too, the terminal prompts as well, the first answer wins, the message edits with its
+  buttons cleared. The window: `_conversation_cursor` presets the offset to the end inside the
+  frame, the window gated on the known height; the pty fixture records whole frames (30 ms of
+  silence) and the resume scenario pins "no frame with the head and no end".
+- learned: **a pty snapshot per read shows one frame in four pieces** — the "crawl" I hunted for
+  an hour was my own probe cutting the renderer's writes; a frame is a quiet interval. And a
+  Telegram record lands *before the first prompt* — `app.is_running` is false, the `app.exit` path
+  is moot, the loop needs a pending slot. A fake tool's schema is `text`: `Call("Write", {path: …})`
+  is rejected before the permission ask, and the test sees nothing ran.
+- broke: a heredoc append to a source file (against the rule; reverted through `Update`); two
+  `_ask` restructures before the both-sides shape; the `_InputSignal` raised from a scripted
+  prompt while the inbox had already taken the record.
+- next: the user's look at the window after the restart (whole answers + the preset);
+  `metro telegram` stays for headless use; the turn-economy remainder.

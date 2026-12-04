@@ -15,7 +15,7 @@ from conftest import Call, Fail, FakeProvider, FakeTool, Say, retryable
 
 from metro.app import Runtime, build_runtime
 from metro.config import Config
-from metro.telegram_ui import Bus, MCPBus, TelegramFrontend, unwrap_quote
+from metro.telegram_ui import Bus, MCPBus, TelegramFrontend, TelegramInbox, unwrap_quote
 
 CHAT = "4242"
 
@@ -570,4 +570,68 @@ def test_unwrap_quote() -> None:
     assert unwrap_quote("plain") == "plain"
 
 
-_ = pytest
+# -- the REPL's inbox: polls the daemon while idle, hands records to the REPL ------------------------
+
+
+class FakeMCP:
+    """What the inbox needs of the REPL's MCPManager: `call(server, tool, args)` -> a ToolOutput."""
+
+    def __init__(self, batches: list[list[dict[str, Any]]]) -> None:
+        self.batches = [list(b) for b in batches]
+        self.calls: list[tuple[str, dict[str, Any]]] = []
+        self.gate = asyncio.Event()  # set when a poll should return
+
+    async def call(self, server: str, name: str, args: dict[str, Any]) -> Any:
+        from metro.types import ToolOutput
+
+        self.calls.append((name, args))
+        batch = self.batches.pop(0) if self.batches else []
+        if not args.get("busy"):
+            await self.gate.wait()  # a long poll: held until the test releases it
+        return ToolOutput(json.dumps(batch))
+
+
+async def test_the_inbox_hands_messages_and_callbacks_to_the_repl_and_takes_nothing_while_busy() -> None:
+    """A message record becomes an input, a callback a callback; while the REPL is busy the inbox
+    sends the heartbeat (`busy: True`) and takes nothing — the turn is not reading."""
+    mcp = FakeMCP([[{"kind": "message", "text": "run it"}, {"kind": "callback", "data": "allow:toolu_1", "callback_id": "cb9"}]])
+    inputs: list[str] = []
+    callbacks: list[dict[str, Any]] = []
+    running = False
+    inbox = TelegramInbox(mcp, "S", on_input=inputs.append, on_callback=callbacks.append, busy=lambda: running, pulse_seconds=0.01)
+    inbox.start()
+    try:
+        async with asyncio.timeout(5):
+            while len(inputs) < 1:
+                mcp.gate.set()
+                await asyncio.sleep(0.01)
+        assert inputs == ["run it"] and [c["data"] for c in callbacks] == ["allow:toolu_1"]
+        assert mcp.calls[0] == ("poll_telegram", {"session": "S", "poll_seconds": 40})
+        running = True
+        n = len(mcp.calls)
+        await asyncio.sleep(0.05)
+        assert (
+            all(c == ("poll_telegram", {"session": "S", "poll_seconds": 0, "busy": True}) for c in mcp.calls[n:]) and mcp.batches == []
+        )  # untouched
+    finally:
+        inbox.stop()
+
+
+async def test_the_inbox_backs_off_when_the_daemon_is_down_and_never_dies() -> None:
+    mcp = FakeMCP([])
+    mcp.gate.set()
+    calls = 0
+
+    async def boom(server: str, name: str, args: dict[str, Any]) -> Any:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("daemon down")
+
+    mcp.call = boom  # type: ignore[method-assign]
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None)
+    inbox.start()
+    try:
+        await asyncio.sleep(0.05)
+        assert calls >= 1 and not inbox._task.done()  # type: ignore[union-attr]
+    finally:
+        inbox.stop()

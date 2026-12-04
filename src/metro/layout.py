@@ -214,8 +214,21 @@ class BottomPromptSession[T](PromptSession[T]):
                 always_hide_cursor=True,
             )
             top: AnyContainer = self.conversation_window
+            # drawn only once the height is known, like the block: at the renderer's default height
+            # the first frame showed the transcript's *top*, and the next — the real height, the
+            # preset offset — its end: the window "started somewhere else and scrolled there" (the
+            # user, 2026-12-03). Until then the ground alone, on the block's own terms.
+            top = ConditionalContainer(top, visible)
         else:
             top = Window(height=filler_rows, style=BLOCK)
+        if self.conversation is not None:
+            # the two are the same rows, one or the other per frame: the painted ground until the
+            # height is known, the transcript from the first frame that has it — at its end, once
+            # (`_conversation_cursor` presets the offset; the pty resume scenario keeps every whole
+            # frame and none may show the head without the end)
+            ready = visible
+            blank = ConditionalContainer(Window(height=filler_rows, style=BLOCK), ~ready)
+            top = ConditionalContainer(HSplit([blank, ConditionalContainer(top, ready)]), to_filter(True))
         return Layout(HSplit([top, block]), layout.current_window)
 
 

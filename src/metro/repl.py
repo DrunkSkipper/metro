@@ -69,6 +69,8 @@ from metro.prompts import own_checkout
 from metro.render import Printer, always_choice
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
+from metro.telegram_ui import TelegramInbox, telegram_daemon_url
+from metro.telegram_ui import _escape as tg_escape
 from metro.text import cut, cwidth, safe_text
 from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
@@ -104,6 +106,7 @@ _EXIT = object()
 _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
 _AGENT_HISTORY = object()  # Enter in the sub-agent menu: open that sub-agent's transcript
 _RESTART = object()  # the turn task's end: the sources changed, the prompt returns this to restart
+_INPUT = object()  # a Telegram message arrived while the prompt was idle: the loop dispatches it before re-prompting
 _QUIT_AGAIN_S = 3.0  # Ctrl-C or Ctrl-D on an empty prompt warns once; the second press within this quits
 COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
 RESTART_ENV = "METRO_RESTART"  # set by a restarting metro for its successor: it skips drawing the transcript again
@@ -179,6 +182,15 @@ class _RestartSignal(Exception):
     """The prompt returned `_RESTART`: a `/restart`, or a turn changed the sources (`auto_restart`)."""
 
     pass
+
+
+class _InputSignal(Exception):
+    """The prompt returned `_INPUT`: a Telegram message arrived while it was idle — dispatched as
+    the next turn before the prompt returns (the draft survives, as the detours' does)."""
+
+    def __init__(self, text: str) -> None:
+        super().__init__(text)
+        self.text = text
 
 
 @dataclass
@@ -290,6 +302,11 @@ class Repl:
         self.in_shell = False  # a `! command` is running: the turn task is not the loop's yet
         self.btw_tasks: set[asyncio.Task[None]] = set()  # side questions beside a turn
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
+        self.turn_origin = "terminal"  # where the running turn's prompt came from: its asks go back there
+        self.telegram: TelegramInbox | None = None  # the REPL's ear on the daemon, when one is configured
+        self._telegram_ask: PermissionRequest | None = None  # the ask waiting for a tap (one at a time)
+        self._telegram_ask_msg = ""  # its message id in the chat, for the decision edit
+        self._telegram_pending: str | None = None  # a Telegram message taken between prompts: the loop dispatches it next
         self._quit_at = 0.0  # the first quit key on an empty prompt: a warning, not an exit
         self.last_prompt: str | None = None
         self.exit_code = 0
@@ -1162,8 +1179,17 @@ class Repl:
         keeps a cursor *below* the window visible (the cursor's line becomes the last whole row) and
         lowered only as far as a cursor *above* it (the cursor's line becomes the first). So the
         cursor sits on the first line to show after a scroll up, on the last line that fits below it
-        after a scroll down (`_cursor_line`), and on the very last line while following."""
-        return Point(0, self._cursor_line())
+        after a scroll down (`_cursor_line`), and on the very last line while following — and while
+        following the offset is preset to the end here, *inside the frame* (`create_content` runs
+        before the Window's scroll rule): raised only by the rule, from the last render's heights, a
+        long transcript's first frames under-counted the wrapped rows and the window crawled down a
+        screen at a time (the user, 2026-12-03; the pty resume scenario keeps every frame and none
+        may show the head without the end)."""
+        line = self._cursor_line()
+        window = self.pt.conversation_window
+        if self.following and window is not None:
+            window.vertical_scroll = len(self._convo_lines)  # the rule clamps it to the exact end
+        return Point(0, line)
 
     def _cursor_line(self) -> int:
         """The cursor's line for the window as the REPL wants it: the last line while following; the
@@ -1194,9 +1220,17 @@ class Repl:
 
     def _follow_conversation(self) -> None:
         """The window to the end, and following from here on: the cursor line is the last one, whatever
-        the rows do."""
+        the rows do — and the offset starts *at* the end. prompt_toolkit's wrapping rule only raises
+        the offset to what keeps the cursor's whole line in view, measured from the *last* render's
+        heights: on a long transcript the first frames under-count the wrapped rows, land short, and
+        the window crawls down a screen at a time (the user: "slowly scrolls there by itself",
+        2026-12-03). Presetting it to the line count lets the same rule clamp it to the exact end with
+        the real heights — one frame."""
         self.following = True
         self._conversation()
+        window = self.pt.conversation_window
+        if window is not None:
+            window.vertical_scroll = len(self._convo_lines)
 
     def _scroll_conversation(self, lines: int) -> None:
         """The window up (`lines` negative) or down from where it is; down past the end follows again.
@@ -1301,15 +1335,70 @@ class Repl:
         self._invalidate()
 
     async def _ask(self, req: PermissionRequest) -> bool:
-        if not sys.stdin.isatty():
+        # the chat gets every ask when the REPL receives Telegram ("report to tg": the user may be
+        # away from the terminal, 2026-12-03) — a typed turn's ask is posted there *and* prompted
+        # here; whichever side answers first resolves the one future, the other's answer is ignored
+        # (`_ask_telegram` edits the message to the decision). A Telegram-origin turn has no
+        # terminal question: its prompt came from the chat.
+        to_chat = self.telegram is not None and self.rt.mcp is not None
+        to_terminal = self.turn_origin != "telegram" and sys.stdin.isatty()
+        if not to_chat and not to_terminal:
             return False  # the Printer has already explained; scripts never hang on a prompt
-        self.pending = req  # the question is a layout row right above the input (see _prompt_message)
-        self._invalidate()
+        posted: asyncio.Task[None] | None = None
+        if to_chat:
+            posted = asyncio.ensure_future(self._post_telegram_ask(req))
         try:
+            if to_terminal:
+                self.pending = req  # the question is a layout row right above the input (see _prompt_message)
+                self._invalidate()
             return await req.future
         finally:
+            if posted is not None:
+                await posted  # the message is out: edit it to the decision below, whatever resolved it
             self.pending = None
             self._invalidate()
+            if to_chat:
+                await self._close_telegram_ask(req)
+
+    async def _post_telegram_ask(self, req: PermissionRequest) -> None:
+        """The ask to the chat: Allow / Deny / Always buttons, a tap's callback resolves it
+        (`_telegram_callback`). The message id is kept for `_close_telegram_ask`."""
+        mcp = self.rt.mcp
+        assert mcp is not None
+        call_id = req.call.id
+        why = f"\n<i>auto-check: {tg_escape(req.reason)}</i>" if req.reason else ""
+        text = f"⚠ <b>{tg_escape(req.call.name)}</b>\n<code>{tg_escape(req.preview)[:200]}</code>{why}"
+        buttons = [["Allow", f"allow:{call_id}"], ["Deny", f"deny:{call_id}"], ["Always (session)", f"always:{call_id}"]]
+        self._telegram_ask = req  # what a tap's callback resolves
+        if self.turn_origin == "telegram":
+            self.model.set_activity(f"waiting for Telegram · {req.call.name}")
+            self._invalidate()
+        out = await mcp.call("telegram", "ask_permission", {"text": text, "buttons": buttons, "session": self.rt.session.id})
+        self._telegram_ask_msg = out.content.strip() if not out.is_error else ""
+
+    async def _close_telegram_ask(self, req: PermissionRequest) -> None:
+        """The ask resolved — by a tap or by the terminal: the message edited to the decision, its
+        buttons cleared; a tap that came anyway is answered (its toast) and ignored."""
+        mcp = self.rt.mcp
+        assert mcp is not None
+        self._telegram_ask = None
+        decided = req.future.done() and not req.future.cancelled()
+        decision = ("ALLOW" if req.future.result() else "DENY") if decided else "DENY"  # Ctrl-C: a deny
+        msg_id, self._telegram_ask_msg = getattr(self, "_telegram_ask_msg", ""), ""
+        if msg_id.isdigit():
+            await mcp.call(
+                "telegram",
+                "edit_telegram",
+                {
+                    "message_id": int(msg_id),
+                    "text": f"⚠ {tg_escape(req.call.name)}\n→ {decision}",
+                    "clear_keyboard": True,
+                    "session": self.rt.session.id,
+                },
+            )
+        if self.turn_origin == "telegram":
+            self.model.set_activity(None)
+        self._invalidate()
 
     # -- lifecycle ------------------------------------------------------------------------
 
@@ -1333,6 +1422,7 @@ class Repl:
             if self._tail_line is not None:  # the resumed or restarted line, under `metro`: after the transcript, not above it
                 self.printer.note(self._tail_line)  # idle: filed at the transcript's end, above the first prompt that follows
                 self._tail_line = None
+            self._start_inbox()
             self.viewer.schedule_warm()  # the viewer's rows, rendered before the first Ctrl-O
             while not self.exiting:
                 if self.serialize_prompts:
@@ -1347,9 +1437,22 @@ class Repl:
                 self._sessions = None  # /resume completes the sessions as they are now
                 self._invalidate()
                 try:
+                    if self._telegram_pending is not None:
+                        raise _InputSignal(self._telegram_pending)  # taken between prompts: dispatched as the prompt's
                     text = await self._prompt()
                 except _ExitSignal:
                     break
+                except _InputSignal as sig:
+                    self._telegram_pending = None
+                    # a Telegram message the inbox took while the prompt was idle: as if typed — the
+                    # note row says where it came from, the turn's asks go back to the chat
+                    self.printer.note("↘ from telegram")
+                    self.turn_origin = "telegram"
+                    if not self._running() and not self.metro_scroll:
+                        self._echo(sig.text)  # the `> ` row the prompt loop would have printed; under `metro` the message list has it
+                    if await self._run_input(sig.text, drain=False):
+                        break
+                    continue
                 except _RestartSignal:
                     if not await self._restart(self.restart_why or "requested"):
                         self._draft = self.pt.default_buffer.text  # refused: the prompt returns, the line with it
@@ -1376,6 +1479,8 @@ class Repl:
                     continue  # refused: the REPL goes on
         finally:
             self.exiting = True
+            if self.telegram is not None:
+                self.telegram.stop()
             self.viewer.cancel()  # the viewer's background render: not needed on the way out
             if self._running():
                 self._cancel()
@@ -1392,6 +1497,60 @@ class Repl:
                 resume = f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions"
                 self.printer.announce(resume) if self.metro_scroll else self.printer.note(resume)
         return self.exit_code
+
+    def _start_inbox(self) -> None:
+        """The REPL's ear on the Telegram daemon (`TelegramInbox`), when one is configured for it and
+        `--no-telegram` was not given: a record the inbox takes while the prompt is idle ends the
+        prompt with `_InputSignal` and runs as the next turn; a callback resolves the pending ask.
+        The daemon is the MCP server the REPL already uses for `send_telegram` — no new connection."""
+        if self.cfg.no_telegram or self.cfg.no_mcp or self.rt.mcp is None:
+            return
+        if not telegram_daemon_url(self.cfg, self.cwd):
+            return
+        self.telegram = TelegramInbox(
+            self.rt.mcp,
+            self.rt.session.id,
+            busy=self._running,
+            on_input=self._telegram_input,
+            on_callback=self._telegram_callback,
+        )
+        self.telegram.start()
+
+    def _telegram_input(self, text: str) -> None:
+        """A Telegram message, taken at an idle prompt: with the prompt up it ends with it
+        (`app.exit(_InputSignal)`, as a queued `/exit` does); between prompts — before the first one,
+        in the moment after a turn — the loop dispatches it at the top of its next iteration
+        (`_telegram_pending`). Never queued behind an Enter: at an idle prompt it *is* the next turn.
+        While a turn runs the inbox takes nothing, so this is always at an idle prompt."""
+        app = self.pt.app
+        if self.exiting:
+            return
+        if not app.is_running:
+            self._telegram_pending = text
+            return
+        app.exit(result=_InputSignal(text))
+
+    def _telegram_callback(self, rec: dict[str, Any]) -> None:
+        """A tap on a permission ask's button (`<decision>:<call id>`): the ask's future resolves; the
+        daemon is answered so the tap shows its toast."""
+        action, _, call_id = str(rec.get("data") or "").partition(":")
+        req = self.pending_ask_for(call_id)
+        mcp = self.rt.mcp
+        if mcp is not None and rec.get("callback_id"):
+            task = asyncio.ensure_future(
+                mcp.call("telegram", "answer_callback", {"callback_id": rec["callback_id"], "text": action.capitalize()})
+            )
+            self._tasks.add(task)  # the toast: fire-and-forget, but kept so it is not garbage-collected mid-flight
+            task.add_done_callback(self._tasks.discard)
+        if req is None or req.future.done():
+            return
+        if action == "always" and self.rt.loop.permissions is not None:
+            self.rt.loop.permissions.grant(req.call)
+        req.future.set_result(action in ("allow", "always"))
+
+    def pending_ask_for(self, call_id: str) -> PermissionRequest | None:
+        req = self._telegram_ask
+        return req if req is not None and req.call.id == call_id else None
 
     async def _prompt(self) -> str:
         if self.effort_pick is not None:
@@ -1422,6 +1581,9 @@ class Repl:
         if result is _AGENT_HISTORY:
             self._draft = self.pt.default_buffer.text
             raise _AgentHistorySignal from None
+        if isinstance(result, _InputSignal):
+            self._draft = self.pt.default_buffer.text  # what was typed survives, as the detours' does
+            raise result
         return str(result)
 
     async def _show_transcript(self) -> None:
@@ -1574,6 +1736,7 @@ class Repl:
         finally:
             self.queue.clear()
             self.model.queued = 0
+            self.turn_origin = "terminal"  # a Telegram-origin turn's asks went to the chat; the next typed one's are the terminal's
             self._invalidate()
 
     async def _drain_rest(self) -> None:

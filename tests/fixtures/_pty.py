@@ -242,6 +242,8 @@ class _Pty:
         self.stream = pyte.Stream(self.screen)
         self._decode = codecs.getincrementaldecoder("utf-8")("replace").decode
         self.shots: dict[str, pyte.Screen] = {}
+        self.record = False  # keep every frame (`frames`): for a scenario that must never show an intermediate state
+        self.frames: list[list[str]] = []
         self.mouse_asked = False  # the child wrote the mouse-reporting escape: the wheel is its now
         self._tail = ""  # the last bytes decoded: an escape may arrive split across two reads
 
@@ -279,6 +281,12 @@ class _Pty:
                 raise RuntimeError(f"the REPL exited before {label}:\n{dump(self.screen, label)}")
             if got:
                 last = time.monotonic()
+            elif self.record and time.monotonic() - last > 0.03:
+                # a frame boundary: the renderer wrote, then fell silent for 30 ms — the screen is a
+                # whole frame (a snapshot per read showed one frame in four pieces, 2026-12-03)
+                frame = [row.rstrip() for row in self.screen.display]
+                if not self.frames or self.frames[-1] != frame:
+                    self.frames.append(frame)
             if shown in "\n".join(self.screen.display) and time.monotonic() - last > settle:
                 self.shots[label] = copy.deepcopy(self.screen)
                 return
@@ -716,7 +724,15 @@ def run_metro_resume(width: int = 80, height: int = 17, *, timeout: float = 60.0
         if code != 0:
             raise RuntimeError(f"the first REPL exited with {code}")
         t = _Pty(width, height, mode="resume", tmp=first.tmp, history=100)
+        t.record = True  # every frame until the end is shown: none may show the transcript's top without its end
         t.wait("resumed", "resumed session", timeout=timeout)  # the line after the transcript: the true end of what was loaded
+        t.record = False
+        # the window opens at the bottom: the preset offset lands on the end in one frame — never a
+        # frame with the head of the transcript and no end (the user: "slowly scrolls there by
+        # itself", 2026-12-03; before the preset, the wrapping rule under-counted the wrapped rows
+        # on the first frames and crawled a screen at a time)
+        halfway = [f for f in t.frames if "> run the command" in f and not any(r.startswith("resumed session") for r in f)]
+        assert not halfway, f"{len(halfway)} frame(s) showed the transcript's top without its end:\n{halfway[0] if halfway else ''}"
         scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
         assert not any(row.strip() for row in scrolled), "the transcript was replayed into the scrollback"
         rows = [row.rstrip() for row in t.screen.display]

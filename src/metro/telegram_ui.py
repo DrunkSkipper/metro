@@ -656,13 +656,7 @@ async def run_telegram(cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus
     # the dockerised daemon, when configured: it polls (so this process starts no poller — a second
     # one is a 409 from Telegram), it holds the token, and its whitelist is the gate: nothing below
     # needs the token or the chat filter then
-    url = str(tg.get("url") or os.environ.get("TELEGRAM_MCP_URL") or "").strip()
-    if bus is None and not url:
-        # the daemon as the REPL's MCP client knows it: an `http` server named telegram in `mcp.json`.
-        # Without this the receiver started a stdio poller beside the daemon — a 409 storm, and the
-        # two fought over every update (2026-12-03)
-        registered = [s for s in load_server_specs(cfg, cwd) if s.name == "telegram" and s.is_http]
-        url = registered[0].url if registered else ""
+    url = telegram_daemon_url(cfg, cwd)
     token = ""
     if bus is None and not url:
         try:
@@ -706,3 +700,92 @@ async def run_telegram(cfg: Config, cwd: Path, *, allow: Sequence[str] = (), bus
         permission_timeout=float(tg.get("permission_timeout") or 300.0),
     )
     return await frontend.run()
+
+
+class TelegramInbox:
+    """The REPL's Telegram ear: polls the daemon while the prompt is idle and hands each record to
+    the REPL as an input — a message runs as the next turn (a prompt, a `/command`, a `!` line, as
+    if typed; its `> ` echo says it came from Telegram), a callback resolves the pending permission
+    ask. Nothing polls while a turn runs: the daemon keeps the updates (the `busy` heartbeat holds
+    the session in `/sessions`) and the inbox takes them when the prompt is idle again — so a
+    message sent during a turn is the *next* turn, as a queued command is. Over the REPL's own MCP
+    client (`rt.mcp`): the daemon is already connected for `send_telegram`; this adds no connection.
+    """
+
+    def __init__(
+        self,
+        mcp: Any,
+        session: str,
+        *,
+        on_input: Callable[[str], None],
+        on_callback: Callable[[dict[str, Any]], None],
+        busy: Callable[[], bool] = lambda: False,
+        pulse_seconds: int = 30,
+    ) -> None:
+        self.mcp = mcp  # the REPL's MCPManager
+        self.session = session
+        self.on_input = on_input
+        self.on_callback = on_callback
+        self.busy = busy  # a turn runs under the REPL: the inbox must not take what the turn is not reading
+        self.pulse_seconds = pulse_seconds  # the busy heartbeat's period: a quarter of the daemon's TTL
+        self.poll_seconds = 40
+        self._task: asyncio.Task[None] | None = None
+        self._wake = asyncio.Event()
+        self.polls = 0  # for the tests: polls made
+
+    def start(self) -> None:
+        if self._task is None:
+            self._task = asyncio.create_task(self._run(), name="telegram-inbox")
+
+    def stop(self) -> None:
+        if self._task is not None:
+            self._task.cancel()
+            self._task = None
+
+    def kick(self) -> None:
+        """The prompt went idle: take what the daemon held, now (the long poll ends early on a record)."""
+        self._wake.set()
+
+    async def _run(self) -> None:
+        backoff = 1.0
+        while True:
+            self._wake.clear()
+            try:
+                if self.busy():
+                    # a turn runs: nothing is taken (the turn is not reading); a heartbeat keeps the
+                    # session in `/sessions` and the typing indicator going, then wait to be asked again
+                    out = await self.mcp.call("telegram", "poll_telegram", {"session": self.session, "poll_seconds": 0, "busy": True})
+                    await asyncio.sleep(self.pulse_seconds)
+                    continue
+                out = await self.mcp.call("telegram", "poll_telegram", {"session": self.session, "poll_seconds": self.poll_seconds})
+                if out.is_error:
+                    raise RuntimeError(out.content)
+                records = json.loads(out.content)
+                self.polls += 1
+                backoff = 1.0
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # the daemon down, a bad payload: said once a backoff, never fatal to the REPL
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 60)
+                continue
+            for rec in records:
+                if rec.get("kind") == "callback":
+                    self.on_callback(rec)
+                elif rec.get("kind") == "message":
+                    text = (rec.get("text") or "").strip()
+                    if text:
+                        self.on_input(text)
+            if not records:  # nothing came: wait for the next poll or a kick (the prompt went idle)
+                await self._wake.wait()
+
+
+def telegram_daemon_url(cfg: Config, cwd: Path) -> str:
+    """The daemon's http url when one is configured for this REPL — `[telegram] url`,
+    `TELEGRAM_MCP_URL`, or an `http` server named telegram in `mcp.json` (the way the REPL's own
+    client reaches it); "" when the REPL has no daemon to receive through."""
+    url = str(cfg.telegram.get("url") or os.environ.get("TELEGRAM_MCP_URL") or "").strip()
+    if not url:
+        registered = [s for s in load_server_specs(cfg, cwd) if s.name == "telegram" and s.is_http]
+        url = registered[0].url if registered else ""
+    return url
