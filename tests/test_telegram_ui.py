@@ -704,6 +704,61 @@ async def test_the_inbox_hands_a_tap_to_the_repl_while_a_turn_runs() -> None:
         inbox.stop()
 
 
+async def test_the_inbox_never_waits_behind_a_call_in_flight_on_the_turn_s_client() -> None:
+    """The live condition of 2026-12-04 ("the same place for the 5th time"): on ONE MCP client a
+    call waits behind any call in flight — a turn's 40 s poll held the inbox's heartbeat for 40 s,
+    the tap sat in the queue for the sweep. So the inbox has its own connection: two managers, the
+    turn's held open, the inbox's answers at once. The REPL's test fakes model it with a client that
+    serialises; here the real `MCPManager` shape is replaced by the behaviour itself."""
+    import time
+
+    class Serialising:
+        """One MCP client: a call waits for the previous one (the SDK's per-session serialisation)."""
+
+        def __init__(self) -> None:
+            self.lock = asyncio.Lock()
+
+        async def call(self, server: str, name: str, args: dict[str, Any]) -> Any:
+            from metro.types import ToolOutput
+
+            async with self.lock:
+                await asyncio.sleep(args.get("poll_seconds", 0) or 0.01)
+                tap = [{"kind": "callback", "data": "allow:toolu_1", "callback_id": "cb1"}] if args.get("busy") else []
+                return ToolOutput(json.dumps(tap))
+
+    async def on_shared_client() -> float:
+        shared = Serialising()
+        taken: list[dict[str, Any]] = []
+        inbox = TelegramInbox(shared, "S", on_input=lambda t: None, on_callback=taken.append, busy=lambda: True, pulse_seconds=0.01)
+        turn_call = asyncio.ensure_future(shared.call("telegram", "poll_telegram", {"poll_seconds": 0.4}))
+        await asyncio.sleep(0.02)
+        inbox.start()
+        t0 = time.monotonic()
+        while not taken and time.monotonic() - t0 < 2:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        waited = time.monotonic() - t0
+        inbox.stop()
+        await turn_call
+        return waited
+
+    async def on_own_client() -> float:
+        own = Serialising()
+        taken: list[dict[str, Any]] = []
+        inbox = TelegramInbox(own, "S", on_input=lambda t: None, on_callback=taken.append, busy=lambda: True, pulse_seconds=0.01)
+        inbox.start()
+        t0 = time.monotonic()
+        while not taken and time.monotonic() - t0 < 2:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        waited = time.monotonic() - t0
+        inbox.stop()
+        return waited
+
+    shared = await on_shared_client()
+    own = await on_own_client()
+    assert own < 0.2, own  # its own connection: the tap is taken at once
+    assert shared > 0.3, shared  # on the turn's client it waited behind the 0.4 s call — the bug
+
+
 async def test_the_inbox_backs_off_when_the_daemon_is_down_and_never_dies() -> None:
     mcp = FakeMCP([])
     mcp.gate.set()

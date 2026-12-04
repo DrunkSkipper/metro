@@ -71,7 +71,7 @@ from metro.render import Printer, always_choice
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
 from metro.telegram_api import code_span
-from metro.telegram_ui import TelegramInbox, telegram_daemon_url
+from metro.telegram_ui import MCPBus, TelegramInbox, telegram_daemon_url
 from metro.text import cut, cwidth, safe_text
 from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
@@ -307,6 +307,8 @@ class Repl:
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
         self.turn_origin = "terminal"  # where the running turn's prompt came from: its asks go back there
         self.telegram: TelegramInbox | None = None  # the REPL's ear on the daemon, when one is configured
+        self.telegram_bus: MCPBus | None = None  # its own connection: never the turn's client (calls wait behind calls in flight)
+        self.inbox_bus_factory: Callable[[], MCPBus] = lambda: MCPBus(url=telegram_daemon_url(self.cfg, self.cwd))  # the tests replace it
         self._telegram_ask: PermissionRequest | None = None  # the ask waiting for a tap (one at a time)
         self._telegram_ask_msg = ""  # its message id in the chat, for the decision edit
         self._telegram_pending: str | None = None  # a Telegram message taken between prompts: the loop dispatches it next
@@ -1501,6 +1503,8 @@ class Repl:
             self.exiting = True
             if self.telegram is not None:
                 self.telegram.stop()
+            if self.telegram_bus is not None:
+                await self.telegram_bus.stop()
             self.viewer.cancel()  # the viewer's background render: not needed on the way out
             if self._running():
                 self._cancel()
@@ -1522,19 +1526,36 @@ class Repl:
         """The REPL's ear on the Telegram daemon (`TelegramInbox`), when one is configured for it and
         `--no-telegram` was not given: a record the inbox takes while the prompt is idle ends the
         prompt with `_InputSignal` and runs as the next turn; a callback resolves the pending ask.
-        The daemon is the MCP server the REPL already uses for `send_telegram` — no new connection."""
+        The inbox has its OWN connection to the daemon (`MCPBus(url=…)`, its own manager): on the
+        REPL's client, a call waits behind any call in flight, and a turn keeps that client busy —
+        the heartbeat never got through while a turn ran, the tap waited for the sweep (2026-12-04:
+        "the same place for the 5th time"). Started in a task of its own: the handshake is async."""
         if self.cfg.no_telegram or self.cfg.no_mcp or self.rt.mcp is None:
             return
         if not telegram_daemon_url(self.cfg, self.cwd):
             return
+        bus = self.inbox_bus_factory()  # the tests hand in a fake; the real one is the daemon's own connection
         self.telegram = TelegramInbox(
-            self.rt.mcp,
+            bus.manager,
             self.rt.session.id,
             busy=self._running,
             on_input=self._telegram_input,
             on_callback=self._telegram_callback,
         )
-        self.telegram.start()
+        self.telegram_bus = bus
+        bus.session = self.rt.session.id
+        self._tasks.add(asyncio.ensure_future(self._connect_inbox(bus)))  # the handshake in its own task; a failure is said, never fatal
+
+    async def _connect_inbox(self, bus: MCPBus) -> None:
+        """The inbox's own handshake to the daemon, then its loop. A daemon that is down is said once
+        and retried by the inbox's own backoff — never fatal to the REPL."""
+        try:
+            await bus.start()
+        except Exception as e:
+            self._say_now(f"telegram: the daemon is unreachable ({e}) — the inbox retries in the background")
+            return  # the inbox's own loop retries: its calls fail-and-backoff on their own from here
+        if self.telegram is not None and not self.exiting:
+            self.telegram.start()
 
     def _telegram_input(self, text: str) -> None:
         """A Telegram message, taken at an idle prompt: with the prompt up it ends with it
@@ -1563,6 +1584,14 @@ class Repl:
             self._tasks.add(task)  # the toast: fire-and-forget, but kept so it is not garbage-collected mid-flight
             task.add_done_callback(self._tasks.discard)
         if req is None or req.future.done():
+            # a tap on an ask that is gone (resolved in the terminal, or the turn that asked ended):
+            # the message is closed so it is never tappable again — the probe of 2026-12-04 left its
+            # buttons standing after two ignored taps
+            if mcp is not None and str(rec.get("message_id") or "").isdigit():
+                expired = {"message_id": int(rec["message_id"]), "text": "→ expired", "clear_keyboard": True, "session": self.rt.session.id}
+                task = asyncio.ensure_future(mcp.call("telegram", "edit_telegram", expired))
+                self._tasks.add(task)
+                task.add_done_callback(self._tasks.discard)
             return
         if action == "always" and self.rt.loop.permissions is not None:
             self.rt.loop.permissions.grant(req.call)

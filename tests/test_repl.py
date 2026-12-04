@@ -11,6 +11,7 @@ import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -51,6 +52,10 @@ from metro.types import (
 def btw_text(repl: ScriptedRepl) -> str:
     """The /btw answer box's rows as plain text ("" when nothing was shown)."""
     return "\n".join(fragment_list_to_text(row) for row in repl.btw_answer)
+
+
+async def _noop() -> None:
+    return None  # a fake bus's start/stop
 
 
 def test_parse_slash() -> None:
@@ -2530,6 +2535,7 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
     out = io.StringIO()  # plain rows: the echo and the note are read as text
     repl = Prompt(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=TelegramMCP(), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
     # the ask has no tap in this test: it would wait forever — answer it as the inbox's callback would,
     # the moment it is posted (the handshake is the ask call itself)
     posted = asyncio.Event()
@@ -2606,6 +2612,7 @@ async def test_a_typed_turn_s_ask_is_duplicated_to_the_chat_and_either_side_answ
     monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     repl = ScriptedRepl(Config(), tmp_path, script=["go", ""], runtime=rt, out=io.StringIO(), history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=TelegramMCP(), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
     repl.turn_origin = "terminal"  # typed
 
     async def answerer() -> None:
