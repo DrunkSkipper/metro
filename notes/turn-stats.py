@@ -23,6 +23,10 @@ CHECK_RE = re.compile(r"\b(make check|make test|make lint|pytest|ruff)\b")
 GIT_STATUS_RE = re.compile(r"\bgit (status|diff|log|show|rev-parse|branch)\b")
 LIST_RE = re.compile(r"^\s*(ls|find|tree|stat|wc|file)\b")
 CAT_RE = re.compile(r"^\s*(cat|head|tail|sed -n|less|bat)\b")
+# a shell segment that prints a range of one source file — what `Read` does (`sed -n 12,30p x.py`, `head -n 5 x.md`)
+SHELL_READ_RE = re.compile(
+    r"(?:^|[\s|;&(])(?:sed\s+-n\s+\S+\s+|(?:head|tail)\s+(?:-\S+\s+)?)([\w./-]+\.(?:py|md|toml|ts|js|go|c|cc|h|hpp|rs|sh|ya?ml))(?=[\s|;&)]|$)"
+)
 READS = ("Read", "Grep", "glob", "list_dir")
 
 
@@ -72,6 +76,8 @@ def main() -> int:
     turns: list[dict] = []
     tools, tool_errors, tool_ms = (collections.Counter() for _ in range(3))
     bash_cats, bash_ms = collections.Counter(), collections.Counter()
+    shell_reads = 0  # range prints of a source file through the shell: `Read`'s job
+    failed_edits: collections.Counter = collections.Counter()  # a refused Update by the refusal's kind
     sessions = 0
 
     def close(cur: dict, seq: list[dict], steps: list[dict]) -> None:
@@ -124,11 +130,27 @@ def main() -> int:
                     "start": epoch(r["ts"]),
                 }
                 calls, seq, steps = {}, [], []
+                failed = {}  # a refused Update by id, until its text arrives in the next user message
             elif kind == "message" and cur is not None:
-                if r.get("role") == "user" and not cur["prompt"]:
-                    cur["prompt"] = (
-                        " ".join(b.get("text", "") for b in r.get("content", []) if b.get("type") == "text").strip().replace("\n", " ")[:80]
-                    )
+                if r.get("role") == "user":
+                    for b in r.get("content", []):  # a result's text lands in the user message after the metadata record
+                        if b.get("type") == "tool_result" and failed.pop(b.get("tool_use_id"), None) is not None:
+                            text = b.get("content") if isinstance(b.get("content"), str) else ""
+                            failed_edits[
+                                "not read first"
+                                if "not been read" in text
+                                else "modified since read"
+                                if "modified since" in text
+                                else "anchor not found"
+                                if "not found" in text
+                                else "other"
+                            ] += 1
+                    if not cur["prompt"]:
+                        cur["prompt"] = (
+                            " ".join(b.get("text", "") for b in r.get("content", []) if b.get("type") == "text")
+                            .strip()
+                            .replace("\n", " ")[:80]
+                        )
                 elif r.get("role") == "assistant":
                     cur["steps"] += 1
                     step = {"calls": [], "thinking": 0, "text": 0}
@@ -157,6 +179,9 @@ def main() -> int:
                     cat = cmd_category(c["input"].get("command", ""))
                     bash_cats[cat] += 1
                     bash_ms[cat] += c["ms"]
+                    shell_reads += len(SHELL_READ_RE.findall(c["input"].get("command", "")))
+                elif name == "Update" and c["error"]:
+                    failed[c["id"]] = c  # its text arrives in the next user message: classified there
             elif kind == "turn_end" and cur is not None:
                 cur["seconds"] = epoch(r["ts"]) - cur["start"]
                 close(cur, seq, steps)
@@ -207,6 +232,14 @@ def main() -> int:
     check_share = pct(total("check_ms"), total("tool_ms"))
     errors, agents = total("errors"), total("agents")
     print(f"checks: {total('checks')} runs · {check_h:.2f}h = {check_share}% of tool time · errors {errors} · Agent {agents}")
+    print(f"checks per 100 steps: {100 * total('checks') / max(steps, 1):.0f}")
+    print(
+        f"reads: {tools['Read']} Read calls · {shell_reads} range prints of a source file through the shell "
+        f"({pct(shell_reads, tools['Read'] + shell_reads)}% of both)"
+    )
+    kinds_ = " · ".join(f"{n} {k}" for k, n in failed_edits.most_common())
+    failed_n = sum(failed_edits.values())
+    print(f"failed edits: {failed_n} of {tools['Update']} Update calls ({pct(failed_n, tools['Update'])}%) — {kinds_}")
     print(f"thinking {total('thinking') / 1e6:.1f}M chars")
     print("\n== the heaviest turns (steps · calls · checks · re-reads · read-after-edit · errors · minutes · prompt)")
     for t in sorted(turns, key=lambda t: -t["steps"])[:15]:

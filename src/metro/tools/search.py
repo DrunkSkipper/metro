@@ -70,13 +70,17 @@ class Glob:
         return ToolOutput("\n".join(files) + note)
 
 
+MAX_CONTEXT = 20  # `context` lines before and after a match, at most
+
+
 class Grep:
     name = "Grep"  # Claude Code's casing, so its hook matchers and habits apply
     is_read_only = True
     description = (
         "Search file contents with a regular expression — ripgrep syntax (rg is used when "
         "installed, else a Python fallback). Prefer this over shell grep. "
-        "Returns 'path:line:text' matches, or just the file list in files_with_matches mode."
+        "Returns 'path:line:text' matches, or just the file list in files_with_matches mode; "
+        "`context` adds that many lines before and after each match, a '-' where the line breaks."
     )
     input_schema = schema(
         {
@@ -99,6 +103,10 @@ class Grep:
                 "type": "integer",
                 "description": f"stop after N matches (default {MAX_GREP_RESULTS})",
             },
+            "context": {
+                "type": "integer",
+                "description": f"lines of context before and after each match (default 0, at most {MAX_CONTEXT})",
+            },
         },
         ["pattern"],
     )
@@ -119,12 +127,15 @@ class Grep:
             max_results = MAX_GREP_RESULTS
         if isinstance(max_results, bool) or not isinstance(max_results, int) or max_results < 1:
             return ToolOutput("max_results must be a positive integer", True)
+        context = args.get("context") or 0
+        if isinstance(context, bool) or not isinstance(context, int) or context < 0 or context > MAX_CONTEXT:
+            return ToolOutput(f"context must be an integer from 0 to {MAX_CONTEXT}", True)
         file_glob = str(args.get("glob") or "*")
         rg = await asyncio.to_thread(shutil.which, "rg")
         if rg:
-            matches = await self._rg(rg, target, pattern, file_glob, ignore_case, max_results)
+            matches = await self._rg(rg, target, pattern, file_glob, ignore_case, max_results, context)
         else:
-            matches = await asyncio.to_thread(self._python, target, pattern, ignore_case, file_glob, max_results)
+            matches = await asyncio.to_thread(self._python, target, pattern, ignore_case, file_glob, max_results, context)
         if mode == "files_with_matches":
             seen: list[str] = []
             for path, _, _ in matches:
@@ -149,6 +160,7 @@ class Grep:
         file_glob: str,
         ignore_case: bool,
         limit: int,
+        context: int = 0,
     ) -> list[Match]:
         # rg: the last matching glob wins, so exclusions come after the include glob
         cmd = [rg, "--json", "--color", "never", "--no-messages", "-m", str(limit), "-g", file_glob]
@@ -156,6 +168,8 @@ class Grep:
             cmd += ["-g", f"!**/{skipped}/**"]
         if ignore_case:
             cmd.append("-i")
+        if context:
+            cmd += ["-C", str(context)]  # context lines come as their own events, in file order
         is_file = (await probe(target)).is_file
         base = target.parent if is_file else target
         cmd += [pattern, target.name] if is_file else [pattern, "."]
@@ -175,18 +189,22 @@ class Grep:
         if proc.returncode not in (0, 1):
             raise RuntimeError(f"rg exited with {proc.returncode}")
         matches: list[Match] = []
+        found = 0  # the matches alone: the context lines around them do not count against the limit
         for line in out.decode("utf-8", errors="replace").splitlines():
             try:
                 event = json.loads(line)
             except json.JSONDecodeError:
                 continue
-            if event.get("type") != "match":
+            kind = event.get("type")
+            if kind != "match" and not (context and kind == "context"):
                 continue
             data = event["data"]
             rel = data["path"]["text"]
             rel = rel[2:] if rel.startswith("./") else rel
-            matches.append((rel, int(data["line_number"]), data["lines"]["text"].rstrip("\n")))
-            if len(matches) >= limit:
+            text = data["lines"]["text"].rstrip("\n")
+            matches.append((rel, int(data["line_number"]), f"-{text}" if kind == "context" else text))
+            found += kind == "match"
+            if found >= limit:
                 break
         return matches
 
@@ -197,9 +215,11 @@ class Grep:
         ignore_case: bool,
         file_glob: str,
         limit: int,
+        context: int = 0,
     ) -> list[Match]:
         rx = re.compile(pattern, re.IGNORECASE if ignore_case else 0)
         matches: list[Match] = []
+        found = 0  # the matches alone: the context lines around them do not count against the limit
         if target.is_file():
             base, files = target.parent, [target]
         else:
@@ -208,7 +228,7 @@ class Grep:
                 dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
                 files.extend(Path(dirpath) / name for name in sorted(filenames) if fnmatch.fnmatch(name, file_glob))
         for path in files:
-            if len(matches) >= limit:
+            if found >= limit:
                 break
             try:
                 if path.stat().st_size > MAX_TEXT_BYTES:
@@ -219,11 +239,23 @@ class Grep:
             if b"\0" in data[:8192]:
                 continue
             text = data.decode("utf-8", errors="replace")
-            for number, line in enumerate(text.split("\n"), start=1):
-                if rx.search(line):
-                    matches.append((os.path.relpath(path, base), number, line))
-                    if len(matches) >= limit:
-                        break
+            rel = os.path.relpath(path, base)
+            if not context:
+                for number, line in enumerate(text.split("\n"), start=1):
+                    if rx.search(line):
+                        matches.append((rel, number, line))
+                        found += 1
+                        if found >= limit:
+                            break
+                continue
+            # the lines within `context` of a match, in order — as rg's events come: one row per line,
+            # a context line marked '-', no gap marker between two runs that touch
+            lines = text.split("\n")
+            hits = [i for i, line in enumerate(lines) if rx.search(line)]
+            shown = sorted({j for i in hits[:limit] for j in range(max(0, i - context), min(len(lines), i + context + 1))})
+            for j in shown:
+                matches.append((rel, j + 1, f"-{lines[j]}" if j not in hits else lines[j]))
+            found += len(hits[:limit])
         return matches
 
 

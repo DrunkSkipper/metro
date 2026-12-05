@@ -240,7 +240,16 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   sends a plain search to the `Grep` tool over shell `rg` (read-only: no permission decision, runs
   beside its siblings) and says a pipeline is the shell's — 96 % of the 2,000 shell searches were
   pipelines or filters the tool cannot express (2026-12-05; the rule had addressed the other 76);
-  the Working rules turn a mental trace past a few dozen lines into an experiment (2026-12-03:
+  a **range is `Read`'s** (`offset`, `limit` — 50 % of all file reads were `sed -n`/`head` through the
+  shell, and its line numbers are the next edit's anchors), **a match is not a read** (before the
+  first `Update` to a file, `Read` the range — 66 refusals for a file never read, 62 of them
+  answered by a token re-read of at most 12 lines), **a check is a step** (lint and the narrow test
+  in one command, when a group of edits is in — checks were flat at 12–19 % of the steps of every
+  day under the old wording); the tools carry their own facts: `Read`'s description says what a
+  range is, `Grep` takes `context`, a failed anchor's error shows whole lines (they were cut at 100
+  characters and 35 of 70 were re-read anyway). The own-source block says a throwaway script is a
+  file under `notes/scratch/` (heredocs were flat at 45–56 a day against the memory rule). The
+  Working rules turn a mental trace past a few dozen lines into an experiment (2026-12-03:
   thinking was 64 % of all output tokens) — keep both, and the third with them: a long turn says
   where it stands, one line between calls when evidence changes the plan (2026-12-05: a 24-minute
   turn showed ten lines and the reader asked for `status`). The architecture map is a script,

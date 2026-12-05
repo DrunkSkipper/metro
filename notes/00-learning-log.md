@@ -2417,3 +2417,27 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the nine proposals (read a range with `Read`; a match is not a read; checks as a step; the
   failed anchor's error whole and whitespace-visible; `Read`'s description; `Grep` context lines;
   three rows in `turn-stats.py`; the instruction files' size and the heredoc rule — the user's).
+
+## 2026-12-05 — the prompts reworked on the numbers; a corrupted output; the effort carried
+- did: on "go with 1-7 as you planned, then 6, then for 8 see what can be done, for 9 - go with
+  scratch add": `Read`'s description (a range, several `Read`s in one step, read-only);
+  `_nearest` whole lines; `Grep.context` on both paths (`rg --json -C n` events and the fallback,
+  one contract: a `-` before a context line, no gap marker); the prompt rules (a range is `Read`'s,
+  a match is not a read, a check is a step); the scratch line in the own-source block; the three
+  `turn-stats.py` rows (checks per 100 steps, shell reads against `Read`, failed edits by kind). Then
+  "effort should be saved between restarts": `RESTART_EFFORT_ENV` (`06b0233`). Item 8 measured:
+  Architecture is 42.5k of the project file's 51k, the `sbx` section 9k of the global one's 17k, the
+  REPL bullet 12.5k and Telegram 8.2k — proposed to the user, not touched (their file).
+- learned: **a fact in a tool's description beats a rule in the prompt** — and the rule's failure
+  is read off the shell commands' shapes, not their count: the 2,498 shell reads were 27 % a plain
+  range (Read's exact job), 41 % several files at once, 32 % a pipeline or a fingerprint. **A result's
+  text is in the user message after the `tool_result` record** (208 of 208), so a script that classifies
+  refusals keeps the call by id until the message arrives. **`rg -n` is `-m n`**: `-{context}` was
+  "unrecognized flag -1" — the flag is `-C n`. **A corrupted output is a working hazard, not a
+  curiosity**: one oversized edit was cut off mid-argument and the turn produced a thousand garbage
+  tool calls; the one lasting trace was a doubled quote that made the tree not import. Rules taken:
+  an edit larger than a screen is several edits, and an import check after a malformed one.
+- broke: the tree did not import for some minutes (the doubled quote; fixed before any restart).
+- next: the fourth reading's targets — shell reads under 20 % of file reads, failed edits under 5 % of
+  `Update`s, checks under 10 per 100 steps — and the instruction files' trim, on the user's yes; the
+  recap rework (a new phase-2 item).

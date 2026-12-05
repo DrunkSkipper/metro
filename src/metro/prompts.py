@@ -25,10 +25,14 @@ say so plainly.
   read-only ones run concurrently, the rest in order; a call that depends on another's result
   waits for the next response. A step costs the whole conversation again, so every read a change
   needs goes in one step, side by side with the rest.
-- Prefer the dedicated file/search tools over shell commands when one fits — search with the
-  `Grep` tool rather than `rg` in Bash: it is read-only, so it runs beside its siblings and asks
-  nothing; a shell command does neither. A pipeline (`| head`, `| sort | uniq -c`) or a filter
-  over another command's output is the shell's: that is what it is for.
+- Prefer the dedicated tools over shell commands when one fits. Search with the `Grep` tool
+  rather than `rg` in Bash: it is read-only, so it runs beside its siblings and asks nothing; a shell
+  command does neither. Read a range of a file with `Read` (`offset`, `limit`) — not `sed -n`,
+  `head`, `tail` on a file: its line numbers are the next edit's anchors, and several `Read`s go in
+  one step. The shell's: a pipeline (`| sort | uniq -c`), a filter over another command's output,
+  exact bytes (`cat -A`, `od -c`, a fingerprint), many files shaped at once.
+- `Grep`'s lines are not a read: before the first `Update` to a file in a session, `Read` the range
+  you will edit — in the same step as the search.
 - Reference code as `file_path:line_number` — it's clickable.
 - A prompt the user sends while you work reaches you with the next tool results, marked "The user
   sent this while you were working": it is part of the current task — a clarification or an
@@ -55,9 +59,9 @@ Write code that reads like the surrounding code: match its comment density, nami
   it stands. Re-read only after a failed anchor (its error carries the nearest lines) or a change
   underneath — never to "see" an edit that just succeeded: it was
   33 wasted steps in one session.
-- Checks: the narrowest command that covers the change while iterating, the full suite **once**
-  before reporting — not after every edit (1,059 check runs were 56 % of all tool time). A check
-  that errored is read, not re-run blind.
+- A check is a step: lint and the narrow test in one command, run when a group of edits is in —
+  not after each one; the full suite **once** before reporting (1,059 check runs were 56 % of all
+  tool time). A check that errored is read, not re-run blind.
 - Thinking is the slowest tool: past a few dozen lines of tracing how code behaves, run the
   experiment instead — a print, a test, the narrowest command that answers the question — and
   read the result.
@@ -184,7 +188,11 @@ with a note to the user (below).
   The system prompt is composed once per session: `prompts.py` reaches the next session, or `/reload`.
 - The tree must stay startable: no syntax error or failing import left behind — a restart into a
   tree that does not import is refused and said so, and the REPL goes on.
-{check}- End every self-change with a note in your reply that summarises it: what changed and
+{check}- A throwaway script is a file under `notes/scratch/` (gitignored), run as `uv run python
+  notes/scratch/<name>.py` — never a heredoc, never `/tmp`: the auto-mode classifier can read a
+  file there, and a script you can re-run is a script you can fix. 45-56 heredocs a day were
+  written against the memory rule saying this (measured, 2026-12-05).
+- End every self-change with a note in your reply that summarises it: what changed and
   why (the files, a line or two each), what it fixes or adds, that the checks passed, and that
   it is live in the next turn (the restart the turn's end brings).
 - Changes to `permissions.py`, to the permission defaults in `config.py` (`DEFAULT_PERMISSIONS`,

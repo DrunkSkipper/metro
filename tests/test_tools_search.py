@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from metro.tools import ToolContext
-from metro.tools.search import Glob, Grep
+from metro.tools.search import MAX_CONTEXT, Glob, Grep
 
 
 def test_tool_names() -> None:
@@ -67,6 +67,34 @@ async def test_grep_content_and_files_modes(ctx: ToolContext, monkeypatch: pytes
     assert out.is_error and "Invalid regular expression" in out.content
     out = await Grep().run({"pattern": "x", "max_results": 0}, ctx)
     assert out.is_error
+
+
+@pytest.mark.parametrize("use_rg", [True, False])
+async def test_grep_context_lines_the_same_on_rg_and_the_fallback(ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, use_rg: bool) -> None:
+    """`context` adds that many lines before and after each match, a '-' before a context line's text —
+    the lines around a hit without another read (`sed -n X,Yp file | rg` was 112 shell calls with
+    -A/-B/-C in four days). One contract for both paths: rg's JSON events interleave match and
+    context in file order; the fallback builds the same rows."""
+    real = shutil.which("rg")
+    if use_rg and not real:
+        pytest.skip("rg not installed")
+    if not use_rg:
+        monkeypatch.setattr("shutil.which", lambda name: None if name == "rg" else shutil.which(name))
+    (ctx.root / "ctx.py").write_text("a\nb\nKEY\nc\nd\nKEY2\ne\n")
+    out = await Grep().run({"pattern": "KEY", "path": "ctx.py", "context": 1}, ctx)
+    rows = out.content.splitlines()
+    assert [r.split(":", 2)[1:] for r in rows] == [
+        ["2", "-b"],
+        ["3", "KEY"],
+        ["4", "-c"],
+        ["5", "-d"],
+        ["6", "KEY2"],
+        ["7", "-e"],
+    ]
+    out = await Grep().run({"pattern": "KEY", "path": "ctx.py", "context": 0}, ctx)
+    assert out.content.splitlines() == ["ctx.py:3:KEY", "ctx.py:6:KEY2"]  # none asked, none shown
+    out = await Grep().run({"pattern": "KEY", "path": "ctx.py", "context": MAX_CONTEXT + 1}, ctx)
+    assert out.is_error and "context must be" in out.content
 
 
 async def test_grep_respects_max_results(ctx: ToolContext) -> None:

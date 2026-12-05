@@ -52,8 +52,12 @@ class ReadFile:
     name = "Read"
     is_read_only = True
     description = (
-        "Read a text file from the local filesystem. Returns lines numbered `cat -n` style; "
-        "offset and limit are 1-based line numbers for large files. Reads outside the working "
+        "Read a text file or a range of it — `offset` the first line, `limit` how many (1-based). "
+        "The file a change will touch is read whole the first time; a range is for a large file, "
+        "for a known line, and for the text a failed edit's error pointed at. Lines are numbered "
+        "`cat -n` style: the numbers are the next edit's line references. Read-only, so it runs "
+        "beside its siblings — several `Read`s and `Grep`s go in one step — and asks nothing: a "
+        "shell command that prints a file (`sed -n`, `head`) does neither. Reads outside the working "
         "directory are allowed."
     )
     input_schema = schema(
@@ -280,7 +284,10 @@ def _at_lines(text: str, old: str, count: int) -> str:
 
 def _nearest(text: str, old: str) -> str:
     """The lines around the file's best match for a missing anchor: the retry copies the exact
-    text without a Read (turn-stats: 75 of phase 1's 156 tool errors were failed anchors)."""
+    text without a Read (turn-stats: 75 of phase 1's 156 tool errors were failed anchors). Whole
+    lines, indentation kept — they were cut at 100 characters and re-wrapped, and "copy the exact
+    text" could not be kept for a long one: 35 of the 68 anchors not found were followed by a Read
+    (2026-12-05)."""
     lines = text.split("\n")
     anchor = next((ln.strip() for ln in old.split("\n") if ln.strip()), "")
     if not anchor or len(lines) > 5000:
@@ -291,7 +298,7 @@ def _nearest(text: str, old: str) -> str:
         return "; re-read the file and copy the exact text"
     n = stripped.index(match[0]) + 1
     excerpt = "".join(f"{i:>6}\t{lines[i - 1]}\n" for i in range(max(1, n - 2), min(len(lines), n + 2) + 1))
-    return f"; the closest line is {n} — copy the exact text:\n{excerpt}"
+    return f"; the closest line is {n} — copy the exact text (as Read shows it, whole lines):\n{excerpt}"
 
 
 def _splice(text: str, spans: list[tuple[int, int, str]]) -> str:

@@ -391,6 +391,15 @@ driver. Phase 2 is three things the harness leans on others for:
       is the file's state, the narrowest check while iterating and the suite once — each its own
       bullet with the measured cost in it; "a step costs the conversation" kept for the reads rule.
       Accepted by the fourth reading against these numbers.
+      *Fourth reading (2026-12-05, 85 sessions, 275 turns, 7.5k steps), with the three new rows of
+      `turn-stats.py` — the targets for the next cut:* checks 15 per 100 steps (1,122 runs, 56 % of
+      tool time); **reads through the shell 50 % of all file reads** (2,498 range prints of a source
+      file against 2,489 `Read` calls); **failed edits 9 % of `Update` calls** (230 of 2,493: 70
+      anchors not found, 66 files not read first, 64 modified since read, 30 other). The reads cut
+      moved from the prompt to the tools (`Read`'s description says what a range is and that several
+      `Read`s go in one step; a failed anchor's error shows whole lines, cut at 100 characters before;
+      `Grep` takes `context`), and the prompt keeps one rule per fact: a range with `Read`, a match
+      is not a read, a check is a step.
 - [x] **The Telegram front-end's runtime lifecycle.** `telegram_ui.py` closes runtimes with a bare
       `aclose()` and writes the `session_end` record by hand on `/new` and `/cd` — not on `/resume`,
       not at shutdown — so the SessionEnd hooks never fire from a chat and the fire-and-forget hooks
@@ -477,6 +486,13 @@ driver. Phase 2 is three things the harness leans on others for:
       on those seams: the crawl (a per-frame preset fighting the rule), `G` not landing, whole
       answers vs streamed re-renders, the recap's anchor, the head-without-end frame. One owner for
       "where the window is and why", in rows; the viewer and the window share it. The user, 2026-12-04.
+- [ ] **Rework the recap message.** The end-of-turn `↳` line (`recap.py`) is a ledger of what the
+      turn's tool calls did — `files: a.py (+3 -1)`, `checks: ✓ make check`, `bash: docker ×2` — and
+      the day's turns show its limits: a recap that names no file when a write's summary does not,
+      a turn of repairs to the model's own scratch scripts reading like work, a `checks: ✓` on a
+      check that passed after three that errored. Rework it on a reading of what the user wants to
+      know at a turn's end: what changed in the tree, what was verified and what was not, and what
+      the turn cost (steps, the share that was repair). The user, 2026-12-05.
 
 ## Decisions log
 
@@ -635,6 +651,9 @@ driver. Phase 2 is three things the harness leans on others for:
 | 2026-12-05 | The busy heartbeat is a long poll, in both halves: the daemon's `wait_callbacks` holds `poll_telegram(busy=True)` up to `poll_seconds` for a tap (0 keeps the answer-at-once, for a client from before); the inbox races it against `kick`, called from the turn task's done callback (`Repl._turn_over`) | the user, yes to "a long-polling heartbeat would answer in about a second": until now the heartbeat returned at once and the inbox slept a pulse — a tap on the turn's own ask waited up to 30 s. Live across the rebuild: `busy poll_seconds=3` returned after 3.1 s, 0.0 s on the image of 12 h before; a 35 s long poll returns clean on the inbox's own client (`notes/scratch/poll_timeout_probe.py`) |
 | 2026-12-05 | Nothing to copy: the sleep hook is Claude Code's twin already (`~/.metro/settings.json`: `SessionStart → ~/.metro/hooks/claude-caffeinate.sh`, an identical script) and was running — `caffeinate -w <pid>`, and `pmset -g` says *sleep prevented by caffeinate* | the user: "there should be a hook copied, which prevents macbook from going to sleep while metro is active" — the 02:11 sleep was *Clamshell Sleep* (the lid closed, on battery), which no user-level assertion prevents; `sudo pmset -a disablesleep 1` would, and is not metro's to set. What metro owns is the turn's survival: the `ReadTimeout` mapping and the two rows above |
 | 2026-12-05 | A restart carries the live effort: `Repl._set_effort` keeps the level, `_restart` passes it as `RESTART_EFFORT_ENV` when it differs from the provider's default, the successor applies it and consumes the marker | the user: "effort should be saved between restarts" — a level picked with Ctrl-T lived on the provider in memory, and the auto-restart after a source-changing turn dropped it to the file's default (seen the same afternoon: `xhigh` for a measurement turn was gone at the next). A process-local carry, as the draft's: the config file is never rewritten |
+| 2026-12-05 | The reads cut is in the tools: `Read`'s description says what a range is and that several `Read`s go in one step; a failed anchor's error shows whole lines (`_nearest`: they were cut at 100 characters, re-wrapped); `Grep` takes `context` (lines before and after a match, a `-` before a context line, one contract on `rg` and the fallback) | the fourth reading's rows: reads through the shell were 50 % of all file reads (2,498 against 2,489), failed edits 9 % of `Update` calls — 35 of the 70 anchors-not-found followed by a re-read although the error showed the lines, cut where a long line could not be copied; 112 shell calls a four days used `-A/-B/-C`. A fact in a tool's description beats a rule in the prompt (the `cd` prefix fell from 97 % to 0.1 % when the Bash description said a command starts in the working directory) |
+| 2026-12-05 | The prompt keeps one rule per fact: a range with `Read` (`offset`, `limit`) and the shell's cases named; `Grep`'s lines are not a read; a check is a step; a throwaway script is a file under `notes/scratch/` in the own-source block | the system prompt is 83k chars a step and 82 % of it is the two instruction files; metro's own base is 9 %. The search rule covered 76 of 2,000 shell searches; checks were flat at 12–19 % of the steps of every day; heredocs flat at 45–56 a day against the memory rule. Every rule keeps a measured number; `turn-stats.py` has the three rows |
+| 2026-12-05 | A corrupted output: one oversized edit was cut off mid-argument and a run of garbage tool calls followed; a doubled quote it left in `tools/files.py` made the tree not import | the guard held (`git status`: nothing else touched; `search.py` was never written) — and the lesson is a working rule, not a memory note: an edit larger than a screen is several edits, and `python -c 'import metro.app'` after a malformed one. The auto-restart would have refused the tree and said so |
 
 ## Home (`~/.metro`)
 
