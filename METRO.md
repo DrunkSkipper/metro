@@ -495,7 +495,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `/restart` replaces the process by `metro --resume <id>` (`restart_argv`) between prompts only,
   the runtime closed as an exit closes it, the sources import-checked first (`startable`),
   `os.execve` with `RESTART_ENV`; the successor clears nothing, prints no banner, carries a draft
-  over (`RESTART_DRAFT_ENV`). The same happens by itself (`[repl] auto_restart`) at the end of a
+  over (`RESTART_DRAFT_ENV`) and the live effort (`RESTART_EFFORT_ENV`, when it differs from the
+  provider's default — Ctrl-T and `/effort` are per session no more; the user, 2026-12-05). The same
+  happens by itself (`[repl] auto_restart`) at the end of a
   turn that changed the package's `.py` files (`source_fingerprint`, `_restart_if_due`) — *during
   that turn*: the end against the turn's start (`_turn_sources`, set in `_turn`), never the last look:
   two REPLs share one tree, and against the last look the other's edits restarted this one on every

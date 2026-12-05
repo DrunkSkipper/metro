@@ -23,7 +23,7 @@ from prompt_toolkit.layout import ConditionalContainer
 from metro import __version__
 from metro.app import build_runtime, resume_runtime
 from metro.commands import parse_shell, parse_slash, shell_body
-from metro.config import Config, load_config
+from metro.config import EFFORT_LEVELS, Config, load_config
 from metro.layout import GLYPH
 from metro.repl import Repl
 from metro.session import find_session, list_sessions, read_records
@@ -2423,6 +2423,39 @@ async def test_a_restarted_successor_keeps_the_screen_and_says_so(tmp_path: Path
     assert f"restarted metro {__version__} · session {rt.session.id} · 0 turns · 2 messages" in text
     assert "resumed session" not in text and " via " not in text  # no resume, no banner
     assert "> first" not in text and "api turn" not in text
+
+
+async def test_a_restart_carries_the_live_effort_and_the_successor_starts_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user, 2026-12-05: "effort should be saved between restarts". A level picked live (Ctrl-T,
+    `/effort`) lived on the provider in memory, and the auto-restart that follows a turn which changed
+    the sources dropped it back to the file's default. It goes along through the environment, as the
+    draft does — only when it differs from what the successor would start with — and is consumed there."""
+    import metro.repl as repl_mod
+
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(os, "execve", lambda p, a, e: calls.append((p, list(a), dict(e))))
+    monkeypatch.setattr(sys, "argv", ["metro", "--no-mcp"])
+    monkeypatch.setattr(repl_mod, "startable", lambda root: None)
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("one")]))
+    rt.mcp = FakeMCP()
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    default = cfg.active_provider().effort
+    assert default in EFFORT_LEVELS  # the fixture's own premise
+    await repl._restart("test")
+    assert calls[0][2] == {**os.environ, repl_mod.RESTART_ENV: "1"}  # untouched: the default needs no carry
+    repl._set_effort("high" if default != "high" else "low")
+    await repl._restart("test")
+    assert calls[1][2][repl_mod.RESTART_EFFORT_ENV] == repl.model.effort != default
+    # the successor: the carried level is applied at its start and the marker is consumed
+    monkeypatch.setenv(repl_mod.RESTART_EFFORT_ENV, repl.model.effort)
+    monkeypatch.setenv(repl_mod.RESTART_ENV, "1")
+    rt2 = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    repl2 = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt2, out=io.StringIO(), history=None)
+    assert repl2.model.effort == repl.model.effort and repl2.restart_effort == repl.model.effort
+    assert repl_mod.RESTART_EFFORT_ENV not in os.environ
+    assert repl2.cfg.active_provider().effort == default  # the file is not rewritten: the carry is per restart
 
 
 async def test_under_scroll_metro_the_stream_stays_empty_and_the_window_holds_the_transcript(tmp_path: Path) -> None:

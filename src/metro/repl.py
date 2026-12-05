@@ -112,6 +112,7 @@ _QUIT_AGAIN_S = 3.0  # Ctrl-C or Ctrl-D on an empty prompt warns once; the secon
 COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
 RESTART_ENV = "METRO_RESTART"  # set by a restarting metro for its successor: it skips drawing the transcript again
 RESTART_DRAFT_ENV = "METRO_RESTART_DRAFT"  # … and the draft that was on the line, seeded into the successor's buffer
+RESTART_EFFORT_ENV = "METRO_RESTART_EFFORT"  # … and the effort the user picked live (Ctrl-T, /effort): the successor starts there
 
 
 def source_fingerprint(sources: Path | None) -> dict[str, tuple[int, int]] | None:
@@ -245,6 +246,7 @@ class Repl:
         self.rt.loop.on_activity = self._on_activity  # an injected runtime (tests) reports too
         self.restarted = bool(os.environ.pop(RESTART_ENV, None))  # a restart's successor: the transcript is on screen
         self.restart_draft = os.environ.pop(RESTART_DRAFT_ENV, None)  # what was on the line when the predecessor exec'd
+        self.restart_effort = os.environ.pop(RESTART_EFFORT_ENV, None)  # the predecessor's live effort, when the user had moved it
         self.restart_command = restart_command  # what `os.execve` runs; None = `restart_argv` (the pty fixture names its own child)
         own = own_checkout()
         self._sources_dir = sources_dir if sources_dir is not None else (own / "src" / "metro" if own is not None else None)
@@ -263,6 +265,11 @@ class Repl:
             mode=cfg.permission_mode,
             ctx_limit=pc.context_limit,
         )
+        if self.restart_effort in EFFORT_LEVELS:
+            # a restart's successor starts at the effort the user had picked live, not the file's default
+            # (the user, 2026-12-05: "effort should be saved between restarts")
+            self.rt.provider.effort = self.restart_effort
+            self.model.effort = self.restart_effort
         # a resumed transcript already carries context, totals and turns: show them from the start
         self.model.resume_from(self.rt.loop)
         # The prompt's bottom toolbar is the status line; output must reach patch_stdout, so the
@@ -1039,11 +1046,13 @@ class Repl:
         self.cfg = replace(self.cfg, editing_mode=mode)
 
     def _set_effort(self, level: str) -> None:
+        """The live effort: read per request, so a running turn picks it up too."""
         if level not in EFFORT_LEVELS:
             self.printer.message(f"effort must be one of {', '.join(EFFORT_LEVELS)}")
             return
-        self.rt.provider.effort = level  # read per request, so a running turn picks it up too
+        self.rt.provider.effort = level
         self.model.effort = level
+        self.restart_effort = level  # a restart hands it to the successor (the user, 2026-12-05: "effort should be saved between restarts")
         self._invalidate()
 
     def _invalidate(self) -> None:
@@ -1759,7 +1768,13 @@ class Repl:
         self.restart_draft = (self.pt.default_buffer.text or None) if carry_draft else None
         self.printer.note(f"restarting metro ({why})" + (f" · session {sid}" if sid else ""))
         argv = list(self.restart_command) if self.restart_command is not None else restart_argv(sid)
-        carry = {RESTART_ENV: "1", **({RESTART_DRAFT_ENV: self.restart_draft} if self.restart_draft else {})}
+        # the live effort goes along when the user had moved it off what the successor would start with
+        effort = self.model.effort
+        carry = {
+            RESTART_ENV: "1",
+            **({RESTART_DRAFT_ENV: self.restart_draft} if self.restart_draft else {}),
+            **({RESTART_EFFORT_ENV: effort} if effort in EFFORT_LEVELS and effort != self.cfg.active_provider().effort else {}),
+        }
         try:
             os.execve(argv[0], argv, {**os.environ, **carry})
         except OSError as e:
