@@ -314,18 +314,6 @@ driver. Phase 2 is three things the harness leans on others for:
       own) — quitting leaves the conversation selectable as the `terminal` mode's did. Done
       2026-12-03: the acceptance above is met (19 pty scenarios on the window, the scrollback four
       on `terminal`).
-- [ ] **metro's own API client.** `provider/` is the one module that imports `anthropic`, and the SDK
-      decides a lot metro then works around: the `[1m]`-suffix alias quirk, the `[1m]`-less ids Z.ai
-      wants, the buffered tool-input streaming Z.ai does, the parsed-event names (`message_start` vs
-      `raw_message_start`), retries metro already owns (`ProviderError.retryable`, `max_retries=0`),
-      the error shapes `metro doctor` probes by hand. Phase 2: an inventory of what the SDK is used for
-      (the stream call and its event union, the auth headers, `cache_control` placement, the thinking
-      and `output_config.effort` fields, the message types `block_to_dict`/`block_from_dict` already
-      translate), then a client of metro's own over `httpx2` — SSE parsing, the event shapes as
-      `types.py` events, bearer / `x-api-key`, the error classification `ProviderError` already carries —
-      and the `anthropic` dependency dropped; an OpenAI-compatible provider becomes a second
-      `provider/` module on the same client. Accepted when `metro doctor` reports the same findings
-      against zai and anthropic with the SDK uninstalled.
 - [ ] **Turn economy — what the phase-1 transcripts show, and the cuts.** `notes/turn-stats.py` over the 40
       sessions of phase 1 (95 user turns, ~3.1k API steps, ~3.7k tool calls, 23 h wall): a turn costs its
       steps, not its output — every step re-sends the whole context (median 144k tokens, p90 432k; ~780M
@@ -534,6 +522,25 @@ driver. Phase 2 is three things the harness leans on others for:
       lines, cut at a sentence) — measured first: 116 of 135 final messages already named what is
       open or ready in their first sentences. No second model call. Telegram's receipt carries the
       count alone, its answer being the message above.
+
+## Product phase 3 — the feature list
+
+The items that outgrew phase 2 (the user, 2026-12-05: "move metro api client to phase 3").
+
+- [ ] **metro's own API client.** `provider/` is the one module that imports `anthropic`, and the SDK
+      decides a lot metro then works around: the `[1m]`-suffix alias quirk, the `[1m]`-less ids Z.ai
+      wants, the buffered tool-input streaming Z.ai does, the parsed-event names (`message_start` vs
+      `raw_message_start`), retries metro already owns (`ProviderError.retryable`, `max_retries=0`),
+      the error shapes `metro doctor` probes by hand. An inventory of what the SDK is used for
+      (the stream call and its event union, the auth headers, `cache_control` placement, the thinking
+      and `output_config.effort` fields, the message types `block_to_dict`/`block_from_dict` already
+      translate, and — since 2026-12-05 — the server-side `web_fetch`/`web_search` tool declarations,
+      whose `mcp_tool_use`/`mcp_tool_result` blocks must arrive as `RawBlock`s), then a client of
+      metro's own over `httpx2` — SSE parsing, the event shapes as
+      `types.py` events, bearer / `x-api-key`, the error classification `ProviderError` already carries —
+      and the `anthropic` dependency dropped; an OpenAI-compatible provider becomes a second
+      `provider/` module on the same client. Accepted when `metro doctor` reports the same findings
+      against zai and anthropic with the SDK uninstalled.
 
 ## Decisions log
 
