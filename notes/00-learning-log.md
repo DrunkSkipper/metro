@@ -2298,9 +2298,10 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   in, every finding dropped with the call (the cap path had kept its findings since 12-03, the
   provider-death path never had); brief length was not the variable (1,300–2,200-char briefs ran
   as long as 6,000-char ones: 310 s against 354 s mean); the Grep-over-shell-`rg` nudge was a rule
-  for 76 of 2,000 shell searches (96 % are pipelines or filter another command's output); all 375
-  re-reads after an edit were partial reads sourcing the next `Update`'s anchor, 55 % followed by
-  one. Then: `LoopError.kind` (`types.py`, `loop.py`); `tools/agent.py` hands back what a
+  for 76 of 2,000 shell searches (96 % are pipelines or filter another command's output); the 375
+  reads after an edit were all partial — *read that afternoon as waste, and that reading was wrong:*
+  29 % were first reads of the next region, and most of the rest followed a failed edit (the next
+  entry). Then: `LoopError.kind` (`types.py`, `loop.py`); `tools/agent.py` hands back what a
   sub-agent wrote when it ends early (`_notes`, `_so_far`: a result for a provider failure, an error
   with the notes on it for a fault or a cancel) and tells it its step budget (`BUDGET_NOTE`);
   `SUBAGENT_PROMPT` rewritten (no shell, cannot ask, a finding written down as it is confirmed,
@@ -2389,3 +2390,30 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   `kick` for a `/btw` that outlives a turn; the headless front-end's `pulse` still asks
   `poll_seconds=0` (at once) — it could long-poll the same way; Claude's `Stop → send-to-telegram.sh`
   is the one hook not copied (a *typed* turn's report to the chat too) — the user's call.
+
+## 2026-12-05 — the prompts' costs, rule by rule
+- did: on "continue with prompts design": every rule of the system prompt against the 84 sessions
+  (`notes/scratch/prompt_size.py`, `prompt_rules.py`, `prompt_probe.py`), then a design as nine
+  proposals, each with its number — none applied yet (the user's yes per item). Corrected the
+  morning's reading of the 375 reads after an edit.
+- learned: **the system prompt is 83k chars ≈ 23k tokens a step, and 82 % is the two instruction
+  files** (61 % the project `METRO.md`, 21 % the global one); metro's base prompt is 9 %, memory and
+  skills 9 %, the tools 2k tokens. **A fact in a tool's description beats a rule in the prompt**: the
+  `cd` prefix fell from 97 % of Bash calls (12-02) to 0.1 % (12-04) once the Bash description said a
+  command starts in the working directory. **The Read tool loses 49 % of the file reads to the
+  shell**: 2,204 range prints of source files in four days (`sed -n`, `head`, `tail`) against 2,296
+  `Read` calls in eight — 27 % a plain range of one file (Read's exact equivalent), 41 % several
+  files at once, 32 % piped into a filter or a fingerprint (`md5`, `od -c`, `cat -A`: exact bytes
+  after a failed anchor). **The failed edit is the lever, not the re-read**: 281 failed edits = 3.8 %
+  of all steps — 70 "not read in this session" (62 answered by a re-read of at most 12 lines: edit
+  from a Grep hit, refused, read three lines, retry), 64 "modified since read", 68 anchors not found
+  (35 re-read although the error shows the lines — they are **cut at ~100 characters**, so "copy the
+  exact text" cannot be kept for a long line). **A metric read as waste was mostly right behaviour**
+  (29 % of the reads after an edit were first reads of the next region). Flat and unmoved by their
+  rules: checks 12–19 % of the steps of every day; heredocs 45–56 a day since the memory rule. **A
+  probe that judges "the next step" at result time finds nothing**: the next step's calls are not in
+  the record yet — judge at `turn_end`.
+- broke: nothing.
+- next: the nine proposals (read a range with `Read`; a match is not a read; checks as a step; the
+  failed anchor's error whole and whitespace-visible; `Read`'s description; `Grep` context lines;
+  three rows in `turn-stats.py`; the instruction files' size and the heredoc rule — the user's).
