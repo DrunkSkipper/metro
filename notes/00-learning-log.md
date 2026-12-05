@@ -2478,3 +2478,25 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - broke: nothing. Two syntax slips in one new test (a `]` for a `}`, a bare `assert x :=`), each
   caught by the parser before any run.
 - next: the instruction files' trim, on the user's yes; the recap rework; the fourth reading's targets.
+
+## 2026-12-05 — the instruction files trimmed
+- did: on "go with prompt trim": the project `METRO.md` 52.9k → 46.5k (REPL 12.7k → 8.7k, Telegram
+  9.1k → 7.0k, Prompts' measured numbers out, the header states the rule: invariants and traps here,
+  measurements and stories in the README's log); the global one 17.3k → 11.9k (the `sbx` recipes moved
+  verbatim to the skill `sbx-labs`, the rules kept). The prompt: 83.1k → 74.6k chars. `trim_final.py`:
+  20 identifiers left the prompt, each in the README/log or still in the code. `make check`: 539.
+- learned: **a splice's end bound is searched after its start** — `next(… startswith("## "))` over the
+  whole file matched the heading *above*, the slice re-inserted the head, and the global `METRO.md`
+  grew from 17.3k to 24.7k with four GitLab-MR rules gone. Caught by reading the script's own
+  "removed 0 lines". **A file outside git has a twin**: `~/.claude/CLAUDE.md` is a frozen copy of the
+  global file's text — a line-by-line diff against it named the exact loss, and the file's own good
+  copy (the duplicated head) was the material to rebuild from. **A trim is verified by what left**:
+  the identifier diff of old against new, each one looked up — not by the size that came out. And
+  **the two files' division of labour**: the REPL and Telegram bullets were 22k of the 44k because
+  every day's story landed in them; the rule (a sentence) and its date (a parenthesis) stay, the
+  narrative does not.
+- broke: the global `METRO.md` was wrong for some minutes (duplicated head, four rules missing) —
+  repaired in this turn, every line verified against the twin.
+- next: the recap rework; the fourth reading's targets (shell reads under 20 %, failed edits under 5 %,
+  checks under 10 per 100 steps); `CLAUDE.md` is a frozen copy and still carries the untrimmed text
+  — the user refreshes it when wanted, never mirrored.
