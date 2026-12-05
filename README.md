@@ -496,12 +496,19 @@ driver. Phase 2 is three things the harness leans on others for:
       and never from the shell; the same permission rule as the Bash call it replaces (never a
       silent push). The user, 2026-12-05: "Git tool should cover all git operations, including just
       commit."
-- [ ] **A web tool: search and fetch, and a docker MCP if there is one.** A URL in the transcripts
-      is read through `curl` in Bash (one ask each) and a search is not possible at all. To
-      investigate (the user, 2026-12-05): whether a docker MCP server worth its keep exists —
-  `docker ps`/`logs`/`inspect` are allowed in Bash since 12-05, so it would have to add more than
-      that — and a web search/fetch tool, bought (an MCP server) or built (an HTTP GET cut to text,
-      the fetch half is a morning). No test runner tool: one per project (the user).
+- [x] **A docker MCP — investigated, not worth it** (2026-12-05). Two servers exist: one abandoned
+      (`QuantGeekDev/docker-mcp`, last pushed 2024-12), one active but all-or-nothing
+      (`ckreiling/mcp-server-docker`, 761 stars: the Docker socket mounted, `build_image`,
+      `create_container`, `create_network`, `create_volume`, `docker_compose`, and no tool filter or
+      read-only mode). The read-only queries it would replace — `docker ps/logs/images/inspect` — are
+      allowed in Bash since 12-05; the rest is power the model should not have unasked. Closed.
+- [ ] **A web tool: fetch, then search.** A URL in the transcripts is read through `curl` in Bash (one
+      ask each) and a search is not possible at all. The split, after the investigation (2026-12-05):
+      **the fetch half is built in-house** — an HTTP GET cut to text, read-only, no key, no
+      third-party process (a morning); **search is the only part worth buying**, and it needs a key
+      (Brave's free tier, Tavily, Exa — the user's to pick). The registry's index was not exhaustively
+      paged in the survey (`notes/scratch/mcp_survey*.py`), so "no server found" is not claimed.
+  No test runner tool: one per project (the user).
 - [ ] **The transcript viewer: a full architecture sweep.** The scroll mechanics live in four
       places — `Repl._conversation*` (the rows, the memo, `_convo_first`, `following`),
       `layout.ConversationControl` (the per-frame read), `transcript._Pager` (the Ctrl-O viewer's own
