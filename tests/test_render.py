@@ -525,16 +525,19 @@ def test_replay_draws_a_loaded_transcript_as_the_live_repl_did(monkeypatch: pyte
     assert plain.startswith("⚙ compacted — the summary the context carries:\nEarlier: the setup.\n> first\nWorking on it.\n")
     assert f"{OK}●" in text and f"{ERR}●" in text and "\x1b[1m●" not in text  # finished at once, never bold
     assert "● Bash (echo ok)\n● Bash (false)\n  ⎿ ok\n    1.2s\n  ✗ Permission denied: nope\n\n" in plain
-    # each turn closes with its usage line and its recap: the count of its tool calls (a failed one is
-    # the one fact the count alone hides), then the answer's own opening — under the receipt
+    # each turn closes with its usage line and its recap: the question asked, the count of its tool
+    # calls (a failed one is the one fact the count alone hides), then the answer's own opening —
+    # under the receipt
     assert (
         "All done.\nin 150  · out 15  · ctx 60/1.0M  · 2 api turns  · 12.0s  · $150.0000\n"
-        "  ↳ 2 tool calls · 1 failed\n  ↳ All done.\n> second\n" in plain
+        "  ↳ asked: first\n  ↳ 2 tool calls · 1 failed\n  ↳ All done.\n> second\n" in plain
     )
     rows = plain[plain.index("● Write (") :].split("\n")
     assert rows[1] == "  ⎿ Created f (1 line)" and rows[2].startswith("  ╭") and "│" in rows[3]  # the diff as its box
-    # the turn closes with its usage line, the count, the answer's opening
-    assert plain.endswith("in 20  · out 5  · ctx 13/1.0M  · 2 api turns  · 5.0s  · $20.0000\n  ↳ 1 tool call\n  ↳ Written.\n")
+    # the turn closes with its usage line, the question, the count, the answer's opening
+    assert plain.endswith(
+        "in 20  · out 5  · ctx 13/1.0M  · 2 api turns  · 5.0s  · $20.0000\n  ↳ asked: second\n  ↳ 1 tool call\n  ↳ Written.\n"
+    )
     assert "a plan" not in plain  # the thinking is Ctrl-O's
     assert "Session status" not in plain and "not typed by the user" not in plain  # the hook's context too
 

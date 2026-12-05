@@ -744,9 +744,9 @@ def run_metro_resume(width: int = 80, height: int = 17, *, timeout: float = 60.0
         # count, the answer's opening) under it — the last row before the block (the user, 2026-12-03)
         at = next(i for i, row in enumerate(rows) if row.startswith("resumed session"))
         assert (
-            rows[at - 3].startswith("in ")  # the usage line, the turn's two recap rows under it
-            and "2 api turns" in rows[at - 3]
-            and rows[at - 2 : at] == ["  ↳ 1 tool call", "  ↳ All **good**."]
+            rows[at - 4].startswith("in ")  # the usage line, the turn's three recap rows under it
+            and "2 api turns" in rows[at - 4]
+            and rows[at - 3 : at] == ["  ↳ asked: run the command", "  ↳ 1 tool call", "  ↳ All **good**."]
             and rows[at + 1].startswith("─")
         )
         t.type("/exit")

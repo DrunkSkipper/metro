@@ -78,5 +78,50 @@ def test_the_recap_sits_on_the_turn_s_answer_once_never_on_a_call() -> None:
     results = Message(role=Role.USER, content=[ToolResultBlock(tool_use_id="toolu_1", content="ok", summary="Updated a.py (+2 -1)")])
     answer = Message(role=Role.ASSISTANT, content=[TextBlock("Committed as `abc1234`. Not pushed.\n\nMore.")])
     assert turn_recaps([user_message("go"), call, results]) == {}  # open: no recap under the call
-    assert turn_recaps([user_message("go"), call, results, answer]) == {3: ["1 tool call", "Committed as `abc1234`. Not pushed."]}
-    assert recap_lines([user_message("go"), answer]) == []  # no calls: no count, and no rows at all
+    assert turn_recaps([user_message("go"), call, results, answer]) == {
+        3: ["asked: go", "1 tool call", "Committed as `abc1234`. Not pushed."]
+    }
+    assert recap_lines([user_message("go"), answer], "go") == []  # no calls: no count, and no rows at all
+
+
+def test_the_question_is_the_turn_s_prompt_the_user_s_words() -> None:
+    """The user, 2026-12-05: "what was the question being answered should be included". The recap's
+    first row is the prompt that started the turn — the first non-empty line of it, verbatim, cut at a
+    sentence past 200 characters; a `> ` quote and a slash command are kept as written."""
+    from metro.recap import question_line, turn_recaps
+
+    assert question_line("rework the recap — cut the verbose data") == "asked: rework the recap — cut the verbose data"
+    assert question_line("\n\n  status  \n") == "asked: status"  # the first non-empty line, stripped
+    assert question_line("/effort high") == "asked: /effort high"
+    assert question_line("> a prompt quoted from elsewhere\n> second line") == "asked: > a prompt quoted from elsewhere"
+    long = "First thing. " + "detail " * 50
+    assert question_line(long) == "asked: First thing."  # the sentence's end, not the 1,200-char line
+    assert question_line("   ") is None
+    call = Message(role=Role.ASSISTANT, content=[use(1, "Read", path="a.py")])
+    back = Message(role=Role.USER, content=[ToolResultBlock(tool_use_id="toolu_1", content="x", summary="x")])
+    done = Message(role=Role.ASSISTANT, content=[TextBlock("It is a.py.")])
+    assert turn_recaps([user_message("what is in a.py?"), call, back, done]) == {
+        3: ["asked: what is in a.py?", "1 tool call", "It is a.py."]
+    }
+
+
+def test_a_turn_whose_only_tools_were_the_endpoint_s_has_the_summary_and_no_count() -> None:
+    """Z.ai's server-side `web_search` comes back as a `RawBlock` pair in the answer (2026-12-05): not a
+    `ToolUseBlock`, so there is no count — but the turn did work, and its answer is worth its line."""
+    from metro.recap import recap_lines
+    from metro.types import RawBlock
+
+    answer = Message(
+        role=Role.ASSISTANT,
+        content=[
+            RawBlock("mcp_tool_use", {"type": "mcp_tool_use", "id": "s1", "name": "webReader"}),
+            RawBlock("mcp_tool_result", {"type": "mcp_tool_result", "tool_use_id": "s1"}),
+            TextBlock("3.14.10 was released on October 25, 2026.\n\nThe detail."),
+        ],
+    )
+    assert recap_lines([user_message("latest python?"), answer], "latest python?") == [
+        "asked: latest python?",
+        "3.14.10 was released on October 25, 2026.",
+    ]
+    talk = Message(role=Role.ASSISTANT, content=[TextBlock("Just talking.")])
+    assert recap_lines([user_message("hi"), talk], "hi") == []  # no work of any kind: no rows, as before

@@ -56,6 +56,7 @@ from metro.telegram_mcp import ASK_DESCRIPTION, POST_STATUS_DESCRIPTION, Telegra
 log = logging.getLogger("metro.telegram")
 
 SESSION_TTL_S = 600  # a session silent for this long leaves /sessions
+BUSY_TTL_S = 3600  # a busy one is kept this long: its turn is not the daemon's to time out
 SENT_MAX = 4000  # message ids remembered for reply-to routing; older replies fall to the default
 ROUTED_TIMEOUT_S = 120  # an update nobody claims for this long is answered in the chat: no instance picked it up
 MENU_ATTEMPTS = 5  # `setMyCommands` at start: retried with a backoff, in a task of its own
@@ -315,8 +316,12 @@ class Sessions:
             self.table[session]["busy"] = False
 
     def live(self, chat_id: str | None = None) -> list[tuple[str, dict[str, Any]]]:
+        # a busy session's liveness outlives the idle TTL: it is in a turn, and a turn can be long — its
+        # heartbeat keeps it fresh, but one missed beat past 600 s must not make its chat's messages
+        # "routed to nobody" (2026-12-05: a mid-turn message was swept as unclaimed after two minutes
+        # because the daemon had aged its session out). A busy row is kept for BUSY_TTL_S.
         now = time.monotonic()
-        for s in [s for s, v in self.table.items() if now - v["last_seen"] > self.ttl]:
+        for s in [s for s, v in self.table.items() if now - v["last_seen"] > (BUSY_TTL_S if v.get("busy") else self.ttl)]:
             del self.table[s]
         return [(s, v) for s, v in self.table.items() if chat_id is None or v["chat_id"] == chat_id]
 

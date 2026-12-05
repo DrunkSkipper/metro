@@ -35,6 +35,11 @@ from metro.types import (
 
 RETRYABLE_STATUS = {408, 409, 429, 500, 502, 503, 504, 529}
 RETRYABLE_ERROR_TYPES = {"overloaded_error", "api_error", "rate_limit_error", "timeout_error"}
+# the endpoint's own tools (ProviderConfig.server_tools): run server-side, their blocks in the answer
+SERVER_TOOLS = {
+    "web_fetch": {"type": "web_fetch_20250910", "name": "web_fetch", "max_uses": 5},
+    "web_search": {"type": "web_search_20250305", "name": "web_search", "max_uses": 5},
+}
 
 
 def describe(e: BaseException) -> str:
@@ -119,6 +124,7 @@ class AnthropicProvider:
         effort: str = "medium",
         http_client: Any = None,
         timeout: Any = None,
+        server_tools: tuple[str, ...] = (),
     ) -> None:
         self._client = AsyncAnthropic(
             api_key=api_key,
@@ -132,6 +138,7 @@ class AnthropicProvider:
         self.thinking = thinking
         self.effort = effort  # output_config.effort; read per request so the REPL can change it live
         self.utility_effort = "low"  # complete(): the classifier and compaction summaries
+        self.server_tools = tuple(server_tools)  # the endpoint's own: declared, never run here
 
     async def close(self) -> None:
         await self._client.close()
@@ -160,6 +167,8 @@ class AnthropicProvider:
             "messages": to_sdk_messages(messages, cache_last=self.cache_control),
         }
         sdk_tools = to_sdk_tools(tools)
+        for name in self.server_tools:
+            sdk_tools.append(SERVER_TOOLS[name])
         if sdk_tools:
             params["tools"] = sdk_tools
         if self.thinking:

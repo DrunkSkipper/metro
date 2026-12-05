@@ -165,8 +165,12 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     y = input_y(shots["turn"])
     assert y == len(rows(shots["turn"])) - 4  # rule / input / rule / toolbar / hint row
     window = rows(shots["turn"])[: y - 1]
-    assert "done" in "\n".join(window) and "api turn" in window[y - 4]  # the usage line, the recap's two rows under it, the block
-    assert window[y - 3 : y - 1] == ["  ↳ 2 tool calls · 1 failed", "  ↳ done"]  # the recap: the count, then the answer's opening
+    assert "done" in "\n".join(window) and "api turn" in window[y - 5]  # the usage line, the recap's three rows under it, the block
+    assert window[y - 4 : y - 1] == [
+        "  ↳ asked: run the two commands",
+        "  ↳ 2 tool calls · 1 failed",
+        "  ↳ done",
+    ]  # the recap: the question, the count, then the answer's opening
     open_ = shots["open"]
     assert input_y(open_) == y and input_row(open_) == "› /"  # noqa: RUF001 — the block stays
     assert "effort medium" in (toolbar(open_) or "")
@@ -179,13 +183,17 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
         "  /exit             leave the REPL ↓",
     ]  # alphabetical, six rows, ↓ = the list continues below
     assert above_rule(open_) == full
-    # the output above gave way: three rows of the transcript remain above the list — the usage line
-    # and the recap's two (the answer itself has scrolled off; its opening, quoted by the recap, remains)
-    assert rows(open_)[:3] == [
-        "in 300  · out 10  · ctx 155/1.0M  · cache 100  · 2 api turns  · 0.0s",
-        "  ↳ 2 tool calls · 1 failed",
-        "  ↳ done",
-    ]
+    # the output above gave way: the recap's three rows are all of the transcript left above the list
+    # (the answer and its usage line have scrolled off; the question, the count and the opening remain)
+    assert (
+        rows(open_)[:3]
+        == [
+            "  ↳ asked: run the two commands",
+            "  ↳ 2 tool calls · 1 failed",
+            "  ↳ done",
+        ]
+        and rows(open_)[3] == full[0]
+    )
     narrowed = shots["narrowed"]
     assert input_row(narrowed) == "› /e"  # noqa: RUF001
     # two rows hugging the rule; the four rows above them are the window's again (under `terminal`
@@ -348,15 +356,15 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
     assert " x = 1" in followed
     assert "Plan first." in "\n".join(r["shots"]["thinking"].display) and "q / Ctrl-O closes" in "\n".join(r["shots"]["viewer"].display)
     resumed: dict[str, Any] = _fixture().run_metro_resume(
-        80, 20
-    )  # the transcript, its recap (two rows), the resumed line after it, the block
+        80, 21
+    )  # the transcript, its recap (three rows), the resumed line after it, the block
     rows_ = rows(resumed["shots"]["resumed"])
     assert "> run the command" in rows_ and "⎿ ok" in rows_ and " x = 1" in rows_ and "2 api turns" in "\n".join(rows_)
     # a restart under the default: the successor is a fresh screen whose window has the transcript, the
     # `restarted` note under it, nothing in the scrollback
     restarted: dict[str, Any] = _fixture().run_metro_restart(
-        80, 17
-    )  # the echo, the call, its result, the answer, the usage line, the recap's two rows, the line
+        80, 18
+    )  # the echo, the call, its result, the answer, the usage line, the recap's three rows, the line
     assert not any(row.strip() for row in restarted["scrolled_rows"])
     again = rows(restarted["shots"]["restarted"])
     assert "> edit the sources" in again and "● Bash (mkdir" in "\n".join(again)
@@ -365,8 +373,8 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
     # lands; as a head note it scrolled away above it (the user, 2026-12-03)
     at = next(i for i, row in enumerate(again) if row.startswith("restarted metro 0.1.0 · session "))
     assert (
-        again[at - 3].startswith("in 300")
-        and again[at - 2 : at] == ["  ↳ 1 tool call", "  ↳ done"]  # the recap: the count, then the answer's opening
+        again[at - 4].startswith("in 300")
+        and again[at - 3 : at] == ["  ↳ asked: edit the sources", "  ↳ 1 tool call", "  ↳ done"]  # the question, the count, the opening
         and again[at + 1].startswith("─")
         and "1 turns · 4 messages" in again[at]
     )
@@ -571,7 +579,7 @@ def test_ctrl_o_while_a_turn_runs_shows_it_live_and_keeps_the_repl_clean() -> No
     assert (
         closed.count("late") == 2 and "closes" not in closed
     )  # the answer once, its opening quoted once more by the recap; no viewer remnant
-    assert "  ↳ the **late** answer" in closed and closed.count("↳") == 2  # the count, then the answer's own words
+    assert "  ↳ the **late** answer" in closed and closed.count("↳") == 3  # the question, the count, then the answer's own words
     assert "⎿" in closed  # the result the REPL held while the viewer was open
 
 

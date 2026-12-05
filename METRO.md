@@ -299,7 +299,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
   `~/.metro/settings.json`'s `env`. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
   endpoint (bearer auth, `thinking={"type": "adaptive", …}` — without it reasoning leaks into the
-  text channel; `cache_control=False` — accepted but never reports cache reads). `[status]` is the
+  text channel; `cache_control=False` — accepted but never reports cache reads) and **its own
+  server-side tools** (`ProviderConfig.server_tools`, zai's default `web_fetch` + `web_search`: the
+  endpoint runs them, and their blocks come back as a `mcp_tool_use`/`mcp_tool_result` pair in the
+  same message — `RawBlock`s to metro, never answered by it, since `tool_uses()` sees no
+  `ToolUseBlock`; a fetch and a search with no key but the provider's, nothing run on this side; the
+  user: "z.ai has built in fetch tool - try that", 2026-12-05). `[status]` is the
   toolbar `StatusTheme`; `[markdown] code_theme` drives rich code blocks. `[providers.<name>]
   effort` (`EFFORT_LEVELS`, default `medium` — thinking was 64 % of output tokens at `high`) is
   sent as `output_config.effort` per streamed request, read per request so the REPL can change it
@@ -334,7 +339,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   taps (an ask waits on them) and none of its messages — gets `typing` in its chat every 4 s (its
   own `_typer` task: the poller sits in a 25 s long poll) and outlives the TTL; a message nobody
   takes is answered, not lost (`Router.orphaned`: its session left the TTL; `expired`: unclaimed for
-  120 s — a sweep between polls). **A taken record is acknowledged by the next poll**
+  120 s — a sweep between polls). **A busy session outlives the idle TTL** (`Sessions.live`: a row
+  that said `busy` is kept `BUSY_TTL_S`, an hour; an idle one goes at `SESSION_TTL_S`) — until
+  2026-12-05 a turn whose beats had stopped for ten minutes aged out mid-turn, its chat's default no
+  longer counted, a message sent mid-turn was "routed to nobody" and the sweep answered it two minutes
+  later. **A taken record is acknowledged by the next poll**
   (`Router.take(session, client)`: the inbox sends a client id of its own, one per process; what it
   took is `pending` until the same client asks again, and a *new* client for the session — the
   successor of a restart — is handed the pending first; a session gone past the TTL gets its pending
@@ -416,15 +425,18 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   preset on every invalidation fought the cursor rule as the wrapped heights settled. The window is
   gated on the height being known (`layout`: the painted ground until then); the pty resume scenario
   keeps every whole frame and none may show the head without the end.
-  **The recap** (`recap.py`): two dim `  ↳ ` rows under the usage line — the count of the turn's
-  tool calls (`12 tool calls · 1 failed`; no tool names, no commands, no checks — the user,
-  2026-12-05: "cut all the verbose data"), then the answer's own opening: up to three lines of its
-  first paragraph, verbatim, cut at a sentence past 360 characters (`summary_lines`). Measured: of
-  135 turns with four steps or more, 116 named what is open or ready in the message itself — so no
-  second model call restates it. It **sits on the turn's *answer*** (the assistant message without a
-  tool use), so an open turn shows none; a turn with no tool calls has none. `turn_recaps` keys it
-  like `turn_usage_lines`; under `terminal` `_turn` prints it at the end; Telegram's closing status
-  carries the count alone — the answer is its own message above it. **The usage line follows the viewer's step**: a turn
+  **The recap** (`recap.py`): dim `  ↳ ` rows under the usage line — the question asked (the turn's
+  prompt, its first line verbatim, `asked: …`; the user, 2026-12-05: "what was the question being
+  answered should be included"), the count of its tool calls (`12 tool calls · 1 failed`; no tool
+  names, no commands, no checks — "cut all the verbose data"), then the answer's own opening: up to
+  three lines of its first paragraph, verbatim, cut at a sentence past 360 characters
+  (`summary_lines`). Measured: of 135 turns with four steps or more, 116 named what is open or ready
+  in the message itself — so no second model call restates it. It **sits on the turn's *answer***
+  (the assistant message without a tool use), so an open turn shows none; a turn with no tool calls
+  has none — unless its only tools were the endpoint's own (a server-side `web_search`: `RawBlock`s),
+  which gets the question and the summary. `turn_recaps` keys it like `turn_usage_lines`; under
+  `terminal` `_turn` prints it at the end; Telegram's closing status carries the count alone — the
+  answer is its own message above it. **The usage line follows the viewer's step**: a turn
   ending on a tool step (cancelled, `max_tokens`) has its results after its last assistant message,
   and the line goes under *them* (`turn_usage_lines` keys it to the results message).
   **A cancelled turn never auto-restarts**: Ctrl-C is a stop, not a continuation (`turn_cancelled`,

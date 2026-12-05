@@ -15,10 +15,11 @@ from __future__ import annotations
 import re
 from collections.abc import Sequence
 
-from metro.types import Message, Role, ToolResultBlock, ToolUseBlock, is_prompt
+from metro.types import Message, RawBlock, Role, ToolResultBlock, ToolUseBlock, is_prompt
 
 _SUMMARY_LINES = 3  # the answer's opening: this many lines, the first paragraph at most
 _SUMMARY_CHARS = 360
+_QUESTION_CHARS = 200  # the prompt that started the turn, one row
 _TRAIL = re.compile(r"[\s:;,—-]+$")
 
 
@@ -67,6 +68,19 @@ def summary_lines(answer: str) -> list[str]:
     return [ln for ln in out if ln]
 
 
+def question_line(prompt: str) -> str | None:
+    """`asked: <the turn's prompt>` — the user's own words, one row, the first non-empty line and a
+    sentence's cut past `_QUESTION_CHARS` (the user, 2026-12-05: "what was the question being answered
+    should be included"). A `> ` quote (the Claude-to-Claude convention) and the slash of a command
+    are kept as written: the row is a quote."""
+    first = next((ln.strip() for ln in prompt.split("\n") if ln.strip()), "")
+    if not first:
+        return None
+    if len(first) > _QUESTION_CHARS:
+        first = _cut_sentence(first, _QUESTION_CHARS)
+    return f"asked: {_TRAIL.sub('', first)}"
+
+
 def _cut_sentence(text: str, budget: int) -> str:
     """A line past the budget ends at its last sentence's end within the budget — wherever that is (a
     first sentence of 22 characters is the recap; the detail after it is not); with none, at a word."""
@@ -76,18 +90,22 @@ def _cut_sentence(text: str, budget: int) -> str:
     return cut[: at + 1].rstrip() if at >= 0 else _TRAIL.sub("", cut) + "…"
 
 
-def recap_lines(messages: Sequence[Message]) -> list[str]:
-    """A finished turn's recap rows: the count, then the answer's opening — empty for a turn with no
-    tool calls (nothing to count) or no closing text."""
+def recap_lines(messages: Sequence[Message], prompt: str = "") -> list[str]:
+    """A finished turn's recap rows: the question asked, the count, then the answer's opening. A turn
+    that only talked has none; a turn whose only tools were the endpoint's own (a server-side
+    `web_search`: a `RawBlock`, not a `ToolUseBlock`) has the question and the summary and no count —
+    it did work, and the answer is worth its line (2026-12-05)."""
     count = count_line(messages)
-    if count is None:
-        return []
     answer = ""
     for m in reversed(messages):
         if m.role is Role.ASSISTANT and not any(isinstance(b, ToolUseBlock) for b in m.content):
             answer = m.text
             break
-    return [count, *summary_lines(answer)]
+    asked = [q] if (q := question_line(prompt)) else []
+    if count is None:
+        worked = any(isinstance(b, RawBlock) for m in messages for b in m.content)
+        return [*asked, *summary_lines(answer)] if worked else []  # the endpoint's tools alone: no count
+    return [*asked, count, *summary_lines(answer)]
 
 
 def turn_recaps(messages: Sequence[Message]) -> dict[int, list[str]]:
@@ -97,19 +115,21 @@ def turn_recaps(messages: Sequence[Message]) -> dict[int, list[str]]:
     out: dict[int, list[str]] = {}
     turn: list[Message] = []
     last_i: int | None = None
+    question = ""
     for i, m in enumerate(messages):
         if is_prompt(m):
             if last_i is not None:
-                lines = recap_lines(turn)
+                lines = recap_lines(turn, question)
                 if lines:
                     out[last_i] = lines
             turn, last_i = [], None
+            question = m.text  # the turn's prompt: what the recap says was asked
             continue
         turn.append(m)
         if m.role is Role.ASSISTANT and not any(isinstance(b, ToolUseBlock) for b in m.content):
             last_i = i  # the turn's answer, never a call: a call's message is the recap of nothing yet
     if last_i is not None:
-        lines = recap_lines(turn)
+        lines = recap_lines(turn, question)
         if lines:
             out[last_i] = lines
     return out

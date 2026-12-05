@@ -96,6 +96,10 @@ class ProviderConfig:
     # reasoning effort sent as output_config.effort (EFFORT_LEVELS). `medium`: thinking was 64 % of
     # all output tokens over the 44 sessions of 2026-11-28..12-03 at `high`, ~6.7 h of 10.5 h of API time
     effort: str = "medium"
+    # the provider's own server-side tools, declared in the request and run by the endpoint (Z.ai's
+    # `web_fetch` / `web_search`: a page and a search with no key but the provider's, nothing fetched
+    # or installed on this side — the user: "z.ai has built in fetch tool - try that", 2026-12-05)
+    server_tools: tuple[str, ...] = ()
 
     def resolve_key(self) -> str:
         if self.key_env and os.environ.get(self.key_env, "").strip():
@@ -138,6 +142,10 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
         cache_control=False,
         # without it GLM writes its reasoning into the text channel (doctor: accepted, signed)
         thinking={"type": "adaptive", "display": "summarized"},
+        # the endpoint runs these itself: the tool block comes back as a `mcp_tool_use` /
+        # `mcp_tool_result` pair in the same message (probe, 2026-12-05) — metro carries them as
+        # RawBlocks and never answers them (they are not its calls: `tool_uses()` sees no ToolUseBlock)
+        server_tools=("web_fetch", "web_search"),
     ),
     "anthropic": ProviderConfig(
         name="anthropic",

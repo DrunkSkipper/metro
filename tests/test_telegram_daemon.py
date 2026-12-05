@@ -204,6 +204,40 @@ def test_sessions_expire_after_the_ttl() -> None:
     assert [x for x, _ in s.live("1")] == ["B"] and "A" not in s.table
 
 
+def test_a_busy_session_outlives_the_idle_ttl() -> None:
+    """The user, 2026-12-05: a message sent mid-turn was answered "no session" two minutes later. The
+    daemon had aged the session out at the idle TTL while its turn still ran — its beats had stopped
+    for over ten minutes — so the chat's default no longer counted, the message was routed to nobody,
+    and the 120 s sweep answered it. A session that said it is in a turn is kept for BUSY_TTL_S: the
+    turn is not the daemon's to time out."""
+    s = tg.Sessions(ttl=100)
+    s.beat("A", "metro · a", "1", busy=True)
+    s.table["A"]["last_seen"] -= 101
+    assert [x for x, _ in s.live()] == ["A"]  # past the idle TTL, in a turn: still live
+    s.table["A"]["last_seen"] -= tg.BUSY_TTL_S
+    assert s.live() == [] and "A" not in s.table  # an hour without a beat: gone
+    s.beat("B", "metro · b", "1")
+    s.idle("B")
+    s.table["B"]["last_seen"] -= 101
+    assert s.live() == []  # an idle one goes at the idle TTL, as before
+
+
+def test_a_mid_turn_message_reaches_a_session_whose_beats_stopped() -> None:
+    """End to end on the router: the session is the chat's default, in a turn, its last beat over the
+    idle TTL ago — the message is routed to it, not to nobody; only a session the daemon has forgotten
+    (never seen, or gone past the busy TTL) lets the chat's messages go unclaimed."""
+    sessions = tg.Sessions(ttl=100)
+    sessions.beat("A", "metro · a", "1", busy=True)
+    live = lambda: {s for s, _ in sessions.live()}  # noqa: E731
+    r = tg.Router({"1": "A"}, live=live)
+    sessions.table["A"]["last_seen"] -= 500  # a long turn, no beat for minutes
+    r.push({"kind": "message", "text": "also, tg bot feels unresponsive"}, "1")
+    assert r.queue[0]["session"] == "A" and [u["text"] for u in r.take("A", client="c1")] == ["also, tg bot feels unresponsive"]
+    sessions.table["A"]["last_seen"] -= tg.BUSY_TTL_S
+    r.push({"kind": "message", "text": "is anyone there"}, "1")
+    assert r.queue[0].get("session") is None  # forgotten: unclaimed, for a fresh receiver
+
+
 # -- Daemon.shape: the user filter -----------------------------------------------------------
 
 

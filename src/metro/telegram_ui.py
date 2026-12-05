@@ -825,7 +825,16 @@ class TelegramInbox:
                 backoff = 1.0
             except asyncio.CancelledError:
                 raise
-            except Exception:  # the daemon down, a bad payload: said once a backoff, never fatal to the REPL
+            except Exception as e:  # the daemon down, a bad payload: said once a backoff, never fatal to the REPL
+                # said, because it was silent: a turn whose every beat failed aged its session out of the
+                # daemon's table, and a message sent mid-turn was answered "no session" (2026-12-05) —
+                # the inbox went on retrying and nothing on this side said so
+                if backoff == 1.0 or int(backoff) in (8, 60):
+                    print(
+                        f"telegram: the inbox's poll failed — {type(e).__name__}: {e} (retrying in {backoff:.0f}s)",
+                        file=sys.stderr,
+                        flush=True,
+                    )
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60)
                 continue

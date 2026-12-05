@@ -125,6 +125,7 @@ def build_provider(cfg: Config, pc: ProviderConfig | None = None) -> AnthropicPr
         cache_control=pc.cache_control,
         thinking=pc.thinking,
         effort=pc.effort,
+        server_tools=pc.server_tools,
         **auth,
     )
 

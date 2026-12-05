@@ -502,12 +502,17 @@ driver. Phase 2 is three things the harness leans on others for:
       `create_container`, `create_network`, `create_volume`, `docker_compose`, and no tool filter or
       read-only mode). The read-only queries it would replace — `docker ps/logs/images/inspect` — are
       allowed in Bash since 12-05; the rest is power the model should not have unasked. Closed.
-- [ ] **A web tool: fetch, then search.** A URL in the transcripts is read through `curl` in Bash (one
-      ask each) and a search is not possible at all. The split, after the investigation (2026-12-05):
-      **the fetch half is built in-house** — an HTTP GET cut to text, read-only, no key, no
-      third-party process (a morning); **search is the only part worth buying**, and it needs a key
-      (Brave's free tier, Tavily, Exa — the user's to pick). The registry's index was not exhaustively
-      paged in the survey (`notes/scratch/mcp_survey*.py`), so "no server found" is not claimed.
+- [x] **A web tool: the provider's own server-side fetch and search.** A URL in the transcripts was
+      read through `curl` in Bash (one ask each) and a search was not possible at all. Investigated
+      (2026-12-05) — a fetch server bought, or built in-house — and then the user: "z.ai has built in
+      fetch tool - try that". It does, and it runs server-side: the endpoint takes `web_fetch` /
+      `web_search` in the tools list, runs them itself, and returns a `mcp_tool_use`/
+      `mcp_tool_result` pair in the answer (`ProviderConfig.server_tools`, zai's default;
+      `RawBlock`s to metro — the pairing rule never sees them, `tool_uses()` counts no `ToolUseBlock`).
+      Probed live: a page fetched and quoted, a dated search answer the model could not know (Python
+      3.14.10, 2026-10-25), two whole turns through `AgentLoop` with metro's own `Read` beside them —
+      the turn ends, the blocks ride the wire back untouched. No key but the provider's, nothing
+      fetched or installed on this side; the third-party survey is moot. The docker MCP: closed above.
   No test runner tool: one per project (the user).
 - [ ] **The transcript viewer: a full architecture sweep.** The scroll mechanics live in four
       places — `Repl._conversation*` (the rows, the memo, `_convo_first`, `following`),
