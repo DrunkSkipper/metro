@@ -2561,3 +2561,20 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - broke: nothing lasting.
 - next: the docker MCP and the web tool (investigation, needs the network); the queued input after a
   restart; the git tool.
+
+## 2026-12-05 — the docker MCP investigated: not worth it
+- did: on "a docker mcp might be available, need to investigate - web search/fetch tool":
+  `notes/scratch/mcp_survey*.py` against the official registry and GitHub. Two docker servers: one
+  abandoned (QuantGeekDev/docker-mcp, last pushed 2024-12), one active and all-or-nothing
+  (ckreiling/mcp-server-docker: the socket mounted, build/create/compose tools, no filter, no
+  read-only mode). Closed as not worth it: the read-only queries it would replace are allowed in
+  Bash since 12-05, and the rest is power the model should not have unasked. The web tool split in
+  two: fetch built in-house, search bought with the user's key.
+- learned: **a third-party MCP server is a grant of its whole power**: the docker one exposes
+  `create_container` beside `logs`, with no switch between them — the question is never "what can
+  it do for me" but "what else does it let the model do". **A registry search that was not paged to
+  the end proves nothing**: the first page's `nextCursor` was left unfollowed, so the absence of a
+  web server there is not a finding, and the README says so.
+- broke: nothing.
+- next: the user's three calls (docker closed; fetch built; search's key); the queued input after a
+  restart; the git tool.
