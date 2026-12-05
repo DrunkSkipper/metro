@@ -192,6 +192,8 @@ class Router:
         self.queue: list[dict[str, Any]] = []  # shaped updates, routed or not yet
         self.claimed: set[int] = set()  # update ids handed out
         self.live = live  # which sessions are live, or None: every default counts (the tests')
+        self.pending: dict[str, list[dict[str, Any]]] = {}  # session -> what it took and has not acknowledged
+        self.taken_by: dict[str, str] = {}  # session -> the client (a connection's id) that took it
 
     def record_send(self, message_id: int, session: str) -> None:
         self.sent[message_id] = session
@@ -241,14 +243,35 @@ class Router:
 
     def orphaned(self, live: set[str]) -> list[dict[str, Any]]:
         """The updates routed to a session that is no longer live: off the queue. A busy instance keeps
-        beating (its poll ends every 50 s), so `live` is the truth about who can still take them."""
+        beating (its poll ends every 50 s), so `live` is the truth about who can still take them.
+        A session's pending ones go back on the queue first: its instance was last seen alive when it
+        took them, and never came back — they are queued, unrouted, for whoever is next."""
+        gone_pending = [dict(u, session=None) for s, pend in self.pending.items() if s not in live for u in pend]
+        for u in gone_pending:
+            u.pop("session", None)
+            u.pop("queued_at", None)
+            u["queued_at"] = time.monotonic()
+        self.queue = gone_pending + self.queue
+        for s in [s for s in self.pending if s not in live]:
+            self.pending.pop(s, None)
+            self.taken_by.pop(s, None)
         gone = [u for u in self.queue if u.get("session") and u["session"] not in live]
         self.queue = [u for u in self.queue if u not in gone]
         return gone
 
-    def take(self, session: str) -> list[dict[str, Any]]:
-        """This session's updates: routed to it, or unclaimed ones — claimed here, once."""
-        mine, rest = [], []
+    def take(self, session: str, client: str = "") -> list[dict[str, Any]]:
+        """This session's updates: routed to it, or unclaimed ones — claimed here, once.
+
+        What it takes is kept as pending until the same client asks again (it is alive and has run
+        them); a *different* client for the session — the successor of a process that restarted
+        between the taking and the running ("Why not max effort?", taken 16 s before a restart,
+        2026-12-05) — gets the pending back first. No client named (a client from before, the tests'):
+        taken and done, as it was."""
+        mine = []
+        if client and self.pending.get(session) and self.taken_by.get(session) != client:
+            mine += self.pending.pop(session)  # the one that took them never came back to say so
+        elif client:
+            self.pending.pop(session, None)  # the same client asks again: what it took before was run
         for upd in self.queue:
             if upd.get("session") == session:
                 mine.append(upd)
@@ -256,9 +279,11 @@ class Router:
                 upd["session"] = session
                 self.claimed.add(id(upd))
                 mine.append(upd)
-            else:
-                rest.append(upd)
-        self.queue = rest
+        self.queue = [u for u in self.queue if u not in mine]
+        if client:
+            self.pending[session] = (self.pending.get(session) or []) + mine
+            self.taken_by[session] = client
+        return mine
         return mine
 
     def take_callbacks(self, session: str) -> list[dict[str, Any]]:
@@ -644,7 +669,9 @@ class TelegramDaemon:
             return await daemon.edit(message_id, text, header, clear_keyboard=clear_keyboard)
 
         @self.mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
-        async def poll_telegram(poll_seconds: int = 50, session: str = "", busy: bool = False) -> str:
+        async def poll_telegram(poll_seconds: int = 50, session: str = "", busy: bool = False, client: str = "") -> str:
+            """`client`: the caller's own id, one per connection (a process that restarts is a new one) —
+            what a poll takes is kept until the same client asks again, and given to a new one."""
             chat = daemon.current_chat_id() or ""
             if session:  # an empty session is a receiver before its first message: it claims unclaimed
                 # updates only (`Router.take`), registers no default, and binds itself on the first one
@@ -659,7 +686,7 @@ class TelegramDaemon:
                 return json.dumps(taps, ensure_ascii=False)
             if session:
                 sessions.idle(session)
-            out = await self.poll_for(session, max(1, min(int(poll_seconds), 50)))
+            out = await self.poll_for(session, max(1, min(int(poll_seconds), 50)), client)
             self.store.write("offset.json", daemon.offset)
             for rec in out:
                 if rec["kind"] == "message":
@@ -699,11 +726,11 @@ class TelegramDaemon:
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self.wake.wait(), deadline - time.monotonic())
 
-    async def poll_for(self, session: str, seconds: int) -> list[dict[str, Any]]:
+    async def poll_for(self, session: str, seconds: int, client: str = "") -> list[dict[str, Any]]:
         """This session's updates, waiting up to `seconds`; the callback ids are the daemon's."""
         deadline = time.monotonic() + seconds
         while True:
-            mine = self.router.take(session)
+            mine = self.router.take(session, client)
             if mine:
                 return mine
             left = deadline - time.monotonic()

@@ -356,7 +356,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   list is Telegram's 400, and the live daemon's `ask_permission` had never worked until 2026-12-03,
   every fake having accepted the flat shape), a decided ask's edit passes `clear_keyboard` (its
   buttons go with the `→ ALLOW`), and the chat is `chats.json` on the volume (a restart kept
-  nothing before: every send said "message it once"). The daemon logs every update it sees and
+  nothing before: every send said "message it once"). **A taken record is acknowledged by the next
+  poll** (`Router.take(session, client)`: the inbox sends a client id of its own, one per process;
+  what it took is `pending` until the same client asks again — it is alive and ran it — and a *new*
+  client for the session, the successor of a restart, is handed the pending first; a session gone past
+  the TTL gets its pending back on the queue, unrouted). Until 2026-12-05 a record was off the queue
+  the moment it was handed out: "Why not max effort?" was taken 16 s before a restart and lost with
+  the process. A client that names no id (one from before) takes and is done, as it was. The daemon
+  logs every update it sees and
   every drop with its reason (`INFO`) — the old bridge dropped an evening of messages silently.
   The front-end's `_worker` re-raises a cancel meant for *it* (`cancelling()`): swallowing that one
   left a zombie the shutdown's `gather` waited on forever; `run()`'s shutdown is shielded in a task

@@ -637,6 +637,11 @@ def test_unwrap_quote() -> None:
 # -- the REPL's inbox: polls the daemon while idle, hands records to the REPL ------------------------
 
 
+def _poll(inbox: TelegramInbox, **args: object) -> tuple[str, dict[str, object]]:
+    """The call an inbox's poll makes, with its own client id: what the tests compare `FakeMCP.calls` to."""
+    return ("poll_telegram", {"session": "S", "client": inbox.client, **args})
+
+
 class FakeMCP:
     """What the inbox needs of the REPL's MCPManager: `call(server, tool, args)` -> a ToolOutput."""
 
@@ -670,12 +675,13 @@ async def test_the_inbox_hands_messages_and_callbacks_to_the_repl_and_takes_noth
                 mcp.gate.set()
                 await asyncio.sleep(0.01)
         assert inputs == ["run it"] and [c["data"] for c in callbacks] == ["allow:toolu_1"]
-        assert mcp.calls[0] == ("poll_telegram", {"session": "S", "poll_seconds": 40})
+        assert mcp.calls[0] == _poll(inbox, poll_seconds=40)
         running = True
         n = len(mcp.calls)
         await asyncio.sleep(0.05)
+        beat = _poll(inbox, poll_seconds=0.01, busy=True)
         assert (
-            all(c == ("poll_telegram", {"session": "S", "poll_seconds": 0.01, "busy": True}) for c in mcp.calls[n:]) and mcp.batches == []
+            all(c == beat for c in mcp.calls[n:]) and mcp.batches == []
         )  # untouched: the heartbeat asks the daemon to wait a pulse for a tap
     finally:
         inbox.stop()
@@ -699,7 +705,7 @@ async def test_the_inbox_hands_a_tap_to_the_repl_while_a_turn_runs() -> None:
     try:
         await asyncio.wait_for(tapped.wait(), 5)
         assert [c["data"] for c in callbacks] == ["allow:toolu_1"] and inputs == []
-        assert mcp.calls[0] == ("poll_telegram", {"session": "S", "poll_seconds": 0.01, "busy": True})  # a long poll of one pulse
+        assert mcp.calls[0] == _poll(inbox, poll_seconds=0.01, busy=True)  # a long poll of one pulse
     finally:
         inbox.stop()
 
@@ -737,7 +743,12 @@ async def test_a_busy_heartbeat_is_a_long_poll_that_brings_a_tap_the_moment_it_i
             while not taken:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
         assert asyncio.get_running_loop().time() - t0 < 1
-        assert d.calls[0] == {"session": "S", "poll_seconds": 30, "busy": True}  # the daemon is asked to wait a pulse
+        assert d.calls[0] == {
+            "session": "S",
+            "poll_seconds": 30,
+            "busy": True,
+            "client": inbox.client,
+        }  # the daemon is asked to wait a pulse
     finally:
         inbox.stop()
 
@@ -810,8 +821,8 @@ async def test_an_inbox_parked_after_an_empty_poll_heartbeats_once_a_turn_starts
                 await asyncio.sleep(0.01)
     finally:
         inbox.stop()
-    idle = ("poll_telegram", {"session": "S", "poll_seconds": 40})
-    beat = ("poll_telegram", {"session": "S", "poll_seconds": 0.01, "busy": True})
+    idle = _poll(inbox, poll_seconds=40)
+    beat = _poll(inbox, poll_seconds=0.01, busy=True)
     assert mcp.calls[0] == idle and all(c == idle for c in mcp.calls[:n])  # idle polls until the turn: a bounded park polls again
     assert mcp.calls[n:] and all(c == beat for c in mcp.calls[n:])  # from the turn on: the heartbeat, and nothing else
 

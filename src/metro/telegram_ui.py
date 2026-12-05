@@ -15,6 +15,7 @@ import contextlib
 import json
 import os
 import sys
+import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -768,6 +769,10 @@ class TelegramInbox:
         self.busy = busy  # a turn runs under the REPL: the inbox must not take what the turn is not reading
         self.pulse_seconds = pulse_seconds  # the busy heartbeat's period: a quarter of the daemon's TTL
         self.poll_seconds = 40
+        # one id per connection, told to the daemon with every poll: what this process took is kept
+        # until it asks again, and a restart's successor — a new id — is handed what was taken and
+        # not run ("you did not get last tg message because of restart", 2026-12-05)
+        self.client = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
         self._task: asyncio.Task[None] | None = None
         self._poll: asyncio.Task[Any] | None = None  # the heartbeat in flight
         self._wake = asyncio.Event()
@@ -805,7 +810,11 @@ class TelegramInbox:
                     # REPL's own ask waited for a tap that could not arrive before the turn ended
                     await self._heartbeat()
                     continue
-                out = await self.mcp.call("telegram", "poll_telegram", {"session": self.session, "poll_seconds": self.poll_seconds})
+                out = await self.mcp.call(
+                    "telegram",
+                    "poll_telegram",
+                    {"session": self.session, "poll_seconds": self.poll_seconds, "client": self.client},
+                )
                 if out.is_error:
                     raise RuntimeError(out.content)
                 records = json.loads(out.content)
@@ -841,7 +850,11 @@ class TelegramInbox:
         them: a tap on the turn's ask waited up to 30 s."""
         started = asyncio.get_running_loop().time()
         poll = asyncio.ensure_future(
-            self.mcp.call("telegram", "poll_telegram", {"session": self.session, "poll_seconds": self.pulse_seconds, "busy": True})
+            self.mcp.call(
+                "telegram",
+                "poll_telegram",
+                {"session": self.session, "poll_seconds": self.pulse_seconds, "busy": True, "client": self.client},
+            )
         )
         self._poll = poll
         woken = asyncio.ensure_future(self._wake.wait())

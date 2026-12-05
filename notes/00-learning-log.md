@@ -2441,3 +2441,23 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the fourth reading's targets — shell reads under 20 % of file reads, failed edits under 5 % of
   `Update`s, checks under 10 per 100 steps — and the instruction files' trim, on the user's yes; the
   recap rework (a new phase-2 item).
+
+## 2026-12-05 — a message taken before a restart reaches the successor
+- did: on "go with daemon side for lost messages": `Router.take(session, client)` keeps what a named
+  client took as pending — the same client's next poll acknowledges it, a new client for the session
+  gets it first, a session gone past the TTL gets it back on the queue, unrouted; `poll_telegram`
+  takes `client`; `TelegramInbox` sends `<pid>-<uuid8>` with every poll. Three Router tests and one
+  end to end through the tool. The effort carry was confirmed by an experiment (`effort_probe.py`:
+  `xhigh` carried against a `medium` default) — the session had simply been at the config's `high`
+  since a restart that predated the fix.
+- learned: **"taken" and "delivered" were one moment** — the queue popped on hand-out, so the
+  daemon could not tell a client that ran a record from one that died holding it. **The SDK exposes
+  no request context to a tool here** (`get_http_request` was my memory of another framework's API:
+  not in this package) — the transport's session id is unreachable from a tool, so the client names
+  itself: explicit, testable, the same code covers a crash. **A receipt that needs a chat is skipped
+  when a test queues by hand** — the reaction count in my first end-to-end assertion was the test's
+  error, not the code's. A backtick in a shell pattern opens a command substitution in zsh (unmatched
+  quote): single-quote search patterns.
+- broke: nothing. One batch refused for a wrong file (a README row sent to METRO.md).
+- next: the daemon rebuilt from this tree; the live probe — a message taken as `old`, the successor
+  polling as `new`; the instruction files' trim, on the user's yes.

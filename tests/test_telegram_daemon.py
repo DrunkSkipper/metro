@@ -106,6 +106,37 @@ def test_router_take_claims_unrouted_updates_once_and_hands_each_session_its_own
     assert len(r.take("A")) == 1 and r.take("A") == []
 
 
+def test_router_keeps_what_a_client_took_until_it_asks_again_and_hands_it_to_a_new_one() -> None:
+    """The user, 2026-12-05: "you did not get last tg message because of restart". A record was off the
+    queue the moment it was handed out, so a process that restarted between the taking and the running
+    lost it ("Why not max effort?", taken 16 s before). Now what a named client takes is pending until
+    the same client asks again — it is alive and ran it — and a *new* client for that session (the
+    successor) gets it first."""
+    r = tg.Router()
+    r.push({"kind": "message", "text": "why not max effort?"}, "1")
+    first = r.take("A", client="conn-1")
+    assert [u["text"] for u in first] == ["why not max effort?"] and not r.queue
+    assert r.take("A", client="conn-1") == []  # the same client: the first take is acknowledged, nothing twice
+    r.push({"kind": "message", "text": "second"}, "1")
+    assert [u["text"] for u in r.take("A", client="conn-1")] == ["second"]
+    r.push({"kind": "message", "text": "third"}, "1")
+    # conn-1 took the second and never came back (it restarted): the successor polls with its own id
+    assert [u["text"] for u in r.take("A", client="conn-2")] == ["second", "third"]
+    assert r.take("A", client="conn-2") == [] and not r.pending.get("A")  # acknowledged by the asking
+
+
+def test_router_returns_a_silent_session_s_pending_to_the_queue() -> None:
+    """The instance that took them is gone (past the TTL, `orphaned`'s truth): its pending ones are
+    queued again, unrouted — the next receiver's empty-session poll takes them, as a fresh message's."""
+    r = tg.Router()
+    r.push({"kind": "message", "text": "held"}, "1")
+    r.take("A", client="conn-1")
+    assert r.orphaned(live=set()) == [] and len(r.queue) == 1  # not swept: back on the queue
+    held = r.queue[0]
+    assert "session" not in held and held["text"] == "held"
+    assert [u["text"] for u in r.take("B", client="conn-2")] == ["held"]
+
+
 def test_router_forgets_old_sends_beyond_the_cap() -> None:
     r = tg.Router()
     for i in range(tg.SENT_MAX + 10):
@@ -277,6 +308,24 @@ async def test_poll_for_waits_for_this_session_and_leaves_the_others(tmp_path: P
     assert [u.get("session") for u in await d.poll_for("B", 1)] == []  # B: nothing of B's, and not claimable — it is A's
     assert len(await d.poll_for("A", 1)) == 1
     assert await d.poll_for("A", 1) == []  # drained
+
+
+@pytest.mark.asyncio
+async def test_a_message_taken_before_a_restart_reaches_the_successor(tmp_path: Path) -> None:
+    """End to end through the tool: the daemon hands "Why not max effort?" to client `old`, the REPL
+    restarts before running it, the successor polls as `new` — and gets it; the reaction (a taking's
+    receipt) is sent again for the taking that stood."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1")
+    await d._command_or_queue({"kind": "message", "chat_id": "1", "message_id": 501, "text": "Why not max effort?"})
+    first = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A", "client": "old"}))
+    assert [m["text"] for m in first] == ["Why not max effort?"]
+    again = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A", "client": "new"}))
+    assert [m["text"] for m in again] == ["Why not max effort?"]  # the successor gets it first
+    assert json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A", "client": "new"})) == []
+    # the receipt (a reaction) needs the chat a user last wrote from: a record queued by hand has none,
+    # so none is sent here — the taking itself is what this test is about
 
 
 @pytest.mark.asyncio
