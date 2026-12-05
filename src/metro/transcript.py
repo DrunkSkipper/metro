@@ -70,6 +70,7 @@ from metro.types import (
 MAX_RESULT_LINES = 12
 QUIT = " q / Ctrl-O closes "  # the footer's one row: the title, then this; the keys are not listed
 USER, THINK, TOOL, RESULT, ERROR, NOTE, HOOK = "user", "thinking", "tool", "result", "error", "note", "hook"
+OK = "ok"  # a finished call's ● that succeeded — green, as a failed one is red (the user, 2026-12-05)
 # an OSC sequence (BEL- or ST-terminated): rich's hyperlinks, dropped before prompt_toolkit's lexer
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # a write tool's diff (`diff_box`): the frame, the code block's ground, a `-` and a `+` row, and
@@ -110,6 +111,7 @@ def viewer_style(theme: Theme) -> dict[str, str]:
         f"transcript.{TOOL}": theme.tool or theme.accent,
         f"transcript.{RESULT}": "",
         f"transcript.{ERROR}": theme.error,
+        f"transcript.{OK}": theme.ok,
         f"transcript.{NOTE}": theme.dim or "",
         f"transcript.{HOOK}": theme.dim or "",
         f"transcript.{DIFF_FRAME}": theme.diff_frame,
@@ -223,16 +225,19 @@ def _plain(lines: Sequence[str], cls: str) -> list[StyleAndTextTuples]:
     return [[(_class(cls), line.expandtabs(4))] for line in lines]
 
 
-def _diff_block(r: ToolResultBlock, width: int | None = None, *, path: str = "", code_theme: str = "ansi_dark") -> list[StyleAndTextTuples]:
+def _diff_block(
+    r: ToolResultBlock, width: int | None = None, *, path: str = "", code_theme: str = "ansi_dark", call: str | None = None
+) -> list[StyleAndTextTuples]:
     """A write tool's result whole (`ToolResultBlock.diff` — never cut at MAX_RESULT_LINES, the
     change is the point): the summary as the `⎿` line, then the box of `diff_box` like the
     REPL's, two cells in — every row painted to the width on its ground (a class per kind), the
-    frame muted, nothing else dimmed. The code itself is tokenised in its file's language (`path`,
-    Pygments' lexer for the suffix; `text.highlight_diff`), each token a fragment on the row's
-    ground with the code theme's colour on top — as the code blocks read."""
+    frame muted, nothing else dimmed. `call`: the calling tool's name, on a step of several calls.
+    The code itself is tokenised in its file's language (`path`, Pygments' lexer for the suffix;
+    `text.highlight_diff`), each token a fragment on the row's ground with the code theme's colour
+    on top — as the code blocks read."""
     head = _class(RESULT)
     summary = r.summary or r.content.split("\n", 1)[0].expandtabs(4)  # a record from before the field existed
-    out: list[StyleAndTextTuples] = [[(head, "⎿ "), (head, summary)]]
+    out: list[StyleAndTextTuples] = [[(head, "⎿ "), (head, f"{call}: " if call else ""), (head, summary)]]
     # one column short of the width with its two-cell indent: the viewer's window wraps a row
     # that reaches its own edge, which put a blank row under every line of the box
     box = diff_box(r.diff, (width or shutil.get_terminal_size().columns) - 3)
@@ -292,9 +297,19 @@ class ViewerCache:
     def task(self) -> asyncio.Task[None] | None:
         return self._task
 
-    def render(self, m: Message) -> list[StyleAndTextTuples]:
+    def render(
+        self, m: Message, outcomes: dict[str, bool] | None = None, blocks: dict[str, ToolResultBlock] | None = None
+    ) -> list[StyleAndTextTuples]:
         printer = self._printer()  # `/theme` may have changed them since startup
-        return render_transcript_lines([m], color=rich_color_system(), code_theme=printer.code_theme, theme=printer.theme, thinking=True)
+        return render_transcript_lines(
+            [m],
+            color=rich_color_system(),
+            code_theme=printer.code_theme,
+            theme=printer.theme,
+            thinking=True,
+            outcomes=outcomes,
+            blocks=blocks,
+        )
 
     def lines(self) -> list[StyleAndTextTuples]:
         """The viewer's lines — thinking included — from the cache, the live turn on top, memoised on
@@ -322,11 +337,16 @@ class ViewerCache:
             body: list[StyleAndTextTuples] = []
             if first > 0:
                 body += note_lines([(f"… {first} earlier messages are still rendering — the end is shown first", True)])
+            outcomes = tool_outcomes(messages)  # once per pass: a finished call's ● green or red
+            blocks = tool_results(messages)  # … and its result under it
             for i in range(first, len(messages)):
                 entry = have.get(i)
                 if entry is None:
-                    entry = (messages[i], self.render(messages[i]))
-                    have[i] = entry
+                    entry = (messages[i], self.render(messages[i], outcomes, blocks))
+                    if not any(isinstance(b, ToolUseBlock) and b.id not in outcomes for b in messages[i].content):
+                        have[i] = entry  # final: cached. A call not answered yet is shown as running, and
+                        # rendered again next pass until its result lands (2026-12-05: the viewer showed a
+                        # result without the call above it when such a message was simply left out)
                 body += entry[1]
             body += render_transcript_lines(
                 [],
@@ -363,8 +383,22 @@ class ViewerCache:
             if index is None:
                 return
             m = messages[index]
+            outcomes = tool_outcomes(messages)  # a finished call's ● green or red, from the whole list
+            blocks = tool_results(messages)  # … and each one's result, drawn under it
+            if any(isinstance(b, ToolUseBlock) and b.id not in outcomes for b in m.content):
+                index -= 1  # a call of this message is not answered yet: not final, not cached — the one below it
+                if index < limit:
+                    return
+                m = messages[index]
             lines = await asyncio.to_thread(
-                render_transcript_lines, [m], color=color, code_theme=printer.code_theme, theme=printer.theme, thinking=True
+                render_transcript_lines,
+                [m],
+                color=color,
+                code_theme=printer.code_theme,
+                theme=printer.theme,
+                thinking=True,
+                outcomes=outcomes,
+                blocks=blocks,
             )
             now = self._messages()
             if index < len(now) and now[index] is m and self.done.get(index, (None,))[0] is not m:
@@ -409,6 +443,32 @@ def tool_paths(messages: Sequence[Message]) -> dict[str, str]:
     return out
 
 
+def tool_outcomes(messages: Sequence[Message]) -> dict[str, bool]:
+    """A tool call's id → its result's `is_error`: a finished call's ● is green or red. Over the whole
+    list, as `tool_paths` — a result is in the message after its call (`render_transcript_lines(outcomes=…)`)."""
+    return {b.tool_use_id: b.is_error for m in messages if m.role is Role.USER for b in m.content if isinstance(b, ToolResultBlock)}
+
+
+def tool_results(messages: Sequence[Message]) -> dict[str, ToolResultBlock]:
+    """A tool call's id → its result block: a result is drawn directly under its own call (the user,
+    2026-12-05), so the call's rendering needs it — from the whole list, as `tool_paths` (a result is in
+    the message after its call)."""
+    return {b.tool_use_id: b for m in messages if m.role is Role.USER for b in m.content if isinstance(b, ToolResultBlock)}
+
+
+def _result_rows(r: ToolResultBlock, *, paths: dict[str, str], code_theme: str = "ansi_dark") -> list[StyleAndTextTuples]:
+    """A result's rows under its call: a write tool's diff whole in its box, else the summary and its
+    lines (cut at MAX_RESULT_LINES); an error's under its `✗`."""
+    if not r.is_error and r.diff:  # the tool said so; no sniffing of its output
+        return _diff_block(r, path=paths.get(r.tool_use_id, ""), code_theme=code_theme)
+    lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]
+    cls = ERROR if r.is_error else RESULT
+    out = _marked(_plain(lines[:MAX_RESULT_LINES], cls), "✗ " if r.is_error else "⎿ ", cls)
+    if len(lines) > MAX_RESULT_LINES:
+        out.append([(_class(cls), f"  … ({len(lines) - MAX_RESULT_LINES} more lines)")])
+    return out
+
+
 def render_transcript_lines(
     messages: Sequence[Message],
     *,
@@ -421,6 +481,8 @@ def render_transcript_lines(
     shell_output: bool = True,
     tool_names: frozenset[str] = frozenset(),
     paths: dict[str, str] | None = None,
+    outcomes: dict[str, bool] | None = None,
+    blocks: dict[str, ToolResultBlock] | None = None,
 ) -> list[StyleAndTextTuples]:
     """The transcript as fragment lines; `live_*` is the turn in progress, `color` rich's colour
     system for the markdown (None = structure without colour), `theme` the one its rules wear;
@@ -430,25 +492,32 @@ def render_transcript_lines(
     A `! command`'s prompt is shown as what the user typed, `> ! command`, never the note's
     wording (`commands.shell_echo`); `shell_output=False` leaves its output out too — the
     conversation window has it as metro's own rows, where it ran (`Repl._convo_pins`). `paths`:
-    `tool_paths(messages)` — the calls' files, when the list is a slice of a longer one."""
+    `tool_paths(messages)` — the calls' files, when the list is a slice of a longer one.
+    `outcomes`: `tool_outcomes(messages)` — each call's `is_error` by id, so a finished call's ● is
+    green or red though the list is a slice (the window renders per message; a result is in the
+    next one). A result is drawn directly under its own call — `tool_results(messages)`, the same
+    way — and a result whose call is not in the list (a slice's) is drawn on its own."""
     md = markdown_lines
     out: list[StyleAndTextTuples] = []
     names = tool_names  # every block's rendering knows the registry: `Bash` in prose is a tool
+    results = outcomes if outcomes is not None else tool_outcomes(messages)  # a slice's caller passes the whole list's
+    paired = blocks is not None  # the caller passed the whole list's results: its calls were paired elsewhere
+    blocks = blocks if blocks is not None else tool_results(messages)  # id → the result block, drawn under its own call
+    # a result already drawn under its call is not drawn again from the results message: with the
+    # caller's blocks, their keys are the paired ids; with the list's own, the calls in this list are
+    call_ids = (
+        set(blocks) if paired else {b.id for m in messages if m.role is Role.ASSISTANT for b in m.content if isinstance(b, ToolUseBlock)}
+    )
     paths = dict(paths or {})
     paths.update(tool_paths(messages))  # a call in this list wins over a stale given one
     for m in messages:
         if m.role is Role.USER:
             for r in (b for b in m.content if isinstance(b, ToolResultBlock)):
-                lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]
-                cls = ERROR if r.is_error else RESULT
-                if not r.is_error and r.diff:  # the tool said so; no sniffing of its output
-                    out += _diff_block(r, path=paths.get(r.tool_use_id, ""), code_theme=code_theme)
-                    continue
-                out += _marked(_plain(lines[:MAX_RESULT_LINES], cls), "✗ " if r.is_error else "⎿ ", cls)
-                if len(lines) > MAX_RESULT_LINES:
-                    out.append([(_class(cls), f"  … ({len(lines) - MAX_RESULT_LINES} more lines)")])
-            if any(isinstance(b, ToolResultBlock) for b in m.content):
-                out.append([("", "")])  # the execution stands alone
+                if r.tool_use_id in call_ids:
+                    continue  # drawn under its own call, where the call was rendered
+                out += _result_rows(r, paths=paths, code_theme=code_theme)
+            if any(isinstance(b, ToolResultBlock) and b.tool_use_id not in call_ids for b in m.content):
+                out.append([("", "")])  # an orphaned result's execution stands alone
             text = "\n".join(b.text for b in m.content if isinstance(b, TextBlock))
             if is_summary(m):  # a compaction's summary, as the printed REPL shows it: a dim note, then the text
                 body = text.strip().removeprefix(SUMMARY_OPEN).removesuffix("</summary>").strip()
@@ -486,14 +555,26 @@ def render_transcript_lines(
                 if any(isinstance(x, ToolUseBlock) for x in m.content[m.content.index(b) + 1 :]):
                     out.append([("", "")])  # the answer stands apart from the call it leads into
             elif isinstance(b, ToolUseBlock):
-                head = _class(TOOL)
+                # the bullet carries the outcome — green when the call succeeded, red when it failed, the
+                # tool colour while it runs — as the printed REPL recolours it in place (`Printer._recolor`);
+                # the window draws a finished call finished (the user, 2026-12-05). The name stays `TOOL`.
+                r = results.get(b.id)
+                bullet_cls = TOOL if r is None else ERROR if r else OK
+                head = _class(bullet_cls)
                 out.append(
                     [
                         (head, "● "),
-                        (f"{head} bold", display_tool_name(b.name)),
+                        (f"{_class(TOOL)} bold", display_tool_name(b.name)),
                         ("", " (" + preview_of(b.name, b.input) + ")"),  # a space, then the arguments plain, as the printed call line
                     ]
                 )
+                # its result directly under it (the user, 2026-12-05: "the result should be rendered
+                # directly below its tool"): the pairing is the position, no label needed — a diff's box
+                # reads under its own Update, never under the Bash call that followed it
+                res = blocks.get(b.id)
+                if res is not None:
+                    out += _result_rows(res, paths=paths, code_theme=code_theme)
+                    out.append([("", "")])  # the pair stands alone; the next call starts clean
     if thinking and live_thinking.strip():
         out += _marked(md(live_thinking, color=color, code_theme=code_theme, theme=theme, thinking=True, tool_names=names), "✻ ", THINK)
     if live_text.strip():

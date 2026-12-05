@@ -84,7 +84,9 @@ from metro.transcript import (
     render_transcript_lines,
     rich_color_system,
     show_transcript,
+    tool_outcomes,
     tool_paths,
+    tool_results,
     ui_color_depth,
     viewer_style,
 )
@@ -96,6 +98,7 @@ from metro.types import (
     Role,
     TextBlock,
     TextDelta,
+    ToolResultBlock,
     TurnFinished,
     TurnStarted,
     TurnStep,
@@ -1107,11 +1110,21 @@ class Repl:
                 keep += 1
             done = done[:keep]
             paths = tool_paths(messages)  # once per rebuild: a result rendered alone finds its call's file
+            outcomes = tool_outcomes(messages)  # … and its outcome: a finished call's ● green or red
+            blocks = tool_results(messages)  # … and its result, drawn directly under it
             for i in range(keep, len(messages) - 1):  # message by message: each turn's usage line closes it
                 done.append(
                     (
                         messages[i],
-                        self._message_lines(messages[i], usage.get(i), pinned=i in pinned, paths=paths, recap=recaps.get(i)),
+                        self._message_lines(
+                            messages[i],
+                            usage.get(i),
+                            pinned=i in pinned,
+                            paths=paths,
+                            outcomes=outcomes,
+                            blocks=blocks,
+                            recap=recaps.get(i),
+                        ),
                         i in pinned,
                     )
                 )
@@ -1127,7 +1140,16 @@ class Repl:
                     # whole answers only: the live message renders without its text until it is done —
                     # streamed, re-rendered and re-laid-out on every delta, it crawled and the eye read
                     # it twice (the user, 2026-12-03); the block's row says what the turn is doing
-                    else self._message_lines(messages[i], usage.get(i), live="", pinned=i in pinned, paths=paths, recap=recaps.get(i))
+                    else self._message_lines(
+                        messages[i],
+                        usage.get(i),
+                        live="",
+                        pinned=i in pinned,
+                        paths=paths,
+                        outcomes=outcomes,
+                        blocks=blocks,
+                        recap=recaps.get(i),
+                    )
                 )
             # after the last message: a resumed or restarted line (`Printer.tail_note`), filed at the
             # message count — an index the loop above never visits, so it vanished (2026-12-03)
@@ -1174,6 +1196,8 @@ class Repl:
         live: str = "",
         pinned: bool = False,
         paths: dict[str, str] | None = None,
+        outcomes: dict[str, bool] | None = None,
+        blocks: dict[str, ToolResultBlock] | None = None,
         recap: list[str] | None = None,
     ) -> list[StyleAndTextTuples]:
         """One message as the conversation window shows it: the viewer's rows (no thinking), the turn's
@@ -1193,6 +1217,8 @@ class Repl:
             shell_output=not pinned,
             tool_names=self._tool_names(self.rt.loop),
             paths=paths if paths is not None else tool_paths(self.rt.loop.messages),
+            outcomes=outcomes if outcomes is not None else tool_outcomes(self.rt.loop.messages),
+            blocks=blocks if blocks is not None else tool_results(self.rt.loop.messages),
         )
         closing = [(usage_line, True)] if usage_line else []
         closing += [(f"  ↳ {line}", True) for line in recap or []]  # the turn's ledger under its usage line

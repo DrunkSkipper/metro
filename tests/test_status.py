@@ -16,6 +16,7 @@ from metro.status import (
     segments,
     split_activity,
 )
+from metro.theme import MONOKAI
 from metro.types import CompactionFinished, CompactionProgress, Usage
 
 
@@ -157,10 +158,10 @@ def test_toolbar_theme(tmp_path: Path) -> None:
     assert attrs.bgcolor == "" and attrs.reverse is False  # the terminal's own background
     # the colour theme's text colour and ground: the base rule under everything prompt_toolkit
     # draws, the toolbar row included unless [status] bg says otherwise
-    grounded = merge_styles([default_ui_style(), StatusTheme().toolbar_style(fg="#f8f8f2", bg="#272822")])
+    grounded = merge_styles([default_ui_style(), StatusTheme().toolbar_style(fg=MONOKAI.fg, bg=MONOKAI.bg)])
     base = grounded.get_attrs_for_style_str("")
-    assert base.color == "f8f8f2" and base.bgcolor == "272822"
-    assert grounded.get_attrs_for_style_str("class:bottom-toolbar").bgcolor == "272822"
+    assert base.color == MONOKAI.fg[1:] and base.bgcolor == MONOKAI.bg[1:]  # prompt_toolkit's attrs: the hex without its #
+    assert grounded.get_attrs_for_style_str("class:bottom-toolbar").bgcolor == MONOKAI.bg[1:]
     assert grounded.get_attrs_for_style_str("").reverse is False
     over = merge_styles([default_ui_style(), StatusTheme(bg="#123456").toolbar_style(fg="#f8f8f2", bg="#272822")])
     assert over.get_attrs_for_style_str("class:bottom-toolbar").bgcolor == "123456"  # [status] bg wins

@@ -287,13 +287,22 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   in `themes/` next to each config file (`themes_from_dir`; `Config.theme_files` keeps its path
   for `/theme`); `/theme [name]` switches for the session. **No colour literal outside
   `theme.py` — and none in the tests: a colour a test sets is plumbing, a built-in theme's is read
-  off the theme, or the renderer is its own oracle (`test_transcript._style_of`).** The model's
+  off the theme (`MONOKAI.ok[1:]` for a pyte cell, `[1:]` for prompt_toolkit's attrs — both name
+  the hex without its `#`), or the renderer is its own oracle (`test_transcript._style_of`); the one
+  exception is `theme.fg()`'s own test, where a hex is the input.** Enforced by experience
+  (2026-12-05): a one-line theme edit broke four scenarios that had pinned the old hexes. The model's
   markdown: inline code is `code` (blue in Monokai, a function or a variable named in prose), a
   tool named in prose (`` `Bash` ``, `` `get_issue` ``: `text.model_markdown` with the registry's
   names, a `Markdown` subclass with the inline tag `tool`) is `markdown.tool` — the tool colour,
   bold, as the call line; a diff's code is tokenised in its file's language (`text.highlight_diff`,
   Pygments' lexer for the call's path, the code theme's colours on the row's ground — the viewer
-  and the window; the printed REPL's box stays plain).
+  and the window; the printed REPL's box stays plain). **A call's `●` carries its outcome** in the
+  window and the viewer as in the printed REPL: `transcript.ok` green when it succeeded,
+  `transcript.error` red when it failed, the tool colour while it runs; the name stays `tool`
+  (`tool_outcomes`, passed whole-list to a per-message render; a viewer entry whose call is not
+  answered yet is shown as running and not cached — the user, 2026-12-05: "tool bullet should be
+  green for successful calls, red otherwise", and "change tool color to blue": monokai's `tool`
+  was the function names' green, the same as `ok`, so a success could not be told from the name).
 - **Config** (`config.py`): defaults → `~/.metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
@@ -452,9 +461,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the transcript (the last row before the block, where the eye lands). The pty suite runs under the
   default and reads the window's rows (`_Pty(scroll=…)`; the four scenarios *about* the scrollback —
   fresh page, resume, restart, the wheel contrast — say `terminal`); the scripted unit tests read
-  `_conversation_lines()`. The window is the viewer's rendering: a step's calls together, then its
-  results (no interleaved call/result, the error is its `✗` row), results unindented, a list that
-  shrinks gives its rows back. **Ctrl-O** shows `transcript.show_transcript` on the alternate screen
+  `_conversation_lines()`. The window is the viewer's rendering: **each call with its own result
+  directly under it** (`● Update`, its `⎿` and diff box, a blank, `● Bash`, its `⎿` — the pairing is
+  the position, never a label and never all the calls then all the results: a four-row diff box under
+  the next `●` read as that call's, the user, 2026-12-05), the error its `✗` row, results unindented,
+  a list that shrinks gives its rows back. The renderer is given one message at a time and a result
+  lives in the next one, so `tool_results(messages)` rides in whole-list beside `tool_outcomes`, and
+  a result whose call is not in the list (a slice's) is drawn on its own. **Ctrl-O** shows `transcript.show_transcript` on the alternate screen
   (vim normal-mode keys, the wheel `mouse.WHEEL_ROWS` a notch, a notch down at the end closes; rows
   from `Repl._viewer_lines` — cached per message in `_viewer_done`, warmed newest first in
   `_warm_viewer`, the last `VIEWER_TAIL` while closed; the live thinking it adds is

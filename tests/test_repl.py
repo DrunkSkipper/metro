@@ -241,7 +241,7 @@ async def test_repl_toolbar_follows_the_theme_and_no_status(tmp_path: Path) -> N
     attrs = plain.pt.app.style.get_attrs_for_style_str("class:bottom-toolbar")
     assert attrs.bgcolor == "272822" and attrs.reverse is False  # monokai's ground, [status] bg unset
     attrs = plain.pt.app.style.get_attrs_for_style_str("")  # the base rule: text and ground under everything
-    assert attrs.color == "f8f8f2" and attrs.bgcolor == "272822"
+    assert attrs.color == MONOKAI.fg[1:] and attrs.bgcolor == MONOKAI.bg[1:]  # prompt_toolkit's attrs: the hex without its #
     hidden = ScriptedRepl(
         replace(Config(), no_status=True),
         tmp_path,
@@ -980,10 +980,10 @@ async def test_the_input_line_turns_the_shell_colour_with_a_leading_bang(tmp_pat
         assert window.style() == BLOCK and parse_shell(buf.text) is None
         style = merge_styles([default_ui_style(), repl._ui_style()])
         attrs = style.get_attrs_for_style_str(SHELL)
-        assert attrs.color == "f92672" and attrs.bgcolor == "272822"  # Monokai's pink on the base rule's ground
+        assert attrs.color == MONOKAI.shell[1:] and attrs.bgcolor == MONOKAI.bg[1:]  # the shell colour on the base rule's ground
         buf.text = "!"  # the bare `!` prints the usage line: pink all the same — it is the dispatch's test
         both = style.get_attrs_for_style_str(window.style())  # the two-class string the renderer is handed
-        assert both.color == "f92672" and both.bgcolor == "272822"
+        assert both.color == MONOKAI.shell[1:] and both.bgcolor == MONOKAI.bg[1:]
     finally:
         await rt.aclose()
 
@@ -1164,7 +1164,7 @@ async def test_theme_command_lists_and_switches_for_the_session(tmp_path: Path) 
     await repl._command(parse_slash("/theme monokai"))  # type: ignore[arg-type]
     assert repl.printer.theme.name == "monokai" and repl.printer.code_theme == "dracula"
     shell = merge_styles([default_ui_style(), repl.pt.app.style]).get_attrs_for_style_str(SHELL)
-    assert shell.color == "f92672" and shell.bgcolor == "272822"  # and back
+    assert shell.color == MONOKAI.shell[1:] and shell.bgcolor == MONOKAI.bg[1:]  # and back
 
 
 async def test_theme_file_is_read_again_on_switch(tmp_path: Path) -> None:
@@ -2680,6 +2680,53 @@ async def test_a_telegram_turn_s_ask_posted_to_the_chat_is_answered_in_the_repl(
     assert repl2.telegram is None
 
 
+async def test_an_api_error_is_printed_in_the_repl_whatever_the_turn_s_origin(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fast_sleep: list
+) -> None:
+    """The user, 2026-12-05: "api error message was only sent to tg - should always be printed in repl,
+    even if other reports are through tg". A Telegram-originated turn whose provider fails every
+    attempt ends in a `LoopError`: the row is the terminal's (the REPL's own `✗` line, whatever scroll
+    mode) *and* the chat's — the terminal is not told about it only when nothing else is."""
+    import metro.repl as repl_mod
+
+    class TelegramMCP(FakeMCP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.sent: list[str] = []
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            from metro.types import ToolOutput
+
+            if name == "send_telegram":
+                self.sent.append(args.get("text", ""))
+            return ToolOutput("[]")
+
+    class Prompt(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts == 1:
+                raise repl_mod._InputSignal("status")
+            raise repl_mod._ExitSignal
+
+    from conftest import Fail, retryable
+
+    err = retryable("APIError: 500 upstream broken")  # every attempt: the retries exhaust, the turn errors
+    cfg = replace(Config(), no_hooks=True, no_mcp=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Fail(err)] * 8))
+    mcp = TelegramMCP()
+    rt.mcp = mcp  # type: ignore[assignment]
+    monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    out = io.StringIO()
+    repl = Prompt(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=mcp, start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+    await repl.run()
+    text = out.getvalue()
+    assert "upstream broken" in text and "✗" in text  # the terminal's own row: a turn's death is news here, always
+    assert any("upstream broken" in s for s in mcp.sent)  # and the chat's, as before
+    assert fast_sleep, "the retries ran"
+
+
 async def test_a_telegram_command_leaves_the_next_typed_turn_s_asks_in_the_terminal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2959,7 +3006,7 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     is exactly `render_transcript_lines` over the whole list with the thinking (the gaps render on
     demand, under a dim row saying how much is still coming), and the open poll (0.4 s) is a key
     compare, not a re-render."""
-    from metro.transcript import VIEWER_TAIL, render_transcript_lines, rich_color_system
+    from metro.transcript import VIEWER_TAIL, render_transcript_lines, rich_color_system, tool_outcomes
     from metro.types import Role, TextBlock, Usage, user_message
 
     # a resumed session past the tail: the warm-up renders the newest VIEWER_TAIL, nothing older
@@ -2993,12 +3040,20 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     live = ScriptedRepl(cfg, tmp_path, script=["hi", "/exit"], runtime=rt, out=io.StringIO(), history=None)
     await live.run()
     lines = live.viewer.lines()
-    first = min(live.viewer.done) if live.viewer.done else len(rt.loop.messages)  # the warm-up stopped at exit
-    shown = lines[1:] if first else lines
-    whole = render_transcript_lines(
-        rt.loop.messages[first:], color=rich_color_system(), code_theme=live.printer.code_theme, theme=live.printer.theme
-    )
-    assert shown == whole and (not first or "earlier messages are still rendering" in fragment_list_to_text(lines[0]))
     text = "\n".join(fragment_list_to_text(line) for line in lines)
+    whole = render_transcript_lines(
+        rt.loop.messages,
+        color=rich_color_system(),
+        code_theme=live.printer.code_theme,
+        theme=live.printer.theme,
+        outcomes=tool_outcomes(rt.loop.messages),  # the whole list decides each ●
+    )
+    # the rows the viewer has are the whole render's newest ones, in order — a message whose call is
+    # not answered yet is shown as running and never cached as final (2026-12-05), so the cache can
+    # have a hole above the end; what is shown is still the end of the whole, under its one note
+    note = "earlier messages are still rendering" in fragment_list_to_text(lines[0])
+    shown = lines[1:] if note else lines
+    assert shown == whole[len(whole) - len(shown) :] and (not note or len(shown) < len(whole))
     assert "✻ let me think" in text and "hello there" in text
+    assert any(("class:transcript.ok", "● ") in line for line in lines)  # the finished call's ●: green, as the window's
     assert live.viewer.lines() is lines  # memoised: the poll compares the key, not the rows

@@ -21,7 +21,9 @@ from metro.transcript import (
     note_lines,
     render_transcript,
     render_transcript_lines,
+    tool_outcomes,
     tool_paths,
+    tool_results,
     viewer_style,
 )
 from metro.types import (
@@ -145,7 +147,7 @@ def test_lines_carry_markers_as_classes_and_the_rest_plain_without_colour() -> N
         ("class:transcript.user", "fix the bug"),
     ]
     assert by_text["● Bash (pytest -q)"] == [
-        ("class:transcript.tool", "● "),
+        ("class:transcript.ok", "● "),  # the bullet carries the outcome: green, a succeeded call (2026-12-05)
         ("class:transcript.tool bold", "Bash"),  # the name bold, like the printed call line
         ("", " (pytest -q)"),  # the call in parentheses, plain like the printed one: the command is not the tool
     ]
@@ -158,6 +160,86 @@ def test_lines_carry_markers_as_classes_and_the_rest_plain_without_colour() -> N
     assert think[0] == ("class:transcript.thinking", "✻ ") and _styles(think[1:]) == {""}
     assert _styles(by_text["Fixed."]) == {""}  # colour=None: markdown structure, no attributes
     assert _texts(lines) == render_transcript(_conversation()).split("\n")  # the text is the lines'
+
+
+def test_a_call_s_bullet_carries_its_outcome_green_red_or_the_tool_colour() -> None:
+    """The user, 2026-12-05: "tool bullet should be green for successful calls, red otherwise". The
+    printed REPL recoloured a finished call's ● in place; under `scroll = metro` every ● stayed the
+    tool colour, the outcome only in the `✗` row under it. Now the bullet is the outcome's class —
+    `ok` green, `error` red — and the name stays `tool`; a call still running keeps the tool colour.
+    The window renders per message, so a slice is handed the whole list's `tool_outcomes`."""
+    call = Message(
+        role=Role.ASSISTANT,
+        content=[
+            ToolUseBlock("a", "Bash", {"command": "make check"}),
+            ToolUseBlock("b", "Bash", {"command": "false"}),
+            ToolUseBlock("c", "Read", {"path": "x"}),
+        ],
+    )
+    back = Message(
+        role=Role.USER,
+        content=[
+            ToolResultBlock("a", "ok", False, "ok"),
+            ToolResultBlock("b", "boom", True, "boom"),
+        ],
+    )  # c is still running: no result yet
+    msgs = [user_message("go"), call, back]
+    by_text = {fragment_list_to_text(line): line for line in render_transcript_lines(msgs)}
+    assert by_text["● Bash (make check)"][0] == ("class:transcript.ok", "● ")  # succeeded: green
+    assert by_text["● Bash (false)"][0] == ("class:transcript.error", "● ")  # failed: red
+    assert by_text["● Read (x)"][0] == ("class:transcript.tool", "● ")  # running: the tool colour
+    assert by_text["● Bash (make check)"][1] == ("class:transcript.tool bold", "Bash")  # the name is the tool's, whatever the outcome
+    # the window's way: one message alone, the outcomes passed from the whole list
+    alone = {fragment_list_to_text(line): line for line in render_transcript_lines([call], outcomes=tool_outcomes(msgs))}
+    assert alone["● Bash (false)"][0] == ("class:transcript.error", "● ") and alone["● Read (x)"][0] == ("class:transcript.tool", "● ")
+    assert tool_outcomes(msgs) == {"a": False, "b": True}
+
+
+def test_a_result_is_rendered_directly_below_its_own_call() -> None:
+    """The user, 2026-12-05: "on the latest update & bash call, diff is pinned to bash call, not update" —
+    and on the first fix (a labelled ⎿): "It should not be a named ⎿, instead, the result should be
+    rendered directly below its tool". A step reads `● Update`, its `⎿` with the diff box, a blank,
+    `● Bash`, its `⎿`: the pairing is the position. The window renders per message and a result is in
+    the message after its call, so the result blocks come in whole-list; a result whose call is not in
+    the list (a slice) is drawn on its own, as before."""
+    diff = "@@ -1,2 +1,2 @@\n def f():\n-    return 1\n+    return 2\n"
+    call = Message(
+        role=Role.ASSISTANT,
+        content=[
+            ToolUseBlock("u", "Update", {"path": "src/a.py", "old_string": "return 1", "new_string": "return 2"}),
+            ToolUseBlock("b", "Bash", {"command": "make check"}),
+        ],
+    )
+    back = Message(
+        role=Role.USER,
+        content=[
+            ToolResultBlock("u", "Updated src/a.py (+1 -1)", False, "Updated src/a.py (+1 -1)", diff=diff),
+            ToolResultBlock("b", "547 passed", False, "547 passed"),
+        ],
+    )
+    msgs = [user_message("go"), call, back]
+    texts = _texts(render_transcript_lines(msgs))
+    assert texts[3:5] == [
+        "● Update (src/a.py old_string='return 1' new_string='return 2')",
+        "⎿ Updated src/a.py (+1 -1)",
+    ]  # the result directly under its call
+    assert texts[5].startswith("  ╭") and texts[9].startswith("  ╰") and texts[10] == ""  # its diff box, 5 rows, then the pair's blank
+    assert texts[11:13] == ["● Bash (make check)", "⎿ 547 passed"]  # the next call, its result under it: the box was never the Bash's
+    assert not any(t.startswith(("⎿ Update:", "⎿ Bash:")) for t in texts)  # never a labelled ⎿
+    assert tool_results(msgs) == {"u": back.content[0], "b": back.content[1]}
+    # one call in its step: as before, no name
+    one = [
+        user_message("go"),
+        Message(role=Role.ASSISTANT, content=[ToolUseBlock("b", "Bash", {"command": "ls"})]),
+        Message(role=Role.USER, content=[ToolResultBlock("b", "a b", False, "a b")]),
+    ]
+    assert _texts(render_transcript_lines(one))[-3:] == ["● Bash (ls)", "⎿ a b", ""]  # the call, its result under it, the pair's blank
+    # the window's way: the results message alone — its calls are not in the list, so the results stand on their own
+    alone = _texts(render_transcript_lines([back]))
+    assert (
+        alone[:2] == ["⎿ Updated src/a.py (+1 -1)", "  ╭───────────────────────────────────────────────────────────────────────╮"]
+        or alone[0] == "⎿ Updated src/a.py (+1 -1)"
+    )
 
 
 def test_markdown_is_rendered_with_colours_when_asked() -> None:
@@ -218,8 +300,10 @@ def test_markdown_rules_follow_the_theme() -> None:
     assert by_text["● Bash ()"][1] == ("class:transcript.tool bold", "Bash")
     style = viewer_style(theme)
     assert style["transcript.tool"] == "#654321" and style[""] == "#eeeeee bg:#101010"
+    assert style["transcript.ok"] == theme.ok and style["transcript.error"] == theme.error  # the bullet's outcomes: the theme's roles
     # the rules are the theme's roles, whichever the palette: the tool class is `tool`, h3 the accent bold
     assert viewer_style(MONOKAI)["transcript.tool"] == MONOKAI.tool and MONOKAI.markdown_styles()["markdown.h3"] == f"bold {MONOKAI.accent}"
+    assert viewer_style(MONOKAI)["transcript.ok"] == MONOKAI.ok == "#a6e22e"  # green for a succeeded call, as the printed REPL's ●
     # inline code — a function or a variable named in prose — is the theme's `code` (a role of its own,
     # 2026-12-03), not bold, on the prompt's ground; a theme without `code` falls back to `ok`
     assert MONOKAI.code and MONOKAI.markdown_styles()["markdown.code"] == f"{MONOKAI.code} on {MONOKAI.prompt_bg}"

@@ -283,7 +283,9 @@ def test_theme_codes_are_24_bit_when_the_terminal_says_so(monkeypatch: pytest.Mo
     monkeypatch.setattr(theme, "_TRUECOLOR", True)
     assert theme.fg("#a6e22e") == "\x1b[38;2;166;226;46m" and theme.bg("#272822") == "\x1b[48;2;39;40;34m"
     assert MONOKAI.base_code == "\x1b[38;2;248;248;242m\x1b[48;2;39;40;34m"
-    assert MONOKAI.base_style == "#f8f8f2 bg:#272822" and MONOKAI.tool_code == "\x1b[1m\x1b[38;2;166;226;46m"
+    assert MONOKAI.base_style == f"{MONOKAI.fg} bg:{MONOKAI.bg}" and MONOKAI.tool_code == "\x1b[1m" + theme.fg(
+        MONOKAI.tool
+    )  # the role's hex, whatever the theme says it is
     monkeypatch.setattr(theme, "_TRUECOLOR", False)
     assert theme.fg("#a6e22e") == "\x1b[38;5;148m" and theme.bg("#272822") == "\x1b[48;5;235m"
     assert theme.fg("") == "" and TERMINAL.base_code == "" and TERMINAL.base_style == ""

@@ -224,7 +224,8 @@ MONOKAI = Theme(
     bg="#272822",
     dim="#75715e",
     accent="#66d9ef",
-    tool="#a6e22e",  # the scheme's function names
+    tool="#66d9ef",  # blue — the scheme's class names (the user, 2026-12-05; it was the function names'
+    # green, the same as `ok`: a succeeded call's ● could not be told from its own name)
     ok="#a6e22e",
     code="#66d9ef",  # the scheme's blue (its class names): a function or a variable named in prose
     error="#f92672",

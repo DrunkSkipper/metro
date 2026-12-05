@@ -15,7 +15,16 @@ from typing import Any
 
 import pytest
 
+from metro.theme import MONOKAI
+
 FIXTURE = Path(__file__).parent / "fixtures" / "_pty.py"
+
+
+def _hex(role: str) -> str:
+    """A theme role's hex as pyte names a cell (no `#`): the test reads the colour off the theme, never
+    pins it — `MONOKAI.ok` in the assertion, `a6e22e` nowhere (METRO.md: no colour literal in the tests;
+    2026-12-05, when a one-line theme edit broke two scenarios that had)."""
+    return role.lstrip("#")
 
 
 def _fixture() -> ModuleType:
@@ -47,21 +56,27 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
     startup = shots["startup"]
     edges = [startup.buffer.get(r, {}).get(79) for r in range(16)]
     assert all(cell is not None and cell.bg == "272822" for cell in edges), [c and c.bg for c in edges]
-    # the two scripted bash calls finished: the window is the viewer's rendering — both ● of the step
-    # in the tool colour (the printed REPL recoloured an error call red; the viewer marks the error
-    # by its `✗` result row instead), the results under the step's usage line
+    # the two scripted bash calls finished: the window is the viewer's rendering — the ● carries its
+    # call's outcome, green for `echo ok` and red for `false` (the user, 2026-12-05: "tool bullet
+    # should be green for successful calls, red otherwise"; until then both stayed the tool colour,
+    # which in monokai is the same green as ok — and the error was marked by its `✗` row only)
     bullets = [
         (rows_cells[0].fg, "".join(c.data for c in rows_cells.values()).strip())
         for y, rows_cells in screen.buffer.items()
         if rows_cells and rows_cells[0].data == "●"
     ]
     # 24-bit in the pty (COLORTERM=truecolor): pyte names the cells by the theme's own hex
-    assert [fg for fg, _ in bullets] == ["a6e22e", "a6e22e"] and bullets[0][1].endswith("(echo ok)") and bullets[1][1].endswith("(false)")
-    assert (
-        "  ⎿ ok".strip() in rows and any(r.startswith("⎿ ok") for r in rows) and any(r.startswith("✗ [exit 1]") for r in rows)
-    )  # the result rows: ok, the error
+    assert [fg for fg, _ in bullets] == [_hex(MONOKAI.ok), _hex(MONOKAI.error)]
+    assert bullets[0][1].endswith("(echo ok)") and bullets[1][1].endswith("(false)")
+    # each result directly under its own call (the user, 2026-12-05), a blank between the pairs:
+    # ● echo ok / ⎿ ok / [0.0s] / "" / ● false / ✗ / [0.0s] — never both ● then both results
+    y_ok = next(i for i, r in enumerate(rows) if r.startswith("● Bash (echo ok)"))
+    y_err = next(i for i, r in enumerate(rows) if r.startswith("● Bash (false)"))
+    assert rows[y_ok + 1 : y_ok + 3] == ["⎿ ok", "  [0.0s]"] and rows[y_ok + 3] == ""
+    assert rows[y_err + 1 : y_err + 3] == ["✗ [exit 1]", "  [0.0s]"] and y_err == y_ok + 4
+    assert not any(r.startswith(("⎿ Bash:", "✗ Bash:")) for r in rows)  # never a labelled result
     # every row sits on the theme's ground, padded to the width: the ● rows' last cells too
-    assert {screen.buffer[y][79].bg for y in screen.buffer if screen.buffer[y][0].data == "●"} == {"272822"}
+    assert {screen.buffer[y][79].bg for y in screen.buffer if screen.buffer[y][0].data == "●"} == {_hex(MONOKAI.bg)}
 
 
 @pytest.mark.slow
@@ -252,14 +267,14 @@ def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
     top = shots["top"]
     assert rows(top)[0] == "" and rows(top)[1] == "> run the command"
     assert top.buffer[1][0].bold  # the prompt block is bold
-    assert top.buffer[0][79].bg == "272822" and top.buffer[0][0].fg == "f8f8f2"  # the theme's ground and text
+    assert top.buffer[0][79].bg == _hex(MONOKAI.bg) and top.buffer[0][0].fg == _hex(MONOKAI.fg)  # the theme's ground and text
     y = find(top, "✻ Plan first.")
-    assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == "66d9ef"  # the accent, whole (24-bit)
+    assert top.buffer[y][0].data == "✻" and top.buffer[y][0].fg == _hex(MONOKAI.accent)  # the accent, whole (24-bit)
     assert rows(top)[y + 2] == "   • check pytest" and rows(top)[y + 3] == "   • then run"
     assert top.buffer[y + 3][5].bold  # **then**
     call = find(top, "● Bash (echo ok)")
     name = top.buffer[call][2]
-    assert name.data == "B" and name.fg == "a6e22e" and name.bold  # as printed: the tool colour, Monokai's functions
+    assert name.data == "B" and name.fg == _hex(MONOKAI.tool) and name.bold  # as printed: the tool colour
     assert top.buffer[find(top, "All good.")][4].bold  # **good**
     assert "x = 1" in rows(top)[find(top, "x = 1")] and "⎿ ok" in rows(top)
     assert sum("Plan first" in r for r in rows(top)) == 1  # no live copy next to the message's
@@ -440,7 +455,7 @@ def test_resume_draws_the_transcript_into_the_scrollback() -> None:
     y = next(i for i, r in enumerate(rows) if r == "> run the command")
     assert "resumed session" in rows[y - 1]
     assert rows[y + 1 : y + 5] == ["● Bash (echo ok)", "  ⎿ ok", "    0.0s", ""]
-    assert screen.buffer[y + 1][0].fg == "a6e22e"  # the ● finished (ok green), never bold
+    assert screen.buffer[y + 1][0].fg == _hex(MONOKAI.ok)  # the ● finished (ok), never bold
     text = "\n".join(rows)
     assert "All good." in text and "x = 1" in text and "2 api turns" in text
     assert "Plan first." not in text and "never asked" not in text
@@ -598,14 +613,14 @@ def test_the_shell_input_line_is_pink() -> None:
     shots = _fixture().run_shell_pink(60, 10)
     plain = input_cells(shots["plain"])
     assert "".join(c.data for c in plain.values()).startswith("› echo hi")  # noqa: RUF001 — the prompt glyph
-    assert {plain[i].fg for i in range(9)} == {"f8f8f2"}  # the theme's text colour
+    assert {plain[i].fg for i in range(9)} == {_hex(MONOKAI.fg)}  # the theme's text colour
     shell = input_cells(shots["shell"])
     assert "".join(c.data for c in shell.values()).startswith("› !echo hi")  # noqa: RUF001 — the prompt glyph
-    assert {shell[i].fg for i in range(10)} == {"f92672"}  # Monokai's pink: glyph, space, every char
-    assert {cells[i].bg for cells in (plain, shell) for i in range(60)} == {"272822"}  # the ground stays
+    assert {shell[i].fg for i in range(10)} == {_hex(MONOKAI.shell)}  # the shell colour: glyph, space, every char
+    assert {cells[i].bg for cells in (plain, shell) for i in range(60)} == {_hex(MONOKAI.bg)}  # the ground stays
     cleared = input_cells(shots["cleared"])
     assert "".join(c.data for c in cleared.values()).strip() == "›"  # noqa: RUF001 — the prompt glyph
-    assert cleared[0].fg == "f8f8f2"  # the colour went with the line
+    assert cleared[0].fg == _hex(MONOKAI.fg)  # the colour went with the line
 
 
 @pytest.mark.slow
