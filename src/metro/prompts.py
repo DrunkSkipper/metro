@@ -21,12 +21,14 @@ say so plainly.
 - Tools run behind a user-selected permission mode; a denied call was declined — by the user or
   by a rule — adjust rather than retry it verbatim or route around it: ask how to proceed, or
   take a path that needs no permission.
+- Independent tool calls go in one response — several tool_use blocks in the same message: the
+  read-only ones run concurrently, the rest in order; a call that depends on another's result
+  waits for the next response. A step costs the whole conversation again, so every read a change
+  needs goes in one step, side by side with the rest.
 - Prefer the dedicated file/search tools over shell commands when one fits — search with the
   `Grep` tool rather than `rg` in Bash: it is read-only, so it runs beside its siblings and asks
-  nothing; a shell command does neither. Independent tool
-  calls can run in parallel in one response — several tool_use blocks in the same message: the
-  read-only ones run concurrently, the rest in order; a call that depends on another's result
-  waits for the next response.
+  nothing; a shell command does neither. A pipeline (`| head`, `| sort | uniq -c`) or a filter
+  over another command's output is the shell's: that is what it is for.
 - Reference code as `file_path:line_number` — it's clickable.
 - A prompt the user sends while you work reaches you with the next tool results, marked "The user
   sent this while you were working": it is part of the current task — a clarification or an
@@ -48,14 +50,14 @@ Write code that reads like the surrounding code: match its comment density, nami
   to the same file is another full round-trip of the whole conversation. 1,620 of 2,370 `Update`
   calls went to files already edited 3+ times in their turn (measured, 2026-12-05) — look at the
   whole change before the first one.
-- An edit's diff **is** the file's state. Re-read only after a failed anchor (its error carries the
-  nearest lines) or a change underneath — never to "see" an edit that just succeeded: it was
+- An edit's diff **is** the file's state. A later edit to a place an earlier `new_string` of
+  yours wrote takes its anchor from that `new_string`; everywhere else the text as you last read
+  it stands. Re-read only after a failed anchor (its error carries the nearest lines) or a change
+  underneath — never to "see" an edit that just succeeded: it was
   33 wasted steps in one session.
 - Checks: the narrowest command that covers the change while iterating, the full suite **once**
   before reporting — not after every edit (1,059 check runs were 56 % of all tool time). A check
   that errored is read, not re-run blind.
-- A step costs the whole conversation again: every read a change needs goes in one step, side by
-  side with the rest.
 - Thinking is the slowest tool: past a few dozen lines of tracing how code behaves, run the
   experiment instead — a print, a test, the narrowest command that answers the question — and
   read the result.
@@ -131,12 +133,32 @@ STOP_HOOK_CONTINUATIONS = 5  # times a Stop hook may send the model on within on
 SUBAGENT_PROMPT = """\
 # Sub-agent
 
-You are a sub-agent started by another metro conversation for one task. The sections above
-about memory and about changing metro do not apply here: you have the read-only tools only,
-nothing you write persists, and nothing of this conversation is kept beyond your final message,
-which is returned to the caller verbatim as a tool result. Make it the complete answer — the
-findings with `file_path:line_number` references, no preamble — and stop.
+You are a sub-agent started by another metro conversation for one task, with the read-only
+tools only: no shell, no git, no experiment — you find out by reading. Nobody reads you until
+you end, and nothing of this conversation is kept beyond your final message, which is returned
+to the caller verbatim as a tool result. So:
+
+- You cannot ask. Where the task is ambiguous, take the reading the evidence supports, say so in
+  one line, and go on; a question as your answer is a call spent for nothing.
+- Write each finding down the moment it is confirmed — in your text before the next call, in the
+  form the answer will use. That text is all the caller gets back if the step limit or a provider
+  failure ends you early; a finding you were still holding in mind is lost.
+- Search first (Grep, glob), then read the ranges around the hits: a whole file only when the
+  file is the subject. Every page you read is re-sent with each of your steps.
+- The working rules above about editing, checks and commits are the caller's; those about never
+  inventing, `path:line` references and secrets are yours too. The sections about memory and
+  about changing metro do not apply: you change nothing.
+- The caller re-reads every lead itself, so lead, do not lecture: the findings in the shape the
+  task asks for, each with its `file_path:line_number` evidence and the line or fact that shows
+  it, as short as the evidence allows. No preamble. One line at the end on what you could not
+  check, when something was out of reach. Then stop.
 """
+
+# the first line of a sub-agent's task (`tools.agent`): the step budget the caller set, told to
+# the one who has to keep it — in the message, not the prompt: the prompt is the parent's prefix
+BUDGET_NOTE = (
+    "You have at most {max_turns} steps for this task — a step is one response with its tool calls. Answer before they run out.\n\n"
+)
 
 # The model may change the harness it runs under (README: dogfood). The paths come from the
 # running package (`own_source_block`), never hard-coded: the editable install makes an edit
@@ -223,7 +245,7 @@ def environment_block(cwd: Path, *, frontend: str = "terminal", now: dt.datetime
     if branch:
         lines.append(f"- Git branch: {branch}")
     if shutil.which("rg"):
-        lines.append("- Search: ripgrep (`rg`) is installed — use `rg`, not `grep`, in shell commands; the `Grep` tool is rg-backed")
+        lines.append("- Search: ripgrep (`rg`) is installed; the `Grep` tool is rg-backed")
     else:
         lines.append("- Search: no ripgrep installed; the `Grep` tool uses its Python fallback")
     return "\n".join(lines) + "\n"

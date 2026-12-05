@@ -238,11 +238,12 @@ class AgentLoop:
         self.messages.append(message)
         self.session.append_message(message)
 
-    def _error(self, message: str) -> LoopError:
+    def _error(self, message: str, *, kind: type[BaseException] | None = None) -> LoopError:
         """A turn's failure as the event the frontends show — and a `turn_error` record: the
-        transcript says why a turn ended, which `turn_end`'s `stop_reason` alone cannot."""
+        transcript says why a turn ended, which `turn_end`'s `stop_reason` alone cannot. `kind`: the
+        exception it came from (`LoopError.kind`)."""
         self.session.append("turn_error", turn=self.turn, message=message)
-        return LoopError(message)
+        return LoopError(message, kind)
 
     def _hook_notices(self, outcome: HookOutcome) -> list[HookNotice]:
         """A hook run's non-blocking troubles as events: said once, the turn goes on — and kept in
@@ -350,16 +351,16 @@ class AgentLoop:
             cancelled = True
         except MaxTurnsReached:
             st.stop = StopReason.UNKNOWN
-            yield self._error(f"{MAX_TURNS_REACHED} ({self.max_turns}); raise --max-turns")
+            yield self._error(f"{MAX_TURNS_REACHED} ({self.max_turns}); raise --max-turns", kind=MaxTurnsReached)
         except ProviderError as e:
             st.stop = StopReason.UNKNOWN
-            yield self._error(str(e))
+            yield self._error(str(e), kind=type(e))
         except PairingError as e:
             st.stop = StopReason.UNKNOWN
-            yield self._error(f"transcript invariant violated: {e}")
+            yield self._error(f"transcript invariant violated: {e}", kind=PairingError)
         except Exception as e:
             st.stop = StopReason.UNKNOWN
-            yield self._error(f"{type(e).__name__}: {e}")
+            yield self._error(f"{type(e).__name__}: {e}", kind=type(e))
         finally:
             self._close_open_tool_uses(
                 "Interrupted: the turn was cancelled" if cancelled else "Interrupted: the turn ended before this tool call completed"

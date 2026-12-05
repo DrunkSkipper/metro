@@ -14,6 +14,7 @@ from conftest import Call, Calls, Fail, FakeProvider, ProviderEvent, Say
 from metro.app import build_runtime, build_tools
 from metro.config import Config, apply_toml
 from metro.permissions import PermissionPolicy
+from metro.prompts import BUDGET_NOTE
 from metro.provider import ProviderError
 from metro.skills import SkillRegistry
 from metro.tools import ToolContext
@@ -36,11 +37,13 @@ class ByPrompt(FakeProvider):
         *,
         after: Any = None,
         gates: dict[str, asyncio.Event] | None = None,
+        after_gate: asyncio.Event | None = None,
     ) -> None:
         super().__init__(list(script))
         self.inner = inner or {}
         self.after = after
         self.gates = gates or {}
+        self.after_gate = after_gate  # held before each later request, until a test releases it
         self.started: list[str] = []
         self.inner_requests: list[dict[str, Any]] = []
 
@@ -53,6 +56,8 @@ class ByPrompt(FakeProvider):
         self.requests.append(recorded)  # copies: the loop appends to its own list afterwards
         self.inner_requests.append(recorded)
         text = kw["messages"][-1].text
+        if text.startswith("You have at most "):  # the budget line the tool puts before the task
+            text = text.split("\n\n", 1)[1]
         if text in self.inner:
             self.started.append(text)
             if text in self.gates:
@@ -60,6 +65,8 @@ class ByPrompt(FakeProvider):
             step = self.inner[text]
         else:
             assert self.after is not None, "a sub-agent's later request needs `after`"
+            if self.after_gate is not None:
+                await self.after_gate.wait()
             step = self.after
         one = FakeProvider([step])
         async for ev in one.stream(**kw):
@@ -131,7 +138,9 @@ async def test_a_sub_agent_gets_the_read_only_tools_and_never_the_agent_itself(
     assert req["system"].startswith(rt.loop.system)
     assert "# Sub-agent" in req["system"][len(rt.loop.system) :]
     assert [t.name for t in req["tools"]] == ["Grep", "Read", "Skill", "glob", "list_dir"]  # sorted by name
-    assert [m.text for m in req["messages"]] == ["research"]  # a fresh transcript: the task only
+    assert [m.text for m in req["messages"]] == [
+        BUDGET_NOTE.format(max_turns=60) + "research"
+    ]  # a fresh transcript: the budget line, then the task
     assert "Agent" in [t.name for t in fake.requests[0]["tools"]]  # …while the parent has it
 
 
@@ -294,6 +303,70 @@ async def test_a_capped_sub_agent_whose_wrap_up_fails_is_still_an_error(tmp_path
         " or a higher max_turns; its last step failed: the endpoint went away]"
     )
     assert rt.agents.records[0].api_turns == 1  # the failed request is not counted
+
+
+async def test_a_sub_agent_killed_by_a_provider_failure_hands_back_what_it_wrote(tmp_path: Path) -> None:
+    """How the 2026-12-04 architecture pass lost two of its three sub-agents: a provider read timeout
+    8-10 minutes in, and each call answered `[ReadTimeout: ]` — every finding died with it. The
+    turn ends as it did; the result is now the text the sub-agent wrote as it went (`SUBAGENT_PROMPT`:
+    a finding is written down the moment it is confirmed) with a note saying how it ended — a
+    result, as at the cap, not an error the parent would re-ask from nothing. Its spend still
+    reaches the turn."""
+    fake = ByPrompt(
+        [Call("Agent", {"description": "audit", "prompt": "the trust rule"}), Say("done")],
+        {"the trust rule": Call("Grep", {"pattern": "trust"}, text="Found: the trust rule lives in app.trust_of and load_server_specs.")},
+        after=Fail(ProviderError("ReadTimeout: read timed out")),
+    )
+    rt = _runtime(tmp_path, fake)
+    events = await _run(rt)
+    assert isinstance(events[-1], TurnFinished) and not events[-1].cancelled
+    found = rt.loop.messages[2].tool_results()[0]
+    assert found.content == (
+        "Found: the trust rule lives in app.trust_of and load_server_specs.\n\n"
+        "[ended early after 1 steps: ReadTimeout: read timed out — the text above is what it had found so far]"
+    )
+    assert not found.is_error and found.summary.startswith("Found: the trust rule")
+    assert rt.loop.messages[-1].text == "done"  # the parent went on with what there was
+    assert events[-1].usage.total_input == 450  # the call, the sub-agent's one step, `done`: 150 each
+    assert rt.agents.records[0].state == "done" and rt.agents.records[0].api_turns == 2  # the request that died was made: it counts
+
+
+async def test_a_sub_agent_killed_by_a_fault_is_an_error_with_its_notes_on_it(tmp_path: Path) -> None:
+    """A crash that is not the endpoint's — a bug, an invariant — stays an error: the caller must
+    not read it as an answer. What the sub-agent wrote is still on it."""
+    fake = ByPrompt(
+        [Call("Agent", {"description": "audit", "prompt": "the trust rule"}), Say("done")],
+        {"the trust rule": Call("Grep", {"pattern": "trust"}, text="Found: the trust rule lives in app.trust_of.")},
+        after=Fail(TypeError("boom in a tool")),
+    )
+    rt = _runtime(tmp_path, fake)
+    await _run(rt)
+    found = rt.loop.messages[2].tool_results()[0]
+    assert found.is_error
+    assert found.content == "Found: the trust rule lives in app.trust_of.\n\n[ended early after 1 steps: TypeError: boom in a tool]"
+
+
+async def test_a_sub_agent_cancelled_mid_task_hands_back_what_it_wrote(tmp_path: Path) -> None:
+    """`cancel` from the menu stops the sub-agent and its call still answers with the error — now
+    carrying what it had written down: a stop at "enough, I see where this goes" keeps the findings."""
+    gate = asyncio.Event()
+    fake = ByPrompt(
+        [Call("Agent", {"description": "survey", "prompt": "look"}), Say("outer done")],
+        {"look": Call("Read", {"path": "y"}, text="Found: a.py:1 is the entry point")},
+        after=Say("never"),
+        after_gate=gate,
+    )
+    rt = _runtime(tmp_path, fake)
+    run = asyncio.ensure_future(_run(rt))
+    await _until(lambda: len(fake.inner_requests) == 2)  # one finding written, the next step held
+    rec = rt.agents.get(1)
+    assert rec is not None and rt.agents.cancel(1)
+    events = await run
+    gate.set()
+    assert isinstance(events[-1], TurnFinished) and not events[-1].cancelled
+    found = rt.loop.messages[2].tool_results()[0]
+    assert found.is_error and found.summary == CANCELLED
+    assert found.content == f"{CANCELLED}\n\nIts findings so far:\nFound: a.py:1 is the entry point"
 
 
 async def test_cancelling_the_turn_cancels_the_sub_agents(tmp_path: Path) -> None:

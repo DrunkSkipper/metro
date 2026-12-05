@@ -436,7 +436,7 @@ driver. Phase 2 is three things the harness leans on others for:
       load. A `restart` tool: queues `restart_why` exactly as the command does and ends the turn
       (the `_restart_if_due` path), after the `startable` import check; the model's own turn ends
       first, so the transcript keeps its `turn_end`. The user, 2026-12-04.
-- [ ] **A better architect prompt, then the system and sub-agent prompts reworked on it.** The
+- [x] **A better architect prompt, then the system and sub-agent prompts reworked on it.** The
       2026-12-04 architecture pass ran as three sub-agents with long briefs; two timed out, and the
       one that returned found what the day's bugs had already shown — the Telegram ask path twice,
       the trust rule three times, the restart state hand-threaded through seven flags — none of it
@@ -445,6 +445,25 @@ driver. Phase 2 is three things the harness leans on others for:
       (a map the orchestrator keeps, findings as leads to re-read). Then `prompts.py` and
       `SUBAGENT_PROMPT` on its findings: the day's 8300 `sed/head/cut/tail` segments say the
       Read/Update contract is the prompt's biggest cost. The user, 2026-12-04.
+      *Done 2026-12-05, on the record rather than the recollection.* The 24 sub-agents on file say
+      the two that "timed out" died of a provider read timeout (`[ReadTimeout: ]`, 8 and 10 minutes
+      in — the cap path kept its findings, the provider-death path dropped them all), and that
+      brief length was not the variable: the 1,300–2,200-character briefs ran as long as the
+      6,000-character ones. The map is a script now (`notes/archmap.py`: inventory, fan-in/out,
+      cycles with `TYPE_CHECKING` imports apart, hotspots and co-change from the log) and stays with
+      the orchestrator; the `architecture-review` skill's fan-out is one finite question per
+      sub-agent with a step budget; a sub-agent is told its budget and writes each finding down as
+      it confirms it (`SUBAGENT_PROMPT`), and the tool hands back what it wrote when it ends early
+      (`tools/agent.py` — a limit, a provider failure, a cancel), `LoopError.kind` telling a
+      provider death from a fault. The real-provider check (three runs, 4 steps and 24 s each under
+      `max_turns=18`) found the real drift in both targets. The system prompt lost one rule that was
+      never the problem: 96 % of the 2,000 shell searches are pipelines or filters, which the
+      `Grep` tool cannot express (the rule covered the other 76); and the re-read-after-edit rule
+      now says where the next anchor comes from — all 375 re-reads were partial reads sourcing the
+      next `Update`'s anchor, 55 % followed by one. *Open:* a raw `ReadTimeout` inside a stream
+      body is not a `ProviderError` and is never retried (`notes/scratch/readtimeout_probe.py`); a
+      model that keeps findings in its head writes no trail to hand back — the prompt asks, the
+      harness cannot make it.
 - [ ] **The transcript viewer: a full architecture sweep.** The scroll mechanics live in four
       places — `Repl._conversation*` (the rows, the memo, `_convo_first`, `following`),
       `layout.ConversationControl` (the per-frame read), `transcript._Pager` (the Ctrl-O viewer's own
@@ -602,6 +621,7 @@ driver. Phase 2 is three things the harness leans on others for:
 | 2026-12-05 | A dead MCP transport is marked, not fatal: `MCPManager.call` sets `dead` on `CONNECTION_CLOSED`; `connect_all()` drops the dead stack first — the close in the owner task under `DEAD_CLOSE_S`, the owner never abandoned (anyio's rule) — and reconnects every server; `aclose()` on a dead manager is bounded the same way; the REPL's `TelegramInbox` calls `connect_all()` when its manager is dead | the user: "all three", after an evening of an inbox deaf to every tap. A daemon restart *under a call in flight* (the inbox's 40 s poll, its normal state while idle) kills the SDK client for good — `Connection closed` on every later call, in 0 ms, against a daemon that is back in 3 s; the Dec-4 "the client survives the restart" tested a client with nothing in flight. And the dead client's `aclose()` hung forever: the SDK's `__aexit__` awaits `terminate_session`'s DELETE before it cancels the scope (measured: 20 s and still waiting) |
 | 2026-12-05 | The bot's menu: the per-chat command lists (`scope: chat` + each known `chat_id`) are dropped at start, and a newly remembered chat's at once | the user: "why bot still has old claude help line for /sessions command?" — the old claude-tg list lived in the per-chat scope, the narrowest, read before every other; the first fix dropped the three `all_*` scopes and the chat kept showing it |
 | 2026-12-05 | A Telegram tap that resolves an ask is said in the terminal: a kept row `→ <tool>: <decision> via Telegram` under the call | the user: "I've pressed allow button in tg, but nothing happened in repl" — the tap had resolved it; the ask row vanished with no word, and the result was a one-line output. The terminal asked too, so it must hear the answer |
+| 2026-12-05 | A sub-agent that ends early hands back what it wrote: `LoopError.kind` (the exception a turn's failure rose from), `tools/agent.py` returns the sub-agent's text so far with a note — a result when the endpoint failed, an error with the notes on it for a fault or a cancel; the task reaches it with its step budget (`BUDGET_NOTE`), `SUBAGENT_PROMPT` asks for a finding written down the moment it is confirmed. The map is the orchestrator's (`notes/archmap.py`), the `architecture-review` fan-out one finite question per sub-agent; the search rule says a pipeline is the shell's | the 2026-12-04 architecture pass's "two timed out" were `[ReadTimeout: ]` provider deaths 8 and 10 minutes in — every finding went with the call; brief length was not the variable (24 runs on file). A live cancel at 12 s handed back 189 characters of real leads where the call used to say `[sub-agent cancelled by the user]` alone. The Grep-over-`rg` nudge was a rule for a case that is 4 % of the shell searches (76 of 2,000: the rest are pipelines and filters the tool cannot express), and all 375 re-reads after an edit were partial reads sourcing the next anchor |
 
 ## Home (`~/.metro`)
 

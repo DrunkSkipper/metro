@@ -221,17 +221,26 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   — `--max-agent-turns`, default 60); the tool is `is_read_only`, so it runs beside its siblings,
   capped by `Config.max_agents` (4). A sub-agent cannot ask (an `Ask` is answered `False`); at its
   cap with text in hand its result is the findings and a note, not an error — one last step without
-  tools (`AgentLoop.wrap_up`) writes them down; its usage rides
+  tools (`AgentLoop.wrap_up`) writes them down; ended early any other way (a provider failure, a
+  cancel) the call still carries the text it wrote between its calls (`_notes`; a result when the
+  endpoint failed, an error with the notes on it otherwise — `LoopError.kind` tells the two apart).
+  Its task arrives with its step budget before it (`BUDGET_NOTE`) and `SUBAGENT_PROMPT` asks it to
+  write each finding down the moment it is confirmed — a model that keeps them in its head leaves
+  nothing to hand back. Its usage rides
   `ToolOutput.usage` into `st.extra_usage`. `app.attach_agent` binds tool and loop after both
   exist. Every sub-agent in flight is a `SubAgent` in `AgentRegistry` (`Runtime.agents`): the
   sub-loop runs in a task of its *own* with a `resume_gate` awaited before each step — `pause`
   shuts the gate, `resume` opens it, `cancel` cancels that task and the call answers
-  `[sub-agent cancelled by the user]`; Ctrl-C the tool re-raises. `rec.loop.messages` is its history.
-- **Prompts** (`prompts.py`): the environment block names ripgrep when `rg` is installed; the
-  Harness sends searches to the `Grep` tool over shell `rg` (read-only: no permission decision,
-  runs beside its siblings) and the Working rules turn a mental trace past a few dozen lines into
-  an experiment — keep both nudges (2026-12-03: 1,050 shell `rg` segments against 165 Grep calls;
-  thinking was 64 % of all output tokens). The tools are `Read`, `Write`, `Update`, `list_dir`,
+  `[sub-agent cancelled by the user]` with its findings so far; Ctrl-C the tool re-raises.
+  `rec.loop.messages` is its history.
+- **Prompts** (`prompts.py`): the environment block says which search the shell has; the Harness
+  sends a plain search to the `Grep` tool over shell `rg` (read-only: no permission decision, runs
+  beside its siblings) and says a pipeline is the shell's — 96 % of the 2,000 shell searches were
+  pipelines or filters the tool cannot express (2026-12-05; the rule had addressed the other 76);
+  the Working rules turn a mental trace past a few dozen lines into an experiment (2026-12-03:
+  thinking was 64 % of all output tokens) — keep both. The architecture map is a script,
+  `notes/archmap.py` (inventory, fan-in/out, cycles, hotspots, co-change), kept by the orchestrator;
+  sub-agents get one finite question each with a step budget (`~/.metro/skills/architecture-review`). The tools are `Read`, `Write`, `Update`, `list_dir`,
   `glob`, `Grep`, `Bash`, `Skill`, `Agent` (Claude Code's casing, so its hook matchers apply; the
   permission lists use the same names). Bash and `rg` are subprocesses (own process group,
   cancellable); file tools do their I/O through `asyncio.to_thread` so the status line never

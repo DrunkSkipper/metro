@@ -166,7 +166,9 @@ def test_environment_block_names_ripgrep_when_installed(monkeypatch: pytest.Monk
 
     monkeypatch.setattr("shutil.which", lambda name: "/opt/homebrew/bin/rg" if name == "rg" else None)
     block = environment_block(Path("/tmp/proj"), now=datetime(2026, 11, 29))
-    assert "ripgrep (`rg`) is installed" in block and "not `grep`" in block
+    # the fact only: which search the shell has. The rule — Grep first, `rg` over `grep` — is
+    # stated once, where it acts (the Harness bullet, the Bash tool's description)
+    assert "ripgrep (`rg`) is installed" in block and "rg-backed" in block and "not `grep`" not in block
     monkeypatch.setattr("shutil.which", lambda name: None)
     assert "no ripgrep installed" in environment_block(Path("/tmp/proj"), now=datetime(2026, 11, 29))
 

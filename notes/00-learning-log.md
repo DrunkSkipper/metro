@@ -2289,3 +2289,42 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   is the fourth reading against the third's numbers.
 - next: the fourth reading after a few sessions (the three numbers above); the HTML-in-answers
   question; the live recovery run.
+
+## 2026-12-05 — the architect prompt, the sub-agent prompt and the search rule, on the record
+- did: phase-2 item 5 ("we rebuild not only architect's prompt, but the system prompt & subagents
+  prompts too" — the user). Measured first, from the 24 `Agent` calls on file
+  (`notes/scratch/agent_history.py`, `agent_budgets.py`, `prompt_evidence.py`, `turn_errors.py`):
+  the 2026-12-04 pass's "two timed out" were `[ReadTimeout: ]` — provider deaths 8 and 10 minutes
+  in, every finding dropped with the call (the cap path had kept its findings since 12-03, the
+  provider-death path never had); brief length was not the variable (1,300–2,200-char briefs ran
+  as long as 6,000-char ones: 310 s against 354 s mean); the Grep-over-shell-`rg` nudge was a rule
+  for 76 of 2,000 shell searches (96 % are pipelines or filter another command's output); all 375
+  re-reads after an edit were partial reads sourcing the next `Update`'s anchor, 55 % followed by
+  one. Then: `LoopError.kind` (`types.py`, `loop.py`); `tools/agent.py` hands back what a
+  sub-agent wrote when it ends early (`_notes`, `_so_far`: a result for a provider failure, an error
+  with the notes on it for a fault or a cancel) and tells it its step budget (`BUDGET_NOTE`);
+  `SUBAGENT_PROMPT` rewritten (no shell, cannot ask, a finding written down as it is confirmed,
+  search then ranges); the Agent tool's description (one finite question, a brief's three parts,
+  budgets 15–25 / 25–40); the search rule says a pipeline is the shell's; the re-read rule says
+  where the next anchor comes from. `notes/archmap.py` (+ `tests/test_archmap.py`): the map as a
+  script — inventory, fan-in/out, cycles with `TYPE_CHECKING` imports apart, hotspots and
+  co-change. `~/.metro/skills/architecture-review/SKILL.md`: the map is the reviewer's own, the
+  fan-out one finite question per sub-agent with the rules above. Live check (`arch_run.py`, three
+  real runs under `max_turns=18`): 4 steps and 24 s each, both targets' real drift found (the
+  Telegram ask: the REPL's copy without the hint and `Allow?`; the search rule in four places, two
+  contradicting it); a cancel at 12 s handed back 189 characters of leads.
+- learned: **the recollection named the wrong failure** — "timed out" was a provider death, and
+  the fix was in the tool's result path, not the prompt. `notes/scratch/readtimeout_probe.py`: a
+  read timeout inside a stream body arrives as a raw `httpx2.ReadTimeout` — `map_sdk_error` returns
+  it untouched, so it is never a `ProviderError` and never retried (open, next). **A rule read as
+  ignored was answering a different question**: the shell searches were not `rg` for `grep`, they
+  were `rg | head`, `| cut`, a filter of another command's output. And **the model does not always
+  leave the trail the prompt asks for**: the two full runs wrote nothing between their calls
+  (`[0, 0, 0, …, 2552]`), the cancelled one wrote a line — the harness can hand back only what was
+  written. `tests/` is not a package: a test reaching `notes/` goes through `parent.parent`.
+- broke: nothing. One empty heredoc (`cat >> … <<'EOF'` with nothing in it) appended zero bytes —
+  caught with `od`, the same slip as 12-03; `Update` only.
+- next: the raw `ReadTimeout` mapping (one line in `map_sdk_error`: `APITimeoutError`/
+  `APIConnectionError` already map, the body's does not); the two reports from Telegram and the
+  REPL that arrived mid-work ("No metro instance took a button press"; `^J` rendered raw); a
+  session's worth of runs before the trail rule is called kept.

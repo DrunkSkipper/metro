@@ -484,7 +484,12 @@ class TurnFinished:
 
 @dataclass(slots=True)
 class LoopError:
+    """A turn's failure as the frontends show it. `kind` is the exception it came from: a
+    `ProviderError` says the endpoint failed, anything else a fault — a sub-agent's call tells its
+    findings so far from a crash by it (`tools.agent`)."""
+
     message: str
+    kind: type[BaseException] | None = None
 
 
 @dataclass(slots=True)

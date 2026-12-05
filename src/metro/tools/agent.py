@@ -21,7 +21,7 @@ from typing import Any
 
 from metro.config import DEFAULT_MAX_TURNS
 from metro.loop import MAX_TURNS_REACHED, AgentLoop
-from metro.prompts import SUBAGENT_PROMPT
+from metro.prompts import BUDGET_NOTE, SUBAGENT_PROMPT
 from metro.provider import ProviderError
 from metro.session import NullSession
 from metro.tools import ToolContext, ToolOutput, ToolRegistry, schema, summary_of, truncate
@@ -60,6 +60,20 @@ def _final_text(loop: AgentLoop) -> str:
         if m.role is Role.ASSISTANT:
             return "".join(b.text for b in m.content if isinstance(b, TextBlock)).strip()
     return ""
+
+
+def _notes(loop: AgentLoop) -> str:
+    """All the text the sub-agent wrote between its calls, in order — the trail `SUBAGENT_PROMPT`
+    asks it to leave as it goes. Its last message's text is the answer; when it ends early, the
+    rest is what there is to hand back (2026-12-04: two of three audit sub-agents died of a
+    provider read timeout 8-10 minutes in, and their calls answered `[ReadTimeout: ]`)."""
+    parts = ["".join(b.text for b in m.content if isinstance(b, TextBlock)).strip() for m in loop.messages if m.role is Role.ASSISTANT]
+    return "\n\n".join(p for p in parts if p)
+
+
+def _so_far(head: str, notes: str) -> str:
+    """A stopped sub-agent's result: the error line, then what it had written down."""
+    return f"{head}\n\nIts findings so far:\n{notes}" if notes else head
 
 
 class SubAgent:
@@ -161,12 +175,14 @@ class Agent:
         self.max_turns_cap = max(1, max_turns_cap)  # `Config.max_agent_turns`: the model's `max_turns` ceiling
         self._registry = registry  # where the control menu finds the sub-agents; None = none kept
         self.description = (
-            "Run a sub-agent on a task of its own: a fresh conversation with the read-only tools "
-            "(Read, list_dir, glob, Grep, Skill) under the same instructions, for at most "
-            "`max_turns` steps, whose final message is this call's result. Use it for research "
-            "that would flood this conversation — a survey of the code, a question answered from "
-            "many files. Launch several in one response to run them in parallel: "
-            f"{max_agents} at a time, more wait."
+            "Run a sub-agent on one question: a fresh conversation with the read-only tools "
+            "(Read, list_dir, glob, Grep, Skill — no shell, no git) under the same instructions, for "
+            "at most `max_turns` steps; its final message is this call's result. Use it for a "
+            "finite answer that would flood this conversation — every place a rule lives, a flow "
+            "traced end to end. It sees only its brief: put in the facts it may rely on, where to "
+            "look, and the shape of the answer. Its findings are leads: re-read the evidence before "
+            "you act. Ended early (the step limit, a provider failure), it hands back what it had "
+            f"written so far. Several in one response run in parallel: {max_agents} at a time, more wait."
         )
         self.input_schema = schema(
             {
@@ -176,12 +192,17 @@ class Agent:
                 },
                 "prompt": {
                     "type": "string",
-                    "description": ("the task, self-contained: the sub-agent sees only this and the instructions"),
+                    "description": (
+                        "the one question, self-contained: the facts it may rely on, where to look "
+                        "(paths, `rg` patterns), the shape of the answer — the sub-agent sees only "
+                        "this and the instructions"
+                    ),
                 },
                 "max_turns": {
                     "type": "integer",
                     "description": (
-                        f"steps it may take before it must answer (default {self.max_turns_cap}, at most {self.max_turns_cap})"
+                        f"steps before it must answer (default {self.max_turns_cap}, at most {self.max_turns_cap}); "
+                        "an inventory of call sites fits in 15-25, a traced flow in 25-40"
                     ),
                 },
             },
@@ -196,21 +217,25 @@ class Agent:
         tool, the tool needs the loop)."""
         self._parent = loop
 
-    async def _drive(self, loop: AgentLoop, prompt: str, rec: SubAgent | None) -> tuple[str | None, Usage, bool, int]:
+    async def _drive(
+        self, loop: AgentLoop, prompt: str, rec: SubAgent | None
+    ) -> tuple[str | None, type[BaseException] | None, Usage, bool, int]:
         """The sub-loop's turn in a task of its own (the record's `task`), so a cancel from the menu
-        reaches this sub-agent and nothing else; what it spends is kept on the record as it ends."""
+        reaches this sub-agent and nothing else; what it spends is kept on the record as it ends.
+        A failure comes back as its message and the exception it rose from."""
         error: str | None = None
+        kind: type[BaseException] | None = None
         usage, cancelled, api_turns = Usage(), False, 0
         async for ev in loop.run_turn(prompt):
             if isinstance(ev, PermissionRequest):
                 ev.future.set_result(False)  # a sub-agent cannot ask: what is not allowed is denied
             elif isinstance(ev, LoopError):
-                error = ev.message
+                error, kind = ev.message, ev.kind
             elif isinstance(ev, TurnFinished):
                 usage, cancelled, api_turns = ev.usage, ev.cancelled, ev.api_turns
                 if rec is not None:
                     rec.usage, rec.api_turns = usage, api_turns
-        return error, usage, cancelled, api_turns
+        return error, kind, usage, cancelled, api_turns
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         parent = self._parent
@@ -249,17 +274,17 @@ class Agent:
                 if rec is not None:
                     rec.loop, rec.state = loop, "running"
                     self._registry.changed()
-                task = asyncio.create_task(self._drive(loop, prompt, rec))
+                task = asyncio.create_task(self._drive(loop, BUDGET_NOTE.format(max_turns=max_turns) + prompt, rec))
                 if rec is not None:
                     rec.task = task
                     if rec.state == "cancelled":  # stopped between the word and the task
                         task.cancel()
                 try:
-                    error, usage, cancelled, api_turns = await task
+                    error, kind, usage, cancelled, api_turns = await task
                 except asyncio.CancelledError:
                     if rec is None or rec.state != "cancelled":
                         raise  # the parent's own cancellation (Ctrl-C), not this sub-agent's
-                    error, usage, api_turns = None, rec.usage, rec.api_turns
+                    error, kind, usage, api_turns = None, None, rec.usage, rec.api_turns
                     cancelled = True
                 finally:
                     if not task.done():
@@ -275,6 +300,8 @@ class Agent:
                 rec.state = "done"
                 self._registry.changed()
             raise
+        steps = sum(1 for m in loop.messages if m.role is Role.ASSISTANT)  # before any wrap-up
+        notes = _notes(loop)
         wrapped = False
         wrap_failed = ""
         if error is not None and error.startswith(MAX_TURNS_REACHED) and not cancelled:
@@ -294,7 +321,7 @@ class Agent:
                         rec.usage, rec.api_turns = usage, api_turns
                     answer = wrap.text.strip()
         if rec is not None and rec.state == "cancelled":  # stopped from the menu while it wrapped up
-            return ToolOutput(CANCELLED, is_error=True, summary=summary_of(CANCELLED), usage=usage, api_turns=api_turns)
+            return ToolOutput(_so_far(CANCELLED, notes), is_error=True, summary=summary_of(CANCELLED), usage=usage, api_turns=api_turns)
         if not cancelled and parent.hooks is not None:  # SubagentStop is the parent's moment
             outcome = await parent.hooks.run(
                 "SubagentStop",
@@ -310,27 +337,35 @@ class Agent:
             if rec is None or rec.state != "cancelled":
                 raise asyncio.CancelledError
             return ToolOutput(
-                CANCELLED,
+                _so_far(CANCELLED, notes),
                 is_error=True,
                 summary=summary_of(CANCELLED),
                 usage=usage,
                 api_turns=api_turns,
             )
         if error is not None:
-            capped = error.startswith(MAX_TURNS_REACHED)
-            if capped:
+            partial = wrapped  # what it found came back: a result, not an error the parent re-asks from
+            if error.startswith(MAX_TURNS_REACHED):
                 # at the cap there is no "higher max_turns" to ask for: the cap is `max_agent_turns`
                 at_cap = f" (it ran at the cap, {max_turns}: `max_agent_turns` in the config lifts it)"
                 hint = at_cap if max_turns >= self.max_turns_cap else " or a higher max_turns"
                 note = f"stopped after {max_turns} steps without finishing; ask again with a narrower prompt{hint}{wrap_failed}"
             else:
-                note = error
-            body = (answer + "\n\n" if answer else "") + f"[{note}]"
+                # ended early. A provider failure is the endpoint's, and what the sub-agent wrote
+                # as it went is its findings so far (2026-12-04: two of three audit sub-agents
+                # died of a read timeout 8-10 minutes in, and their calls answered `[ReadTimeout: ]`).
+                # Any other error is a fault: said as one, the notes still on it.
+                partial = bool(notes) and kind is not None and issubclass(kind, ProviderError)
+                note = f"ended early after {steps} steps: {error}"
+                if partial:
+                    note += " — the text above is what it had found so far"
+            found = answer if wrapped else notes
+            body = (found + "\n\n" if found else "") + f"[{note}]"
             body, truncated = truncate(body, MAX_RESULT_CHARS)
-            # with the wrap-up's answer the result is what it found, not an error
+            # with findings on it the result is what it found, not an error
             return ToolOutput(
                 body,
-                is_error=not wrapped,
+                is_error=not partial,
                 truncated=truncated,
                 summary=summary_of(body),
                 usage=usage,
