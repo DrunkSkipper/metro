@@ -2544,3 +2544,20 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - broke: nothing lasting.
 - next: a few sessions of real recaps before the summary's length (three lines, 360) is called right;
   the fourth reading's targets.
+
+## 2026-12-05 — the lines tool is `Read`; the restart tool closed unbuilt
+- did: on "Do we need a restart tool? Is /restart not enough?" and "Go with lines tool": the phase
+  list cut down to what the record supports — the restart tool closed (the auto-restart, the retry,
+  Ctrl-C; the piece kept is the queued input after a restart), no test runner, the git tool widened,
+  a web tool and a docker MCP to investigate. `Read` takes `grep`, `width` and `bytes`
+  (`_clip`, `_hex_view`, `_sha`).
+- learned: **a missing tool is sometimes three arguments on an existing one**: the four shapes of
+  the shell's file prints map onto `Read` exactly, and a "lines tool" would have been a second `Read`.
+  **The test found the loop the shapes predicted**: a filtered read's footer counted matches, not
+  the range — "continue with offset=101" for a search that had read to 502. **Fixture arithmetic
+  by hand is a trap**: five rounds of off-by-one on a 502-line file; the last fix computed the range
+  in a one-liner before writing it. **A quote keeps its indentation**: `return 4` at four spaces is
+  printed at four spaces — the expectation, not the tool, was wrong.
+- broke: nothing lasting.
+- next: the docker MCP and the web tool (investigation, needs the network); the queued input after a
+  restart; the git tool.

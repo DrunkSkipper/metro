@@ -429,23 +429,28 @@ driver. Phase 2 is three things the harness leans on others for:
       there (idle: buffered, no longer streamed into the window; beside a turn: as before), the
       usage line a dim row under the question. A pty scenario drives the real keys (`run_btw`:
       the box over the turn's open ●, the window not moved, `j` inert on one row, Esc closes).
-- [ ] **What the transcripts say the tools should be.** Over `~/.metro/sessions` (2026-12-04,
+- [x] **What the transcripts say the tools should be.** Over `~/.metro/sessions` (2026-12-04,
       3468 Bash calls): `rg` 2296, `head` 1777, `sed` 1743, `cut` 1457, `tail` 1033 — the top five
       segments are one thing, *reading lines out of files* (`sed -n 'Np'`, `head | tail`), 8300
       segments, most of them retries because a multi-line `Update` anchor missed. Then `uv run` 694
       (tests and probes), `cd` 668, `echo` 645, `timeout` 449, `git` ~300 (status, log, add, commit).
-      The cuts: **a lines tool** (`Read` with a line range that *replaces* the sed/head/tail dance,
-      and `Update` anchors that land on the first try — the Read tool's verbatim lines as the
-      anchor source, which all day only single-line anchors did); a **test runner tool** (`uv run
-      pytest -k …` with the output cut to the failures — 694 raw calls today); a **commit tool**
-      (`git add/commit/push` with the message from a file — ~300 calls, one decision each). The
-      user, 2026-12-04: "go to transcripts, find the most used commands — convert them to tools".
-- [ ] **A tool that restarts the REPL itself.** `/restart` is a slash command: only the prompt loop
+      The user, 2026-12-04: "go to transcripts, find the most used commands — convert them to tools".
+      *Cut down to what the record supports, 2026-12-05 (the user):* **the lines tool is `Read`** —
+      the 1,667 shell prints of a source file's lines split into 35 % one file's one range (`Read`'s
+      exact job), 25 % a range piped into `cut` (a *column*: long lines trimmed), 19 % fingerprints
+      and byte views (`md5`, `od -c`, `cat -A`), 5 % a search inside one file — so `Read` takes a
+      `width`, a `grep` within the range and a `bytes` mode, and no second tool. **No test runner**
+      (the user: "will be different for every project" — Bash runs it). **The git tool covers all git
+      operations, a plain commit included** — one decision each for ~300 calls. Both below.
+- [x] **A tool that restarts the REPL itself.** `/restart` is a slash command: only the prompt loop
       can run it, so the model cannot restart the process it runs in — and when every turn ends by
       Ctrl-C (two hours on 2026-12-04), the auto-restart never fires either, and the fixes never
-      load. A `restart` tool: queues `restart_why` exactly as the command does and ends the turn
-      (the `_restart_if_due` path), after the `startable` import check; the model's own turn ends
-      first, so the transcript keeps its `turn_end`. The user, 2026-12-04.
+      load. The user, 2026-12-04.
+      *Closed 2026-12-05, as proposed and on the user's yes:* not built. The auto-restart at a turn's
+      end covers the common case and since 12-05 carries the draft and the effort level; a stalled
+      turn is a retried request and a Ctrl-C, not a restart; and a model restarting itself mid-turn
+      would cancel its own turn, which must never happen silently. One piece kept as the open item:
+      **a restart's successor runs the queued input** instead of waiting at the prompt (below).
 - [x] **A better architect prompt, then the system and sub-agent prompts reworked on it.** The
       2026-12-04 architecture pass ran as three sub-agents with long briefs; two timed out, and the
       one that returned found what the day's bugs had already shown — the Telegram ask path twice,
@@ -479,6 +484,24 @@ driver. Phase 2 is three things the harness leans on others for:
       body is not a `ProviderError` and is never retried (`notes/scratch/readtimeout_probe.py`); a
       model that keeps findings in its head writes no trail to hand back — the prompt asks, the
       harness cannot make it.
+- [ ] **The queued input runs after a restart.** A restart's successor (the auto-restart after a
+      turn that changed the sources, `/restart`) starts at an empty prompt — while a prompt typed
+      during the turn, or a Telegram message taken, sits queued and waits for a keystroke. The
+      successor takes the queue with it, as it takes the draft, and runs the first input as its
+      first turn. The one piece kept of "a tool that restarts the REPL" (closed above), 2026-12-05.
+- [ ] **A git tool — all git operations, a plain commit included.** ~300 `git` calls in a day's
+      transcripts (status, log, add, commit, push), one permission decision each, and the commit
+      message composed in a shell-quoted string where a backtick is a command substitution (it ate
+      one on 2026-12-05). One tool: the subcommand and its arguments, a message from an argument
+      and never from the shell; the same permission rule as the Bash call it replaces (never a
+      silent push). The user, 2026-12-05: "Git tool should cover all git operations, including just
+      commit."
+- [ ] **A web tool: search and fetch, and a docker MCP if there is one.** A URL in the transcripts
+      is read through `curl` in Bash (one ask each) and a search is not possible at all. To
+      investigate (the user, 2026-12-05): whether a docker MCP server worth its keep exists —
+  `docker ps`/`logs`/`inspect` are allowed in Bash since 12-05, so it would have to add more than
+      that — and a web search/fetch tool, bought (an MCP server) or built (an HTTP GET cut to text,
+      the fetch half is a morning). No test runner tool: one per project (the user).
 - [ ] **The transcript viewer: a full architecture sweep.** The scroll mechanics live in four
       places — `Repl._conversation*` (the rows, the memo, `_convo_first`, `following`),
       `layout.ConversationControl` (the per-frame read), `transcript._Pager` (the Ctrl-O viewer's own
@@ -666,6 +689,7 @@ driver. Phase 2 is three things the harness leans on others for:
 | 2026-12-05 | The instruction files trimmed: the project `METRO.md` 52.9k → 46.5k chars, the global one 17.3k → 11.9k; the system prompt 83.1k → 74.6k (≈23.1k → 20.7k tokens a step). The rule kept in the prompt, its measurements and the day's story in this log; the `sbx` recipes moved verbatim to the skill `~/.metro/skills/sbx-labs` (loaded on demand, 6.3k) | the user: "go with prompt trim". 20 identifiers left the prompt and each is in this log or still in the code (`notes/scratch/trim_final.py`). Smaller than the 34k proposed: the stories were concentrated in the REPL (12.7k → 8.7k) and Telegram (9.1k → 7.0k) bullets; the rest is invariants and traps, which are the point. **One bad splice, caught and repaired**: the `sbx` cut's end bound matched a heading above its start, and the global file came out with its head duplicated and four GitLab-MR rules missing — found by diffing the frozen twin `~/.claude/CLAUDE.md` line by line, rebuilt from the file's own good copy, the four restored verbatim, each checked. Lessons: an end bound is found *after* the start; a file not in git is diffed against its twin before and after |
 | 2026-12-05 | metro reads no file of Claude Code's: `CLAUDE.md` is no fallback (`instructions.candidate_docs`: `METRO.md` only, the global and every ancestor's), `config.project_dirs` is `[<cwd>/.metro]` (skills, rules, hooks, settings), `claude_dir()` and `telegram_mcp.session_identity` are gone (no `CLAUDE_CONFIG_DIR`, no `~/.claude/sessions` registry; a header is the caller's own), `CLAUDE.md` leaves `METRO_CONFIG`/`OWN_SOURCE`/`allow_paths` — a write to it asks. The formats stay Claude Code's | the user: "is claude.md used by metro? it should not, and metro should not concern it", and on the registry (kept at first as a data import): "why number 6 is needed?" — it was not: the stamp was for Claude Code sessions using metro's Telegram server, and metro's own name comes from `config.session_label`. 12 tests encoded the old behaviour; each rewritten to assert the new contract, with the other tool's files planted where they used to be read (`.claude/skills`, `.claude/settings.json`, `CLAUDE.md` at every level, a registry dir via `CLAUDE_CONFIG_DIR`) and found by nothing. This repo's `.claude/skills/code-review` moved to `.metro/skills/` (`git mv`). The repo's `CLAUDE.md` stays as a file — unread by metro, the user's to keep or delete |
 | 2026-12-05 | The recap reworked: one row, the count of the turn's tool calls with its failures (`12 tool calls · 1 failed` — no tool names, no commands, no checks), then the answer's own opening quoted verbatim, up to three lines cut at a sentence (`recap.count_line`, `summary_lines`); Telegram's receipt carries the count alone | the user: "cut all the verbose data - only number of tool calls without tool names, no checks; also a small recap of what was done this turn - standing questions and what is ready". Measured first (`notes/scratch/final_messages.py`): final messages are 1–5k chars and 116 of 135 turns with 4+ steps already name what is open or ready in their first sentences ("Done in the tree — make check green. Nothing is deployed yet: …") — so the summary is a quote, not a second model call. One rule found by a failing test: a line past the budget ends at its last sentence *wherever that is* (a 22-character first sentence is the recap; the guard against cutting too early produced a 360-char run of `x`) |
+| 2026-12-05 | The lines tool is `Read`: `grep` within the range (the footer then names the range *searched*), `width` (a line cut with an ellipsis), `bytes` (hex with offsets and a sha256). The restart-tool item is closed unbuilt; no test-runner tool; the git tool is widened to all git operations; a web tool and a docker MCP to investigate | the user, 2026-12-05: "Do we need a restart tool? Is /restart not enough?" (no: the auto-restart, the retry and Ctrl-C cover it; the piece kept is the queued input running after a restart); "we don't need a test runner specific tool - will be different for every project. Git tool should cover all git operations, including just commit. Go with lines tool" - and measured first (`notes/scratch/lines_tool.py`): the 1,667 shell prints of a file's lines split 35 / 25 / 19 / 5 % into one range (Read's job), a range piped into `cut`, fingerprints and byte views, a search inside one file - four shapes, one tool, three arguments; a second tool would have duplicated `Read`. The test found the bug the shapes predicted: a filtered read's footer counted the *matches* ("showing lines 100-100 of 502; continue with offset=101" - a loop) where it must name the range searched |
 
 ## Home (`~/.metro`)
 

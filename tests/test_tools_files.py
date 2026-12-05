@@ -320,3 +320,63 @@ async def test_update_file_keeps_every_hunk_range_past_the_cut(ctx: ToolContext)
     assert not out.is_error and len(headers) == 40 and all(h.startswith("@@") for h in headers)
     assert out.truncated and len(out.diff.splitlines()) == 101 and out.diff.endswith("more lines)")
     assert out.diff.count("\n@@") + 1 == 12  # the cut copy keeps only the first hunks (9 lines a replacement)
+
+
+async def test_read_cuts_a_long_line_and_says_so(ctx: ToolContext) -> None:
+    """A quarter of the shell's range prints piped the range into `cut` (2026-12-05): a 3,000-char
+    line is a wall of `x` in a 140-column file. `Read` cuts at `width` and marks the cut with `…` —
+    never silently, an anchor must be copied whole; a cut line is not an anchor."""
+    (ctx.root / "long.py").write_text("ok\n" + "x" * 3000 + "\n")
+    out = await ReadFile().run({"path": "long.py"}, ctx)
+    rows = out.content.split("\n")
+    assert len(rows[1]) == 2000 + len("     2\t") + 1 and rows[1].endswith("…") and rows[0].endswith("ok")
+    out = await ReadFile().run({"path": "long.py", "width": 40}, ctx)
+    assert out.content.split("\n")[1].endswith("x" * 31 + "…") and len(out.content.split("\n")[1]) == 40 + len("     2\t") + 1
+    out = await ReadFile().run({"path": "long.py", "width": 3}, ctx)
+    assert out.is_error and "width must be at least 8" in out.content
+
+
+async def test_read_greps_within_the_range_in_place(ctx: ToolContext) -> None:
+    """`sed -n 400,460p f.py | rg -n x` was 88 shell calls: a search inside one file. `grep` keeps
+    the matching lines of the range, their numbers the file's — so the hit is an anchor's address."""
+    (ctx.root / "f.py").write_text(
+        "".join(f"line {i}\n" for i in range(1, 1001))
+        + """def wanted():
+    return 4
+"""
+    )
+    out = await ReadFile().run({"path": "f.py", "offset": 100, "limit": 420, "grep": r"^def "}, ctx)
+    assert out.content == "No lines 100-519 of f.py match '^def '" and not out.is_error  # the range named, so the next range is obvious
+    out = await ReadFile().run({"path": "f.py", "offset": 400, "limit": 602, "grep": r"^def "}, ctx)
+    assert out.content.startswith("  1001\tdef wanted():\n") and "line 400" not in out.content  # the match alone, its number the file's
+    assert "[Read: searched lines 400-1001 of 1002; continue with offset=1002]" in out.content  # the range searched, not the matches
+    out = await ReadFile().run({"path": "f.py", "offset": 400, "limit": 620, "grep": r"^def "}, ctx)
+    assert out.content == "  1001\tdef wanted():\n"  # a range through the file's end has nothing to continue
+    out = await ReadFile().run({"path": "f.py", "grep": "return 4"}, ctx)
+    assert out.content == "  1002\t    return 4\n"  # the match alone, its number the file's, its indentation verbatim
+    out = await ReadFile().run({"path": "f.py", "offset": 1, "limit": 10, "grep": "wanted"}, ctx)
+    assert not out.is_error and out.content == "No lines 1-10 of f.py match 'wanted'"
+    out = await ReadFile().run({"path": "f.py", "grep": "("}, ctx)
+    assert out.is_error and "Invalid regular expression" in out.content
+
+
+async def test_read_bytes_shows_the_exact_bytes_and_a_sha256(ctx: ToolContext) -> None:
+    """19 % of the shell's file prints were fingerprints and byte views (`md5`, `od -c`, `cat -A`):
+    trailing whitespace, tabs against spaces, a file's identity. `bytes` is the hex view with its
+    offsets, and the summary carries the sha256 of the whole file; a binary is readable this way."""
+    data = b"a  b\t\xc3\xa9\n \n" + b"\x00\x01"
+    (ctx.root / "w.txt").write_bytes(data)
+    out = await ReadFile().run({"path": "w.txt"}, ctx)
+    assert out.is_error and "binary" in out.content  # the text view refuses a NUL, as before
+    out = await ReadFile().run({"path": "w.txt", "bytes": True}, ctx)
+    import hashlib
+
+    assert (
+        not out.is_error
+        and out.summary.startswith("w.txt: 12 bytes, sha256 ")
+        and out.summary[24:40] == hashlib.sha256(data).hexdigest()[:16]
+    )
+    rows = out.content.split("\n")
+    assert (
+        rows[0] == "00000000  61 20 20 62 09 c3 a9 0a 20 0a 00 01              |a  b···· ···|"
+    )  # the offset, 16 in hex, the printable: a tab is 09, é is c3 a9, NUL and 01 are ·

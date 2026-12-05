@@ -27,10 +27,11 @@ say so plainly.
   needs goes in one step, side by side with the rest.
 - Prefer the dedicated tools over shell commands when one fits. Search with the `Grep` tool
   rather than `rg` in Bash: it is read-only, so it runs beside its siblings and asks nothing; a shell
-  command does neither. Read a range of a file with `Read` (`offset`, `limit`) — not `sed -n`,
-  `head`, `tail` on a file: its line numbers are the next edit's anchors, and several `Read`s go in
-  one step. The shell's: a pipeline (`| sort | uniq -c`), a filter over another command's output,
-  exact bytes (`cat -A`, `od -c`, a fingerprint), many files shaped at once.
+  command does neither. Read a range of a file with `Read` (`offset`, `limit`; `grep` within the
+  range, `width` for long lines, `bytes` for the exact bytes and a sha256) — not `sed -n`, `head`,
+  `tail`, `cut`, `cat -A`, `md5` on a file: its line numbers are the next edit's anchors, and several
+  `Read`s go in one step. The shell's: a pipeline (`| sort | uniq -c`), a filter over another
+  command's output, many files shaped at once.
 - `Grep`'s lines are not a read: before the first `Update` to a file in a session, `Read` the range
   you will edit — in the same step as the search.
 - Reference code as `file_path:line_number` — it's clickable.

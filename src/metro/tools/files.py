@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import difflib
+import hashlib
 import os
 import re
 import stat
@@ -24,6 +25,8 @@ from metro.types import Message, ToolResultBlock, ToolUseBlock
 
 MAX_READ_CHARS = 50_000
 MAX_READ_LINES = 2000
+MAX_LINE_CHARS = 2000  # a line is cut here, `…` where it was cut (`width` asks for less)
+MAX_HEX_BYTES = 4096  # the `bytes` view shows the first so many; the sha256 is of the whole file
 MAX_FILE_BYTES = 10 * 1024 * 1024
 MAX_DIR_ENTRIES = 2000
 MAX_DIFF_LINES = 100  # the hunks the frontends show; the summary line carries the totals
@@ -37,6 +40,32 @@ _PATH = {
     "type": "string",
     "description": "absolute or working-directory-relative path",
 }
+
+
+def _clip(line: str, width: int) -> str:
+    """A line cut at `width` characters, `…` where it was cut — the `cut -c1-150` a quarter of the
+    shell's range prints went on to (2026-12-05): a 600-character line is a wall of `x` in a
+    140-column file. A cut line is marked, never silently shortened: an anchor must be copied whole."""
+    return line if len(line) <= width else line[:width] + "…"
+
+
+def _sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _hex_view(data: bytes) -> str:
+    """The first `MAX_HEX_BYTES` as `od -c` shows them — the offset in hex, 16 bytes a row in hex,
+    the printable to the right — the exact bytes where whitespace or an encoding is the question."""
+    shown = data[:MAX_HEX_BYTES]
+    rows = []
+    for at in range(0, len(shown), 16):
+        row = shown[at : at + 16]
+        hexes = " ".join(f"{b:02x}" for b in row)
+        printable = "".join(chr(b) if 32 <= b < 127 else "·" for b in row)
+        rows.append(f"{at:08x}  {hexes:<47}  |{printable}|")
+    if len(data) > MAX_HEX_BYTES:
+        rows.append(f"[{len(data) - MAX_HEX_BYTES} more bytes; the sha256 is of the whole file]")
+    return "\n".join(rows) if rows else "(no bytes)"
 
 
 def _int_arg(args: dict[str, Any], key: str, default: int) -> int | str:
@@ -55,9 +84,13 @@ class ReadFile:
         "Read a text file or a range of it — `offset` the first line, `limit` how many (1-based). "
         "The file a change will touch is read whole the first time; a range is for a large file, "
         "for a known line, and for the text a failed edit's error pointed at. Lines are numbered "
-        "`cat -n` style: the numbers are the next edit's line references. Read-only, so it runs "
-        "beside its siblings — several `Read`s and `Grep`s go in one step — and asks nothing: a "
-        "shell command that prints a file (`sed -n`, `head`) does neither. Reads outside the working "
+        "`cat -n` style: the numbers are the next edit's line references. `grep` keeps only the lines "
+        "of the range matching a regular expression (a search within one file, in place); `width` "
+        "cuts each line at that many characters, `…` where it was cut (long lines, wide tables); "
+        "`bytes` returns the file's bytes as hex with their offsets and a sha256, the exact bytes "
+        "where whitespace or an encoding is the question. Read-only, so it runs beside its siblings "
+        "— several `Read`s and `Grep`s go in one step — and asks nothing: a shell command that "
+        "prints a file (`sed -n`, `head`, `cat -A`, `md5`) does neither. Reads outside the working "
         "directory are allowed."
     )
     input_schema = schema(
@@ -71,6 +104,18 @@ class ReadFile:
                 "type": "integer",
                 "description": f"maximum lines to return (default {MAX_READ_LINES})",
             },
+            "grep": {
+                "type": "string",
+                "description": "keep only the lines of the range matching this regular expression (ripgrep syntax)",
+            },
+            "width": {
+                "type": "integer",
+                "description": f"cut each line at this many characters, … where it was cut (default {MAX_LINE_CHARS})",
+            },
+            "bytes": {
+                "type": "boolean",
+                "description": "return the bytes as hex with their offsets and a sha256, not the text (default false)",
+            },
         },
         ["path"],
     )
@@ -79,10 +124,13 @@ class ReadFile:
         path = ctx.resolve_read(str(args["path"]))
         offset = _int_arg(args, "offset", 1)
         limit = _int_arg(args, "limit", MAX_READ_LINES)
+        width = _int_arg(args, "width", MAX_LINE_CHARS)
         if isinstance(offset, str):
             return ToolOutput(offset, True)
         if isinstance(limit, str):
             return ToolOutput(limit, True)
+        if isinstance(width, str) or width < 8:
+            return ToolOutput(width if isinstance(width, str) else "width must be at least 8", True)
         info = await probe(path)
         if not info.exists:
             return ToolOutput(f"File does not exist: {path} (use list_dir or glob)", True)
@@ -96,8 +144,12 @@ class ReadFile:
                 True,
             )
         data = await asyncio.to_thread(path.read_bytes)
-        if b"\0" in data[:8192]:
+        if b"\0" in data[:8192] and not args.get("bytes"):
             return ToolOutput(f"{path} looks like a binary file (not displayed)", True)
+        if args.get("bytes"):
+            # the exact bytes: what `od -c` / `md5` / `cat -A` were reached for — 19 % of the shell's
+            # file prints (2026-12-05). Offsets in hex, 16 to a row, the printable to the right.
+            return ToolOutput(_hex_view(data), summary=f"{path.name}: {len(data)} bytes, sha256 {_sha(data)[:16]}…")
         text = data.decode("utf-8", errors="replace")
         _mark_read(path.resolve(), ctx, info.mtime, text)
         if not text:
@@ -108,16 +160,30 @@ class ReadFile:
         total = len(lines)
         if offset > total:
             return ToolOutput(f"offset {offset} is beyond the end of the file ({total} lines)", True)
-        selected = lines[offset - 1 : offset - 1 + limit]
-        numbered = "".join(f"{i:>6}\t{line}\n" for i, line in enumerate(selected, start=offset))
+        window = lines[offset - 1 : offset - 1 + limit]  # the range asked for
+        selected = window
+        pattern = str(args.get("grep") or "")
+        if pattern:
+            # a search within one file, in place: `sed -n 400,460p f.py | rg -n x` was a shell call
+            try:
+                rx = re.compile(pattern)
+            except re.error as e:
+                return ToolOutput(f"Invalid regular expression {pattern!r}: {e}", True)
+            selected = [(i, line) for i, line in enumerate(window, start=offset) if rx.search(line)]
+            if not selected:
+                return ToolOutput(f"No lines {offset}-{offset + len(window) - 1} of {path.name} match {pattern!r}")
+            numbered = "".join(f"{i:>6}\t{_clip(line, width)}\n" for i, line in selected)
+        else:
+            numbered = "".join(f"{i:>6}\t{_clip(line, width)}\n" for i, line in enumerate(window, start=offset))
         content, truncated = truncate(numbered, MAX_READ_CHARS)
-        last = offset - 1 + len(selected)
+        last = offset - 1 + len(window)  # the range's end — after a grep, the matches are fewer than it
         if last < total:
             # the note names its tool: drawn as the last `⎿` row of a result, a bare `[showing lines…]`
             # read as the header of the block under it (the user, 2026-12-04)
-            content += f"\n[Read: showing lines {offset}-{last} of {total}; continue with offset={last + 1}]"
+            verb = "searched" if pattern else "showing"
+            content += f"\n[Read: {verb} lines {offset}-{last} of {total}; continue with offset={last + 1}]"
         elif truncated:
-            content += f"\n[Read: output truncated; continue with offset={offset + len(selected) // 2}]"
+            content += f"\n[Read: output truncated; continue with offset={offset + len(window) // 2}]"
         return ToolOutput(content, truncated)
 
 
