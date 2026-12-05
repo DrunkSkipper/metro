@@ -245,6 +245,12 @@ DEFAULT_PERMISSIONS: dict[str, list[str]] = {
         "uv run pytest",
         "uv run ruff",
         "docker compose",  # the daemon's rebuild: `up -d --build` recreates the running container; a grant the user made (2026-12-04)
+        # docker's read-only queries: they change nothing, and a daemon-rebuild session runs each of
+        # them several times (the user, 2026-12-05). A redirection still asks — the rule's own design
+        "docker ps",
+        "docker logs",
+        "docker images",
+        "docker inspect",
     ],
     # find is deliberately absent: -delete/-exec run arbitrary commands under a plain prefix
     "deny_bash": [

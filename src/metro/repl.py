@@ -1367,12 +1367,12 @@ class Repl:
 
     async def _ask(self, req: PermissionRequest) -> bool:
         # the chat gets every ask when the REPL receives Telegram ("report to tg": the user may be
-        # away from the terminal, 2026-12-03) — a typed turn's ask is posted there *and* prompted
-        # here; whichever side answers first resolves the one future, the other's answer is ignored
-        # (`_ask_telegram` edits the message to the decision). A Telegram-origin turn has no
-        # terminal question: its prompt came from the chat.
+        # away from the terminal, 2026-12-03) — and the terminal gets every ask too, a Telegram-origin
+        # turn's included (the user, 2026-12-05: "duplicate permission requests to repl, even when sent
+        # to tg, user may answer in repl"); whichever side answers first resolves the one future, the
+        # other's answer is ignored (`_close_telegram_ask` edits the message to the decision)
         to_chat = self.telegram is not None and self.rt.mcp is not None
-        to_terminal = self.turn_origin != "telegram" and sys.stdin.isatty()
+        to_terminal = sys.stdin.isatty()
         if not to_chat and not to_terminal:
             return False  # the Printer has already explained; scripts never hang on a prompt
         posted: asyncio.Task[None] | None = None
@@ -1402,7 +1402,7 @@ class Repl:
         buttons = [["Allow", f"allow:{call_id}"], ["Deny", f"deny:{call_id}"], ["Always (session)", f"always:{call_id}"]]
         self._telegram_ask = req  # what a tap's callback resolves
         if self.turn_origin == "telegram":
-            self.model.set_activity(f"waiting for Telegram · {display_tool_name(req.call.name)}")
+            self.model.set_activity(f"waiting · {display_tool_name(req.call.name)} — Telegram or here")
             self._invalidate()
         out = await mcp.call("telegram", "ask_permission", {"text": text, "buttons": buttons, "session": self.rt.session.id})
         self._telegram_ask_msg = out.content.strip() if not out.is_error else ""

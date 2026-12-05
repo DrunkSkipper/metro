@@ -2461,3 +2461,20 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - broke: nothing. One batch refused for a wrong file (a README row sent to METRO.md).
 - next: the daemon rebuilt from this tree; the live probe — a message taken as `old`, the successor
   polling as `new`; the instruction files' trim, on the user's yes.
+
+## 2026-12-05 — docker's read-only queries allowed; every ask asked in the terminal too
+- did: on "add docker compose calls to allowed": measured first (`docker_perms.py`) — `docker
+  compose` was allowed since 12-04; what had asked was the `> log` redirection on each rebuild call
+  (by design) and the four read-only queries beside it. `allow_bash` gains `docker ps`, `logs`,
+  `images`, `inspect`. The daemon rebuilt and probed live (`lost_live.py`: a record taken as `old`
+  reaches `new`, delivered once). Then on "You should duplicate permission requests to repl, even when
+  sent to tg, user may answer in repl": `Repl._ask` asks the terminal for every turn, a Telegram
+  turn's included; two tests, one per direction.
+- learned: **the test caught a real breadth in a grant**: the one `docker compose` prefix allows
+  `down` and `exec` too — written for `up -d --build`. Left as the user's grant, said to them. **A
+  permission question is a layout row, never a printed line** — a test reads `repl.pending`, not the
+  output. **A grant request names its symptom, not its rule**: "add docker compose" was really
+  "the redirected call and the queries ask" — the rule was already there.
+- broke: nothing. Two syntax slips in one new test (a `]` for a `}`, a bare `assert x :=`), each
+  caught by the parser before any run.
+- next: the instruction files' trim, on the user's yes; the recap rework; the fourth reading's targets.

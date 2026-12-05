@@ -2531,9 +2531,10 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
 ) -> None:
     """The REPL receives: a record the inbox takes at an idle prompt ends the prompt with
     `_InputSignal` and runs as the next turn (the `↘ from telegram` row above it); the turn's
-    permission ask is posted to the chat with buttons, a tap's callback resolves it, and the
-    message is edited to the decision with its buttons cleared. A typed turn's ask stays in the
-    terminal. `--no-telegram` starts no inbox."""
+    permission ask is posted to the chat with buttons *and* asked in the terminal (the user,
+    2026-12-05: "duplicate permission requests to repl, even when sent to tg, user may answer in
+    repl" — until then a Telegram-origin turn had no terminal question), a tap's callback resolves it,
+    and the message is edited to the decision with its buttons cleared. `--no-telegram` starts no inbox."""
     import metro.repl as repl_mod
 
     class TelegramMCP(FakeMCP):
@@ -2566,6 +2567,7 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     rt.loop.tools.add(tool)
     rt.mcp = TelegramMCP()  # type: ignore[assignment]
     monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)  # a terminal: its question is up too, beside the chat's
     out = io.StringIO()  # plain rows: the echo and the note are read as text
     repl = Prompt(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
     repl.inbox_bus_factory = lambda: SimpleNamespace(manager=TelegramMCP(), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
@@ -2585,14 +2587,16 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     async def tap() -> None:
         await asyncio.wait_for(posted.wait(), 5)
         await asyncio.sleep(0)
+        seen.append(repl.pending.call.name if repl.pending else None)  # the terminal's question was up beside the chat's
         repl._telegram_callback({"kind": "callback", "data": "always:toolu_1", "callback_id": "cb1"})
 
+    seen: list[str | None] = []
     tapper = asyncio.ensure_future(tap())
     await repl.run()
     tapper.cancel()
     assert tool.calls == [{"text": "hello.txt"}] and "done" in out.getvalue()
     assert "↘ from telegram" in out.getvalue() and "> write hello.txt" in out.getvalue()
-    assert not any("allow?" in line for line in out.getvalue().splitlines())  # the terminal was never asked: the ask went to the chat
+    assert seen == ["Write"]  # the terminal was asked too (2026-12-05): its question was up when the tap answered
     ask = next(a for n, a in rt.mcp.calls if n == "ask_permission")  # type: ignore[union-attr]
     assert [pair[0] for pair in ask["buttons"]] == ["Allow", "Deny", "Always (session)"] and "Write" in ask[
         "text"
@@ -2608,6 +2612,60 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     # tg - report should have also gone to tg"): the text the model showed, as the Telegram front-end delivers it
     sent = [a for n, a in rt.mcp.calls if n == "send_telegram"]  # type: ignore[union-attr]
     assert sent == [{"text": "done", "session": rt.session.id}]
+
+
+async def test_a_telegram_turn_s_ask_posted_to_the_chat_is_answered_in_the_repl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The other direction of the user's "duplicate permission requests to repl, even when sent to tg,
+    user may answer in repl" (2026-12-05): the ask is in the chat with its buttons, the user answers
+    at the terminal instead — the terminal's `y` resolves it, the chat's message is edited to the
+    decision with its buttons cleared, and no tap ever came."""
+    import metro.repl as repl_mod
+
+    class TelegramMCP(FakeMCP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict]] = []
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            from metro.types import ToolOutput
+
+            self.calls.append((name, args))
+            return ToolOutput("4242" if name == "ask_permission" else "[]")
+
+    class Prompt(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts == 1:
+                raise repl_mod._InputSignal("write hello.txt")
+            raise repl_mod._ExitSignal
+
+    tool = FakeTool("Write", output="Wrote")
+    cfg = replace(Config(), no_hooks=True, permission_mode="ask")
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Call("Write", {"text": "hello.txt"}), Say("done")]))
+    rt.loop.tools.add(tool)
+    mcp = TelegramMCP()
+    rt.mcp = mcp  # type: ignore[assignment]
+    monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    repl = Prompt(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=TelegramMCP(), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+
+    async def at_the_terminal() -> None:
+        # the question is a layout row, never a printed line: wait for it, then the `y` key
+        async with asyncio.timeout(5):
+            while repl.pending is None or not repl._telegram_ask_msg:  # noqa: ASYNC110 — both sides have the ask
+                await asyncio.sleep(0.01)
+        repl._answer("y")
+
+    answering = asyncio.ensure_future(at_the_terminal())
+    await repl.run()
+    await answering
+    assert tool.calls == [{"text": "hello.txt"}] and "done" in repl.rt.loop.messages[-1].text
+    edit = next(a for n, a in mcp.calls if n == "edit_telegram")
+    assert "→ ALLOW" in edit["text"] and edit["clear_keyboard"] is True  # the chat learned the terminal's answer
+    assert not [n for n, _ in mcp.calls if n == "answer_callback"]  # no tap came: nothing to answer
+    sent = [a for n, a in mcp.calls if n == "send_telegram"]
+    assert sent == [{"text": "done", "session": rt.session.id}]  # and the turn's answer still goes back to the chat
 
     # --no-telegram: no inbox even with the daemon configured
     repl2 = ScriptedRepl(

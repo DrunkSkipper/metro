@@ -250,3 +250,33 @@ def test_quoted_separators_are_not_separators() -> None:
 
 def test_find_is_not_in_the_default_allow_list() -> None:
     assert "find" not in DEFAULT_PERMISSIONS["allow_bash"]
+
+
+def test_docker_s_read_only_queries_are_allowed_and_the_rest_of_docker_asks(tmp_path: Path) -> None:
+    """The user, 2026-12-05: "add docker compose calls to allowed". `docker compose` was allowed since
+    12-04 — what asked was the `> log` redirection on the call (by design: a prefix never covers one) and
+    the read-only queries beside it (`docker ps`, `logs`, `images`, `inspect`), which a rebuild session
+    runs several times. Those four are allowed now; everything else docker does — a container run,
+    removed, `exec`'d into, a query that writes a file — still asks. The one `docker compose` prefix
+    covers all of compose's subcommands, `down` included (the user's grant for the daemon's rebuild;
+    narrowing it is theirs to ask for)."""
+    p = policy()
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    for cmd in (
+        "docker ps --filter name=metro-telegram --format '{{.Names}}\t{{.Status}}'",
+        "docker logs --tail 3 metro-telegram",
+        "docker images metro-telegram --format '{{.Repository}}:{{.Tag}}'",
+        "docker inspect competent_galois --format '{{.Config.Image}}'",
+        "docker compose -f docker/telegram/compose.yaml up -d --build",
+        "docker compose -f docker/telegram/compose.yaml down",  # the prefix's whole breadth
+    ):
+        assert isinstance(p.decide(call("Bash", command=cmd), bash, ctx), Allow), cmd
+    for cmd in (
+        "docker compose -f docker/telegram/compose.yaml up -d --build > notes/scratch/build.log 2>&1",  # a redirection
+        "docker run --rm -v /:/host alpine sh",
+        "docker rm -f metro-telegram",
+        "docker exec metro-telegram sh -c 'cat /run/secrets'",
+        "docker inspect; rm -rf /",
+    ):
+        decision = p.decide(call("Bash", command=cmd), bash, ctx)
+        assert not isinstance(decision, Allow), cmd

@@ -149,7 +149,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`config.METRO_CONFIG`) and its checkout) confine the write tools; `allow_paths`
   (`config.default_permissions`: the memory dir, those entries, the checkout's `OWN_SOURCE` —
   `src/`, `tests/`, `notes/`, `docker/` (the Telegram daemon's source, 2026-12-04), `METRO.md`, the
-  build files — and `allow_bash`'s `docker compose` for the daemon's rebuild, a grant the user made),
+  build files — and `allow_bash`'s `docker compose` for the daemon's rebuild, a grant the user made,
+  with docker's read-only queries `ps` / `logs` / `images` / `inspect` beside it, 2026-12-05),
   `/tmp/*`) lets a write through without the ask — a static allow the classifier never sees; a
   pattern's literal prefix is resolved (`/tmp/*` is `/private/tmp/*` on macOS). Bash has no path
   rules, so a deletion under `~/.metro` still asks. The loop takes a `PermissionPolicy` as it is
@@ -400,11 +401,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `_InputSignal` (`app.exit`, or `_telegram_pending` between prompts) and runs as the next turn
   with a `↘ from telegram` row and `turn_origin = "telegram"`; a callback resolves the pending ask.
   **Asks follow "report to tg"**: with the inbox on, *every* permission ask is posted to the chat
-  (Allow / Deny / Always; `_post_telegram_ask`) — a typed turn's too, the user may be away — and
-  prompted in the terminal when the turn came from one; whichever resolves the future first wins,
-  and a tap's answer is a kept row in the terminal (`→ Write: allow via Telegram`, 2026-12-05 — the
-  ask row vanished with no word and the user pressed three times),
-  `_close_telegram_ask` edits the message to the decision with its buttons cleared.
+  (Allow / Deny / Always; `_post_telegram_ask`) — a typed turn's too, the user may be away — **and
+  every ask is the terminal's question too, a Telegram-origin turn's included** (the user, 2026-12-05:
+  "duplicate permission requests to repl, even when sent to tg, user may answer in repl" — until then
+  such a turn had no terminal question); whichever resolves the future first wins, a tap's answer is a
+  kept row in the terminal (`→ Write: allow via Telegram`, 2026-12-05 — the ask row vanished with no
+  word and the user pressed three times), a terminal answer edits the chat's message to the decision,
+  `_close_telegram_ask` clearing its buttons.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
   the mode, the effort — Ctrl-T's slider or `/effort [level]`), and the prompt block's first row
