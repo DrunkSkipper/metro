@@ -63,13 +63,15 @@ def _conftest() -> Any:
     return mod
 
 
-def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "", scroll: str = "metro") -> int:
+def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = "metro") -> int:
     """The REPL process: one turn of two bash calls (ok, error) and a final message, then /exit —
     or, with `mode=transcript`, a turn whose thinking and answer are markdown, for Ctrl-O; with
     `mode=inject`, a `sleep 4` call first, so a second prompt can join the turn. `scroll` is the
     child's `[repl] scroll`: `metro` (the default a user gets) unless the scenario is about the
     terminal's own scrollback (`terminal`)."""
-    os.environ.update(METRO_DIR=metro_dir, CLAUDE_CONFIG_DIR=config_dir, XDG_CONFIG_HOME=config_dir + "-xdg")
+    os.environ.update(
+        METRO_DIR=metro_dir, XDG_CONFIG_HOME=xdg_dir + "-xdg"
+    )  # metro's own dirs only: no other tool's config is read or isolated
     for key in ("ZAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
         os.environ.pop(key, None)
     sys.path.insert(0, str(ROOT))
@@ -177,7 +179,7 @@ def child(cwd: str, metro_dir: str, config_dir: str, mode: str = "", scroll: str
                 "--child",
                 cwd,
                 metro_dir,
-                config_dir,
+                xdg_dir,
                 "resume",
                 "--scroll",
                 scroll,
@@ -249,7 +251,7 @@ class _Pty:
 
     @property
     def args(self) -> tuple[Path, Path, Path]:
-        return self.tmp / "work", self.tmp / "metro", self.tmp / "claude"
+        return self.tmp / "work", self.tmp / "metro", self.tmp / "config"  # the third: the child's XDG isolation dir
 
     def _pump(self) -> bool | None:
         """Feed the child's output to the screen, answering cursor queries on the way.

@@ -1,10 +1,11 @@
 """The Telegram MCP server: the tools over stdio (`metro mcp telegram [--poll]`) and, through
 `TelegramState`, the bodies the dockerised HTTP server (`docker/telegram/server.py`) reuses.
 
-`send_telegram` keeps the exact schema and reply text of the old ~/.claude/telegram-mcp/server.py, so
-Claude Code sessions (and the CLAUDE.md instructions that mention the tool) keep working. `--poll`
-adds the receive side used only by `metro telegram` — Telegram allows one long-poller per bot token,
-and where the container runs, its poller is the one.
+`send_telegram` keeps the schema and reply text of the old ~/.claude/telegram-mcp/server.py, so a
+client written for it keeps working (the schema is a contract; Claude Code's session registry is not
+read — metro concerns itself with its own files only, the user, 2026-12-05). `--poll` adds the
+receive side used only by `metro telegram` — Telegram allows one long-poller per bot token, and where
+the container runs, its poller is the one.
 
 The tool bodies are `TelegramState`'s methods: a server is the state plus a transport.
 
@@ -17,8 +18,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
-import subprocess
 import sys
 from pathlib import Path
 from typing import Any
@@ -27,7 +26,7 @@ from mcp.server import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from metro import __version__
-from metro.config import claude_dir, metro_dir
+from metro.config import metro_dir
 from metro.telegram_api import (
     TelegramAPI,
     TelegramError,
@@ -64,53 +63,13 @@ ASK_DESCRIPTION = (
     "that data — while busy too."
 )
 
-_ident: tuple[str | None, str | None] | None = None
-
-
-def session_identity() -> tuple[str | None, str | None]:
-    """(sessionId, name) of an owning Claude Code process, from its session registry
-    (`~/.claude/sessions/<pid>.json` — Claude Code's own state, the one thing metro reads there).
-    Ported from the old server so pushes from Claude Code sessions keep their `**name**` stamp.
-    """
-    global _ident
-    if _ident is None:
-        reg = claude_dir() / "sessions"
-        pid = os.getppid()
-        for _ in range(5):
-            try:
-                entry = json.loads((reg / f"{pid}.json").read_text())
-                os.kill(pid, 0)  # the registry keeps dead leftovers — require liveness
-                sid = entry.get("sessionId")
-                if sid:
-                    _ident = (sid, entry.get("name") or sid[:8])
-                    break
-            except (OSError, ValueError):
-                pass
-            try:
-                out = subprocess.run(
-                    ["ps", "-o", "ppid=", "-p", str(pid)],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                    check=False,
-                ).stdout
-                pid = int(out.strip())
-            except (ValueError, subprocess.SubprocessError):
-                break
-            if pid <= 1:
-                break
-    return _ident or (None, None)
-
 
 def combined_header(user_header: str | None) -> str | None:
     """The first line of a sent message as plain text: `split_parts` escapes and bolds it — a `**`
-    here reached Telegram literally, in every header since the stamping was added (2026-12-03)."""
-    sid, name = session_identity()
-    label = f"{name or sid[:8]}" if sid else None
-    user_header = (user_header or "").strip()
-    if label and user_header:
-        return f"{label} — {user_header}"
-    return label or user_header or None
+    here reached Telegram literally, in every header since the stamping was added (2026-12-03).
+    The stamp is the caller's alone: the instance's name comes from each server's own `header_for`
+    (the daemon's is `config.session_label`), never from another tool's session registry."""
+    return (user_header or "").strip() or None
 
 
 class TelegramState:

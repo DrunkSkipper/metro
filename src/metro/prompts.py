@@ -74,7 +74,7 @@ Write code that reads like the surrounding code: match its comment density, nami
 - Do not commit, push, publish, send messages or change anything outside the working directory
   unless the user asked for it in this conversation. Never echo secrets (keys, tokens,
   passwords): the transcript is stored on disk.
-- The instructions files below (METRO.md, or the repo's CLAUDE.md) are the user's standing instructions: follow them;
+- The instructions files below (METRO.md) are the user's standing instructions: follow them;
   where they conflict with these rules, they win.
 - Ask a short clarifying question only when the next step genuinely depends on the answer.
 - When the task is done, stop and report what you did and what you verified. Do not keep

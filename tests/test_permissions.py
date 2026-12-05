@@ -171,7 +171,8 @@ def test_metro_config_and_sources_never_ask(tmp_path: Path) -> None:
     in `allow_paths`: a session changes them from any directory without the ask — a static allow
     the auto-mode classifier never sees. The sessions, the history and the logs under the same home
     are not roots at all (the transcript is the audit log); `.git/` in the checkout is a root (the
-    whole checkout is) but asks."""
+    whole checkout is) but asks. `CLAUDE.md` is another tool's file: under metro's home or in the
+    checkout, a write to it asks (2026-12-05, the user: metro does not concern itself with it)."""
     from metro.app import build_context, build_permissions
     from metro.config import Config
     from metro.prompts import own_checkout
@@ -179,9 +180,10 @@ def test_metro_config_and_sources_never_ask(tmp_path: Path) -> None:
     ctx = build_context(Config(), tmp_path / "work")  # a cwd outside the home (METRO_DIR sits under tmp_path here)
     p = build_permissions(Config())
     home = Path(os.environ["METRO_DIR"])
-    for rel in ("settings.json", "mcp.json", "CLAUDE.md", "skills/review/SKILL.md", "hooks/x.sh", "plugins/cache/a/b.md"):
+    for rel in ("settings.json", "mcp.json", "METRO.md", "skills/review/SKILL.md", "hooks/x.sh", "plugins/cache/a/b.md"):
         assert p.decide(call("Write", path=str(home / rel), content="x"), write, ctx).source == "rule"
         assert ctx.resolve_write(str(home / rel))[0] == (home / rel).resolve()
+    assert isinstance(p.decide(call("Write", path=str(home / "CLAUDE.md"), content="x"), write, ctx), Ask)
     for rel in ("sessions/abc.jsonl", "history", "logs/mcp-x.log", "settings.json.bak"):
         target, err = ctx.resolve_write(str(home / rel))
         assert target is None and "escapes" in err  # not a root: the tool refuses it outright
@@ -191,7 +193,7 @@ def test_metro_config_and_sources_never_ask(tmp_path: Path) -> None:
     assert p.decide(call("Write", path=str(own / "src/metro/config.py"), content="x"), write, ctx).source == "rule"
     from_own = build_context(Config(), own)  # metro run from its own checkout: relative paths land there
     assert p.decide(call("Write", path="src/metro/config.py", content="x"), write, from_own).source == "rule"
-    for rel in (".git/config", ".venv/bin/python", "uv.lock", "dist/metro"):
+    for rel in (".git/config", ".venv/bin/python", "uv.lock", "dist/metro", "CLAUDE.md"):
         assert isinstance(p.decide(call("Write", path=str(own / rel), content="x"), write, ctx), Ask)
 
 

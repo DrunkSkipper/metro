@@ -2405,7 +2405,7 @@ class Repl:
         if hooks is None:
             self.printer.message("hooks are off (--no-hooks)")
         elif not hooks.groups:
-            self.printer.message("no hooks configured: no `hooks` table in ~/.metro/settings.json or the project's .metro/ or .claude/")
+            self.printer.message("no hooks configured: no `hooks` table in ~/.metro/settings.json or the project's .metro/")
         else:
             for event, groups in hooks.groups.items():
                 for group in groups:

@@ -150,7 +150,8 @@ def test_key_resolution_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
 def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`allow_paths` names the memory dir, metro's own config entries and its own sources under the
     running checkout, and `/tmp`, all under `METRO_DIR` where they live there; a configured
-    `allow_paths` replaces the list, as any list does."""
+    `allow_paths` replaces the list, as any list does. `CLAUDE.md` is not among them: another tool's
+    file, which metro neither reads nor writes (2026-12-05, the user)."""
     other = tmp_path / "elsewhere"
     monkeypatch.setenv("METRO_DIR", str(other))
     cfg = Config()
@@ -159,7 +160,6 @@ def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytes
     assert cfg.permissions["allow_paths"] == [
         f"{other}/projects/*/memory/*",
         f"{other}/METRO.md",
-        f"{other}/CLAUDE.md",
         f"{other}/settings.json",
         f"{other}/mcp.json",
         f"{other}/skills/*",
@@ -170,7 +170,6 @@ def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytes
         f"{own}/tests/*",
         f"{own}/notes/*",
         f"{own}/METRO.md",
-        f"{own}/CLAUDE.md",
         f"{own}/README.md",
         f"{own}/Makefile",
         f"{own}/pyproject.toml",
@@ -178,9 +177,9 @@ def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytes
         f"{own}/docker/*",  # the Telegram daemon's source: metro's own (the user, 2026-12-04)
         f"{SCRATCH}/*",
     ]
+    assert f"{own}/CLAUDE.md" not in cfg.permissions["allow_paths"] and f"{other}/CLAUDE.md" not in cfg.permissions["allow_paths"]
     assert [p.name for p in metro_config_paths()] == [
         "METRO.md",
-        "CLAUDE.md",
         "settings.json",
         "mcp.json",
         "skills",
@@ -201,8 +200,8 @@ def test_metro_dir_expands_and_the_telegram_default_follows_it(tmp_path: Path, m
     home = Path.home() / ".metro-elsewhere"
     paths = Config().permissions["allow_paths"]
     assert (
-        metro_dir() == home and f"{home}/METRO.md" in paths and f"{home}/CLAUDE.md" in paths
-    )  # metro's own file first, Claude's beside it
+        metro_dir() == home and f"{home}/METRO.md" in paths and f"{home}/CLAUDE.md" not in paths
+    )  # metro's own file, and no other tool's beside it
     assert Config().telegram["chat_id_file"] == f"{home}/telegram_chat_id"
     monkeypatch.setenv("METRO_DIR", str(tmp_path / "m"))
     assert Config().telegram["chat_id_file"] == str(tmp_path / "m" / "telegram_chat_id")

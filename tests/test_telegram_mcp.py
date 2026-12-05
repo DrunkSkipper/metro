@@ -152,7 +152,6 @@ class FakeTelegram:
 
 
 async def test_send_telegram_tool_matches_old_contract(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tm, "_ident", (None, None))
     fake = FakeTelegram()
     server, _ = tm.build_server(api=TelegramAPI("TOK", transport=fake.transport), chat_id="42")
     async with Client(server) as client:
@@ -178,7 +177,6 @@ async def test_send_telegram_tool_matches_old_contract(tmp_path: Path, monkeypat
 
 
 async def test_poll_tools_filter_and_learn(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tm, "_ident", (None, None))
     chat_file = tmp_path / "telegram_chat_id"
     updates = [
         [
@@ -266,7 +264,6 @@ _ = pytest
 
 
 async def test_no_learning_by_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(tm, "_ident", (None, None))
     chat_file = tmp_path / "telegram_chat_id"
     updates = [[{"update_id": 1, "message": {"message_id": 1, "chat": {"id": 5}, "text": "hi"}}]]
     fake = FakeTelegram(updates=updates)

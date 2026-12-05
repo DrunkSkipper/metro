@@ -7,8 +7,9 @@ This file is metro's own instructions file (`src/metro/instructions.py`: `METRO.
 metro is a from-scratch LLM agent harness: a Claude-Code-style terminal coding agent (`metro`
 one-shot / REPL) that can also be driven headlessly from Telegram. It has its own home, `~/.metro`
 (`METRO_DIR`), in Claude Code's layout — the same file names and formats, metro's own copies — and
-in a project it reads `<cwd>/.metro/` first and then Claude Code's `<cwd>/.claude/` (`@path` imports are inlined one level deep), so **this file
-is metro's, loaded first wherever it is; Claude Code reads its own `CLAUDE.md` copy of it.**
+in a project it reads `<cwd>/.metro/` (`@path` imports are inlined one level deep), so **this file
+is metro's.** Another tool's `CLAUDE.md` and `.claude/` are not read: a repo works under metro through
+its own `METRO.md` (the user, 2026-12-05).
 Keep it useful for both, and keep it short: every step re-sends it. Invariants, contracts and traps
 belong here; a rule's measurements and the story of the day it broke belong in the README's decisions
 log (2026-12-03: 49k chars, cut to 30k; 2026-12-05: grown back to 52.9k with the days' stories, cut
@@ -38,8 +39,7 @@ error shapes, the pruned wire). Run it after any SDK, provider-endpoint or wire-
 findings are what the `[providers.*]` flags in `config.py` are based on.
 
 Tests need no keys or network: `tests/conftest.py` (autouse) points `METRO_DIR` — the sessions and
-the whole user-level setup — at a tmp dir, `CLAUDE_CONFIG_DIR` (Claude Code's session registry,
-the one thing metro still reads under `~/.claude`) at another, and strips the key env vars.
+the whole user-level setup — at a tmp dir, and strips the key env vars.
 
 ## Test harness (`tests/conftest.py`)
 
@@ -90,13 +90,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `RawBlock` carries unknown blocks through untouched). A second adapter is planned — keep it
   that way.
 - **metro's home is `~/.metro`** (`config.metro_dir`, `METRO_DIR`), in Claude Code's layout: the
-  sessions and logs, and the user-level setup — `CLAUDE.md`, `settings.json` (the `hooks` tables,
+  sessions and logs, and the user-level setup — `METRO.md`, `settings.json` (the `hooks` tables,
   `enabledPlugins`, `env` as the API key's last resort), `mcp.json`, `skills/`, `plugins/`,
-  `projects/<slug>/memory/`, `telegram_chat_id`. Nothing under `~/.claude` is read for setup but
-  its `sessions/<pid>.json` registry (`telegram_mcp.session_identity`). In a project
-  `config.project_dirs` is `[<cwd>/.metro, <cwd>/.claude]`: a later source wins a skills clash,
-  hooks concatenate in that order, `CLAUDE.md` candidates per ancestor are the plain file, then
-  each dir's. metro's own `config.toml` and its `themes/` live in `~/.metro/` too (2026-12-03; the
+  `projects/<slug>/memory/`, `telegram_chat_id`. Nothing of another tool's is read: not
+  `~/.claude`, not `CLAUDE.md`, not its session registry (2026-12-05, the user). In a project
+  `config.project_dirs` is `[<cwd>/.metro]`: its `METRO.md` after the plain one per ancestor, its
+  `rules/`, its skills, its settings. metro's own `config.toml` and its `themes/` live in `~/.metro/` too (2026-12-03; the
   XDG directory was the one thing metro kept elsewhere).
 - **`app.py` is the wiring** every frontend goes through: config → provider → skills →
   instructions/memory → *frozen* system prompt → tools → `PermissionPolicy` (with
@@ -202,8 +201,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `terminate_on_close`; any other `type` is a note and skipped. `metro doctor` connects every
   server and lists its tools — the live probe of both transports.
 - **Hooks** (`hooks.py`) are Claude Code's format, from metro's own settings files
-  (`~/.metro/settings.json`, then `<cwd>/.metro/settings.json`, `<cwd>/.claude/settings.json`,
-  `.metro/settings.local.json`, `.claude/settings.local.json`; `Hooks.load`, concatenated per
+  (`~/.metro/settings.json`, then `<cwd>/.metro/settings.json`, `.metro/settings.local.json`;
+  `Hooks.load`, concatenated per
   event — the project's files only in a trusted directory; malformed entries → `problems`, said at
   startup). `Hooks.run(event, data, tool_name=)` fires the matching commands (`matcher`, `async`)
   with Claude Code's JSON + newline on stdin, bounded by `timeout`, in the hook's own process

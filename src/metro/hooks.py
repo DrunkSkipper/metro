@@ -1,10 +1,11 @@
 """Claude Code's hooks — the same format, the same semantics, metro's own files.
 
 A hook is a shell command fired at a lifecycle event, read from the settings files in Claude Code's
-format: `~/.metro/settings.json`, then the project's — `.metro/settings.json`, `.claude/settings.json`,
-`.metro/settings.local.json`, `.claude/settings.local.json` (one event's lists are concatenated in
-that order; `.metro` is metro's own project dir, `.claude` Claude Code's, `config.project_dirs`).
-The command gets Claude Code's JSON on stdin (`session_id`, `transcript_path`, `cwd`, `hook_event_name`
+format: `~/.metro/settings.json`, then the project's — `.metro/settings.json`,
+`.metro/settings.local.json` (one event's lists are concatenated in that order;
+`config.project_dirs`). The format is Claude Code's; the files are metro's own — another tool's
+`.claude/` is not read (2026-12-05, the user). The command gets Claude Code's JSON on stdin
+(`session_id`, `transcript_path`, `cwd`, `hook_event_name`
 and the event's own fields), and answers with its exit code: 0 is success (stdout is context for
 `UserPromptSubmit` and `SessionStart`; a JSON `hookSpecificOutput` may carry a decision), 2 blocks
 — stderr goes to the model (`PreToolUse`, `PostToolUse`) or the user (`UserPromptSubmit`), or sends

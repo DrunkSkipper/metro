@@ -2500,3 +2500,25 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the recap rework; the fourth reading's targets (shell reads under 20 %, failed edits under 5 %,
   checks under 10 per 100 steps); `CLAUDE.md` is a frozen copy and still carries the untrimmed text
   — the user refreshes it when wanted, never mirrored.
+
+## 2026-12-05 — metro reads no file of Claude Code's
+- did: on "is claude.md used by metro? it should not, and metro should not concern it" and "why number
+  6 is needed?": the `CLAUDE.md` fallback out of `candidate_docs` (global and per ancestor);
+  `project_dirs` is `[<cwd>/.metro]`; `claude_dir()` and `session_identity()` deleted (no
+  `CLAUDE_CONFIG_DIR` in `src/`, no read of `~/.claude/sessions`); `CLAUDE.md` out of
+  `METRO_CONFIG`, `OWN_SOURCE` and so out of `allow_paths` (a write to it asks); the prompt line, the
+  docstrings, the `/hooks` message, METRO.md and the README's current-state sections reworded.
+  `.claude/skills/code-review` → `.metro/skills/` (`git mv`), `.claude/` gone from the repo. The
+  formats stay Claude Code's (hooks, settings, skills, `mcp.json`) — a format is not a dependency.
+- learned: **a fallback is a coupling**: twelve tests and five code sites carried "a repo keeps working
+  through either", and every one of them had to be found by running the suite rather than by grep —
+  the tests encoded the behaviour under names that did not say so (`..._survives_json_that_is_not_an
+  _object` counted six skills). **The tests of a removed behaviour are rewritten, not deleted**: each
+  now plants the other tool's files exactly where they used to be read and asserts they load nothing
+  — a stronger statement than the absence of a test. **A whole-file rewrite of a test module loses its
+  tail** (the memory tests fell off `test_instructions.py`; recovered from `HEAD:` by a join on the
+  first surviving `def`). **"Kept by reflex" is the thing to question**: the session registry was
+  listed as needed before its one consumer was read — the user's question found it in one line.
+- broke: nothing lasting; the test module's tail was missing for some minutes.
+- next: this repo's `CLAUDE.md` is the user's to keep or delete; the recap rework; the fourth reading's
+  targets.

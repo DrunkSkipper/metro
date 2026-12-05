@@ -28,25 +28,20 @@ class ConfigError(Exception):
 
 def metro_dir() -> Path:
     """metro's home (`METRO_DIR`, default `~/.metro`): the sessions and logs, and the user-level
-    setup in Claude Code's layout — `METRO.md` (metro's own instructions file; `CLAUDE.md` the
-    fallback), `settings.json` (hooks, enabled plugins, `env`),
-    `mcp.json`, `skills/`, `plugins/`, `projects/<slug>/memory/`, and metro's own `config.toml` with
-    its `themes/` (2026-12-03: everything metro owns under the one roof — the XDG directory was the
-    odd one out). An absolute path; `~` is expanded (the `allow_paths` patterns built from it are
-    matched against resolved targets)."""
+    setup — `METRO.md` (metro's own instructions file), `settings.json` (hooks, enabled plugins,
+    `env`), `mcp.json`, `skills/`, `plugins/`, `projects/<slug>/memory/`, and metro's own `config.toml`
+    with its `themes/` (2026-12-03: everything metro owns under the one roof — the XDG directory was
+    the odd one out). The layout is Claude Code's, the files are metro's own: nothing of another
+    tool's is read (2026-12-05, the user). An absolute path; `~` is expanded (the `allow_paths`
+    patterns built from it are matched against resolved targets)."""
     return Path(os.environ.get("METRO_DIR") or Path.home() / ".metro").expanduser()
 
 
-def claude_dir() -> Path:
-    """Claude Code's own config dir, read for one thing only: its session registry
-    (`sessions/<pid>.json`), which stamps Telegram pushes coming from Claude Code sessions."""
-    return Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude")
-
-
 def project_dirs(cwd: Path) -> list[Path]:
-    """A project's config dirs, metro's own first: `<cwd>/.metro`, then Claude Code's `<cwd>/.claude`
-    — a repo's project skills, rules and settings keep working under metro, and `.metro` wins a clash."""
-    return [cwd / ".metro", cwd / ".claude"]
+    """A project's config dirs: `<cwd>/.metro` alone — its `METRO.md`, `skills/`, `rules/`,
+    `settings.json`, `mcp.json`. Another tool's `.claude/` is not read (2026-12-05, the user: metro
+    does not concern itself with it)."""
+    return [cwd / ".metro"]
 
 
 def project_slug(path: Path) -> str:
@@ -163,8 +158,7 @@ DEFAULT_MAX_TURNS = 60  # steps a sub-agent (the Agent tool) may take before it 
 # plugins, the CA cert — by name, so the sessions, the history and the logs under the same home
 # stay out of the roots: the transcript is the audit log. (name, a directory?)
 METRO_CONFIG: tuple[tuple[str, bool], ...] = (
-    ("METRO.md", False),  # metro's own instructions file; CLAUDE.md beside it is the fallback copy
-    ("CLAUDE.md", False),
+    ("METRO.md", False),  # metro's own instructions file
     ("settings.json", False),
     ("mcp.json", False),
     ("skills", True),
@@ -178,8 +172,7 @@ OWN_SOURCE: tuple[tuple[str, bool], ...] = (
     ("src", True),
     ("tests", True),
     ("notes", True),
-    ("METRO.md", False),  # metro's own instructions file; the edit target (CLAUDE.md stays the frozen copy)
-    ("CLAUDE.md", False),
+    ("METRO.md", False),  # metro's own instructions file: the edit target
     ("README.md", False),
     ("Makefile", False),
     ("pyproject.toml", False),

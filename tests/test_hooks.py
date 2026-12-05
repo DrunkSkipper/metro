@@ -102,9 +102,10 @@ async def test_an_async_hook_runs_in_the_background_and_close_waits_for_it(tmp_p
 
 def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`~/.metro/settings.json` (here `METRO_DIR`), then the project's — `.metro/settings.json`,
-    `.claude/settings.json`, `.metro/settings.local.json`, `.claude/settings.local.json`; one event's
-    groups are concatenated in that order; malformed entries are skipped with their reasons; events
-    metro has no moment for are ignored."""
+    `.metro/settings.local.json`; one event's groups are concatenated in that order; malformed
+    entries are skipped with their reasons; events metro has no moment for are ignored. Another
+    tool's `.claude/settings.json` is not read (2026-12-05, the user): a hook in it never runs, a
+    malformed one is never reported."""
     home = tmp_path / "home"
     metro = home / ".metro"
     metro.mkdir(parents=True)
@@ -121,10 +122,6 @@ def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path
     project = tmp_path / "work"
     (project / ".metro").mkdir(parents=True)
     (project / ".metro" / "settings.json").write_text(
-        json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo metro"}]}]}})
-    )
-    (project / ".claude").mkdir()
-    (project / ".claude" / "settings.json").write_text(
         json.dumps(
             {
                 "hooks": {
@@ -139,15 +136,20 @@ def test_settings_are_read_from_the_user_and_the_project_files_in_order(tmp_path
     (project / ".metro" / "settings.local.json").write_text(
         json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo metro-local"}]}]}})
     )
-    (project / ".claude" / "settings.local.json").write_text("not json")  # skipped like an absent file
+    (project / ".claude").mkdir()
+    (project / ".claude" / "settings.json").write_text(
+        json.dumps({"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "echo claude"}]}]}})
+    )
+    (project / ".claude" / "settings.local.json").write_text("not json")  # were it read, it would be a problem
     monkeypatch.setenv("METRO_DIR", str(metro))
     hooks = Hooks.load(project, "s1", project / "s1.jsonl", trusted=True)
     groups = hooks.groups["PreToolUse"]
-    assert [g.matcher for g in groups] == [None, None, "Bash", None] and groups[2].hooks[0].timeout == 3.0
-    assert [h.command for g in groups for h in g.hooks] == ["echo user", "echo metro", "echo project", "echo metro-local"]
+    assert [g.matcher for g in groups] == [None, "Bash", None] and groups[1].hooks[0].timeout == 3.0  # user, project, project-local
+    assert [h.command for g in groups for h in g.hooks] == ["echo user", "echo project", "echo metro-local"]
     assert "StopFailure" not in hooks.groups
     assert len(hooks.problems) == 2 and "prompt" in hooks.problems[0] and "nope" in hooks.problems[1]
-    assert all(p.startswith(f"{project / '.claude' / 'settings.json'}: ") for p in hooks.problems)  # each names its file
+    assert all(p.startswith(f"{project / '.metro' / 'settings.json'}: ") for p in hooks.problems)  # each names its file
+    assert not any(".claude" in p for p in hooks.problems)  # the other tool's malformed file: not metro's to report
     assert set(EVENTS) >= {"PreToolUse", "PostToolUse", "UserPromptSubmit", "Stop", "SessionStart", "SessionEnd"}
 
 

@@ -2,8 +2,9 @@
 
 **Goal:** a from-scratch LLM agent harness — a Claude-Code-style terminal coding agent for daily use
 on my own repos, also drivable from Telegram (no tmux send-keys bridge, no Stop-hook pending markers).
-Its own home, `~/.metro`, in Claude Code's layout — the same CLAUDE.md hierarchy, memory, skills,
-hooks and MCP formats, metro's own copies; a project's `.claude/` is read too. Built by me, for me.
+Its own home, `~/.metro`, in Claude Code's layout — the same file names and formats for the instructions,
+memory, skills, hooks and MCP, metro's own copies; nothing of another tool's is read (2026-12-05).
+Built by me, for me.
 
 ## Architecture
 
@@ -658,6 +659,7 @@ driver. Phase 2 is three things the harness leans on others for:
 | 2026-12-05 | Every ask is the terminal's question too, a Telegram-origin turn's included (`Repl._ask`: `to_terminal = sys.stdin.isatty()`, the origin no longer consulted); whichever side answers first wins, the other side is told | the user: "You should duplicate permission requests to repl, even when sent to tg, user may answer in repl" — since 12-04 a Telegram turn's ask went to the chat alone; the user may be at the terminal when it comes. Both directions are tested: the tap answers with the terminal's question up, and a terminal `y` edits the chat's message to `→ ALLOW` with no tap ever coming |
 | 2026-12-05 | `allow_bash` gains docker's read-only queries — `docker ps`, `docker logs`, `docker images`, `docker inspect` | the user: "add docker compose calls to allowed" — `docker compose` was allowed since 12-04; what asked was the `> log` redirection on each rebuild call (a prefix never covers one, by design) and the four read-only queries beside it, each an ask in a rebuild session. Measured first (`notes/scratch/docker_perms.py`). Found and left alone: the one `docker compose` prefix covers `down` and `exec` too — a grant the user made; narrowing it is theirs to ask for |
 | 2026-12-05 | The instruction files trimmed: the project `METRO.md` 52.9k → 46.5k chars, the global one 17.3k → 11.9k; the system prompt 83.1k → 74.6k (≈23.1k → 20.7k tokens a step). The rule kept in the prompt, its measurements and the day's story in this log; the `sbx` recipes moved verbatim to the skill `~/.metro/skills/sbx-labs` (loaded on demand, 6.3k) | the user: "go with prompt trim". 20 identifiers left the prompt and each is in this log or still in the code (`notes/scratch/trim_final.py`). Smaller than the 34k proposed: the stories were concentrated in the REPL (12.7k → 8.7k) and Telegram (9.1k → 7.0k) bullets; the rest is invariants and traps, which are the point. **One bad splice, caught and repaired**: the `sbx` cut's end bound matched a heading above its start, and the global file came out with its head duplicated and four GitLab-MR rules missing — found by diffing the frozen twin `~/.claude/CLAUDE.md` line by line, rebuilt from the file's own good copy, the four restored verbatim, each checked. Lessons: an end bound is found *after* the start; a file not in git is diffed against its twin before and after |
+| 2026-12-05 | metro reads no file of Claude Code's: `CLAUDE.md` is no fallback (`instructions.candidate_docs`: `METRO.md` only, the global and every ancestor's), `config.project_dirs` is `[<cwd>/.metro]` (skills, rules, hooks, settings), `claude_dir()` and `telegram_mcp.session_identity` are gone (no `CLAUDE_CONFIG_DIR`, no `~/.claude/sessions` registry; a header is the caller's own), `CLAUDE.md` leaves `METRO_CONFIG`/`OWN_SOURCE`/`allow_paths` — a write to it asks. The formats stay Claude Code's | the user: "is claude.md used by metro? it should not, and metro should not concern it", and on the registry (kept at first as a data import): "why number 6 is needed?" — it was not: the stamp was for Claude Code sessions using metro's Telegram server, and metro's own name comes from `config.session_label`. 12 tests encoded the old behaviour; each rewritten to assert the new contract, with the other tool's files planted where they used to be read (`.claude/skills`, `.claude/settings.json`, `CLAUDE.md` at every level, a registry dir via `CLAUDE_CONFIG_DIR`) and found by nothing. This repo's `.claude/skills/code-review` moved to `.metro/skills/` (`git mv`). The repo's `CLAUDE.md` stays as a file — unread by metro, the user's to keep or delete |
 
 ## Home (`~/.metro`)
 
@@ -683,17 +685,17 @@ docs and build files) — with the file tools without the ask: they are write ro
 `allow_paths` (`config.METRO_CONFIG`, `default_permissions`), a static allow the auto-mode classifier
 never sees. The `sessions/`, `history` and `logs/` under the same home are not roots (the transcript is
 the audit log), nor are `.git/`, `.venv/`, `uv.lock` in the checkout; Bash has no path rules, so a
-deletion there still asks. Nothing under `~/.claude` is read for setup (the
-one exception: Claude Code's `sessions/<pid>.json` registry, which stamps Telegram pushes coming from
-Claude Code sessions). In a project `config.project_dirs` is `[<cwd>/.metro, <cwd>/.claude]`: metro's own
-dir first, Claude Code's as the fallback through which a repo's skills, rules and settings keep working —
-a later source wins a skills clash, hooks concatenate in that order, each ancestor's `CLAUDE.md`
-candidates are the plain file, then `.metro/CLAUDE.md`, then `.claude/CLAUDE.md`.
+deletion there still asks. Nothing of another tool's is read — not `~/.claude`, not a `CLAUDE.md`,
+not its session registry (2026-12-05, the user: metro does not concern itself with Claude Code's
+files). In a project `config.project_dirs` is `[<cwd>/.metro]`: metro's own dir, and only it — a
+later source wins a skills clash, hooks concatenate in that order, each ancestor's instructions
+candidates are the plain `METRO.md`, then `.metro/METRO.md`. A repo works under metro through its own
+`METRO.md` and `.metro/`.
 
 ## Trust
 
 A project directory's own executable config — the servers of `<cwd>/.mcp.json` and the `hooks` tables of
-the `<cwd>/.metro/` and `<cwd>/.claude/` settings files — loads only once the directory is **trusted**:
+the `<cwd>/.metro/` settings files — loads only once the directory is **trusted**:
 a cloned repo can carry either, and both are processes metro would start before any permission check.
 The default is untrusted: the files are read and skipped with a note at the start (`… skipped, the
 directory is not trusted (/trust)`). `/trust` in the REPL writes the marker and starts a session that
@@ -706,8 +708,7 @@ there; the Telegram front-end's trust is a phase-2 item. The user's own files (`
 ## Hooks
 
 Claude Code's hooks, the same format, metro's own files: the `hooks` tables of `~/.metro/settings.json`, then the
-project's `<cwd>/.metro/settings.json`, `<cwd>/.claude/settings.json`, `.metro/settings.local.json` and
-`<cwd>/.claude/settings.local.json` (one event's lists are concatenated in that
+project's `<cwd>/.metro/settings.json` and `.metro/settings.local.json` (one event's lists are concatenated in that
 order; the project's files load only in a trusted directory — Trust above). A hook is a shell command that gets Claude Code's JSON on stdin — `session_id`, `transcript_path` (metro's
 JSONL session file), `cwd`, `hook_event_name` and the event's fields (`prompt`; `tool_name`, `tool_input`,
 `tool_response`; `message`) — and answers with its exit code: 0 is success (stdout is context for `UserPromptSubmit`

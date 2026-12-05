@@ -1,4 +1,6 @@
-"""CLAUDE.md hierarchy, @imports, memory slug/directory — from metro's home and the project's dirs."""
+"""The METRO.md hierarchy, @imports, memory slug/directory — from metro's home and the project's dir.
+Claude Code's files are not read (2026-12-05, the user): `CLAUDE.md` is no fallback, `.claude/` no
+project dir."""
 
 from __future__ import annotations
 
@@ -19,15 +21,15 @@ from metro.instructions import (
 def make_tree(root: Path) -> tuple[Path, Path]:
     metro = root / "metro"
     metro.mkdir()
-    (metro / "CLAUDE.md").write_text("global instructions\n")
+    (metro / "METRO.md").write_text("global instructions\n")
     proj = root / "work" / "proj"
-    (proj / ".claude" / "rules").mkdir(parents=True)
-    (root / "work" / "CLAUDE.md").write_text("parent dir instructions\n")
-    (proj / "CLAUDE.md").write_text("project root\n@./docs/style.md\n@missing/file.md\ncontact me@example.com\n")
-    (proj / ".claude" / "CLAUDE.md").write_text("project .claude\n")
-    (proj / "CLAUDE.local.md").write_text("local private\n")
-    (proj / ".claude" / "rules" / "b.md").write_text("rule b\n")
-    (proj / ".claude" / "rules" / "a.md").write_text("rule a\n")
+    (proj / ".metro" / "rules").mkdir(parents=True)
+    (root / "work" / "METRO.md").write_text("parent dir instructions\n")
+    (proj / "METRO.md").write_text("project root\n@./docs/style.md\n@missing/file.md\ncontact me@example.com\n")
+    (proj / ".metro" / "METRO.md").write_text("project .metro\n")
+    (proj / "METRO.local.md").write_text("local private\n")
+    (proj / ".metro" / "rules" / "b.md").write_text("rule b\n")
+    (proj / ".metro" / "rules" / "a.md").write_text("rule a\n")
     (proj / "docs").mkdir()
     (proj / "docs" / "style.md").write_text("style guide\n@./more.md\n")
     (proj / "docs" / "more.md").write_text("nested import content\n")
@@ -42,80 +44,60 @@ def test_hierarchy_order_and_dedup(tmp_path: Path) -> None:
     texts = [d.text for d in docs]
     assert texts[0] == "global instructions\n"
     assert texts[1] == "parent dir instructions\n"
-    assert "project root" in texts[2] and texts[3] == "project .claude\n"
-    assert texts[4] == "local private\n" and texts[5] == "rule a\n" and texts[6] == "rule b\n"
-    rendered = render_instructions(docs)
-    assert rendered.count("# Instructions from") == 7
+    assert "project root" in texts[2] and texts[3] == "project .metro\n"  # the root's plain file, then its config dir's
+    assert texts[4] == "local private\n" and texts[5] == "rule a\n" and texts[6] == "rule b\n"  # the local file, then the rules
+    assert render_instructions(docs).count("# Instructions from") == 7
 
 
-def test_metro_project_dir_comes_before_claudes(tmp_path: Path) -> None:
-    """In a project metro reads `.metro/` before Claude Code's `.claude/`: its CLAUDE.md right after
-    the plain one in every ancestor, its rules before `.claude/rules`; both are loaded."""
+def test_the_metro_dir_file_comes_right_after_the_plain_one_in_every_ancestor(tmp_path: Path) -> None:
+    """The config dir's file follows the plain one in every ancestor; its rules follow the files."""
     metro, proj = make_tree(tmp_path)
-    (proj / ".metro").mkdir()
-    (proj / ".metro" / "CLAUDE.md").write_text("project .metro\n")
-    (proj / ".metro" / "rules").mkdir()
-    (proj / ".metro" / "rules" / "z.md").write_text("rule z\n")
     (proj.parent / ".metro").mkdir()
-    (proj.parent / ".metro" / "CLAUDE.md").write_text("parent .metro\n")
+    (proj.parent / ".metro" / "METRO.md").write_text("parent .metro\n")
     docs = load_instructions(proj, metro)
-    paths = [d.path for d in docs]
-    assert paths == [
-        metro / "CLAUDE.md",
-        proj.parent / "CLAUDE.md",
-        proj.parent / ".metro" / "CLAUDE.md",
-        proj / "CLAUDE.md",
-        proj / ".metro" / "CLAUDE.md",
-        proj / ".claude" / "CLAUDE.md",
-        proj / "CLAUDE.local.md",
-        proj / ".metro" / "rules" / "z.md",
-        proj / ".claude" / "rules" / "a.md",
-        proj / ".claude" / "rules" / "b.md",
+    assert [d.path for d in docs] == [
+        metro / "METRO.md",
+        proj.parent / "METRO.md",
+        proj.parent / ".metro" / "METRO.md",
+        proj / "METRO.md",
+        proj / ".metro" / "METRO.md",
+        proj / "METRO.local.md",
+        proj / ".metro" / "rules" / "a.md",
+        proj / ".metro" / "rules" / "b.md",
     ]
 
 
-def test_metro_md_wins_over_claude_md_where_both_exist(tmp_path: Path) -> None:
-    """metro's own instructions file is `METRO.md`; Claude Code's `CLAUDE.md` is the fallback where
-    metro's is not. Both in one directory: only `METRO.md` is loaded (the user, 2026-12-04: "switch
-    from claude.md to metro.md … apply all future edits to metro.md"). At both levels, in a
-    `.metro/` dir too; the Claude file still loads on its own."""
-    metro, proj = make_tree(tmp_path)
-    (metro / "METRO.md").write_text("global METRO.md\n")
-    (proj / "METRO.md").write_text("project METRO.md\n")
-    (proj / ".metro").mkdir()
-    (proj / ".metro" / "METRO.md").write_text("project .metro METRO.md\n")
-    docs = load_instructions(proj, metro)
-    joined = "\n".join(d.text for d in docs)
-    assert "global METRO.md" in joined and "project METRO.md" in joined and "project .metro METRO.md" in joined
-    assert "global instructions" not in joined and "project root" not in joined  # the Claude files under the same dirs: not loaded
-    (proj / "METRO.md").unlink()
-    docs = load_instructions(proj, metro)
-    assert any("project root" in d.text for d in docs)  # no METRO.md: the fallback loads
-
-
-def test_claudes_user_file_is_not_a_project_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Every project lives under $HOME, so `<home>/.claude/CLAUDE.md` — Claude Code's *user* file —
-    sits on every ancestor walk as a `.claude/CLAUDE.md` candidate. metro has its own global and
-    must not load Claude's a second time as a project file; a `.claude/CLAUDE.md` deeper down is
-    the project's and still loads."""
+def test_claude_code_s_files_are_not_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user, 2026-12-05: "is claude.md used by metro? it should not, and metro should not concern
+    it". Claude Code's files are planted everywhere they used to be candidates — the user-level one,
+    a plain `CLAUDE.md` in every ancestor, `.claude/CLAUDE.md`, `.claude/rules/`, `CLAUDE.local.md`
+    (each alone, with no `METRO.md` beside it: the old fallback's case) — and not one of them loads.
+    metro's own global file is read when there is one, and nothing stands in when there is not."""
     home = tmp_path / "home"
     claude = home / ".claude"
     claude.mkdir(parents=True)
     (claude / "CLAUDE.md").write_text("claude global\n")
     proj = home / "work" / "proj"
-    (proj / ".claude").mkdir(parents=True)
+    (proj / ".claude" / "rules").mkdir(parents=True)
+    (home / "work" / "CLAUDE.md").write_text("parent dir instructions\n")
+    (proj / "CLAUDE.md").write_text("project root\n")
     (proj / ".claude" / "CLAUDE.md").write_text("project .claude\n")
-    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))
+    (proj / "CLAUDE.local.md").write_text("claude local\n")
+    (proj / ".claude" / "rules" / "a.md").write_text("rule a\n")
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(claude))  # set where it used to matter: it does not now
     metro = tmp_path / "metro"
     metro.mkdir()
-    (metro / "CLAUDE.md").write_text("metro global\n")
-    docs = load_instructions(proj, metro)
-    assert [(d.kind, d.text) for d in docs] == [("global", "metro global\n"), ("project", "project .claude\n")]
+    (metro / "CLAUDE.md").write_text("a CLAUDE.md beside metro's home\n")  # never the global file
+    assert load_instructions(proj, metro) == []  # no METRO.md anywhere: nothing loads, Claude's least of all
+    (metro / "METRO.md").write_text("metro global\n")
+    (proj / ".metro").mkdir()
+    (proj / ".metro" / "METRO.md").write_text("project .metro\n")
+    assert [(d.kind, d.text) for d in load_instructions(proj, metro)] == [("global", "metro global\n"), ("project", "project .metro\n")]
 
 
 def test_imports_inlined_one_level_deep_and_missing_left_alone(tmp_path: Path) -> None:
     metro, proj = make_tree(tmp_path)
-    root = next(d for d in load_instructions(proj, metro) if d.path == proj / "CLAUDE.md")
+    root = next(d for d in load_instructions(proj, metro) if d.path == proj / "METRO.md")
     assert "<!-- from " in root.text and "style guide" in root.text
     assert "nested import content" in root.text  # one nesting level is expanded
     assert "@missing/file.md" in root.text  # missing targets stay as written

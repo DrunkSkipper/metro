@@ -24,13 +24,14 @@ def make_world(tmp_path: Path) -> tuple[Path, Path]:
     )
     (metro / "skills" / "group" / "nested").mkdir(parents=True)
     (metro / "skills" / "group" / "nested" / "SKILL.md").write_text("---\nname: nested\n---\n# Nested\n")
+    # another tool's project skills: planted where they used to be read, and found by nothing now
     (cwd / ".claude" / "skills" / "local").mkdir(parents=True)
     (cwd / ".claude" / "skills" / "local" / "SKILL.md").write_text("---\nname: local\n---\n# Local\n")
     (cwd / ".claude" / "skills" / "dup").mkdir()
     (cwd / ".claude" / "skills" / "dup" / "SKILL.md").write_text("---\nname: dup\n---\n# project\n")
     (metro / "skills" / "dup").mkdir()
     (metro / "skills" / "dup" / "SKILL.md").write_text("---\nname: dup\n---\n# user\n")
-    # metro's own project dir: a skill of its own, and the clash winner over `.claude`'s
+    # metro's own project dir: a skill of its own, and the clash winner over the user's
     (cwd / ".metro" / "skills" / "own").mkdir(parents=True)
     (cwd / ".metro" / "skills" / "own" / "SKILL.md").write_text("---\nname: own\n---\n# Own\n")
     (cwd / ".metro" / "skills" / "dup").mkdir()
@@ -82,19 +83,20 @@ def test_frontmatter_parser() -> None:
 
 
 def test_discovery_sources_precedence_and_plugins(tmp_path: Path) -> None:
-    """User skills, then the project's — Claude Code's `.claude/skills`, then metro's `.metro/skills`
-    (each later source wins a name clash) — plus the enabled plugins'."""
+    """User skills, then the project's `.metro/skills` (the later source wins a name clash), plus the
+    enabled plugins'. Another tool's `.claude/skills` is not a source (2026-12-05, the user): `local`
+    lives only there and is not found, `dup`'s `.claude` body never shows."""
     metro, cwd = make_world(tmp_path)
     reg = SkillRegistry.discover(cwd, metro)
     names = [s.qualified_name for s in reg.all()]
-    assert names == ["dup", "hidden", "local", "mr-description", "nested", "ocr:review", "own"]
-    assert reg.get("dup").body == "# metro\n"  # .metro beats .claude, which beats user
+    assert names == ["dup", "hidden", "mr-description", "nested", "ocr:review", "own"]
+    assert reg.get("local") is None  # `.claude/skills` only: not read
+    assert reg.get("dup").body == "# metro\n"  # .metro beats user; .claude is not in the race
     assert reg.get("own").source == "project" and reg.get("own").path == cwd / ".metro" / "skills" / "own" / "SKILL.md"
     assert reg.get("ocr:review").source == "plugin" and reg.get("ocr:review").plugin == "ocr"
     assert reg.get("off:x") is None  # plugin disabled in settings
     assert [n for n, _ in reg.model_listing()] == [
         "dup",
-        "local",
         "mr-description",
         "nested",
         "ocr:review",
@@ -121,8 +123,10 @@ async def test_skill_tool(tmp_path: Path) -> None:
     ctx = ToolContext(root=cwd, write_roots=[cwd])
     ctx.skills = reg
     tool = SkillTool()
-    out = await tool.run({"skill": "local"}, ctx)
-    assert out.content.rstrip().endswith("# Local") and not out.is_error
+    out = await tool.run({"skill": "local"}, ctx)  # `.claude/skills` only: an unknown skill to metro
+    assert out.is_error and "unknown skill: local" in out.content and "mr-description" in out.content
+    out = await tool.run({"skill": "own"}, ctx)
+    assert out.content.rstrip().endswith("# Own") and not out.is_error
     out = await tool.run({"skill": "ocr:review", "args": "x"}, ctx)
     assert "# Review" in out.content and "# Arguments\nx" in out.content
     out = await tool.run({"skill": "missing"}, ctx)
@@ -153,4 +157,4 @@ def test_discovery_survives_json_that_is_not_an_object(tmp_path: Path) -> None:
     for shape in ("null", "[1, 2]", json.dumps({"plugins": ["x"]}), json.dumps({"plugins": {"ocr@market": "nowhere"}})):
         (metro / "plugins" / "installed_plugins.json").write_text(shape)
         assert "ocr:review" not in SkillRegistry.discover(cwd, metro).all()
-    assert len(SkillRegistry.discover(cwd, metro).all()) == 6  # nothing was lost of the plain skills
+    assert len(SkillRegistry.discover(cwd, metro).all()) == 5  # nothing was lost of the plain skills (.claude's were never among them)

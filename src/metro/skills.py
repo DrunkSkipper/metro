@@ -1,8 +1,7 @@
 """Skills: user/project/plugin discovery, frontmatter, loading — Claude Code's layout, metro's dirs.
 
 User skills come from `~/.metro/skills`, plugins from `~/.metro/plugins` (enabled in `settings.json`);
-in a project `.claude/skills` is read and then `.metro/skills` (`config.project_dirs`), so a repo's
-skills keep working and metro's own win a name clash. Skills are plain SKILL.md instructions the
+in a project `.metro/skills` (`config.project_dirs`). Skills are plain SKILL.md instructions the
 `Skill` tool loads.
 """
 
