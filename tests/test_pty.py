@@ -476,6 +476,22 @@ def test_a_prompt_typed_during_a_turn_joins_it() -> None:
 
 
 @pytest.mark.slow
+def test_a_multiline_prompt_typed_during_a_turn_is_echoed_as_rows() -> None:
+    """The user, 2026-12-05: "^J is rendered raw instead of newline in repl" — a prompt typed with
+    Ctrl-J during a turn was echoed as one pending row, `> got another^Jsecond line`: the newline
+    reached prompt_toolkit as a control character inside a row. Now `> ` on the first line and the
+    rest indented under it, the note on the last row (the input line and the message list were right)."""
+    shots: dict[str, Any] = _fixture().run_inject_multiline(80, 16)
+    joined = [r.rstrip() for r in shots["joined"].display]
+    echo = next(i for i, r in enumerate(joined) if r.startswith("> got another"))
+    assert joined[echo] == "> got another" and joined[echo + 1] == "  second line  (joins the running turn)"
+    assert not any("^J" in r for r in joined)
+    done = [r.rstrip() for r in shots["done"].display]
+    assert "first with the addition" in done and not any("^J" in r or "joins the running turn" in r for r in done)
+    assert sum(1 for r in done if r == "> got another") == 1 and "  second line" in done  # the message's own rows
+
+
+@pytest.mark.slow
 def test_btw_during_a_turn_goes_out_beside_it() -> None:
     """The real key path: `/btw` typed while a call runs is echoed at once, under the open ●
     (`asked`) — sent beside the turn, not queued — and its answer opens as a box over the input

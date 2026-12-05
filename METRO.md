@@ -361,7 +361,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   server) and no `--no-telegram`, `Repl.run` starts an inbox over the REPL's own MCP client
   (`rt.mcp`) — `poll_telegram(session, 40)` while the prompt is idle, the `busy` heartbeat while a
   turn runs (its messages stay queued: the turn is not reading; a tap on the turn's own ask comes
-  back with it and resolves the ask — before 2026-12-04 a Telegram turn's ask waited forever). A record ends the idle prompt with
+  back with it and resolves the ask — before 2026-12-04 a Telegram turn's ask waited forever). After
+  an empty idle poll the inbox waits for a kick, **never past one pulse**: unbounded — and `kick` had
+  no caller — it parked for the rest of the process, no heartbeat went out, the daemon forgot the
+  session after its TTL and swept its tap: "No metro instance took a button press" (2026-12-05; the
+  12-04 routing fix held, nothing was polling). A record ends the idle prompt with
   `_InputSignal` (`app.exit`, or `_telegram_pending` between prompts) and runs as the next turn
   with a `↘ from telegram` row and `turn_origin = "telegram"`; a callback resolves the pending ask.
   **Asks follow "report to tg"**: with the inbox on, *every* permission ask is posted to the chat
@@ -386,7 +390,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   Dispatched inputs are echoed by `Repl._echo` as `> ` lines; a `! command`'s prompt shows as the
   typed `> ! command` — never the model's `SHELL_NOTE` wording (`commands.shell_echo`,
   `render_transcript_lines`); a prompt injected mid-turn as the typed words alone
-  (`commands.injected_echo`: `INJECTED_NOTE` is the API call's). A row metro keeps under `scroll = metro` (`Printer.lines`,
+  (`commands.injected_echo`: `INJECTED_NOTE` is the API call's) — one with a newline in it as rows,
+  `> ` then the indented lines, for the pending echo and a kept `/btw` row too (`transcript._typed_prompt`:
+  a row holding a newline is a control character to prompt_toolkit, drawn `^J`, 2026-12-05). A row metro keeps under `scroll = metro` (`Printer.lines`,
   `(text, dim, at)`) stands where it happened when a turn was running — a `[denied]`, a hook
   notice, a `!` run's output, before the message that followed it (`at = len(loop.messages)` at
   the time, `-1` when idle: a head or tail note, as before). No ANSI cursor save/restore of our
@@ -529,6 +535,11 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   partial text landed on. Every `Printer` write ends in a newline; thinking is buffered.
 - `ruff format` between a Read and an Update trips the read-before-write guard (27 of 46 such
   refusals in 44 sessions): format before reading, or expect one re-read.
+- The machine asleep under a turn (the lid closed on battery, 2026-12-05): the request in flight is
+  frozen, dies at the first dark wake — a raw `httpx2.ReadTimeout` until `map_sdk_error` mapped it,
+  now a retryable `ProviderError`, `StreamInterrupted` once deltas were shown — and the turn ends
+  in `turn_error`. `pmset -g log` and the session's `ts` fields reconstruct the night; nothing else
+  will say what happened.
 
 ## Conventions
 

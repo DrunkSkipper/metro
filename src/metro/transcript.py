@@ -509,23 +509,36 @@ def _safe(lines: list[StyleAndTextTuples]) -> list[StyleAndTextTuples]:
     return [[(style, safe_text(text), *rest) for style, text, *rest in line] for line in lines]
 
 
+def _typed_prompt(text: str) -> list[StyleAndTextTuples]:
+    """A typed prompt as the window's rows: `> ` on its first line, the rest indented under it, every
+    row in the prompt's style — as `Printer.prompt` draws it under `terminal`, and as the message list
+    does. One row per line: a newline inside a row is a control character to prompt_toolkit, drawn
+    `^J` (the user, 2026-12-05: "^J is rendered raw instead of newline in repl" — a two-line prompt
+    sent during a turn was echoed as one pending row)."""
+    first, *rest = text.split("\n")
+    return [[("class:transcript.user", row)] for row in [f"> {first}", *(f"  {line}" for line in rest)]]
+
+
 def note_lines(notes: Sequence[tuple[str, bool]]) -> list[StyleAndTextTuples]:
     """The REPL's own rows under `scroll = metro` (`Printer.lines`: the banner, notes, a usage line,
     a `! command`'s output) as fragment lines after the transcript — a note dim, a `> ` row (a
     dispatched command: `/btw …`) in the prompt's style, the rest plain."""
-    return _safe(
-        [
-            [(_class(NOTE), text)] if dim else [("class:transcript.user", text)] if text.startswith("> ") else [("", text)]
-            for text, dim in notes
-        ]
-    )
+    rows: list[StyleAndTextTuples] = []
+    for text, dim in notes:
+        if dim:
+            rows.append([(_class(NOTE), text)])
+        elif text.startswith("> "):
+            rows += _typed_prompt(text[2:])  # several rows when the typed command had a newline
+        else:
+            rows.append([("", text)])
+    return _safe(rows)
 
 
 def echo_lines(echoes: Sequence[str]) -> list[StyleAndTextTuples]:
     """Pending echoes under `scroll = metro` — a prompt that joined a running turn, a command the
     drain is dispatching — as `> ` rows in the prompt's style until the message itself is in the
     list (the printed REPL echoed them at once; the window renders the list, where they land later)."""
-    return _safe([[("class:transcript.user", "> " + text)] for text in echoes])
+    return _safe([row for text in echoes for row in _typed_prompt(text)])
 
 
 def render_transcript(

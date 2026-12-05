@@ -329,6 +329,35 @@ async def test_mid_stream_error_event_raises_retryable() -> None:
     assert exc.value.retryable
 
 
+class _StallingBody(httpx2.AsyncByteStream):
+    """A stream that delivers the message's start and then stalls for good — a machine waking from
+    sleep under a request: the read times out raw, inside the body."""
+
+    async def __aiter__(self):
+        yield sse(*text_events("")[:1])
+        raise httpx2.ReadTimeout("")
+
+
+async def test_a_raw_read_timeout_inside_the_stream_body_is_retryable() -> None:
+    """The SDK wraps the timeouts of the request it makes; the ones inside the body it does not:
+    `ReadTimeout: ` reached the loop raw — not a `ProviderError`, never retried, and the whole turn
+    ended (46 requests in, after a sleep; the 2026-12-04 sub-agents too). Mapped like a connect
+    timeout: retryable while nothing was shown, `StreamInterrupted` after — the loop's rule."""
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=_StallingBody())
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        provider = AnthropicProvider(api_key="x", cache_control=False, http_client=client)
+        seen = []
+        with pytest.raises(ProviderError) as exc:
+            async for ev in provider.stream(model="m", system="s", messages=[user_message("hi")], tools=[], max_tokens=16):
+                seen.append(type(ev).__name__)
+    assert seen == ["MessageStart"]
+    assert exc.value.retryable and "ReadTimeout" in str(exc.value)
+    assert isinstance(wrap_stream_error(exc.value, True), StreamInterrupted)
+
+
 async def test_complete_non_stream() -> None:
     rec = Recorder(json_message("Hi"))
     provider = make_provider(rec)

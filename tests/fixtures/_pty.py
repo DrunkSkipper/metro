@@ -952,6 +952,31 @@ def run_inject(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> d
     return t.shots
 
 
+def run_inject_multiline(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """A prompt typed with Ctrl-J during a turn, two lines of it: echoed as two rows — `> got another`,
+    the second line indented under it with "(joins the running turn)" — never one row with a raw
+    `^J` in it (the user, 2026-12-05). Snapshot `joined` is the pending rows while the call is open."""
+    t = _Pty(width, height, mode="inject")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("slow", "sleep 4", timeout=timeout, settle=0.1)  # the call line: the turn is under way
+        t.raw("got another")
+        t.key(b"\x0a")  # Ctrl-J: the newline binding
+        t.raw("second line")
+        t.key(b"\r")
+        t.wait("joined", "joins the running turn", timeout=timeout, settle=0.1)
+        t.wait("done", "first with the addition", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
 def run_btw(width: int = 80, height: int = 26, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """/btw during a turn, over the real prompt (the turn: `sleep 2`, then `echo second`, then its
     answer). The question is echoed at once, while the first call is still open (snapshot

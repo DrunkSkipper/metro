@@ -11,6 +11,7 @@ inside `allowed_dirs`; a permission ask times out to Deny.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import sys
@@ -824,8 +825,14 @@ class TelegramInbox:
                     text = (rec.get("text") or "").strip()
                     if text:
                         self.on_input(text)
-            if not records:  # nothing came: wait for the next poll or a kick (the prompt went idle)
-                await self._wake.wait()
+            if not records and not self.busy():
+                # nothing came: wait for a kick (the prompt went idle) — never past the moment a turn
+                # starts under the wait. `kick` had no caller: the inbox parked for the rest of the
+                # process, no heartbeat went out while the turn ran, the daemon forgot the session
+                # after its TTL and swept the tap on the turn's own ask — "No metro instance took a
+                # button press" (2026-12-05; the routing fix of 12-04 held: nothing was polling)
+                with contextlib.suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), self.pulse_seconds)
 
 
 def telegram_daemon_url(cfg: Config, cwd: Path) -> str:

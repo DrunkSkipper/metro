@@ -12,6 +12,7 @@ from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
 
 import anthropic
+import httpx2
 from anthropic import AsyncAnthropic
 
 from metro.provider.base import Provider, ProviderError, RetryableProviderError
@@ -38,12 +39,17 @@ RETRYABLE_ERROR_TYPES = {"overloaded_error", "api_error", "rate_limit_error", "t
 
 def describe(e: BaseException) -> str:
     # SDK messages already embed the response body; keep the type for the UI/log
-    msg = getattr(e, "message", None) or str(e)
+    msg = getattr(e, "message", None) or str(e) or "the endpoint went silent"
     return f"{type(e).__name__}: {msg}"
 
 
 def map_sdk_error(e: BaseException) -> BaseException:
     if isinstance(e, anthropic.RateLimitError | anthropic.InternalServerError | anthropic.APIConnectionError):
+        return RetryableProviderError(describe(e))
+    # a timeout inside the stream body is httpx2's own: the SDK wraps the request's, not the
+    # iterator's. Raw it was never a ProviderError — never retried, and the turn ended
+    # (`ReadTimeout: ` after a sleep under a turn of 46 requests, 2026-12-05; the 12-04 sub-agents)
+    if isinstance(e, httpx2.TimeoutException):
         return RetryableProviderError(describe(e))
     if isinstance(e, anthropic.APIStatusError):
         body = getattr(e, "body", None)

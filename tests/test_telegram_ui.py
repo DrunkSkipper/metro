@@ -704,6 +704,34 @@ async def test_the_inbox_hands_a_tap_to_the_repl_while_a_turn_runs() -> None:
         inbox.stop()
 
 
+async def test_an_inbox_parked_after_an_empty_poll_heartbeats_once_a_turn_starts() -> None:
+    """The 2026-12-05 "No metro instance took a button press": the idle poll came back empty and the
+    inbox parked on its wake event — `kick` had no caller, so for the rest of the process. A turn
+    that started under the wait got no heartbeat: the daemon forgot the session after its TTL and
+    swept the tap on the turn's own ask. The park is bounded now: a turn is noticed within a pulse."""
+    mcp = FakeMCP([[]])
+    running = False
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: running, pulse_seconds=0.01)
+    inbox.start()
+    try:
+        n = 0  # the calls made before the turn started
+        mcp.gate.set()  # the one idle poll returns at once: empty
+        async with asyncio.timeout(5):
+            while not mcp.calls:  # noqa: ASYNC110 - nothing to await but the fake's record
+                await asyncio.sleep(0.01)
+            await asyncio.sleep(0.05)  # the inbox is back from that poll, waiting on its wake event
+            running = True  # a turn starts under the wait
+            n = len(mcp.calls)
+            while not any(a.get("busy") for _, a in mcp.calls):  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+    finally:
+        inbox.stop()
+    idle = ("poll_telegram", {"session": "S", "poll_seconds": 40})
+    beat = ("poll_telegram", {"session": "S", "poll_seconds": 0, "busy": True})
+    assert mcp.calls[0] == idle and all(c == idle for c in mcp.calls[:n])  # idle polls until the turn: a bounded park polls again
+    assert mcp.calls[n:] and all(c == beat for c in mcp.calls[n:])  # from the turn on: the heartbeat, and nothing else
+
+
 async def test_the_inbox_never_waits_behind_a_call_in_flight_on_the_turn_s_client() -> None:
     """The live condition of 2026-12-04 ("the same place for the 5th time"): on ONE MCP client a
     call waits behind any call in flight — a turn's 40 s poll held the inbox's heartbeat for 40 s,

@@ -2328,3 +2328,36 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   `APIConnectionError` already map, the body's does not); the two reports from Telegram and the
   REPL that arrived mid-work ("No metro instance took a button press"; `^J` rendered raw); a
   session's worth of runs before the trail rule is called kept.
+
+## 2026-12-05 — why there was no report: a sleep under the turn, a parked inbox, a `^J`
+- did: on "go, but first — why was there no final report prior to my status ask?" Measured, not
+  recalled (`notes/scratch/turn_silence.py`, `turn_tail.py`, `pmset -g log`): the turn's last tool
+  result at 02:10:29 carried the user's two reports; **Clamshell Sleep at 02:11:16**, on battery;
+  the request in flight died at a dark wake at 05:58:20 with `ReadTimeout: ` raw (`turn_error`,
+  `stop_reason: unknown`), the REPL auto-restarted (the turn had changed sources) and idled; the
+  lid opened at 11:58:08 and `status` began a *new* turn. 9 h 48 m with nothing running and no
+  word on screen. Before the sleep the turn had shown 10 lines in 24 minutes — the first a
+  10.7k-character leaked draft of the model's own reasoning — and ~20 of its 45 steps went into
+  fixing scratch scripts and a test file it had got wrong. Then the three the user said go to,
+  each a failing test first: `map_sdk_error` maps `httpx2.TimeoutException` (a body's read timeout
+  was raw: never a `ProviderError`, never retried); `TelegramInbox._run` parks never past one
+  pulse (`kick` had no caller since `8d3dc19`: after one empty idle poll the inbox parked for the
+  rest of the process, the daemon dropped the session after its TTL, `orphaned()` swept the tap —
+  the daemon saw the Allow at 02:08:38, routed to this REPL, taken by nobody); the daemon's sweep
+  logs why it answered; `transcript._typed_prompt` for `echo_lines` and `note_lines` (a row holding
+  a newline is drawn `^J` — the pty reproduction: the input line and the finished transcript were
+  right, the live echo of the two-line prompt was not).
+- learned: **"it timed out" / "no report" is read off the record before it is explained** — three
+  different stories were plausible (a long turn, a hung request, a lost injection) and the true one
+  (the lid) was in `pmset`, not in the session. **A callback nobody calls is a feature that is
+  off**: `kick` was the design's whole escape from the park, and every inbox test started `busy`
+  from the first poll. **The model's own waste is a reporting failure too**: a turn is "silent" to
+  the user not only when it prints nothing, but when what it prints is a leaked draft. And the
+  harness printed nothing when the turn died: the error row was there, the restart followed it.
+- broke: nothing in the tree. Two scratch scripts shipped a missing `)` on their first run — the
+  same typo twice in a row (`Path("…"` without the close).
+- next: a line at each checkpoint of a long turn (a prompt rule — proposed to the user, not yet
+  changed); the ask's tap still waits up to one heartbeat (30 s) — a long-polling busy heartbeat
+  would answer in about a second; `kick()` remains uncalled; the daemon image needs a rebuild for
+  the sweep's log line; the stalled turn after a sleep still ends as `StreamInterrupted` once
+  thinking had begun — the "never duplicate what is on screen" rule, the user's call to revisit.

@@ -548,6 +548,11 @@ class TelegramDaemon:
             for rec in gone:
                 self.store.write("offset.json", self.daemon.offset)
                 what = " ".join((rec.get("text") or "a button press").split())[:80]
+                # said, not only answered in the chat: which session it was routed to tells a dead
+                # inbox (routed, no longer live) from a message nobody wanted (unrouted) — the log
+                # could not say which on 2026-12-05
+                why = "its session is no longer live" if rec.get("session") else "it was routed to nobody"
+                log.info("unclaimed, answered in the chat (%s): %r", why, what)
                 await self.daemon.say(
                     rec["chat_id"],
                     f"⚠ No metro instance took {code_span(what)} — is one running? `/sessions` lists them.",

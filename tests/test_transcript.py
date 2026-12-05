@@ -17,6 +17,8 @@ from metro.transcript import (
     QUIT,
     _LineLexer,
     _Pager,
+    echo_lines,
+    note_lines,
     render_transcript,
     render_transcript_lines,
     tool_paths,
@@ -60,6 +62,20 @@ def _conversation() -> list[Message]:
 
 def _texts(lines: list) -> list[str]:
     return [fragment_list_to_text(line) for line in lines]
+
+
+def test_a_typed_prompt_with_a_newline_is_rows_never_a_raw_control_character() -> None:
+    """The user, 2026-12-05: "^J is rendered raw instead of newline in repl" — under `scroll = metro`
+    a two-line prompt sent during a turn was one pending row holding a newline, and prompt_toolkit
+    draws a control character inside a row in caret notation. Now `> ` on the first line and the rest
+    indented under it, the note on the last row — as `Printer.prompt` and the message list draw it;
+    a dispatched `/btw` with a newline in it the same."""
+    rows = echo_lines(["got another\nsecond line  (joins the running turn)"])
+    assert _texts(rows) == ["> got another", "  second line  (joins the running turn)"]
+    kept = note_lines([("> /btw first\nsecond", False), ("a note", True), ("plain", False)])
+    assert _texts(kept) == ["> /btw first", "  second", "a note", "plain"]
+    assert {f[0] for line in kept[:2] for f in line} == {"class:transcript.user"}
+    assert not any("\n" in fragment_list_to_text([f]) for line in rows + kept for f in line)
 
 
 def _style_of(
