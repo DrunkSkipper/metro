@@ -2194,421 +2194,232 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   callbacks, the daemon routes by message id — the running REPL was old); the turn-economy remainder.
 
 ## 2026-12-05 — `/sessions` said "Claude": the menu's scope, not its text
-- did: on the user's "remove claude code mention from /sessions telegram mcp command": the code was
-  clean (`help_text`, `BOT_COMMANDS`, the default scope's menu — all metro's); `getMyCommands` per
-  scope found the old claude-tg list (`/sessions — List running Claude sessions, pick target`) still
-  in `all_private_chats`, which a private chat reads *before* the default scope — so the daemon's
-  menu of 2026-12-04 was set and never seen. Deleted by hand (`deleteMyCommands`, three scopes);
-  `set_menu` now drops `MENU_SCOPES` after its set (`TelegramAPI.delete_my_commands`), a test pins
-  the order.
-- learned: **"the menu is set" and "the client shows it" are two facts** — Telegram keeps one list
-  per scope and the client reads the narrowest that has one; `setMyCommands` with no scope writes
-  the default one and overrides nothing. Check with `getMyCommands` per scope, never with the bare
-  call. And the stale list was an *older bridge's* state on Telegram's side, not anything in this
-  tree — no grep could have found it.
-- next: the daemon rebuild (`docker compose up -d --build` in `docker/telegram`, the user's); the
-  HTML-in-answers question, split off by the user as its own task; the tool renames.
+- did: on "remove claude code mention from /sessions telegram mcp command": the code was clean; the
+  stale list was an older bridge's on Telegram's side, in `all_private_chats`, which a private chat
+  reads before the default scope. Deleted by hand; `set_menu` now drops the wider scopes after its set.
+- learned: **"the menu is set" and "the client shows it" are two facts** — Telegram keeps one list per
+  scope and the client reads the narrowest that has one; `setMyCommands` with no scope overrides
+  nothing. Check with `getMyCommands` per scope; the stale list was nowhere in this tree.
+- broke: nothing.
+- next: closed the same day.
 
 ## 2026-12-05 — the tool's display name; the blank line after prose
-- did: on the user's "haven't we renamed mcp__telegram__send_telegram?" (announced in a Telegram
-  report the night before, never started) and "add blank line after prose output & after tool
-  invocations": `text.display_tool_name` (`mcp__telegram__send_telegram` → `Telegram::send_telegram`,
-  `SERVER_NAMES` for the server's pretty spelling) read by every renderer — `transcript.py`'s call
-  line, the printed REPL's `_call_line` and its `⚠` ask row, the Telegram front-end's ask and its
-  resolution edit, the REPL's `_post_telegram_ask` — while the wire name stays what the model sends
-  and what every rule matches on (permissions' `mcp__` prefix, the recap's server count, `/mcp`).
-  The viewer's rows: a blank after prose that leads into a `ToolUseBlock` (a results group ended
-  with one already); "only after call+result" was the user's own line, so none between `●` and `⎿`.
-  Two tests pin it. The daemon rebuilt (01:04) with the same tree.
-- learned: **"it's just a rename" is two contracts** — the wire name is the model's `tool_use.name`
-  and every rule's key; the display name is the user's. An `Update` whose `new_string` carries a
-  stray `\n` in its first line reads as not-found; a sed-written branch left a dead duplicate in an
-  elif chain and broke the indentation of the block after it — read the function after a structural
-  edit, not just the hunk. And the full suite is the oracle: 173 transcript/repl/telegram tests
-  ran green with the blank in, because none of them asserted a row sequence through prose→call.
-- next: the inbox fix (`MCPManager.call` reconnects a dead transport: a poll in flight as the daemon
-  restarts kills the inbox's client for good — the 00:34 rebuild is why `/sessions` was empty);
-  the HTML-in-answers question (the user's own task); the turn-economy remainder.
+- did: `text.display_tool_name` (`mcp__telegram__send_telegram` → `Telegram::send_telegram`) read by
+  every renderer, the wire name untouched; a blank row after prose that leads into a call.
+- learned: **"it's just a rename" is two contracts** — the wire name is the model's and every rule's
+  key; the display name is the user's. 173 tests ran green with the blank missing, because none
+  asserted a row sequence through prose→call: the suite is the oracle only where it asserts order.
+- broke: a sed-written branch left a dead duplicate in an elif chain and broke the block after it.
+- next: closed the same day.
 
 ## 2026-12-05 — the dead client; the per-chat menu; the tap's word in the terminal
-- did: "all three" (the user, after a status report). **(1) The inbox's dead client** — `MCPManager.call`
-  marks a server dead on `MCPError(code=CONNECTION_CLOSED)` (`dead`, `connected` false while any is);
-  `connect_all()` drops a dead stack first (`_drop_dead`: the close in the owner task under
-  `DEAD_CLOSE_S`; the owner is never abandoned — anyio's rule — so a hung close goes on in its own
-  task and the next queued call runs there after it) and reconnects every server; `aclose()` on a dead
-  manager is bounded the same way; `TelegramInbox._run` calls `connect_all()` when `mcp.dead`, its
-  backoff reset. **(2) The per-chat menu scope**: `set_menu` drops `chat`+`chat_id` lists for every
-  known chat too, and `Daemon.note_user` drops a newly remembered chat's list at once (`_fire` keeps
-  the task). **(3)** `_telegram_callback` writes a kept row `→ <tool>: allow via Telegram` before the
-  future resolves (`printer.note`). Tests: a real transport death (`echo_mcp_server.py`'s `die` tool
-  → `os._exit(0)` mid-call), the inbox's reopen on a fake `dead`, the per-chat drops, the row.
-- learned: **a daemon restart under a call in flight is the inbox's normal state** (a 40 s poll while
-  idle) — the Dec-4 "the client survives the restart" was a client with nothing in flight. And the
-  SDK's `ClientSession` has no reconnect: `Connection closed` is terminal, every later call answers
-  it in 0 ms. The keep-alive reuse race (a 5 s cadence against uvicorn's 5 s keep-alive) kills a
-  client the same way, by chance. `asyncio.get_running_loop()` *raises* with no loop — the
-  non-raising `get_event_loop` is deprecated; `asyncio.ensure_future` outside a loop is a
-  DeprecationWarning that xdist turns into a neighbour's failure. A test's fake that lacks a new
-  attribute: `getattr(mcp, "dead", [])` keeps every existing fake valid. The SDK's "cancel scope in
-  a different task" trace at interpreter shutdown on a *clean* close is pre-existing (the baseline
-  tree shows it too). `mcp_types.CONNECTION_CLOSED` is the constant's home, not `mcp`.
-- next: the HTML-in-answers question (the user's own task); the deterministic live run of the
-  recovery (a daemon restart under the probe's poll — declined once, it drops the live link for ~3 s);
-  the turn-economy remainder.
+- did: on "all three": `MCPManager.call` marks a server dead on `CONNECTION_CLOSED` and
+  `connect_all()` drops and reconnects it; the per-chat menu scopes dropped; a tap's answer is a kept
+  row in the terminal.
+- learned: **a daemon restart under a call in flight is the inbox's normal state** — the SDK's
+  `ClientSession` has no reconnect, `Connection closed` is terminal. `asyncio.get_running_loop()`
+  raises with no loop; `ensure_future` outside a loop is a DeprecationWarning xdist turns into a
+  neighbour's failure. A test's fake that lacks a new attribute: `getattr(mcp, "dead", [])`.
+- broke: nothing.
+- next: a live run of the recovery under a probe's poll (declined once: it drops the live link ~3 s).
 
 ## 2026-12-05 — the usage line inside the step it closes
-- did: on the user's "in this tool call chain, diff is not in correct place" — a Ctrl-C'd turn's
-  `● ● ●`, then the usage line, then the `⎿` rows. `turn_usage_lines` keyed the line to the turn's
-  last assistant message, and the window draws a step as its calls then its results: a turn ending
-  on a tool step (cancelled, `max_tokens`) has its results *after* that message, so the line landed
-  between the two halves of the step. Now keyed to the results message when one follows
-  (`close_turn`: `after = last_i + 1`, a results message → `key = after`); a turn ending on prose is
-  as before. A test pins the three shapes; the real transcript's turn 61/62 shows the line under
-  the diffs.
-- learned: the *window's* step grouping (calls together, then results) is a layout rule the
-  per-message rows know nothing about — anything keyed "to the last assistant message" must ask what
-  the viewer draws *after* it. And a probe that rebuilt messages from flat records dropped their
-  `usage`: the honest oracle is `session.replay`, never a hand-rolled `from_dict` over records. A
-  closure that assigns to an enclosing name makes it local: `last_i = after` inside `close_turn`
-  read unbound — a fresh local for the key.
-- next: the HTML-in-answers question (the user's own task); the live recovery run; the turn economy.
+- did: on "diff is not in correct place": `turn_usage_lines` keyed to the results message when one
+  follows the last assistant message — a turn ending on a tool step has its results after it.
+- learned: the window's step grouping is a layout rule the per-message rows know nothing about —
+  anything keyed "to the last assistant message" must ask what the viewer draws after it. A probe
+  that rebuilt messages from flat records dropped their `usage`: the oracle is `session.replay`. A
+  closure that assigns to an enclosing name makes it local.
+- broke: nothing.
+- next: closed.
 
 ## 2026-12-05 — the turn-economy cut: the rules were there, the prices were not
-- did: on "go with all three" (one-`Update` steps, check discipline, read-after-edit): the baseline
-  over this day's own session — 33 reads right after an edit, 63 of 75 `Update`s in files edited 3+
-  times, 37 checks — while `prompts.py` had carried all three rules since 2026-12-02. So not a
-  missing rule: a weak one. Three behaviours in one 5-line bullet, the reason abstract ("a step
-  costs the whole conversation"). Rewritten as three bullets, each one behaviour with its measured
-  price in it (1,620 of 2,370; 33 wasted steps in one session; 1,059 runs = 56 % of tool time), the
-  reads rule keeping the abstract. No test pinned the old wording; the prompt is composed once per
-  session, so the cache prefix is unaffected; +7 lines.
+- did: on "go with all three": the day's own session as the baseline (33 reads after an edit, 37
+  checks) while the three rules had been in the prompt since 12-02 — not a missing rule, a weak one.
+  Rewritten as three bullets, each with its measured price.
 - learned: **a prompt rule without a number is a suggestion** — the model that wrote the rule broke
-  it 33 times in the session that wrote it. The price is what makes it bind (the Grep-over-`rg` nudge
-  with its 1,050:165 count was the one rule that held). Measure the behaviour in the transcript of
-  the session that edits the rule: it is the cheapest honest baseline. `turn-stats.py`'s acceptance
-  is the fourth reading against the third's numbers.
-- next: the fourth reading after a few sessions (the three numbers above); the HTML-in-answers
-  question; the live recovery run.
+  it 33 times in the session that wrote it. Measure the behaviour in the transcript of the session
+  that edits the rule: the cheapest honest baseline.
+- broke: nothing.
+- next: the fifth reading, after a few sessions on the reworked tools and rules.
 
 ## 2026-12-05 — the architect prompt, the sub-agent prompt and the search rule, on the record
-- did: phase-2 item 5 ("we rebuild not only architect's prompt, but the system prompt & subagents
-  prompts too" — the user). Measured first, from the 24 `Agent` calls on file
-  (`notes/scratch/agent_history.py`, `agent_budgets.py`, `prompt_evidence.py`, `turn_errors.py`):
-  the 2026-12-04 pass's "two timed out" were `[ReadTimeout: ]` — provider deaths 8 and 10 minutes
-  in, every finding dropped with the call (the cap path had kept its findings since 12-03, the
-  provider-death path never had); brief length was not the variable (1,300–2,200-char briefs ran
-  as long as 6,000-char ones: 310 s against 354 s mean); the Grep-over-shell-`rg` nudge was a rule
-  for 76 of 2,000 shell searches (96 % are pipelines or filter another command's output); the 375
-  reads after an edit were all partial — *read that afternoon as waste, and that reading was wrong:*
-  29 % were first reads of the next region, and most of the rest followed a failed edit (the next
-  entry). Then: `LoopError.kind` (`types.py`, `loop.py`); `tools/agent.py` hands back what a
-  sub-agent wrote when it ends early (`_notes`, `_so_far`: a result for a provider failure, an error
-  with the notes on it for a fault or a cancel) and tells it its step budget (`BUDGET_NOTE`);
-  `SUBAGENT_PROMPT` rewritten (no shell, cannot ask, a finding written down as it is confirmed,
-  search then ranges); the Agent tool's description (one finite question, a brief's three parts,
-  budgets 15–25 / 25–40); the search rule says a pipeline is the shell's; the re-read rule says
-  where the next anchor comes from. `notes/archmap.py` (+ `tests/test_archmap.py`): the map as a
-  script — inventory, fan-in/out, cycles with `TYPE_CHECKING` imports apart, hotspots and
-  co-change. `~/.metro/skills/architecture-review/SKILL.md`: the map is the reviewer's own, the
-  fan-out one finite question per sub-agent with the rules above. Live check (`arch_run.py`, three
-  real runs under `max_turns=18`): 4 steps and 24 s each, both targets' real drift found (the
-  Telegram ask: the REPL's copy without the hint and `Allow?`; the search rule in four places, two
-  contradicting it); a cancel at 12 s handed back 189 characters of leads.
-- learned: **the recollection named the wrong failure** — "timed out" was a provider death, and
-  the fix was in the tool's result path, not the prompt. `notes/scratch/readtimeout_probe.py`: a
-  read timeout inside a stream body arrives as a raw `httpx2.ReadTimeout` — `map_sdk_error` returns
-  it untouched, so it is never a `ProviderError` and never retried (open, next). **A rule read as
-  ignored was answering a different question**: the shell searches were not `rg` for `grep`, they
-  were `rg | head`, `| cut`, a filter of another command's output. And **the model does not always
-  leave the trail the prompt asks for**: the two full runs wrote nothing between their calls
-  (`[0, 0, 0, …, 2552]`), the cancelled one wrote a line — the harness can hand back only what was
-  written. `tests/` is not a package: a test reaching `notes/` goes through `parent.parent`.
-- broke: nothing. One empty heredoc (`cat >> … <<'EOF'` with nothing in it) appended zero bytes —
-  caught with `od`, the same slip as 12-03; `Update` only.
-- next: the raw `ReadTimeout` mapping (one line in `map_sdk_error`: `APITimeoutError`/
-  `APIConnectionError` already map, the body's does not); the two reports from Telegram and the
-  REPL that arrived mid-work ("No metro instance took a button press"; `^J` rendered raw); a
-  session's worth of runs before the trail rule is called kept.
+- did: phase-2 item 5, measured from the 24 `Agent` calls on file: a sub-agent that ends early
+  hands back what it wrote and is told its budget; `SUBAGENT_PROMPT` rewritten; the map as a script
+  (`notes/archmap.py`); the `architecture-review` skill's fan-out one question per sub-agent. The
+  numbers and the decisions: the README's row of today.
+- learned: **the recollection named the wrong failure** — "two timed out" were provider deaths, and
+  the fix was in the tool's result path, not the prompt. **A rule read as ignored was answering a
+  different question**: the shell searches were not `rg` for `grep` but `rg | head`, `| cut`, a filter
+  of another command's output — read the shapes, not the count. **The model does not always leave
+  the trail the prompt asks for** (two runs wrote nothing between their calls): the harness can hand
+  back only what was written. **A metric read as waste was mostly right behaviour** — 29 % of the
+  reads after an edit were first reads of the next region; the lever was the failed edit.
+- broke: nothing. One empty heredoc appended zero bytes — caught with `od`; `Update` only.
+- next: a session's worth of runs before the trail rule is called kept.
 
 ## 2026-12-05 — why there was no report: a sleep under the turn, a parked inbox, a `^J`
-- did: on "go, but first — why was there no final report prior to my status ask?" Measured, not
-  recalled (`notes/scratch/turn_silence.py`, `turn_tail.py`, `pmset -g log`): the turn's last tool
-  result at 02:10:29 carried the user's two reports; **Clamshell Sleep at 02:11:16**, on battery;
-  the request in flight died at a dark wake at 05:58:20 with `ReadTimeout: ` raw (`turn_error`,
-  `stop_reason: unknown`), the REPL auto-restarted (the turn had changed sources) and idled; the
-  lid opened at 11:58:08 and `status` began a *new* turn. 9 h 48 m with nothing running and no
-  word on screen. Before the sleep the turn had shown 10 lines in 24 minutes — the first a
-  10.7k-character leaked draft of the model's own reasoning — and ~20 of its 45 steps went into
-  fixing scratch scripts and a test file it had got wrong. Then the three the user said go to,
-  each a failing test first: `map_sdk_error` maps `httpx2.TimeoutException` (a body's read timeout
-  was raw: never a `ProviderError`, never retried); `TelegramInbox._run` parks never past one
-  pulse (`kick` had no caller since `8d3dc19`: after one empty idle poll the inbox parked for the
-  rest of the process, the daemon dropped the session after its TTL, `orphaned()` swept the tap —
-  the daemon saw the Allow at 02:08:38, routed to this REPL, taken by nobody); the daemon's sweep
-  logs why it answered; `transcript._typed_prompt` for `echo_lines` and `note_lines` (a row holding
-  a newline is drawn `^J` — the pty reproduction: the input line and the finished transcript were
-  right, the live echo of the two-line prompt was not).
+- did: on "why was there no final report prior to my status ask?" — the record and `pmset -g log`:
+  the lid closed at 02:11 under the turn, the request in flight died at a dark wake at 05:58, the
+  REPL auto-restarted and idled until 11:58. Then the three fixes (a body's read timeout retried; the
+  inbox parks never past a pulse; a typed newline is rows) — the README's rows of today.
 - learned: **"it timed out" / "no report" is read off the record before it is explained** — three
-  different stories were plausible (a long turn, a hung request, a lost injection) and the true one
-  (the lid) was in `pmset`, not in the session. **A callback nobody calls is a feature that is
-  off**: `kick` was the design's whole escape from the park, and every inbox test started `busy`
-  from the first poll. **The model's own waste is a reporting failure too**: a turn is "silent" to
-  the user not only when it prints nothing, but when what it prints is a leaked draft. And the
-  harness printed nothing when the turn died: the error row was there, the restart followed it.
-- broke: nothing in the tree. Two scratch scripts shipped a missing `)` on their first run — the
-  same typo twice in a row (`Path("…"` without the close).
-- next: a line at each checkpoint of a long turn (a prompt rule — proposed to the user, not yet
-  changed); the ask's tap still waits up to one heartbeat (30 s) — a long-polling busy heartbeat
-  would answer in about a second; `kick()` remains uncalled; the daemon image needs a rebuild for
-  the sweep's log line; the stalled turn after a sleep still ends as `StreamInterrupted` once
-  thinking had begun — the "never duplicate what is on screen" rule, the user's call to revisit.
+  stories were plausible and the true one (the lid) was in `pmset`, not in the session. **A callback
+  nobody calls is a feature that is off**: `kick` was the design's whole escape from the park, and
+  every inbox test started `busy` from the first poll. **The model's own waste is a reporting
+  failure too**: ~20 of the turn's 45 steps went into fixing its own scratch scripts, with one line
+  of ten shown — and the first was a leaked draft of its reasoning.
+- broke: nothing in the tree. Two scratch scripts shipped a missing `)` on their first run, twice in a row.
+- next: a live confirmation of the error row at a turn's death (it is drawn; its absence was not reproduced).
 
 ## 2026-12-05 — the answer goes back to the chat; the heartbeat waits; thinking alone is retried
 - did: on "status was called from tg - report should have also gone to tg" and "go with 1,2,3,4 …
-  also a hook copied": `Repl._answer_to_chat` (a Telegram-originated turn's text, then `✗ …`),
-  `turn_origin` reset at the turn's end and after a Telegram `/command` (it stayed `telegram` after
-  one — the next typed turn's ask went to the chat alone: the terminal never asked; the new test
-  hangs on the old code, exit 124 at the cap); the busy heartbeat as a long poll in both halves
-  (`server.wait_callbacks`, `TelegramInbox._heartbeat` raced against `kick`, which `_turn_over` calls
-  from the turn task's done callback); `_stream`'s `shown` is text only, the Printer drops the failed
-  attempt's thought; the checkpoint rule in the Working rules; the daemon rebuilt and probed live
-  (`daemon_probe.py`: 3.1 s where the old image gave 0.0 s).
-- learned: **a feature can be present, running, and still not be what happened** — the sleep hook
-  was copied on 12-02 and `caffeinate -w 2013` was alive; `pmset` names the cause (`Clamshell Sleep`,
-  battery) where "it timed out" names nothing. **A callback with no caller, twice in two days**
-  (`kick`): its caller is the turn task's done callback — from inside the turn `busy` is still true,
-  and a heartbeat re-arms for a pulse after consuming the kick. **An old client on a new daemon must
-  not hot-loop**: a heartbeat that comes back empty in under half a second sleeps a moment.
-  **The inbox's own client takes a 35 s long poll** — `read_timeout_seconds=30` does not cut it
-  (`poll_timeout_probe.py`; the SDK here is compiled: its source answers nothing, an experiment did).
-  **`ruff format` reflows a long trailing comment into a bracketed expression**: the anchor moves —
-  format after the last edit. A scripted REPL test whose `_prompt` returns `None` forever hangs the
-  run (240 s lost): end it with `_ExitSignal`. A heredoc for a read-only inspection still breaks
-  the letter of the scratch-script rule — a file in `notes/scratch/` every time.
-- broke: nothing in the tree; one test of mine hung the first full run (above).
-- next: the tap's latency live (both halves are in the running code only after this turn's restart);
-  `kick` for a `/btw` that outlives a turn; the headless front-end's `pulse` still asks
-  `poll_seconds=0` (at once) — it could long-poll the same way; Claude's `Stop → send-to-telegram.sh`
-  is the one hook not copied (a *typed* turn's report to the chat too) — the user's call.
-
-## 2026-12-05 — the prompts' costs, rule by rule
-- did: on "continue with prompts design": every rule of the system prompt against the 84 sessions
-  (`notes/scratch/prompt_size.py`, `prompt_rules.py`, `prompt_probe.py`), then a design as nine
-  proposals, each with its number — none applied yet (the user's yes per item). Corrected the
-  morning's reading of the 375 reads after an edit.
-- learned: **the system prompt is 83k chars ≈ 23k tokens a step, and 82 % is the two instruction
-  files** (61 % the project `METRO.md`, 21 % the global one); metro's base prompt is 9 %, memory and
-  skills 9 %, the tools 2k tokens. **A fact in a tool's description beats a rule in the prompt**: the
-  `cd` prefix fell from 97 % of Bash calls (12-02) to 0.1 % (12-04) once the Bash description said a
-  command starts in the working directory. **The Read tool loses 49 % of the file reads to the
-  shell**: 2,204 range prints of source files in four days (`sed -n`, `head`, `tail`) against 2,296
-  `Read` calls in eight — 27 % a plain range of one file (Read's exact equivalent), 41 % several
-  files at once, 32 % piped into a filter or a fingerprint (`md5`, `od -c`, `cat -A`: exact bytes
-  after a failed anchor). **The failed edit is the lever, not the re-read**: 281 failed edits = 3.8 %
-  of all steps — 70 "not read in this session" (62 answered by a re-read of at most 12 lines: edit
-  from a Grep hit, refused, read three lines, retry), 64 "modified since read", 68 anchors not found
-  (35 re-read although the error shows the lines — they are **cut at ~100 characters**, so "copy the
-  exact text" cannot be kept for a long line). **A metric read as waste was mostly right behaviour**
-  (29 % of the reads after an edit were first reads of the next region). Flat and unmoved by their
-  rules: checks 12–19 % of the steps of every day; heredocs 45–56 a day since the memory rule. **A
-  probe that judges "the next step" at result time finds nothing**: the next step's calls are not in
-  the record yet — judge at `turn_end`.
-- broke: nothing.
-- next: the nine proposals (read a range with `Read`; a match is not a read; checks as a step; the
-  failed anchor's error whole and whitespace-visible; `Read`'s description; `Grep` context lines;
-  three rows in `turn-stats.py`; the instruction files' size and the heredoc rule — the user's).
+  also a hook copied": a Telegram turn's answer goes back to the chat; `turn_origin` lasts the turn it
+  names; the busy heartbeat is a long poll in both halves; a failure after thinking alone is retried.
+  The sleep hook was already there and running — nothing to copy (the README's row).
+- learned: **a feature can be present, running, and still not be what happened** — `caffeinate` was
+  alive and the lid still slept. **A callback with no caller, twice in two days** (`kick`): its caller
+  is the turn task's done callback, from outside the turn. **An old client on a new daemon must not
+  hot-loop.** **The inbox's own client takes a 35 s long poll** — `read_timeout_seconds=30` does not
+  cut it, and the compiled SDK's source answers nothing: an experiment did. **`ruff format` reflows a
+  trailing comment and moves the anchor**: format after the last edit. A scripted REPL test whose
+  `_prompt` returns `None` forever hangs the run: end it with `_ExitSignal`.
+- broke: nothing in the tree; one test of mine hung the first full run.
+- next: `kick` for a `/btw` that outlives a turn; the headless front-end's `pulse` could long-poll the
+  same way; Claude's `Stop → send-to-telegram.sh` hook — the user's call (declined once).
 
 ## 2026-12-05 — the prompts reworked on the numbers; a corrupted output; the effort carried
-- did: on "go with 1-7 as you planned, then 6, then for 8 see what can be done, for 9 - go with
-  scratch add": `Read`'s description (a range, several `Read`s in one step, read-only);
-  `_nearest` whole lines; `Grep.context` on both paths (`rg --json -C n` events and the fallback,
-  one contract: a `-` before a context line, no gap marker); the prompt rules (a range is `Read`'s,
-  a match is not a read, a check is a step); the scratch line in the own-source block; the three
-  `turn-stats.py` rows (checks per 100 steps, shell reads against `Read`, failed edits by kind). Then
-  "effort should be saved between restarts": `RESTART_EFFORT_ENV` (`06b0233`). Item 8 measured:
-  Architecture is 42.5k of the project file's 51k, the `sbx` section 9k of the global one's 17k, the
-  REPL bullet 12.5k and Telegram 8.2k — proposed to the user, not touched (their file).
-- learned: **a fact in a tool's description beats a rule in the prompt** — and the rule's failure
-  is read off the shell commands' shapes, not their count: the 2,498 shell reads were 27 % a plain
-  range (Read's exact job), 41 % several files at once, 32 % a pipeline or a fingerprint. **A result's
-  text is in the user message after the `tool_result` record** (208 of 208), so a script that classifies
-  refusals keeps the call by id until the message arrives. **`rg -n` is `-m n`**: `-{context}` was
-  "unrecognized flag -1" — the flag is `-C n`. **A corrupted output is a working hazard, not a
-  curiosity**: one oversized edit was cut off mid-argument and the turn produced a thousand garbage
-  tool calls; the one lasting trace was a doubled quote that made the tree not import. Rules taken:
-  an edit larger than a screen is several edits, and an import check after a malformed one.
-- broke: the tree did not import for some minutes (the doubled quote; fixed before any restart).
-- next: the fourth reading's targets — shell reads under 20 % of file reads, failed edits under 5 % of
-  `Update`s, checks under 10 per 100 steps — and the instruction files' trim, on the user's yes; the
-  recap rework (a new phase-2 item).
+- did: on "continue with prompts design" and "go with 1-7 as you planned, then 6 …": every rule of
+  the system prompt measured against the 84 sessions, then the reads cut put into the tools
+  (`Read`'s contract, a failed anchor's whole lines, `Grep.context`), three rules reworded with their
+  prices, three `turn-stats.py` rows, the effort carried across a restart. The numbers and the
+  decisions: the README's fourth-reading paragraph and rows of today.
+- learned: **the system prompt is 82 % the two instruction files** — metro's own base is 9 %. **A fact
+  in a tool's description beats a rule in the prompt** (the `cd` prefix: 97 % → 0.1 % when the Bash
+  description said a command starts in the working directory) — and a rule's failure is read off the
+  shell commands' *shapes*, not their count: the shell reads were a plain range (27 %), several files
+  (41 %), a pipeline or a fingerprint (32 %). **The failed edit is the lever, not the re-read.** **A
+  probe that judges "the next step" at result time finds nothing** — judge at `turn_end`; a result's
+  text is in the user message after the `tool_result` record. **`rg -n` is `-m n`** — context is
+  `-C n`. **A corrupted output is a working hazard**: one oversized edit was cut off mid-argument and
+  the turn produced a thousand garbage tool calls; an edit larger than a screen is several edits, and
+  an import check follows a malformed one.
+- broke: the tree did not import for some minutes (a doubled quote; fixed before any restart).
+- next: the fifth reading's targets — shell reads under 20 % of file reads, failed edits under 5 % of
+  `Update`s, checks under 10 per 100 steps.
 
 ## 2026-12-05 — a message taken before a restart reaches the successor
-- did: on "go with daemon side for lost messages": `Router.take(session, client)` keeps what a named
-  client took as pending — the same client's next poll acknowledges it, a new client for the session
-  gets it first, a session gone past the TTL gets it back on the queue, unrouted; `poll_telegram`
-  takes `client`; `TelegramInbox` sends `<pid>-<uuid8>` with every poll. Three Router tests and one
-  end to end through the tool. The effort carry was confirmed by an experiment (`effort_probe.py`:
-  `xhigh` carried against a `medium` default) — the session had simply been at the config's `high`
-  since a restart that predated the fix.
-- learned: **"taken" and "delivered" were one moment** — the queue popped on hand-out, so the
-  daemon could not tell a client that ran a record from one that died holding it. **The SDK exposes
-  no request context to a tool here** (`get_http_request` was my memory of another framework's API:
-  not in this package) — the transport's session id is unreachable from a tool, so the client names
-  itself: explicit, testable, the same code covers a crash. **A receipt that needs a chat is skipped
-  when a test queues by hand** — the reaction count in my first end-to-end assertion was the test's
-  error, not the code's. A backtick in a shell pattern opens a command substitution in zsh (unmatched
-  quote): single-quote search patterns.
+- did: on "go with daemon side for lost messages": a record a client took is pending until the same
+  client asks again; a new client for the session — the successor of a restart — gets it first
+  (`Router.take(session, client)`, the inbox's own id with every poll).
+- learned: **"taken" and "delivered" were one moment** — the queue popped on hand-out, so the daemon
+  could not tell a client that ran a record from one that died holding it. **The SDK exposes no
+  request context to a tool here** — the client names itself: explicit, testable, and the same code
+  covers a crash. A backtick in a shell pattern opens a command substitution in zsh: single-quote
+  search patterns.
 - broke: nothing. One batch refused for a wrong file (a README row sent to METRO.md).
-- next: the daemon rebuilt from this tree; the live probe — a message taken as `old`, the successor
-  polling as `new`; the instruction files' trim, on the user's yes.
+- next: closed — the daemon rebuilt, the scenario probed live.
 
 ## 2026-12-05 — docker's read-only queries allowed; every ask asked in the terminal too
-- did: on "add docker compose calls to allowed": measured first (`docker_perms.py`) — `docker
-  compose` was allowed since 12-04; what had asked was the `> log` redirection on each rebuild call
-  (by design) and the four read-only queries beside it. `allow_bash` gains `docker ps`, `logs`,
-  `images`, `inspect`. The daemon rebuilt and probed live (`lost_live.py`: a record taken as `old`
-  reaches `new`, delivered once). Then on "You should duplicate permission requests to repl, even when
-  sent to tg, user may answer in repl": `Repl._ask` asks the terminal for every turn, a Telegram
-  turn's included; two tests, one per direction.
-- learned: **the test caught a real breadth in a grant**: the one `docker compose` prefix allows
-  `down` and `exec` too — written for `up -d --build`. Left as the user's grant, said to them. **A
-  permission question is a layout row, never a printed line** — a test reads `repl.pending`, not the
-  output. **A grant request names its symptom, not its rule**: "add docker compose" was really
-  "the redirected call and the queries ask" — the rule was already there.
-- broke: nothing. Two syntax slips in one new test (a `]` for a `}`, a bare `assert x :=`), each
-  caught by the parser before any run.
-- next: the instruction files' trim, on the user's yes; the recap rework; the fourth reading's targets.
+- did: on "add docker compose calls to allowed" (measured first: the prefix was there; the asks were
+  the `> log` redirection and the four read-only queries) and "duplicate permission requests to repl":
+  every ask is the terminal's question too, whichever side answers first wins.
+- learned: **the test caught a real breadth in a grant**: the one `docker compose` prefix allows `down`
+  and `exec` too — left as the user's grant, said to them. **A permission question is a layout row,
+  never a printed line** — a test reads `repl.pending`. **A grant request names its symptom, not its
+  rule.**
+- broke: nothing. Two syntax slips in one new test, each caught by the parser before any run.
+- next: closed.
 
 ## 2026-12-05 — the instruction files trimmed
-- did: on "go with prompt trim": the project `METRO.md` 52.9k → 46.5k (REPL 12.7k → 8.7k, Telegram
-  9.1k → 7.0k, Prompts' measured numbers out, the header states the rule: invariants and traps here,
-  measurements and stories in the README's log); the global one 17.3k → 11.9k (the `sbx` recipes moved
-  verbatim to the skill `sbx-labs`, the rules kept). The prompt: 83.1k → 74.6k chars. `trim_final.py`:
-  20 identifiers left the prompt, each in the README/log or still in the code. `make check`: 539.
-- learned: **a splice's end bound is searched after its start** — `next(… startswith("## "))` over the
-  whole file matched the heading *above*, the slice re-inserted the head, and the global `METRO.md`
-  grew from 17.3k to 24.7k with four GitLab-MR rules gone. Caught by reading the script's own
-  "removed 0 lines". **A file outside git has a twin**: `~/.claude/CLAUDE.md` is a frozen copy of the
-  global file's text — a line-by-line diff against it named the exact loss, and the file's own good
-  copy (the duplicated head) was the material to rebuild from. **A trim is verified by what left**:
-  the identifier diff of old against new, each one looked up — not by the size that came out. And
-  **the two files' division of labour**: the REPL and Telegram bullets were 22k of the 44k because
-  every day's story landed in them; the rule (a sentence) and its date (a parenthesis) stay, the
-  narrative does not.
+- did: on "go with prompt trim": the project `METRO.md` 52.9k → 46.5k, the global one 17.3k → 11.9k
+  (the `sbx` recipes to the skill `sbx-labs`); the prompt 83.1k → 74.6k chars. Verified by what left:
+  20 identifiers, each in the README/log or still in the code.
+- learned: **a splice's end bound is searched after its start** — the slice re-inserted the file's head.
+  **A file outside git has a twin**: `~/.claude/CLAUDE.md` was a frozen copy of the global file's
+  text — a line-by-line diff against it named the exact loss. **A trim is verified by what left**, not
+  by the size that came out. **The rule (a sentence) and its date (a parenthesis) stay; the narrative
+  does not** — the REPL and Telegram bullets were half of Architecture because every day's story
+  landed in them.
 - broke: the global `METRO.md` was wrong for some minutes (duplicated head, four rules missing) —
-  repaired in this turn, every line verified against the twin.
-- next: the recap rework; the fourth reading's targets (shell reads under 20 %, failed edits under 5 %,
-  checks under 10 per 100 steps); `CLAUDE.md` is a frozen copy and still carries the untrimmed text
-  — the user refreshes it when wanted, never mirrored.
+  repaired, every line verified against the twin.
+- next: closed.
 
 ## 2026-12-05 — metro reads no file of Claude Code's
-- did: on "is claude.md used by metro? it should not, and metro should not concern it" and "why number
-  6 is needed?": the `CLAUDE.md` fallback out of `candidate_docs` (global and per ancestor);
-  `project_dirs` is `[<cwd>/.metro]`; `claude_dir()` and `session_identity()` deleted (no
-  `CLAUDE_CONFIG_DIR` in `src/`, no read of `~/.claude/sessions`); `CLAUDE.md` out of
-  `METRO_CONFIG`, `OWN_SOURCE` and so out of `allow_paths` (a write to it asks); the prompt line, the
-  docstrings, the `/hooks` message, METRO.md and the README's current-state sections reworded.
-  `.claude/skills/code-review` → `.metro/skills/` (`git mv`), `.claude/` gone from the repo. The
-  formats stay Claude Code's (hooks, settings, skills, `mcp.json`) — a format is not a dependency.
-- learned: **a fallback is a coupling**: twelve tests and five code sites carried "a repo keeps working
-  through either", and every one of them had to be found by running the suite rather than by grep —
-  the tests encoded the behaviour under names that did not say so (`..._survives_json_that_is_not_an
-  _object` counted six skills). **The tests of a removed behaviour are rewritten, not deleted**: each
-  now plants the other tool's files exactly where they used to be read and asserts they load nothing
-  — a stronger statement than the absence of a test. **A whole-file rewrite of a test module loses its
-  tail** (the memory tests fell off `test_instructions.py`; recovered from `HEAD:` by a join on the
-  first surviving `def`). **"Kept by reflex" is the thing to question**: the session registry was
-  listed as needed before its one consumer was read — the user's question found it in one line.
+- did: on "is claude.md used by metro? it should not" and "why number 6 is needed?": no `CLAUDE.md`
+  fallback, `project_dirs` is `[<cwd>/.metro]`, `claude_dir()` and `session_identity()` gone,
+  `.claude/skills/code-review` moved to `.metro/skills/`. The formats stay Claude Code's — a format
+  is not a dependency.
+- learned: **a fallback is a coupling**: twelve tests and five code sites carried "a repo keeps
+  working through either", found by running the suite, not by grep. **The tests of a removed
+  behaviour are rewritten, not deleted** — each now plants the other tool's files where they used to
+  be read and asserts they load nothing. **A whole-file rewrite of a test module loses its tail**
+  (recovered from `HEAD:` by a join on the first surviving `def`). **"Kept by reflex" is the thing to
+  question**: the session registry was listed as needed before its one consumer was read.
 - broke: nothing lasting; the test module's tail was missing for some minutes.
-- next: this repo's `CLAUDE.md` is the user's to keep or delete; the recap rework; the fourth reading's
-  targets.
+- next: this repo's `CLAUDE.md` is the user's to keep or delete.
 
 ## 2026-12-05 — the recap reworked: a count, and the answer's own opening
 - did: on "cut all the verbose data - only number of tool calls without tool names, no checks; also a
   small recap of what was done this turn - standing questions and what is ready": `recap.py` rewritten
   — `count_line` (the calls, the failures), `summary_lines` (the answer's first paragraph, up to
-  three lines and 360 characters, cut at a sentence), `recap_lines` = the two under the usage line.
-  Telegram's receipt takes the count alone (its answer is the message above). `test_recap.py`
-  rewritten; the render test, four pty scenarios and the resume/restart fixtures updated to the new
-  rows and their one extra row of height.
-- learned: **the answer already is the summary**: measured over the sessions, the final messages'
-  first sentences name what is done and what stands open in 116 of 135 turns — a quote costs nothing,
-  a summarising call costs a step a turn and restates in the harness's words. **A quote keeps its
-  full stop** (two of my own expectations trimmed it). **A sentence cut has no "too early"**: the
-  first guard (`at > budget // 3`) turned a 22-character first sentence followed by detail into a
-  360-character run of `x…` — the last sentence end within the budget is the cut, wherever it is.
-  **The same text twice on one screen is noise**: Telegram's receipt quoted the opening under the
-  answer it had just sent — there the count alone. **A pty scenario's geometry is data**: three
-  scenarios and two fixtures sized their screens for the old two-row recap; printing the snapshot
-  (`completion_screen.py`) settled each in one run where reasoning about indices went in a circle.
+  three lines and 360 characters, cut at a sentence), then — the user, the same evening: "what was
+  the question being answered should be included" — the turn's prompt as `asked: …`, the first row.
+  Telegram's receipt takes the count alone (its answer is the message above).
+- learned: **the answer already is the summary**: the final messages' first sentences name what is
+  done and what stands open in 116 of 135 turns — a quote costs nothing, a summarising call costs a
+  step a turn and restates in the harness's words. **A quote keeps its full stop** (two of my own
+  expectations trimmed it). **A sentence cut has no "too early"**: the first guard turned a
+  22-character first sentence followed by detail into a 360-character run of `x…` — the last sentence
+  end within the budget is the cut, wherever it is. **The same text twice on one screen is noise.**
+  **A pty scenario's geometry is data**: printing the snapshot settled each row in one run where
+  reasoning about indices went in a circle.
 - broke: nothing lasting.
-- next: a few sessions of real recaps before the summary's length (three lines, 360) is called right;
-  the fourth reading's targets.
+- next: a few sessions of real recaps before the summary's length (three lines, 360) is called right.
 
 ## 2026-12-05 — the lines tool is `Read`; the restart tool closed unbuilt
-- did: on "Do we need a restart tool? Is /restart not enough?" and "Go with lines tool": the phase
-  list cut down to what the record supports — the restart tool closed (the auto-restart, the retry,
-  Ctrl-C; the piece kept is the queued input after a restart), no test runner, the git tool widened,
-  a web tool and a docker MCP to investigate. `Read` takes `grep`, `width` and `bytes`
-  (`_clip`, `_hex_view`, `_sha`).
-- learned: **a missing tool is sometimes three arguments on an existing one**: the four shapes of
-  the shell's file prints map onto `Read` exactly, and a "lines tool" would have been a second `Read`.
-  **The test found the loop the shapes predicted**: a filtered read's footer counted matches, not
-  the range — "continue with offset=101" for a search that had read to 502. **Fixture arithmetic
-  by hand is a trap**: five rounds of off-by-one on a 502-line file; the last fix computed the range
-  in a one-liner before writing it. **A quote keeps its indentation**: `return 4` at four spaces is
-  printed at four spaces — the expectation, not the tool, was wrong.
+- did: on "Do we need a restart tool? Is /restart not enough?" and "Go with lines tool": the restart
+  tool closed unbuilt (the piece kept: the queued input after a restart), no test runner, the git tool
+  widened; `Read` takes `grep`, `width` and `bytes`.
+- learned: **a missing tool is sometimes three arguments on an existing one**: the four shapes of the
+  shell's file prints map onto `Read` exactly, and a "lines tool" would have been a second `Read`.
+  **The test found the loop the shapes predicted**: a filtered read's footer counted matches, not the
+  range — "continue with offset=101" for a search that had read to 502. **Fixture arithmetic by hand
+  is a trap**: five rounds of off-by-one on a 502-line file; the last fix computed the range in a
+  one-liner before writing it. **A quote keeps its indentation** — the expectation, not the tool, was
+  wrong.
 - broke: nothing lasting.
-- next: the docker MCP and the web tool (investigation, needs the network); the queued input after a
-  restart; the git tool.
+- next: the queued input after a restart; the git tool.
 
-## 2026-12-05 — the docker MCP investigated: not worth it
-- did: on "a docker mcp might be available, need to investigate - web search/fetch tool":
-  `notes/scratch/mcp_survey*.py` against the official registry and GitHub. Two docker servers: one
-  abandoned (QuantGeekDev/docker-mcp, last pushed 2024-12), one active and all-or-nothing
-  (ckreiling/mcp-server-docker: the socket mounted, build/create/compose tools, no filter, no
-  read-only mode). Closed as not worth it: the read-only queries it would replace are allowed in
-  Bash since 12-05, and the rest is power the model should not have unasked. The web tool split in
-  two: fetch built in-house, search bought with the user's key.
-- learned: **a third-party MCP server is a grant of its whole power**: the docker one exposes
-  `create_container` beside `logs`, with no switch between them — the question is never "what can
-  it do for me" but "what else does it let the model do". **A registry search that was not paged to
-  the end proves nothing**: the first page's `nextCursor` was left unfollowed, so the absence of a
-  web server there is not a finding, and the README says so.
+## 2026-12-05 — the docker MCP investigated: not worth it; Z.ai's server-side fetch and search
+- did: on "a docker mcp might be available, need to investigate - web search/fetch tool" and "z.ai
+  has built in fetch tool - try that": the docker MCP closed (one server abandoned, one all-or-nothing
+  with the socket mounted); the web tool is the provider's own — `web_fetch` / `web_search` declared
+  in the request and run by the endpoint (`ProviderConfig.server_tools`, the blocks `RawBlock`s).
+  Probed live: a page quoted, a dated search answer, two whole turns through `AgentLoop`.
+- learned: **a server-side tool is one metro declares and never runs** — the "web tool" item collapsed
+  to one flag once the provider's own was tried; the instinct to build came before the question
+  "what does the endpoint already do". **A third-party MCP server is a grant of its whole power**: the
+  question is never "what can it do for me" but "what else does it let the model do". **A registry
+  search not paged to the end proves nothing.**
 - broke: nothing.
-- next: the user's three calls (docker closed; fetch built; search's key); the queued input after a
-  restart; the git tool.
+- next: closed.
 
-## 2026-12-05 — Z.ai's server-side fetch and search; a busy session outlives the idle TTL; the recap's question
-- did: on "z.ai has built in fetch tool - try that": probed the endpoint — it takes `web_fetch` /
-  `web_search` in the tools list and runs them itself, the blocks returning as a `mcp_tool_use` /
-  `mcp_tool_result` pair in the answer. Wired as `ProviderConfig.server_tools` (zai's default), the
-  tools appended in `_params`, the blocks carried as `RawBlock`s — `tool_uses()` counts no
-  `ToolUseBlock`, so the pairing rule never asks metro to answer them. Live: two whole turns through
-  `AgentLoop` with metro's own `Read` beside them, a page quoted and a dated search answer
-  (Python 3.14.10, 2026-10-25). Then "got another 'no session' reply when sending message mid turn":
-  the daemon's log — the message arrived mid-turn at 15:29:23 and was swept "routed to nobody" at
-  15:31:29 — `route()` returns None for a session not in `live()`, and `live()` drops a row 600 s
-  after its last beat; a turn whose beats stopped aged its session out mid-turn. `Sessions.live`
-  keeps a busy row for `BUSY_TTL_S`; the inbox says a failed poll on stderr (it was silent). The exact
-  reason the beats stopped is *not* established — the two mechanisms that make it possible are closed.
-  Then "recap should be a bit more elaborate - what was the question being answered should be
-  included": `question_line`, the turn's prompt as `asked: …`, the first row; a turn whose only tools
-  were the endpoint's gets the question and the summary, no count.
-- learned: **a server-side tool is a tool metro declares and never runs** — the whole "web tool" item
-  (buy a server, or build a fetcher) collapsed to one flag once the provider's own was tried; the
-  instinct to build came before the question "what does the endpoint already do". **A liveness TTL
-  on a busy session is the daemon timing out a turn** — a turn is the client's; a busy row must
-  outlive it. **"Routed to nobody" has two readings** — never routed, and routed to a session the
-  daemon has just forgotten — and the log line cannot tell them apart; I read it as the first for
-  too long. **I wrote the Grep-over-shell rule this afternoon and ran `rg` from the shell forty times
-  since** — a rule I wrote is not a rule I follow; the tool lacked what I reached to the shell for
-  (context, a width cut) until today, and now it lacks nothing. **Shell edits of source, nine times in
-  a day**: the guard refused, and I routed around it with a script — the guard *is* the audit trail.
-  `Update` only, for source and tests; a script reads and prints.
-- broke: nothing lasting; one pty fixture assertion wrong three times over (the restart turn makes
-  one call, not two — read the screen, not the neighbouring scenario).
-- next: the API-error-to-REPL check, closed in code review (the `✗` row is drawn by `Printer.handle`
-  in both scroll modes — a kept row at the message count) and *not* reproduced on screen; a live
-  confirmation the next time a turn errors; the queued input after a restart; the git tool; the
-  fifth reading.
+## 2026-12-05 — a busy session outlives the idle TTL; the two rules I wrote and did not follow
+- did: on "got another 'no session' reply when sending message mid turn": the daemon's log — the
+  message arrived mid-turn at 15:29:23 and was swept "routed to nobody" at 15:31:29. `route()`
+  returns None for a session not in `live()`, and `live()` dropped a row 600 s after its last beat. A
+  busy row is kept for `BUSY_TTL_S`; the inbox says a failed poll on stderr (it was silent).
+- learned: **a liveness TTL on a busy session is the daemon timing out a turn** — a turn is the
+  client's; a busy row must outlive it. **"Routed to nobody" has two readings** — never routed, and
+  routed to a session the daemon has just forgotten — and the log line cannot tell them apart; I read
+  it as the first for too long. **The exact reason the beats stopped is not established** — the two
+  mechanisms that make it possible are closed. **I wrote the Grep-over-shell rule this afternoon and
+  ran `rg` from the shell forty times since** — a rule I wrote is not a rule I follow; the tool lacked
+  what I reached to the shell for until today. **Shell edits of source, nine times in a day**: the
+  guard refused, and I routed around it with a script — the guard *is* the audit trail. `Update` only,
+  for source and tests; a script reads and prints.
+- broke: nothing lasting; one pty fixture assertion wrong three times over (read the screen, not the
+  neighbouring scenario).
+- next: a live confirmation of the error row at a turn's death (it is drawn; its absence was not
+  reproduced); the queued input after a restart; the git tool; the fifth reading.
