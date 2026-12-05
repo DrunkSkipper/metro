@@ -273,6 +273,21 @@ async def test_no_retry_after_deltas(tmp_path: Path, fast_sleep: list) -> None:
     assert len(loop.provider.requests) == 1
 
 
+async def test_a_failure_after_thinking_alone_is_retried(tmp_path: Path, fast_sleep: list) -> None:
+    """Only text is on screen: thinking is buffered (the viewer's, a Ctrl-O away) and a call's input is
+    not drawn until it is whole. So a retryable failure after thinking alone restarts the stream — nothing
+    shown would be duplicated (the user, 2026-12-05: a turn stalled by the machine's sleep ended as
+    `StreamInterrupted` with nothing on screen). After text, as before, it is not retried."""
+    from conftest import FailAfter
+
+    loop = make_loop(FakeProvider([FailAfter("", retryable("ReadTimeout: "), think="let me see…"), Say("ok")]), tmp_path)
+    events = await collect(loop, "hi")
+    assert text_of(events) == "ok"
+    sched = [e for e in events if isinstance(e, RetryScheduled)]
+    assert len(sched) == 1 and sched[0].attempt == 1 and len(loop.provider.requests) == 2
+    assert not [e for e in events if isinstance(e, LoopError)]
+
+
 async def test_non_retryable_error_surfaces(tmp_path: Path) -> None:
     from conftest import Fail
 

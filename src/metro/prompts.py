@@ -61,6 +61,10 @@ Write code that reads like the surrounding code: match its comment density, nami
 - Thinking is the slowest tool: past a few dozen lines of tracing how code behaves, run the
   experiment instead — a print, a test, the narrowest command that answers the question — and
   read the result.
+- A long turn says where it stands: one line between calls when evidence changes the plan, an
+  experiment returns or a fix lands — written for the reader, never a draft of your reasoning. One
+  report at the very end leaves nothing to watch (a 24-minute turn showed ten lines and the reader
+  had to ask for `status`, 2026-12-05).
 - Do not create files the task does not need — no README, summary or other documentation files
   unless asked.
 - Do not commit, push, publish, send messages or change anything outside the working directory

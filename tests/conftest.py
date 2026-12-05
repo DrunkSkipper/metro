@@ -110,8 +110,8 @@ class Fail:
 
 
 class FailAfter:
-    def __init__(self, text: str, error: Exception) -> None:
-        self.text, self.error = text, error
+    def __init__(self, text: str, error: Exception, *, think: str = "") -> None:
+        self.text, self.error, self.think = text, error, think  # the deltas first (thinking, text), then the failure
 
 
 Step = Say | Call | Calls | Stop | Fail | FailAfter

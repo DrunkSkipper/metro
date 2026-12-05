@@ -74,6 +74,8 @@ class StreamInterrupted(ProviderError):
 
 
 def wrap_stream_error(e: ProviderError, shown: bool) -> ProviderError:
+    """`shown`: text was streamed in this attempt. Thinking alone does not count — it is buffered,
+    never on screen — so a failure after it stays retryable (`AgentLoop._stream`, 2026-12-05)."""
     if shown and e.retryable:
         return StreamInterrupted(str(e))
     return e

@@ -826,6 +826,10 @@ class Printer:
                 self._line("")
         elif isinstance(ev, RetryScheduled):
             self._flush_text()
+            # the failed attempt's thought is nobody's: the retry thinks anew, and the viewer's live
+            # thinking (`uncommitted_thinking`) must not carry it into the next message (2026-12-05)
+            self._think = []
+            self._think_open.clear()
             self._keep(self._c(self.theme.warn_code, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"), dim=False)
         elif isinstance(ev, (CompactionStarted, CompactionFinished)):
             self._flush_text()

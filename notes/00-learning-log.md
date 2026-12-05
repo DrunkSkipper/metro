@@ -2361,3 +2361,31 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   would answer in about a second; `kick()` remains uncalled; the daemon image needs a rebuild for
   the sweep's log line; the stalled turn after a sleep still ends as `StreamInterrupted` once
   thinking had begun — the "never duplicate what is on screen" rule, the user's call to revisit.
+
+## 2026-12-05 — the answer goes back to the chat; the heartbeat waits; thinking alone is retried
+- did: on "status was called from tg - report should have also gone to tg" and "go with 1,2,3,4 …
+  also a hook copied": `Repl._answer_to_chat` (a Telegram-originated turn's text, then `✗ …`),
+  `turn_origin` reset at the turn's end and after a Telegram `/command` (it stayed `telegram` after
+  one — the next typed turn's ask went to the chat alone: the terminal never asked; the new test
+  hangs on the old code, exit 124 at the cap); the busy heartbeat as a long poll in both halves
+  (`server.wait_callbacks`, `TelegramInbox._heartbeat` raced against `kick`, which `_turn_over` calls
+  from the turn task's done callback); `_stream`'s `shown` is text only, the Printer drops the failed
+  attempt's thought; the checkpoint rule in the Working rules; the daemon rebuilt and probed live
+  (`daemon_probe.py`: 3.1 s where the old image gave 0.0 s).
+- learned: **a feature can be present, running, and still not be what happened** — the sleep hook
+  was copied on 12-02 and `caffeinate -w 2013` was alive; `pmset` names the cause (`Clamshell Sleep`,
+  battery) where "it timed out" names nothing. **A callback with no caller, twice in two days**
+  (`kick`): its caller is the turn task's done callback — from inside the turn `busy` is still true,
+  and a heartbeat re-arms for a pulse after consuming the kick. **An old client on a new daemon must
+  not hot-loop**: a heartbeat that comes back empty in under half a second sleeps a moment.
+  **The inbox's own client takes a 35 s long poll** — `read_timeout_seconds=30` does not cut it
+  (`poll_timeout_probe.py`; the SDK here is compiled: its source answers nothing, an experiment did).
+  **`ruff format` reflows a long trailing comment into a bracketed expression**: the anchor moves —
+  format after the last edit. A scripted REPL test whose `_prompt` returns `None` forever hangs the
+  run (240 s lost): end it with `_ExitSignal`. A heredoc for a read-only inspection still breaks
+  the letter of the scratch-script rule — a file in `notes/scratch/` every time.
+- broke: nothing in the tree; one test of mine hung the first full run (above).
+- next: the tap's latency live (both halves are in the running code only after this turn's restart);
+  `kick` for a `/btw` that outlives a turn; the headless front-end's `pulse` still asks
+  `poll_seconds=0` (at once) — it could long-poll the same way; Claude's `Stop → send-to-telegram.sh`
+  is the one hook not copied (a *typed* turn's report to the chat too) — the user's call.

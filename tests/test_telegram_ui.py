@@ -675,8 +675,8 @@ async def test_the_inbox_hands_messages_and_callbacks_to_the_repl_and_takes_noth
         n = len(mcp.calls)
         await asyncio.sleep(0.05)
         assert (
-            all(c == ("poll_telegram", {"session": "S", "poll_seconds": 0, "busy": True}) for c in mcp.calls[n:]) and mcp.batches == []
-        )  # untouched
+            all(c == ("poll_telegram", {"session": "S", "poll_seconds": 0.01, "busy": True}) for c in mcp.calls[n:]) and mcp.batches == []
+        )  # untouched: the heartbeat asks the daemon to wait a pulse for a tap
     finally:
         inbox.stop()
 
@@ -699,7 +699,91 @@ async def test_the_inbox_hands_a_tap_to_the_repl_while_a_turn_runs() -> None:
     try:
         await asyncio.wait_for(tapped.wait(), 5)
         assert [c["data"] for c in callbacks] == ["allow:toolu_1"] and inputs == []
-        assert mcp.calls[0] == ("poll_telegram", {"session": "S", "poll_seconds": 0, "busy": True})
+        assert mcp.calls[0] == ("poll_telegram", {"session": "S", "poll_seconds": 0.01, "busy": True})  # a long poll of one pulse
+    finally:
+        inbox.stop()
+
+
+async def test_a_busy_heartbeat_is_a_long_poll_that_brings_a_tap_the_moment_it_is_queued() -> None:
+    """Until 2026-12-05 the heartbeat returned at once and the inbox slept a pulse (30 s) between them:
+    a tap on the turn's own ask waited up to 30 s (the user: yes to "a long-polling heartbeat would
+    answer in about a second"). The heartbeat is a long poll now — the daemon holds it until a tap is
+    queued — so the tap is handed over at once, with no pulse of sleep before the next heartbeat."""
+
+    class Daemon:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+            self.tap: asyncio.Future = asyncio.get_running_loop().create_future()
+
+        async def call(self, server: str, name: str, args: dict[str, Any]) -> Any:
+            from metro.types import ToolOutput
+
+            self.calls.append(args)
+            if not args.get("busy"):
+                return ToolOutput("[]")
+            tap, self.tap = await self.tap, asyncio.get_running_loop().create_future()  # held until a tap; then a fresh hold
+            return ToolOutput(json.dumps(tap))
+
+    taken: list[dict[str, Any]] = []
+    d = Daemon()
+    inbox = TelegramInbox(d, "S", on_input=lambda t: None, on_callback=taken.append, busy=lambda: True, pulse_seconds=30)  # type: ignore[arg-type]
+    inbox.start()
+    try:
+        async with asyncio.timeout(5):
+            while not d.calls:  # noqa: ASYNC110 — nothing to await but the fake's record
+                await asyncio.sleep(0.01)
+            t0 = asyncio.get_running_loop().time()
+            d.tap.set_result([{"kind": "callback", "data": "allow:toolu_1", "callback_id": "cb1"}])
+            while not taken:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert asyncio.get_running_loop().time() - t0 < 1
+        assert d.calls[0] == {"session": "S", "poll_seconds": 30, "busy": True}  # the daemon is asked to wait a pulse
+    finally:
+        inbox.stop()
+
+
+async def test_the_turn_s_end_kicks_the_inbox_off_a_heartbeat_in_flight() -> None:
+    """The turn ends under a heartbeat in flight (`kick`, from the turn task's done callback): the loop
+    goes to the idle poll at once and takes what the daemon held for it; the call in flight is neither
+    waited for nor cancelled — the tap it was holding is handed over when it returns."""
+
+    class Daemon:
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+            self.held: asyncio.Future = asyncio.get_running_loop().create_future()
+            self.first = True
+
+        async def call(self, server: str, name: str, args: dict[str, Any]) -> Any:
+            from metro.types import ToolOutput
+
+            self.calls.append(args)
+            if args.get("busy"):
+                return ToolOutput(json.dumps(await self.held))
+            first, self.first = self.first, False
+            return ToolOutput(json.dumps([{"kind": "message", "text": "next"}] if first else []))
+
+    taken: list[dict[str, Any]] = []
+    inputs: list[str] = []
+    running = True
+    d = Daemon()
+    inbox = TelegramInbox(d, "S", on_input=inputs.append, on_callback=taken.append, busy=lambda: running, pulse_seconds=30)  # type: ignore[arg-type]
+    inbox.start()
+    try:
+        async with asyncio.timeout(5):
+            while not d.calls:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+            running = False
+            inbox.kick()
+            while not inputs:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert [a.get("busy") for a in d.calls][:2] == [True, None]  # the heartbeat, then the idle poll at once
+        assert all(a.get("busy") is None for a in d.calls[1:])  # and idle polls from there on
+        assert inputs == ["next"] and taken == []
+        d.held.set_result([{"kind": "callback", "data": "allow:toolu_1", "callback_id": "cb1"}])  # the ask's tap, late
+        async with asyncio.timeout(5):
+            while not taken:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert [c["data"] for c in taken] == ["allow:toolu_1"]
     finally:
         inbox.stop()
 
@@ -727,7 +811,7 @@ async def test_an_inbox_parked_after_an_empty_poll_heartbeats_once_a_turn_starts
     finally:
         inbox.stop()
     idle = ("poll_telegram", {"session": "S", "poll_seconds": 40})
-    beat = ("poll_telegram", {"session": "S", "poll_seconds": 0, "busy": True})
+    beat = ("poll_telegram", {"session": "S", "poll_seconds": 0.01, "busy": True})
     assert mcp.calls[0] == idle and all(c == idle for c in mcp.calls[:n])  # idle polls until the turn: a bounded park polls again
     assert mcp.calls[n:] and all(c == beat for c in mcp.calls[n:])  # from the turn on: the heartbeat, and nothing else
 

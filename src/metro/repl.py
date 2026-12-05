@@ -305,7 +305,7 @@ class Repl:
         self.in_shell = False  # a `! command` is running: the turn task is not the loop's yet
         self.btw_tasks: set[asyncio.Task[None]] = set()  # side questions beside a turn
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
-        self.turn_origin = "terminal"  # where the running turn's prompt came from: its asks go back there
+        self.turn_origin = "terminal"  # where the running turn's prompt came from: its asks and its answer go back there
         self.telegram: TelegramInbox | None = None  # the REPL's ear on the daemon, when one is configured
         self.telegram_bus: MCPBus | None = None  # its own connection: never the turn's client (calls wait behind calls in flight)
         self.inbox_bus_factory: Callable[[], MCPBus] = lambda: MCPBus(url=telegram_daemon_url(self.cfg, self.cwd))  # the tests replace it
@@ -1474,6 +1474,8 @@ class Repl:
                         self._echo(sig.text)  # the `> ` row the prompt loop would have printed; under `metro` the message list has it
                     if await self._run_input(sig.text, drain=False):
                         break
+                    if not self._running():  # a `/command`, not a turn: no turn's end resets the origin — the next typed turn asks here
+                        self.turn_origin = "terminal"
                     continue
                 except _RestartSignal:
                     if not await self._restart(self.restart_why or "requested"):
@@ -1780,7 +1782,15 @@ class Repl:
         """The turn task, watched: its end is when a `/restart` queued behind the turn or a turn that
         changed the sources restarts (`_restart_if_due`)."""
         self.turn_task = asyncio.create_task(run)
-        self.turn_task.add_done_callback(lambda _: self._restart_if_due())
+        self.turn_task.add_done_callback(lambda _: self._turn_over())
+
+    def _turn_over(self) -> None:
+        """The turn task's end: a `/restart` queued behind the turn, or a turn that changed the sources,
+        restarts (`_restart_if_due`); and the Telegram inbox is kicked off whatever it waits in — by now
+        `busy` is false, so its next poll is an idle one (`TelegramInbox.kick`)."""
+        self._restart_if_due()
+        if self.telegram is not None:
+            self.telegram.kick()
 
     def _enqueue(self, text: str) -> None:
         """Enter during a turn: a command waits behind it — silently. The toolbar counts it; its
@@ -1811,7 +1821,9 @@ class Repl:
         finally:
             self.queue.clear()
             self.model.queued = 0
-            self.turn_origin = "terminal"  # a Telegram-origin turn's asks went to the chat; the next typed one's are the terminal's
+            self.turn_origin = (
+                "terminal"  # the backstop: `_turn` resets it at the turn's end, the prompt loop where a Telegram `/command` ran
+            )
             self._invalidate()
 
     async def _drain_rest(self) -> None:
@@ -1929,6 +1941,9 @@ class Repl:
         first = len(loop.messages)  # the turn's messages: from here to its end, the recap's range
         self._turn_sources = source_fingerprint(self._sources_dir)  # the turn's start: what its end is compared against
         self.turn_cancelled = False
+        to_chat = self.turn_origin == "telegram"  # the prompt came from the chat: its answer goes back there
+        said: list[str] = []  # the text the model showed during the turn
+        failure: str | None = None
         self.model.turn = loop.turn + 1
         self.model.api_turn = 0
         self.model.set_activity("thinking…")
@@ -1942,6 +1957,13 @@ class Repl:
                     self.turn_cancelled = True
                 elif isinstance(ev, LoopError):
                     self.exit_code = 1
+                if to_chat:
+                    if isinstance(ev, TextDelta):
+                        said.append(ev.text)
+                    elif isinstance(ev, LoopError):
+                        failure = ev.message
+                    elif isinstance(ev, TurnFinished) and ev.cancelled:
+                        failure = "cancelled"
                 if isinstance(ev, UserInjected):  # its message is in the list now: its pending echo goes, the others stay
                     raw = self._injected_raw.pop(ev.text, None)
                     if raw is not None:
@@ -1962,7 +1984,30 @@ class Repl:
                     self.printer.note(f"  ↳ {line}")
             self.model.end_turn()
             self.model.set_activity(None)
+            self.turn_origin = "terminal"  # the turn the origin belonged to is over: the next one's asks and answer are the terminal's
             self._invalidate()
+        if to_chat:
+            await self._answer_to_chat("".join(said).strip(), failure)
+
+    async def _answer_to_chat(self, answer: str, failure: str | None) -> None:
+        """A Telegram-originated turn's answer to the chat, as the Telegram front-end delivers it at its
+        turn's end (`telegram_ui._turn`): the text the model showed during the turn, then `✗ …` when it
+        ended in an error or was stopped. Until 2026-12-05 the asks went back and the answer did not: a
+        `Status` sent from the chat was answered in the terminal alone (the user). A send that fails is
+        said here — the chat's reader is waiting for it."""
+        mcp = self.rt.mcp
+        if mcp is None:
+            return
+        for text in (answer, f"✗ {failure}" if failure else ""):
+            if not text:
+                continue
+            try:
+                out = await mcp.call("telegram", "send_telegram", {"text": text, "session": self.rt.session.id})
+            except Exception as e:  # the daemon down: said, never fatal to the turn's end
+                self.printer.note(f"telegram: the answer was not sent — {type(e).__name__}: {e}")
+                continue
+            if out.is_error:
+                self.printer.note(f"telegram: the answer was not sent — {out.content.strip()}")
 
     async def _shell(self, command: str) -> None:
         """`! command`: the bash tool's run, here and now — no permission ask (the user typed it).

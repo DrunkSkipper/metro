@@ -769,6 +769,7 @@ class TelegramInbox:
         self.pulse_seconds = pulse_seconds  # the busy heartbeat's period: a quarter of the daemon's TTL
         self.poll_seconds = 40
         self._task: asyncio.Task[None] | None = None
+        self._poll: asyncio.Task[Any] | None = None  # the heartbeat in flight
         self._wake = asyncio.Event()
         self.polls = 0  # for the tests: polls made
 
@@ -780,9 +781,13 @@ class TelegramInbox:
         if self._task is not None:
             self._task.cancel()
             self._task = None
+        if self._poll is not None:
+            self._poll.cancel()
 
     def kick(self) -> None:
-        """The prompt went idle: take what the daemon held, now (the long poll ends early on a record)."""
+        """The REPL's turn task ended — the prompt is idle again: leave the parked idle wait, or the
+        heartbeat raced against this event, and poll as idle now. From the turn task's done callback:
+        by then `busy` is false (a kick from inside the turn would find it still true)."""
         self._wake.set()
 
     async def _run(self) -> None:
@@ -798,13 +803,7 @@ class TelegramInbox:
                     # the session in `/sessions` and the typing indicator going — and brings back a tap on
                     # the turn's own ask, which resolves it. Nothing came back until 2026-12-04, so the
                     # REPL's own ask waited for a tap that could not arrive before the turn ended
-                    out = await self.mcp.call("telegram", "poll_telegram", {"session": self.session, "poll_seconds": 0, "busy": True})
-                    if out.is_error:
-                        raise RuntimeError(out.content)
-                    for rec in json.loads(out.content):
-                        if rec.get("kind") == "callback":  # never a message: the turn is not reading it
-                            self.on_callback(rec)
-                    await asyncio.sleep(self.pulse_seconds)
+                    await self._heartbeat()
                     continue
                 out = await self.mcp.call("telegram", "poll_telegram", {"session": self.session, "poll_seconds": self.poll_seconds})
                 if out.is_error:
@@ -833,6 +832,53 @@ class TelegramInbox:
                 # button press" (2026-12-05; the routing fix of 12-04 held: nothing was polling)
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._wake.wait(), self.pulse_seconds)
+
+    async def _heartbeat(self) -> None:
+        """One busy heartbeat: a long poll for a tap on the turn's own ask — the call keeps the session in
+        `/sessions` and the typing indicator going — raced against `kick`: a turn that ends under it sends
+        the loop to the idle poll at once, and the call in flight finishes on its own, its taps still handed
+        over. Until 2026-12-05 the heartbeat returned at once and the inbox slept a pulse (30 s) between
+        them: a tap on the turn's ask waited up to 30 s."""
+        started = asyncio.get_running_loop().time()
+        poll = asyncio.ensure_future(
+            self.mcp.call("telegram", "poll_telegram", {"session": self.session, "poll_seconds": self.pulse_seconds, "busy": True})
+        )
+        self._poll = poll
+        woken = asyncio.ensure_future(self._wake.wait())
+        try:
+            await asyncio.wait({poll, woken}, return_when=asyncio.FIRST_COMPLETED)
+        except asyncio.CancelledError:
+            poll.cancel()  # the inbox is stopped: the call goes with it
+            raise
+        finally:
+            woken.cancel()
+            self._poll = None
+        if not poll.done():
+            poll.add_done_callback(self._deliver_later)  # its taps are the ask's: handed over when it returns
+            return
+        out = poll.result()
+        if out.is_error:
+            raise RuntimeError(out.content)
+        taps = json.loads(out.content)
+        for rec in taps:
+            if rec.get("kind") == "callback":  # never a message: the turn is not reading it
+                self.on_callback(rec)
+        if not taps and asyncio.get_running_loop().time() - started < 0.5:
+            await asyncio.sleep(0.25)  # a daemon that answers a heartbeat at once (one from before 2026-12-05): no hot loop
+
+    def _deliver_later(self, poll: asyncio.Task[Any]) -> None:
+        """The heartbeat a `kick` left in flight (the turn ended under it): its taps are handed over when
+        it returns — an ask that outlived the turn still waits on them."""
+        try:
+            out = poll.result()
+        except asyncio.CancelledError:
+            return
+        except Exception:  # the daemon's answer never came: the next poll takes what the daemon still holds
+            return
+        taps = json.loads(out.content) if not out.is_error else []
+        for rec in taps:
+            if rec.get("kind") == "callback":
+                self.on_callback(rec)
 
 
 def telegram_daemon_url(cfg: Config, cwd: Path) -> str:

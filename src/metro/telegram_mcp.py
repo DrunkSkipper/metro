@@ -53,7 +53,9 @@ SEND_DESCRIPTION = (
 )
 POLL_DESCRIPTION = (
     "Long-poll Telegram for the next updates (messages and callback queries) as a JSON list; "
-    "empty when nothing arrives within `poll_seconds` seconds. Only allowed chats are delivered."
+    "empty when nothing arrives within `poll_seconds` seconds. Only allowed chats are delivered. "
+    "With `busy=true` it waits that long for a tap on the session's own ask instead (its messages "
+    "stay queued for an idle poll)."
 )
 POST_STATUS_DESCRIPTION = "Post a plain status line (Markdown, no header stamp); returns its message id."
 ASK_DESCRIPTION = (

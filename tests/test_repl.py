@@ -2571,6 +2571,10 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     assert answered["callback_id"] == "cb1" and answered["text"] == "Always"  # the toast
     assert "Write: always via Telegram" in out.getvalue()  # the terminal says what answered its question (2026-12-05)
     assert repl.turn_origin == "terminal"  # reset at the turn's end: the next typed turn asks in the terminal
+    # the answer goes back to the chat the prompt came from (the user, 2026-12-05: "status was called from
+    # tg - report should have also gone to tg"): the text the model showed, as the Telegram front-end delivers it
+    sent = [a for n, a in rt.mcp.calls if n == "send_telegram"]  # type: ignore[union-attr]
+    assert sent == [{"text": "done", "session": rt.session.id}]
 
     # --no-telegram: no inbox even with the daemon configured
     repl2 = ScriptedRepl(
@@ -2583,6 +2587,67 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     )
     repl2.rt.mcp = TelegramMCP()  # type: ignore[assignment]
     assert repl2.telegram is None
+
+
+async def test_a_telegram_command_leaves_the_next_typed_turn_s_asks_in_the_terminal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A `/command` from the chat runs at once and starts no turn — and nothing reset `turn_origin` at a
+    turn's end — so it stayed "telegram" while idle, and the next *typed* turn's ask went to the chat
+    alone: the terminal was never asked (2026-12-05, found beside the answer's delivery). The origin is
+    dropped where the command was dispatched: the typed turn asks in the terminal, and its answer stays
+    there — only a Telegram turn's answer goes to the chat."""
+    import metro.repl as repl_mod
+
+    class TelegramMCP(FakeMCP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict]] = []
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            from metro.types import ToolOutput
+
+            self.calls.append((name, args))
+            return ToolOutput("4242" if name == "ask_permission" else "[]")
+
+    class Prompt(ScriptedRepl):
+        """The first prompt is ended by the inbox with a Telegram `/command`; the second is typed."""
+
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts == 1:
+                raise repl_mod._InputSignal("/help")
+            if self.prompts == 2:
+                return "write x"
+            raise repl_mod._ExitSignal  # as `ScriptedRepl` does when its script is empty
+
+    tool = FakeTool("Write", output="Wrote")
+    fake = FakeProvider([Call("Write", {"text": "x"}), Say("done")])
+    cfg = replace(Config(), no_hooks=True, permission_mode="ask")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(tool)
+    rt.mcp = TelegramMCP()  # type: ignore[assignment]
+    monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    out = io.StringIO()
+    repl = Prompt(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=TelegramMCP(), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+    asked_in_terminal = []
+
+    async def answerer() -> None:
+        async with asyncio.timeout(5):
+            while repl.pending is None:  # noqa: ASYNC110 — the terminal's question is a layout row, not an event
+                await asyncio.sleep(0.01)
+        asked_in_terminal.append(repl.pending.call.name)
+        repl._answer("y")
+
+    answering = asyncio.ensure_future(answerer())
+    await repl.run()
+    await answering
+    assert asked_in_terminal == ["Write"]  # the typed turn's ask was the terminal's
+    assert tool.calls == [{"text": "x"}] and "done" in out.getvalue()
+    assert len([1 for n, _ in rt.mcp.calls if n == "ask_permission"]) == 1  # type: ignore[union-attr]  # and a copy went to the chat, as any typed turn's does
+    assert not [n for n, _ in rt.mcp.calls if n == "send_telegram"]  # type: ignore[union-attr]  # its answer is the terminal's alone
 
 
 async def test_a_typed_turn_s_ask_is_duplicated_to_the_chat_and_either_side_answers(

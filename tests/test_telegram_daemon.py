@@ -434,6 +434,28 @@ async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_only
 
 
 @pytest.mark.asyncio
+async def test_a_busy_heartbeat_waits_for_a_tap_and_returns_the_moment_one_is_queued(tmp_path: Path) -> None:
+    """Until 2026-12-05 a heartbeat returned at once and the inbox slept a pulse (30 s) between them: a
+    tap on the turn's own ask waited up to 30 s. `poll_seconds` bounds a wait for the tap now, woken by
+    the poller's `wake` as an idle poll is; 0 keeps the answer-at-once (a client from before)."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    d.router.record_send(77, "A")
+    beat = asyncio.ensure_future(_tool(d, "poll_telegram", {"poll_seconds": 5, "session": "A", "busy": True}))
+    await asyncio.sleep(0.05)
+    assert not beat.done()  # no tap yet: the heartbeat waits
+    await d._command_or_queue({"kind": "callback", "chat_id": "1", "message_id": 77, "data": "allow:c1", "callback_id": "cb1"})
+    assert [u["data"] for u in json.loads(await asyncio.wait_for(beat, 1))] == ["allow:c1"]  # the moment it is queued
+    clock = asyncio.get_running_loop().time
+    t0 = clock()
+    assert json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A", "busy": True})) == []
+    assert clock() - t0 >= 0.9  # none coming: it waits as long as it was asked
+    t0 = clock()
+    assert json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True})) == []
+    assert clock() - t0 < 0.5  # 0: at once
+
+
+@pytest.mark.asyncio
 async def test_the_typer_types_in_a_busy_session_s_chat_and_stops_when_idle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     api = FakeAPI()
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]

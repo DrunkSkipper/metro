@@ -43,7 +43,7 @@ the one thing metro still reads under `~/.claude`) at another, and strips the ke
 
 - `FakeProvider(script)` — scripted provider, each `stream()` call consumes one step:
   `Say(text)`, `Call(name, input, text=…)`, `Calls(...)`, `Stop(reason, tool=…)`, `Fail(err)`,
-  `FailAfter(text, err)` (fails after visible deltas); `Say`/`Call`/`Calls` take `think="…"`
+  `FailAfter(text, err, think=…)` (fails after the deltas); `Say`/`Call`/`Calls` take `think="…"`
   (streamed as `ThinkingDelta` before the text). Every request lands in `.requests`.
 - `make_loop(provider, tmp_path, tools=…, permissions=…)` builds a loop on a tmp session;
   `collect(loop, prompt)` runs a turn and auto-answers permission asks (`answer=False` denies).
@@ -127,7 +127,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **metro owns retries** (`max_retries=0` on the SDK client): `ProviderError.retryable` +
   `backoff_delay`, up to 6 attempts, `RetryScheduled` is a UI event. `wrap_stream_error` turns a
   failure *after* visible deltas into non-retryable `StreamInterrupted` — text already on screen
-  is never duplicated.
+  is never duplicated. Visible is text only (2026-12-05): thinking is buffered and a call's input is
+  not drawn until it is whole, so a failure after thinking alone is retried — the Printer drops the
+  failed attempt's thought on `RetryScheduled` — and a turn stalled by the machine's sleep no longer
+  ends with nothing on screen.
 - **Permissions are pure rules** (`permissions.py`): deny rules > allow rules > session grants
   > MCP trust > class default (`is_read_only` → allow, else ask). The trust table is the specs'
   (`app.trust_of`: metro's `[mcp.servers.*]` and `mcp.json`'s `trust` alike — it read metro's table
@@ -238,7 +241,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   beside its siblings) and says a pipeline is the shell's — 96 % of the 2,000 shell searches were
   pipelines or filters the tool cannot express (2026-12-05; the rule had addressed the other 76);
   the Working rules turn a mental trace past a few dozen lines into an experiment (2026-12-03:
-  thinking was 64 % of all output tokens) — keep both. The architecture map is a script,
+  thinking was 64 % of all output tokens) — keep both, and the third with them: a long turn says
+  where it stands, one line between calls when evidence changes the plan (2026-12-05: a 24-minute
+  turn showed ten lines and the reader asked for `status`). The architecture map is a script,
   `notes/archmap.py` (inventory, fan-in/out, cycles, hotspots, co-change), kept by the orchestrator;
   sub-agents get one finite question each with a step budget (`~/.metro/skills/architecture-review`). The tools are `Read`, `Write`, `Update`, `list_dir`,
   `glob`, `Grep`, `Bash`, `Skill`, `Agent` (Claude Code's casing, so its hook matchers apply; the
@@ -361,11 +366,21 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   server) and no `--no-telegram`, `Repl.run` starts an inbox over the REPL's own MCP client
   (`rt.mcp`) — `poll_telegram(session, 40)` while the prompt is idle, the `busy` heartbeat while a
   turn runs (its messages stay queued: the turn is not reading; a tap on the turn's own ask comes
-  back with it and resolves the ask — before 2026-12-04 a Telegram turn's ask waited forever). After
+  back with it and resolves the ask — before 2026-12-04 a Telegram turn's ask waited forever). The
+  heartbeat is a **long poll** (2026-12-05): the daemon's `wait_callbacks` holds it up to
+  `poll_seconds` (a pulse, 30) for a tap — before, it answered at once and the inbox slept a pulse
+  between heartbeats, so a tap waited up to 30 s — and the inbox races it against `kick`, called
+  from the turn task's done callback (`Repl._turn_over`: by then `busy` is false): the loop polls as
+  idle at once, the call in flight hands its taps over when it returns (`_deliver_later`). After
   an empty idle poll the inbox waits for a kick, **never past one pulse**: unbounded — and `kick` had
   no caller — it parked for the rest of the process, no heartbeat went out, the daemon forgot the
   session after its TTL and swept its tap: "No metro instance took a button press" (2026-12-05; the
-  12-04 routing fix held, nothing was polling). A record ends the idle prompt with
+  12-04 routing fix held, nothing was polling). **A Telegram-originated turn's answer goes back to the
+  chat** (`Repl._answer_to_chat`: the text the model showed during the turn, then `✗ …` on an error or
+  a cancel, as the Telegram front-end delivers it; until 2026-12-05 the asks went back and the answer
+  did not — "status was called from tg"). `turn_origin` lasts the turn it names: reset at `_turn`'s
+  end, and in the prompt loop after a Telegram `/command` that ran no turn (it stayed `telegram`
+  after one, and the next *typed* turn's ask went to the chat alone). A record ends the idle prompt with
   `_InputSignal` (`app.exit`, or `_telegram_pending` between prompts) and runs as the next turn
   with a `↘ from telegram` row and `turn_origin = "telegram"`; a callback resolves the pending ask.
   **Asks follow "report to tg"**: with the inbox on, *every* permission ask is posted to the chat
@@ -537,9 +552,13 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   refusals in 44 sessions): format before reading, or expect one re-read.
 - The machine asleep under a turn (the lid closed on battery, 2026-12-05): the request in flight is
   frozen, dies at the first dark wake — a raw `httpx2.ReadTimeout` until `map_sdk_error` mapped it,
-  now a retryable `ProviderError`, `StreamInterrupted` once deltas were shown — and the turn ends
-  in `turn_error`. `pmset -g log` and the session's `ts` fields reconstruct the night; nothing else
-  will say what happened.
+  now a retryable `ProviderError`, retried while no text was shown (above) — and otherwise the turn
+  ends in `turn_error`. The sleep hook was there the whole time and running (`~/.metro/settings.json`:
+  `SessionStart → ~/.metro/hooks/claude-caffeinate.sh`, Claude Code's twin, `caffeinate -w <pid>`;
+  `pmset -g`: *sleep prevented by caffeinate*): a closed lid on battery is *Clamshell Sleep*, which no
+  user-level assertion prevents — `sudo pmset -a disablesleep 1` would, and is the user's to set.
+  `pmset -g log` and the session's `ts` fields reconstruct the night; nothing else will say what
+  happened.
 
 ## Conventions
 

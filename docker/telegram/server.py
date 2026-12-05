@@ -652,8 +652,10 @@ class TelegramDaemon:
             if busy:
                 # a heartbeat: the turn is not reading, its messages stay queued — but a tap on its own ask
                 # is taken now (the ask waits on it; until 2026-12-04 nothing came back before the turn
-                # ended, so an instance could not allow its own ask from the chat while its turn ran)
-                taps = self.router.take_callbacks(session) if session else []
+                # ended, so an instance could not allow its own ask from the chat while its turn ran).
+                # A long one: it waits for the tap, up to `poll_seconds` — until 2026-12-05 it returned
+                # at once and the inbox slept a pulse (30 s) between heartbeats, so a tap waited that long
+                taps = await self.wait_callbacks(session, max(0, min(int(poll_seconds), 50))) if session else []
                 return json.dumps(taps, ensure_ascii=False)
             if session:
                 sessions.idle(session)
@@ -684,6 +686,18 @@ class TelegramDaemon:
         @self.mcp.tool(name="answer_callback", description="Acknowledge an inline-keyboard press; optional text.")
         async def answer_callback(callback_id: str, text: str | None = None) -> str:
             return await daemon.answer(callback_id, text)
+
+    async def wait_callbacks(self, session: str, seconds: int) -> list[dict[str, Any]]:
+        """A busy session's taps, waiting up to `seconds` for the first of them (0: none of the waiting).
+        Woken by the poller's `wake`, as an idle poll is."""
+        deadline = time.monotonic() + seconds
+        while True:
+            taps = self.router.take_callbacks(session)
+            if taps or time.monotonic() >= deadline:
+                return taps
+            self.wake.clear()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self.wake.wait(), deadline - time.monotonic())
 
     async def poll_for(self, session: str, seconds: int) -> list[dict[str, Any]]:
         """This session's updates, waiting up to `seconds`; the callback ids are the daemon's."""

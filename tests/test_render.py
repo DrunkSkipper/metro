@@ -687,3 +687,18 @@ def test_a_turn_ending_on_a_tool_step_puts_its_usage_line_under_the_results() ->
     assert list(p.turn_usage_lines([user_message("go"), a, results])) == [2]  # the results, not the assistant message
     assert list(p.turn_usage_lines([user_message("go"), a])) == [1]  # no results followed: the assistant, as before
     assert list(p.turn_usage_lines([user_message("go"), a, results, user_message("next")])) == [2]
+
+
+async def test_a_retry_drops_the_failed_attempt_s_thought() -> None:
+    """Thinking alone was streamed and the attempt failed: retried (`AgentLoop._stream`, 2026-12-05).
+    The failed attempt's thought is nobody's — the retry thinks anew — so the viewer's live thinking
+    must not carry it into the next message."""
+    from metro.types import RetryScheduled
+
+    p = Printer(out=io.StringIO(), color=False)
+    await p.handle(ThinkingDelta("first try…"))
+    assert p.uncommitted_thinking == "first try…"
+    await p.handle(RetryScheduled(1, 1.0, "ReadTimeout: "))
+    assert p.uncommitted_thinking == ""
+    await p.handle(ThinkingDelta("second try"))
+    assert p.uncommitted_thinking == "second try"

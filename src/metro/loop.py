@@ -515,7 +515,7 @@ class AgentLoop:
         activity: bool = True,  # ask() beside a turn: the toolbar stays the turn's
     ) -> AsyncIterator[UIEvent]:
         attempt = 0
-        st.chars = 0  # counted per step; a retry restarts a stream that showed nothing
+        st.chars = 0  # counted per step; a retry restarts a stream that showed no text
         while True:
             shown = False
             try:
@@ -536,7 +536,11 @@ class AgentLoop:
                         st.chars = 0  # the step's output is the API's count now, no longer an estimate
                     else:
                         if isinstance(ev, (TextDelta, ThinkingDelta, ToolInputDelta)):
-                            shown = True
+                            # on screen only once text was streamed: thinking is buffered (the viewer's, a
+                            # Ctrl-O away) and a call's input is not drawn until it is whole — so a failure
+                            # after thinking alone is retried (the user, 2026-12-05: a turn stalled by the
+                            # machine's sleep ended as `StreamInterrupted` with nothing on screen)
+                            shown = shown or isinstance(ev, TextDelta)
                             st.chars += len(ev.text if isinstance(ev, (TextDelta, ThinkingDelta)) else ev.partial_json)
                         if isinstance(ev, (TextDelta, ThinkingDelta)):
                             yield ev
