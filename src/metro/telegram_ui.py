@@ -25,7 +25,7 @@ from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
 from metro.config import Config, cwd_trusted, expand_path, metro_dir, session_label
 from metro.mcp_client import MCPManager, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
-from metro.recap import recap_lines
+from metro.recap import count_line
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_telegram
 from metro.telegram_api import TelegramError, code_span, read_chat_id, resolve_token
@@ -548,8 +548,11 @@ class TelegramFrontend:
             )
             if model.cost_usd:
                 summary += f" · ${model.cost_usd:.4f}"
-            # the turn's ledger under the receipt ("report to tg"): what its tool calls did, a line a kind
-            summary += "".join(f"\n  ↳ {line}" for line in recap_lines(loop.messages[first:]))
+            # the turn's count under the receipt: the answer was sent as its own message above, so the
+            # receipt does not quote it again (the terminal's rows do — there the answer is the row above)
+            count = count_line(loop.messages[first:])
+            if count:
+                summary += f"\n  ↳ {count}"
             await self._swallow(lambda: self.bus.edit(status_id, summary))
 
     async def _ticker(self, state: ChatState, status_id: int | None) -> None:

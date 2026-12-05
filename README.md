@@ -487,13 +487,18 @@ driver. Phase 2 is three things the harness leans on others for:
       on those seams: the crawl (a per-frame preset fighting the rule), `G` not landing, whole
       answers vs streamed re-renders, the recap's anchor, the head-without-end frame. One owner for
       "where the window is and why", in rows; the viewer and the window share it. The user, 2026-12-04.
-- [ ] **Rework the recap message.** The end-of-turn `↳` line (`recap.py`) is a ledger of what the
+- [x] **Rework the recap message.** The end-of-turn `↳` line (`recap.py`) was a ledger of what the
       turn's tool calls did — `files: a.py (+3 -1)`, `checks: ✓ make check`, `bash: docker ×2` — and
-      the day's turns show its limits: a recap that names no file when a write's summary does not,
+      the day's turns showed its limits: a recap that names no file when a write's summary does not,
       a turn of repairs to the model's own scratch scripts reading like work, a `checks: ✓` on a
-      check that passed after three that errored. Rework it on a reading of what the user wants to
-      know at a turn's end: what changed in the tree, what was verified and what was not, and what
-      the turn cost (steps, the share that was repair). The user, 2026-12-05.
+      check that passed after three that errored. The user, 2026-12-05.
+      *Done 2026-12-05, on the user's two lines:* "cut all the verbose data - only number of tool
+      calls without tool names, no checks; also a small recap of what was done this turn - standing
+      questions and what is ready - small summary in a few sentences". The ledger is one row, the
+      count with its failures; the summary is the answer's own opening, quoted verbatim (up to three
+      lines, cut at a sentence) — measured first: 116 of 135 final messages already named what is
+      open or ready in their first sentences. No second model call. Telegram's receipt carries the
+      count alone, its answer being the message above.
 
 ## Decisions log
 
@@ -660,6 +665,7 @@ driver. Phase 2 is three things the harness leans on others for:
 | 2026-12-05 | `allow_bash` gains docker's read-only queries — `docker ps`, `docker logs`, `docker images`, `docker inspect` | the user: "add docker compose calls to allowed" — `docker compose` was allowed since 12-04; what asked was the `> log` redirection on each rebuild call (a prefix never covers one, by design) and the four read-only queries beside it, each an ask in a rebuild session. Measured first (`notes/scratch/docker_perms.py`). Found and left alone: the one `docker compose` prefix covers `down` and `exec` too — a grant the user made; narrowing it is theirs to ask for |
 | 2026-12-05 | The instruction files trimmed: the project `METRO.md` 52.9k → 46.5k chars, the global one 17.3k → 11.9k; the system prompt 83.1k → 74.6k (≈23.1k → 20.7k tokens a step). The rule kept in the prompt, its measurements and the day's story in this log; the `sbx` recipes moved verbatim to the skill `~/.metro/skills/sbx-labs` (loaded on demand, 6.3k) | the user: "go with prompt trim". 20 identifiers left the prompt and each is in this log or still in the code (`notes/scratch/trim_final.py`). Smaller than the 34k proposed: the stories were concentrated in the REPL (12.7k → 8.7k) and Telegram (9.1k → 7.0k) bullets; the rest is invariants and traps, which are the point. **One bad splice, caught and repaired**: the `sbx` cut's end bound matched a heading above its start, and the global file came out with its head duplicated and four GitLab-MR rules missing — found by diffing the frozen twin `~/.claude/CLAUDE.md` line by line, rebuilt from the file's own good copy, the four restored verbatim, each checked. Lessons: an end bound is found *after* the start; a file not in git is diffed against its twin before and after |
 | 2026-12-05 | metro reads no file of Claude Code's: `CLAUDE.md` is no fallback (`instructions.candidate_docs`: `METRO.md` only, the global and every ancestor's), `config.project_dirs` is `[<cwd>/.metro]` (skills, rules, hooks, settings), `claude_dir()` and `telegram_mcp.session_identity` are gone (no `CLAUDE_CONFIG_DIR`, no `~/.claude/sessions` registry; a header is the caller's own), `CLAUDE.md` leaves `METRO_CONFIG`/`OWN_SOURCE`/`allow_paths` — a write to it asks. The formats stay Claude Code's | the user: "is claude.md used by metro? it should not, and metro should not concern it", and on the registry (kept at first as a data import): "why number 6 is needed?" — it was not: the stamp was for Claude Code sessions using metro's Telegram server, and metro's own name comes from `config.session_label`. 12 tests encoded the old behaviour; each rewritten to assert the new contract, with the other tool's files planted where they used to be read (`.claude/skills`, `.claude/settings.json`, `CLAUDE.md` at every level, a registry dir via `CLAUDE_CONFIG_DIR`) and found by nothing. This repo's `.claude/skills/code-review` moved to `.metro/skills/` (`git mv`). The repo's `CLAUDE.md` stays as a file — unread by metro, the user's to keep or delete |
+| 2026-12-05 | The recap reworked: one row, the count of the turn's tool calls with its failures (`12 tool calls · 1 failed` — no tool names, no commands, no checks), then the answer's own opening quoted verbatim, up to three lines cut at a sentence (`recap.count_line`, `summary_lines`); Telegram's receipt carries the count alone | the user: "cut all the verbose data - only number of tool calls without tool names, no checks; also a small recap of what was done this turn - standing questions and what is ready". Measured first (`notes/scratch/final_messages.py`): final messages are 1–5k chars and 116 of 135 turns with 4+ steps already name what is open or ready in their first sentences ("Done in the tree — make check green. Nothing is deployed yet: …") — so the summary is a quote, not a second model call. One rule found by a failing test: a line past the budget ends at its last sentence *wherever that is* (a 22-character first sentence is the recap; the guard against cutting too early produced a 360-char run of `x`) |
 
 ## Home (`~/.metro`)
 

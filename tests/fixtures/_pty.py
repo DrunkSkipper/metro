@@ -740,13 +740,13 @@ def run_metro_resume(width: int = 80, height: int = 17, *, timeout: float = 60.0
         rows = [row.rstrip() for row in t.screen.display]
         assert "> run the command" in rows and "⎿ ok" in rows and " x = 1" in rows
         assert "Plan first." not in "\n".join(rows) and "never asked" not in "\n".join(rows)
-        # the resumed line is after the transcript — its usage line and the turn's recap rows (bash,
-        # errors) under it — the last row before the block (the user, 2026-12-03)
+        # the resumed line is after the transcript — its usage line and the turn's recap rows (the
+        # count, the answer's opening) under it — the last row before the block (the user, 2026-12-03)
         at = next(i for i, row in enumerate(rows) if row.startswith("resumed session"))
         assert (
-            rows[at - 2].startswith("in ")  # the usage line, the turn's one recap row (bash: echo) under it
-            and "2 api turns" in rows[at - 2]
-            and rows[at - 1] == "  ↳ bash: echo"
+            rows[at - 3].startswith("in ")  # the usage line, the turn's two recap rows under it
+            and "2 api turns" in rows[at - 3]
+            and rows[at - 2 : at] == ["  ↳ 1 tool call", "  ↳ All **good**."]
             and rows[at + 1].startswith("─")
         )
         t.type("/exit")

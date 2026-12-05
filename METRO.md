@@ -416,13 +416,15 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   preset on every invalidation fought the cursor rule as the wrapped heights settled. The window is
   gated on the height being known (`layout`: the painted ground until then); the pty resume scenario
   keeps every whole frame and none may show the head without the end.
-  **The recap** (`recap.py`): a dim `  ↳ ` line a kind under the usage line — `files: a.py (+3 -1)`
-  (the names up to three, then `files: 5 files`), `checks: ✓ make check`, `bash: docker ×2`,
-  `mcp: telegram 2`, `agents: 1`, `errors: 1` — the ledger of what the turn's tool calls did, from the
-  `ToolUseBlock`s and their results' summaries. It **sits on the turn's *answer*** (the assistant
-  message without a tool use), so an open turn shows none; a prose-only turn has none.
-  `turn_recaps` keys it like `turn_usage_lines`; under `terminal` `_turn` prints it at the end;
-  Telegram's closing status edit carries it. **The usage line follows the viewer's step**: a turn
+  **The recap** (`recap.py`): two dim `  ↳ ` rows under the usage line — the count of the turn's
+  tool calls (`12 tool calls · 1 failed`; no tool names, no commands, no checks — the user,
+  2026-12-05: "cut all the verbose data"), then the answer's own opening: up to three lines of its
+  first paragraph, verbatim, cut at a sentence past 360 characters (`summary_lines`). Measured: of
+  135 turns with four steps or more, 116 named what is open or ready in the message itself — so no
+  second model call restates it. It **sits on the turn's *answer*** (the assistant message without a
+  tool use), so an open turn shows none; a turn with no tool calls has none. `turn_recaps` keys it
+  like `turn_usage_lines`; under `terminal` `_turn` prints it at the end; Telegram's closing status
+  carries the count alone — the answer is its own message above it. **The usage line follows the viewer's step**: a turn
   ending on a tool step (cancelled, `max_tokens`) has its results after its last assistant message,
   and the line goes under *them* (`turn_usage_lines` keys it to the results message).
   **A cancelled turn never auto-restarts**: Ctrl-C is a stop, not a continuation (`turn_cancelled`,

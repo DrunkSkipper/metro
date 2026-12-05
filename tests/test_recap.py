@@ -1,8 +1,9 @@
-"""The turn's recap (`metro.recap`): what the tool calls did, one line a kind, only the kinds that occurred."""
+"""The turn's recap (`metro.recap`): a count of the tool calls, then the answer's own opening — two dim
+`↳` rows under the usage line. No tool names, no commands, no checks (the user, 2026-12-05)."""
 
 from __future__ import annotations
 
-from metro.types import Message, Role, ToolResultBlock, ToolUseBlock, user_message
+from metro.types import Message, Role, TextBlock, ToolResultBlock, ToolUseBlock, user_message
 
 
 def turn(*steps: tuple[ToolUseBlock, str, bool]) -> list[Message]:
@@ -19,62 +20,63 @@ def use(n: int, name: str, **inp) -> ToolUseBlock:
     return ToolUseBlock(f"toolu_{n}", name, dict(inp))
 
 
-def test_a_turn_with_files_bash_checks_mcp_and_agents_lists_one_line_a_kind() -> None:
+def test_the_ledger_is_a_count_of_the_calls_and_the_failures_nothing_else() -> None:
+    """The user, 2026-12-05: "cut all the verbose data - only number of tool calls without tool names,
+    no checks". Every call counts alike — a write, a shell command, an MCP tool, a sub-agent, a read —
+    and a failed one is the one fact the count alone would hide."""
+    from metro.recap import count_line
+
     msgs = turn(
         (use(1, "Update", path="src/a.py"), "Updated a.py (+3 -1)", False),
         (use(2, "Write", path="notes/x.md"), "Created x.md (12 lines)", False),
         (use(3, "Bash", command="make check"), "485 passed", False),
         (use(4, "Bash", command="docker compose up -d"), "Started", False),
-        (use(5, "Bash", command="docker compose build"), "Built", False),
-        (use(6, "mcp__telegram__send_telegram", text="hi"), "sent", False),
-        (use(7, "mcp__telegram__send_telegram", text="again"), "sent", False),
-        (use(8, "Agent", description="survey"), "found 3", False),
-        (use(9, "Read", path="src/b.py"), "contents", False),
-        (use(10, "Update", path="src/c.py"), "Updated c.py (no changes)", False),
+        (use(5, "mcp__telegram__send_telegram", text="hi"), "sent", False),
+        (use(6, "Agent", description="survey"), "found 3", False),
+        (use(7, "Read", path="src/b.py"), "contents", False),
+        (use(8, "Bash", command="pytest -q"), "1 failed", True),
     )
-    from metro.recap import recap_lines
-
-    assert recap_lines(msgs) == [
-        "files: src/a.py (+3 -1), notes/x.md (+12)",
-        "checks: ✓ make check",
-        "bash: docker ×2",  # noqa: RUF001 — the count glyph is intentional
-        "mcp: telegram 2",
-        "agents: 1",
-    ]
-    # past three files the names give way to a count: a list of ten paths is no recap (the user)
-    more = [*msgs, *turn(*[(use(10 + n, "Write", path=f"src/m{n}.py"), f"Created m{n}.py (1 line)", False) for n in (3, 4, 5)])]
-    assert recap_lines(more)[0] == "files: 5 files"
+    assert count_line(msgs) == "8 tool calls · 1 failed"
+    assert count_line(turn((use(1, "Bash", command="ls"), "a b", False))) == "1 tool call"
+    assert count_line([user_message("hi"), Message(role=Role.ASSISTANT, content=[])]) is None  # a turn that only talked
 
 
-def test_errors_are_marked_and_counted_and_a_talking_turn_has_no_recap() -> None:
-    from metro.recap import recap_lines
+def test_the_summary_is_the_answer_s_opening_verbatim_cut_at_a_sentence() -> None:
+    """Measured over the sessions: the answer's first sentence already says what is done and what stands
+    open, so the recap quotes it — up to three lines of the first paragraph, 360 characters — and a
+    line past the budget is cut at a sentence's end, else at a word with an ellipsis. No second model
+    call, nothing restated in the harness's own words."""
+    from metro.recap import summary_lines
 
-    msgs = turn(
-        (use(1, "Bash", command="pytest -q"), "1 failed", True),
-        (use(2, "Bash", command="ls"), "a b", False),
+    answer = (
+        "Done in the tree — `make check` green (538 passed).\n"
+        "**Nothing is deployed yet**: the daemon is still the 12:51 build.\n\nThe detail follows.\n"
     )
-    assert recap_lines(msgs) == ["checks: ✗ pytest -q", "bash: ls", "errors: 1"]
-    assert recap_lines([user_message("hi"), Message(role=Role.ASSISTANT, content=[])]) == []
+    assert summary_lines(answer) == [
+        "Done in the tree — `make check` green (538 passed).",
+        "**Nothing is deployed yet**: the daemon is still the 12:51 build.",
+    ]  # the first paragraph only, verbatim
+    assert summary_lines("Fixed.") == ["Fixed."]  # a quote keeps its full stop
+    assert summary_lines("  \n") == []
+    long = "First sentence stands. " + "x" * 400
+    cut = summary_lines(long)[0]
+    assert cut == "First sentence stands."  # a line over the budget: the sentence's end, not mid-word
+    runaway = "y" * 500 + "."
+    assert summary_lines(runaway)[0].endswith("…") and len(summary_lines(runaway)[0]) <= 361  # no sentence to cut at
+    third = "one\ntwo\nthree\nfour"
+    assert summary_lines(third) == ["one", "two", "three"]  # three lines at most
 
 
 def test_the_recap_sits_on_the_turn_s_answer_once_never_on_a_call() -> None:
     """A turn's recap is keyed by its *answer* — the assistant message without a tool use — so an
     open turn (a call made, its result back, no answer yet) shows none: it was drawn under every
     call while the turn ran (the user: "recap is being shown after every tool invocation",
-    2026-12-04). A write whose summary names no file is no file (`files: Wrote`)."""
-    from metro.recap import turn_recaps
-    from metro.types import TextBlock
+    2026-12-04). The rows are the count, then the answer's opening."""
+    from metro.recap import recap_lines, turn_recaps
 
     call = Message(role=Role.ASSISTANT, content=[use(1, "Write", path="src/a.py")])
-    results = Message(
-        role=Role.USER, content=[ToolResultBlock(tool_use_id="toolu_1", content="ok", summary="Updated a.py (+2 -1)", is_error=False)]
-    )
-    answer = Message(role=Role.ASSISTANT, content=[TextBlock("done")])
+    results = Message(role=Role.USER, content=[ToolResultBlock(tool_use_id="toolu_1", content="ok", summary="Updated a.py (+2 -1)")])
+    answer = Message(role=Role.ASSISTANT, content=[TextBlock("Committed as `abc1234`. Not pushed.\n\nMore.")])
     assert turn_recaps([user_message("go"), call, results]) == {}  # open: no recap under the call
-    assert list(turn_recaps([user_message("go"), call, results, answer])) == [3]  # closed: on the answer
-    unnamed = Message(
-        role=Role.ASSISTANT,
-        content=[ToolUseBlock("toolu_9", "Write", {"file_path": "x"})],
-    )
-    unnamed_res = Message(role=Role.USER, content=[ToolResultBlock(tool_use_id="toolu_9", content="Wrote", summary="Wrote")])
-    assert 3 not in turn_recaps([user_message("go"), unnamed, unnamed_res, answer])  # no path named: no file, no entry
+    assert turn_recaps([user_message("go"), call, results, answer]) == {3: ["1 tool call", "Committed as `abc1234`. Not pushed."]}
+    assert recap_lines([user_message("go"), answer]) == []  # no calls: no count, and no rows at all

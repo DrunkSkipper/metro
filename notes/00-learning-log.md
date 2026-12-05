@@ -2522,3 +2522,25 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - broke: nothing lasting; the test module's tail was missing for some minutes.
 - next: this repo's `CLAUDE.md` is the user's to keep or delete; the recap rework; the fourth reading's
   targets.
+
+## 2026-12-05 — the recap reworked: a count, and the answer's own opening
+- did: on "cut all the verbose data - only number of tool calls without tool names, no checks; also a
+  small recap of what was done this turn - standing questions and what is ready": `recap.py` rewritten
+  — `count_line` (the calls, the failures), `summary_lines` (the answer's first paragraph, up to
+  three lines and 360 characters, cut at a sentence), `recap_lines` = the two under the usage line.
+  Telegram's receipt takes the count alone (its answer is the message above). `test_recap.py`
+  rewritten; the render test, four pty scenarios and the resume/restart fixtures updated to the new
+  rows and their one extra row of height.
+- learned: **the answer already is the summary**: measured over the sessions, the final messages'
+  first sentences name what is done and what stands open in 116 of 135 turns — a quote costs nothing,
+  a summarising call costs a step a turn and restates in the harness's words. **A quote keeps its
+  full stop** (two of my own expectations trimmed it). **A sentence cut has no "too early"**: the
+  first guard (`at > budget // 3`) turned a 22-character first sentence followed by detail into a
+  360-character run of `x…` — the last sentence end within the budget is the cut, wherever it is.
+  **The same text twice on one screen is noise**: Telegram's receipt quoted the opening under the
+  answer it had just sent — there the count alone. **A pty scenario's geometry is data**: three
+  scenarios and two fixtures sized their screens for the old two-row recap; printing the snapshot
+  (`completion_screen.py`) settled each in one run where reasoning about indices went in a circle.
+- broke: nothing lasting.
+- next: a few sessions of real recaps before the summary's length (three lines, 360) is called right;
+  the fourth reading's targets.
