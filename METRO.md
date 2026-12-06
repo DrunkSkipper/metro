@@ -85,7 +85,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`parse_slash`, `parse_shell`, `shell_body`); `text.py` is pure text geometry with no terminal
   writes; `render.py` is the `Printer` alone; `mouse.py` is the wheel (`wheel`, `dispatch`) the
   viewer — and under `scroll = metro` the REPL's window — reads before prompt_toolkit's mouse
-  handling; `status.py` the toolbar fragments and the Telegram status text.
+  handling; `transcript.py` renders a message list to fragment lines (the one renderer the window,
+  the viewer and the replay share) and nothing else; `viewer.py` is the Ctrl-O viewer over them —
+  `ViewerCache`, `_Pager`, `show_transcript` (split out 2026-12-06: one file held the style, the
+  rows, the cache and the app); `status.py` the toolbar fragments and the Telegram status text.
 - **`types.py` is the only shared vocabulary.** Loop, session, compaction and UI never import
   `anthropic`; the wire format lives in `provider/` alone (`block_to_dict` / `block_from_dict`,
   `RawBlock` carries unknown blocks through untouched). A second adapter is planned — keep it
@@ -503,12 +506,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the next `●` read as that call's, the user, 2026-12-05), the error its `✗` row, results unindented,
   a list that shrinks gives its rows back. The renderer is given one message at a time and a result
   lives in the next one, so `tool_results(messages)` rides in whole-list beside `tool_outcomes`, and
-  a result whose call is not in the list (a slice's) is drawn on its own. **Ctrl-O** shows `transcript.show_transcript` on the alternate screen
+  a result whose call is not in the list (a slice's) is drawn on its own. **Ctrl-O** shows `viewer.show_transcript` on the alternate screen
   (vim normal-mode keys, the wheel `mouse.WHEEL_ROWS` a notch, a notch down at the end closes, `/`
   searches — prompt_toolkit's incremental search on the viewer's buffer: the match previewed as the
   pattern is typed, Enter paints every match, `n`/`N` round the ends, Esc back where `/` was typed, the
   motions off while a pattern is typed (`DynamicKeyBindings`: the `q` of `/query` is a letter); rows
-  from `transcript.ViewerCache` — rendered per message in `done` (the thinking through rich), warmed
+  from `viewer.ViewerCache` — rendered per message in `done` (the thinking through rich), warmed
   newest first in `_warm`, the last `VIEWER_TAIL` while closed, `lines()` joining them under the live
   turn and memoised on a key (the identity pass runs on every call: a message replaced in place
   re-renders — 2026-12-06); the live thinking it adds is

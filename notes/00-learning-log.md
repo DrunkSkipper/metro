@@ -2551,3 +2551,20 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   `permissions.py` earlier the same day, restored.
 - next: the sweep's open drifts are the user's to pick (the `●`, the `> ` bar, the result rows, the
   warn rows' colour; `transcript.py` as four things in one file); then sound, then the recap rewrite.
+
+## 2026-12-06 — drifts 4 and 5: the rows keep their colour; the viewer gets a file
+- did: on "Fix 4 & 5, 1-3 is ok": the kept row's `kind` (`theme.WARN` / `ERROR`), and `viewer.py`
+  split out of `transcript.py` — a script that cuts by line (`notes/scratch/split_transcript.py`),
+  the tests split to match, `startable` naming the new module.
+- learned: **a child that dies in a swallowed callback is silent**: one strict 3-unpack in
+  `Repl._conversation` survived my first pass, every pty child died on its first frame, and 27
+  scenarios timed out on an empty screen — the renderer had eaten the exception. The fixture's child
+  with its stderr kept to a file said it in one traceback (`child_why_probe.py`). **Grep for the
+  shape, not the variable**: I searched `printer.lines` and missed `for n, (_, _, where) in
+  enumerate(notes)` — the alias. **A new module must join `startable`'s tuple**: the import check
+  would have passed a broken `viewer.py` and `exec`'d into it. **A backtick in an `rg` pattern runs
+  as a command under zsh** — five times today; patterns with backticks go through the `Grep` tool.
+- broke: 27 pty scenarios for one run (the unpack); two tests pinning the 3-tuple, restated.
+- next: the one owner for "where the window is and why" (the item's first ask) is not built — the
+  window's geometry is `Repl._conversation*`'s and the viewer's is `_Pager`'s; then sound, then the
+  recap rewrite.

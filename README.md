@@ -527,7 +527,14 @@ driver. Phase 2 is three things the harness leans on others for:
       summary in print and 12 content lines in the window, at another indent; warn/error rows kept
       under `metro` lose their colour; `transcript.py` (1,238 lines) is the style, the row renderer, the
       cache and the prompt_toolkit app in one file, and co-changes with `repl.py` 19 times and
-      `render.py` 15 in a week.
+      `render.py` 15 in a week. **Decided by the user (2026-12-06): 1–3 are deliberate; 4 and 5
+      fixed.** *4:* a kept row is `(text, dim, at[, kind])` — `theme.WARN` / `ERROR`, named by the five
+      coloured callers, painted by `note_lines` from `transcript.warn` / `transcript.error`. *5:*
+      `viewer.py` — `ViewerCache`, `_Pager`, `show_transcript` — split out of `transcript.py` (493
+      lines: the rows, the one renderer the window, the viewer and the replay share), its tests into
+      `test_viewer.py` / `test_viewer_cache.py`, `startable` names the new module. The one owner for
+      "where the window is and why" (the item's first ask) is still not built: the window's geometry is
+      `Repl._conversation*`'s, the viewer's is `_Pager`'s, and they share only the rows.
 - [x] **Rework the recap message.** The end-of-turn `↳` line (`recap.py`) was a ledger of what the
       turn's tool calls did — `files: a.py (+3 -1)`, `checks: ✓ make check`, `bash: docker ×2` — and
       the day's turns showed its limits: a recap that names no file when a write's summary does not,
