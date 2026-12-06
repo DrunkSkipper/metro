@@ -228,13 +228,19 @@ def list_sessions(root: Path | None = None, *, cwd: str | None = None, limit: in
 
 
 def find_session(ref: str, *, cwd: Path | None = None, root: Path | None = None) -> SessionMeta:
-    """`latest` (for cwd when given) or an id / id prefix."""
+    """`latest` (for cwd when given) or an id / id prefix — or its random half, whole or by prefix
+    (`ea475601` of `20261206T030005-ea475601`, `ea475` too): the date half is every session of that
+    day's, so the half after the dash is what a transcript and a person name a session by, shortened
+    from the right like a git hash. A prefix of the whole id wins; the half is tried when none did
+    (2026-12-06: a report ended "`metro --resume ea475601`" — "no session matches")."""
     sessions = list_sessions(root, cwd=str(cwd.resolve()) if cwd else None, limit=10_000)
     if ref == "latest":
         if not sessions:
             raise SessionError("no sessions found" + (f" for {cwd}" if cwd else ""))
         return sessions[0]
     matches = [m for m in sessions if m.id == ref or m.id.startswith(ref)]
+    if not matches:  # the random half by prefix: `ea475601`, `ea475` — a short hash's convention
+        matches = [m for m in sessions if m.id.rsplit("-", 1)[-1].startswith(ref)]
     if not matches:
         raise SessionError(f"no session matches {ref!r}")
     if len(matches) > 1:

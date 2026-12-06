@@ -2598,7 +2598,7 @@ class Repl:
 
     async def _cmd_sessions(self, args: str) -> bool:
         """`/sessions`: the recent sessions of this directory; `/sessions all`: every one, each
-        with its directory. The id is what `/resume` and `metro --resume` take (a prefix will do)."""
+        with its directory. The id is what `/resume` and `metro --resume` take (a prefix or the random half will do)."""
         args = args.strip()
         if args and args != "all":
             self.printer.message("usage: /sessions [all]")

@@ -73,7 +73,7 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="ID",
         nargs="?",
         const="latest",
-        help="resume a session: id, id prefix or 'latest'; with no id, the latest for this directory",
+        help="resume a session: id, id prefix, its random half (ea475601) or 'latest'; with no id, the latest for this directory",
     )
     p.add_argument("--no-mcp", action="store_true", help="do not start MCP servers")
     p.add_argument("--no-hooks", action="store_true", help="do not run the lifecycle hooks")

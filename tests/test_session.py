@@ -252,6 +252,21 @@ def test_list_and_find(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert errors == "--- turn 2 · error · ProviderError: 529\n--- Stop hook · sleep 5: timed out"  # the audit log says why
 
 
+def test_find_session_by_the_random_half(tmp_path: Path) -> None:
+    """The user, 2026-12-06: "resume session names are invalid" — a report ended "`metro --resume
+    ea475601`", and only a prefix of the whole id matched. The half whole and truncated find it; two
+    sessions sharing the half's start are ambiguous; the id's own prefix wins over another's half."""
+    root = tmp_path / "metro"
+    write_session(root, "20260106T100000-ea475601", tmp_path, prefix="20260106T10")
+    write_session(root, "20260107T100001-eabe0002", tmp_path, prefix="20260107T10")
+    write_session(root, "20250105T100000-20260106", tmp_path, prefix="20250105T10")
+    assert find_session("ea475601", root=root).id == "20260106T100000-ea475601"  # the whole half
+    assert find_session("ea475", root=root).id == "20260106T100000-ea475601"  # truncated, like a short git hash
+    with pytest.raises(SessionError, match="ambiguous"):
+        find_session("ea", root=root)
+    assert find_session("20260106", root=root).id == "20260106T100000-ea475601"
+
+
 async def test_resume_runtime_appends_to_same_transcript(tmp_path: Path) -> None:
     fake = FakeProvider([Say("first answer"), Say("second answer")])
     cfg = Config()
