@@ -82,6 +82,7 @@ from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.prompts import own_checkout
 from metro.recap import RECAP_TIMEOUT_S, recap_answer, recap_lines, summarise, turn_recaps
 from metro.render import Printer, always_choice
+from metro.scroll import Scroll
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.sound import ATTENDED_S, muted, play, set_muted
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
@@ -132,6 +133,39 @@ RESTART_DRAFT_ENV = "METRO_RESTART_DRAFT"  # … and the draft that was on the l
 RESTART_EFFORT_ENV = "METRO_RESTART_EFFORT"  # … and the effort the user picked live (Ctrl-T, /effort): the successor starts there
 
 
+class _WindowReader:
+    """The conversation window's last render as `scroll.Reader` sees it: the height in rows, the rows a
+    line takes once wrapped (one for a line the render has not seen — the old loop's clamp), the first
+    visible line, and the vertical offset — which is the *Window*'s (`vertical_scroll`), not its
+    render info's. `viewer._WindowView` is the same shape over the viewer's Window."""
+
+    def __init__(self, window: Any) -> None:
+        self.window = window
+        self.info = window.render_info
+
+    @property
+    def rows(self) -> int:
+        return len(self.info.displayed_lines)
+
+    def rows_of(self, lineno: int) -> int:
+        try:
+            return max(1, self.info.get_height_for_line(lineno))
+        except Exception:
+            return 1
+
+    @property
+    def first(self) -> int:
+        return self.info.displayed_lines[0] if self.info.displayed_lines else 0
+
+    @property
+    def scroll(self) -> int:
+        return self.window.vertical_scroll
+
+    @scroll.setter
+    def scroll(self, lineno: int) -> None:
+        self.window.vertical_scroll = lineno
+
+
 def source_fingerprint(sources: Path | None) -> dict[str, tuple[int, int]] | None:
     """The `.py` files under metro's package by (mtime, size) — what a turn that edited the sources
     changes; None with no checkout to read (a frozen or plain install: never restarts itself)."""
@@ -160,6 +194,7 @@ def startable(root: Path) -> str | None:
         "mouse",
         "transcript",
         "viewer",  # since 2026-12-06: the Ctrl-O viewer, split out of transcript — a broken tree must be refused
+        "scroll",  # … and `Scroll`, where a scrolled surface is
         "render",
         "doctor",
         "telegram_ui",
@@ -310,14 +345,12 @@ class Repl:
         # metro`): then nothing is printed, the conversation window renders the message list and the
         # printer keeps only metro's own rows (`Printer.lines`).
         self.metro_scroll = cfg.scroll == "metro"
-        self.following = True  # under `metro`: the window is at the end and follows new output
+        self.scroll = Scroll()  # where the window is: one owner for the state and its questions (`scroll.py`)
         self._convo_key: tuple[Any, ...] | None = None  # what the memoised conversation lines were built from
         self._convo_lines: list[StyleAndTextTuples] = []
-        self._convo_first = 0  # scrolled under `metro`: the first line to show
         self._convo_done: list[
             tuple[Message, list[StyleAndTextTuples], bool]
         ] = []  # the finished messages' lines (and whether rendered pinned), kept across rebuilds
-        self._convo_down = False  # … after a scroll down: the cursor then goes on the last line that fits below it
         self._convo_head = 0  # `Printer.lines` before the first message: the banner, said above the transcript
         self._tail_line: str | None = None  # a resumed/restarted line waiting for the head to be anchored (`metro`)
         self._echoed: list[str] = []  # under `metro`: inputs echoed before their message is in the list
@@ -1124,6 +1157,38 @@ class Repl:
 
     # -- the conversation window (`scroll = metro`) ------------------------------------------------
 
+    # `Scroll` owns where the window is; these three are the names the rest of the REPL has always used
+    @property
+    def following(self) -> bool:
+        return self.scroll.following
+
+    @following.setter
+    def following(self, on: bool) -> None:
+        self.scroll.following = on
+
+    @property
+    def _convo_first(self) -> int:
+        return self.scroll.first
+
+    @_convo_first.setter
+    def _convo_first(self, line: int) -> None:
+        self.scroll.first = line
+
+    @property
+    def _convo_down(self) -> bool:
+        return self.scroll.down
+
+    @_convo_down.setter
+    def _convo_down(self, on: bool) -> None:
+        self.scroll.down = on
+
+    def _reader(self) -> _WindowReader | None:
+        """The last render's facts for `Scroll`, or None before the first frame."""
+        window = self.pt.conversation_window
+        if window is None or window.render_info is None or not window.render_info.displayed_lines:
+            return None
+        return _WindowReader(window)
+
     def _conversation(self) -> StyleAndTextTuples:
         """What the rows above the block show under `scroll = metro`: the transcript as the viewer
         renders it — no thinking: the block has the live tail, Ctrl-O the rest — the answer streaming
@@ -1229,14 +1294,11 @@ class Repl:
         """After a rebuild while scrolled: the row that was at the top is found again — `_convo_first` is
         an index into a list whose earlier part grew (a message's usage line when its turn closed, a
         `[denied]` or hook note filed before the viewport, a `!` output), so the same index showed a
-        later row and the transcript crept under the reader (the user, 2026-12-03). Not found (it
-        scrolled out of the list, or a blank row): the index as it was."""
-        if not top.strip():
-            return
-        for i in range(max(0, self._convo_first - 200), min(len(self._convo_lines), self._convo_first + 200)):
-            if fragment_list_to_text(self._convo_lines[i]) == top:
-                self._convo_first = i
-                return
+        later row and the transcript crept under the reader (the user, 2026-12-03). `Scroll.keep_top`:
+        the nearest match, outward from the old index; not found (it scrolled out, or a blank row), the
+        index as it was."""
+        lines = self._convo_lines
+        self.scroll.keep_top(top, self._convo_first, len(lines), lambda i: fragment_list_to_text(lines[i]))
 
     def _conversation_lines(self) -> list[StyleAndTextTuples]:
         """The conversation window's lines for the control (`_conversation`, memoised): read per frame,
@@ -1302,31 +1364,10 @@ class Repl:
         return Point(0, line)
 
     def _cursor_line(self) -> int:
-        """The cursor's line for the window as the REPL wants it: the last line while following; the
-        first line to show after a scroll up (`_convo_first`: the offset comes down to it); the last
-        line that fits in the window below `_convo_first` after a scroll down — counted with the last
-        render's line heights (a wrapped line is two rows), the row count when a line is not known."""
-        total = len(self._convo_lines)
-        if self.following:
-            return max(0, total - 1)
-        first = min(self._convo_first, max(0, total - 1))
-        if not self._convo_down:
-            return first
-        window = self.pt.conversation_window
-        info = window.render_info if window is not None else None
-        if info is None:
-            return max(0, total - 1)
-        used, last = 0, first
-        for lineno in range(first, total):
-            try:
-                height = info.get_height_for_line(lineno)
-            except Exception:
-                height = 1
-            if used + height > info.window_height:
-                break
-            used += height
-            last = lineno
-        return last
+        """The cursor's line for the window as the REPL wants it — `Scroll.cursor()`'s answer over the last
+        render: the last line while following; the first line to show after a scroll up; the last line
+        that fits in the window below it after a scroll down."""
+        return self.scroll.cursor(len(self._convo_lines), self._reader())
 
     def _follow_conversation(self) -> None:
         """The window to the end, and following from here on: the cursor line is the last one, whatever
@@ -1337,7 +1378,7 @@ class Repl:
         `line_count`, the wrapped total — when there is one; a line count overshoots and clamps
         differently each frame. Without a render yet (the first frame), the rule raises the offset
         itself from the cursor line."""
-        self.following = True
+        self.scroll.follow()
         self._conversation()
         window = self.pt.conversation_window
         info = window.render_info if window is not None else None
@@ -1346,24 +1387,14 @@ class Repl:
 
     def _scroll_conversation(self, lines: int) -> None:
         """The window up (`lines` negative) or down from where it is; down past the end follows again.
-        Where it is comes from the REPL's own state, not the last render: notches arrive in batches
-        (three packets before any frame), and each would otherwise move from the same stale
-        `displayed_lines`. Counted in lines, not screen rows: a wrapped one costs a row more, and
-        the next notch takes up the difference."""
-        window = self.pt.conversation_window
-        info = window.render_info if window is not None else None
-        if info is None or not info.displayed_lines:
+        `Scroll.scroll_by()` over the state — not the last render: notches arrive in batches (three
+        packets before any frame), and each would otherwise move from the same stale frame."""
+        reader = self._reader()
+        if reader is None:
             return  # nothing rendered yet
         self._conversation()
-        total, visible = len(self._convo_lines), len(info.displayed_lines)
-        current = max(0, total - visible) if self.following else self._convo_first  # the end's first line, or the one shown
-        new = max(0, current + lines)
-        if new + visible >= total:
+        if self.scroll.scroll_by(lines, len(self._convo_lines), reader):
             self._follow_conversation()
-        else:
-            self.following = False
-            self._convo_down = lines > 0
-            self._convo_first = new
         self._invalidate()
 
     def _half_page(self) -> int:

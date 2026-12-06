@@ -33,6 +33,7 @@ from prompt_toolkit.styles import Style
 
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
+from metro.scroll import Scroll
 from metro.theme import Theme, default_theme
 from metro.transcript import (
     QUIT,
@@ -787,6 +788,7 @@ async def show_transcript(
     app.timeoutlen, app.ttimeoutlen = KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT  # `gg`, `zt`: Vim's timers
 
     if refresh is not None:
+        scroll = Scroll()  # the viewer's place in the rows: at the end while following, else the top row
 
         async def follow() -> None:
             while True:
@@ -796,14 +798,34 @@ async def show_transcript(
                     continue
                 old = buffer.document.text
                 following = buffer.cursor_position >= end_of(old) and not window.vertical_scroll
+                # the row the reader has at the top, from before the swap: the rows above it may have
+                # grown (a turn's usage line, a note), and a raw offset into the new list would show a
+                # later row — the text crept under the reader (the window had the rule, 2026-12-03; the
+                # viewer did not until 2026-12-06)
+                top, old_first = "", 0
+                if not following and window.render_info is not None and window.render_info.displayed_lines:
+                    old_first = window.render_info.displayed_lines[0]
+                    if 0 <= old_first < len(lexer.lines):
+                        top = fragment_list_to_text(lexer.lines[old_first])
+                cursor_row = buffer.document.cursor_position_row
+                scroll.following = following
+                scroll.first = old_first
                 lexer.lines = new
                 text = "\n".join(fragment_list_to_text(line) for line in new)
+                plain = text.split("\n")
+                scroll.keep_top(top, old_first, len(plain), plain.__getitem__)
                 # the cursor follows the end unless the user moved it, and otherwise stays where
                 # it was (the view with it); the buffer is read-only: bypassed for the swap
                 buffer.set_document(
                     Document(text, cursor_position=end_of(text) if following else min(buffer.cursor_position, len(text))),
                     bypass_readonly=True,
                 )
+                if not following and scroll.first != old_first:
+                    # the top row moved: the window's offset goes to where it is now, and the cursor
+                    # to the row it was on, counted from the top
+                    moved = scroll.first - old_first
+                    pager.goto(max(0, min(cursor_row + moved, len(plain) - 1)))
+                    window.vertical_scroll = scroll.first
                 app.invalidate()
 
         ticker = asyncio.create_task(follow())
