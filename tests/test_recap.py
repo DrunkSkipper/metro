@@ -1,9 +1,14 @@
-"""The turn's recap (`metro.recap`): a count of the tool calls, then the answer's own opening — two dim
-`↳` rows under the usage line. No tool names, no commands, no checks (the user, 2026-12-05)."""
+"""The turn's recap (`metro.recap`): the question asked, a count of the tool calls, then the summary —
+the fast model's line since 2026-12-06 (the user's "2"), the answer's own opening before it and
+beneath it. No tool names, no commands, no checks (the user, 2026-12-05)."""
 
 from __future__ import annotations
 
-from metro.types import Message, Role, TextBlock, ToolResultBlock, ToolUseBlock, user_message
+import asyncio
+import time
+from pathlib import Path
+
+from metro.types import Message, Role, StopReason, TextBlock, ToolResultBlock, ToolUseBlock, user_message
 
 
 def turn(*steps: tuple[ToolUseBlock, str, bool]) -> list[Message]:
@@ -125,3 +130,106 @@ def test_a_turn_whose_only_tools_were_the_endpoint_s_has_the_summary_and_no_coun
     ]
     talk = Message(role=Role.ASSISTANT, content=[TextBlock("Just talking.")])
     assert recap_lines([user_message("hi"), talk], "hi") == []  # no work of any kind: no rows, as before
+
+
+# -- the summary row: the fast model's line (the user's choice, 2026-12-06: "2") -------------------------
+
+
+class Completer:
+    """A provider's `complete`: scripted answers, a record of what it was asked."""
+
+    def __init__(self, *answers: str | Exception) -> None:
+        self.answers = list(answers)
+        self.asked: list[dict] = []
+
+    async def complete(self, *, model: str, system: str, messages: list[Message], max_tokens: int) -> Message:
+        self.asked.append({"model": model, "system": system, "messages": messages, "max_tokens": max_tokens})
+        first = self.answers.pop(0) if self.answers else ""
+        if isinstance(first, Exception):
+            raise first
+        return Message(role=Role.ASSISTANT, content=[TextBlock(first)], stop_reason=StopReason.END_TURN)
+
+
+def test_the_line_is_asked_for_in_the_recap_s_own_words_and_cleaned() -> None:
+    """The fast model, the recap's prompt, the turn's prompt and answer as the request; the answer's
+    markdown gone, one row."""
+    from metro.prompts import RECAP_PROMPT
+    from metro.recap import clean_line, summarise
+
+    provider = Completer("## **Git tool shipped**\n\nShipped. Not pushed.")
+    line = asyncio.run(summarise(provider, "fast-model", "do the git tool", "long answer…"))
+    assert line == "Git tool shipped"
+    (asked,) = provider.asked
+    assert asked["model"] == "fast-model" and asked["system"] == RECAP_PROMPT.strip() and asked["max_tokens"] == 120
+    assert "do the git tool" in asked["messages"][0].text and "long answer…" in asked["messages"][0].text
+    assert clean_line("- `Push` **asks** always.") == "Push asks always."
+
+
+def test_a_dash_a_failure_or_a_hang_leaves_no_line() -> None:
+    """The model's `-` (nothing to recap), a provider error, a hang past `RECAP_TIMEOUT_S`: all an empty
+    line — nothing is recorded, the recap row falls back to the answer's own opening, and nothing here
+    is ever a turn's error. Until 2026-12-06 the dash was written as the summary, and a resumed
+    session's recap had no third row."""
+    from metro.provider import ProviderError
+    from metro.recap import RECAP_TIMEOUT_S, summarise
+
+    assert asyncio.run(summarise(Completer("-"), "m", "q", "a")) == ""
+    assert asyncio.run(summarise(Completer(ProviderError("down")), "m", "q", "a")) == ""
+
+    class Hang(Completer):
+        async def complete(self, **kw: object) -> Message:
+            await asyncio.sleep(60)
+            raise AssertionError
+
+    t0 = time.monotonic()
+    assert asyncio.run(summarise(Hang(), "m", "q", "a")) == ""
+    assert time.monotonic() - t0 < RECAP_TIMEOUT_S + 5
+
+
+def test_the_recap_reads_the_kept_line_and_falls_back_to_the_opening() -> None:
+    """`Message.recap` is the row when the answer carries one; an answer without one (recorded before the
+    feature, or a summary that never landed) shows its own opening, as before. A kept dash is an old
+    record's way of saying nothing: no row. A long line is cut at a sentence's end."""
+    from metro.recap import recap_lines
+
+    answer = Message(Role.ASSISTANT, [TextBlock("Opening paragraph.\n\nMore.")])
+    msgs = [user_message("q"), *turn((use(1, "Bash", command="ls"), "a b", False)), answer]  # a turn that worked: it has rows
+    assert recap_lines(msgs, "q") == ["asked: q", "1 tool call", "Opening paragraph."]
+    answer.recap = "The result, in one line."
+    assert recap_lines(msgs, "q") == ["asked: q", "1 tool call", "The result, in one line."]
+    answer.recap = "-"
+    assert recap_lines(msgs, "q") == ["asked: q", "1 tool call"]
+    answer.recap = "word " * 80 + "The end."
+    (row,) = recap_lines(msgs, "q")[2:]
+    assert len(row) <= 201 and row.endswith("…")  # no sentence's end within the budget: a word, an ellipsis
+
+
+def test_a_telegram_prompt_s_mark_is_not_in_the_asked_row() -> None:
+    """`[from telegram]` is the model's (`prompts.TELEGRAM_MARK`), never the recap's (2026-12-06)."""
+    from metro.recap import recap_lines
+
+    worked = turn((use(1, "Read", path="a.py"), "x", False))
+    assert recap_lines([user_message("q"), *worked], "[from telegram] Go") == ["asked: Go", "1 tool call"]
+
+
+def test_the_line_survives_the_record_and_comes_back_on_a_replay(tmp_path: Path) -> None:
+    """`recap` is a new record type, keyed by its answer's id: written once at the turn's end, read back by
+    `replay` onto that message — a resumed session's recap is the line, not the opening."""
+    from metro.recap import turn_recaps
+    from metro.session import SessionStore, dump, read_records, replay
+
+    store = SessionStore.create(cwd=tmp_path, model="m", provider="fake", system_prompt="s")
+    answer = Message(Role.ASSISTANT, [TextBlock("the answer")])
+    call, results = turn((use(1, "Bash", command="make"), "ok", False))  # a turn that worked: it has rows
+    store.append_message(user_message("q"))
+    store.append_message(call)
+    store.append_message(results)
+    store.append_message(answer)
+    store.append("recap", message_id=answer.id, recap="What was done, and what is open.")
+    store.close()
+    records = read_records(store.path)
+    replayed = replay(records)
+    (back,) = [m for m in replayed if m.role is Role.ASSISTANT and not m.tool_uses()]
+    assert back.recap == "What was done, and what is open."
+    assert turn_recaps(replayed)[3] == ["asked: q", "1 tool call", "What was done, and what is open."]
+    assert "--- recap: What was done, and what is open." in dump(records)

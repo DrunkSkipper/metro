@@ -236,6 +236,25 @@ from the instructions and environment above and what you already know; when the 
 need the repository or the session, say what is missing instead of promising to look it up.
 """
 
+# the recap's summary (`recap.summarise`): the fast model's one line on a finished turn's answer,
+# shown under the usage line. The answer's own opening was the recap until 2026-12-06 — and on the
+# real turns it was the status opener, not the result ("make check is green…"; the user: "does not
+# look correct", and "2": a model summary). What the recap must say, in its words:
+RECAP_PROMPT = """\
+# The recap
+
+You write the one-line recap of a finished turn of a coding session. You get the user's prompt
+and the assistant's final answer. Write ONE line, at most 200 characters, plain text — no markdown,
+no bullet, no heading — that says what was DONE and, in a clause, what is still OPEN or needs the
+user's decision. The result first, the state after it: "Git tool shipped: 12 operations, reads run
+free, push always asks. Not pushed yet." Never restate the question, never say "I read" or
+"Sent" or "make check is green" as the line itself. Copy an identifier — a hostname, a path, a
+command, a version — exactly as the answer wrote it, character for character; when you would not
+copy it exactly, leave it out. If the answer is a question or a menu, the
+recap is the question. If there is nothing to recap (a greeting, one word), answer with a single
+dash: -
+"""
+
 
 def git_branch(cwd: Path) -> str | None:
     try:

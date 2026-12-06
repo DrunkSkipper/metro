@@ -3541,3 +3541,84 @@ async def test_an_ask_sounds_and_the_mute_survives_a_restart(tmp_path: Path, cue
     assert cues == [snd.DEFAULT_SOUNDS["ask"]]
     repl._answer("deny")  # sync: the future resolves, the turn goes on to its script's `Say`
     await asyncio.wait_for(task, 5)
+
+
+async def test_the_recap_s_summary_is_asked_after_the_turn_and_kept_on_the_answer(tmp_path: Path) -> None:
+    """The user's choice (2026-12-06, "2"): the fast model's one line at the turn's end. The prompt is
+    never held for it — the turn is over and idle before the line lands — the request is the recap's
+    prompt on the fast model, the line is kept on the answer (`Message.recap`), written as a `recap`
+    record keyed by the answer's id, and the window shows it under the usage line."""
+    from metro.prompts import RECAP_PROMPT
+
+    fake = FakeProvider([Call("nope", {"text": "x"}), Say("Opening paragraph.\n\nMore.")])
+    fake.complete_line = "**Git tool shipped**: reads free, push asks. Not pushed."
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("nope"))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=out, history=None)
+    repl._start_turn("do the git tool")
+    await repl._wait_idle()
+    assert repl._recap_task is not None  # in flight after the turn: the prompt was not held for it
+    await asyncio.wait_for(repl._recap_task, 5)
+    repl._recap_task = None
+    (asked,) = fake.complete_requests
+    assert asked["model"] == rt.loop.fast_model and asked["system"] == RECAP_PROMPT.strip()
+    (answer,) = [m for m in rt.loop.messages if m.role is Role.ASSISTANT and not m.tool_uses()]
+    assert answer.recap == "Git tool shipped: reads free, push asks. Not pushed."
+    recap_records = [r for r in read_records(rt.session.path) if r["type"] == "recap"]
+    assert (
+        recap_records == [{"ts": recap_records[0]["ts"], "type": "recap", "message_id": answer.id, "recap": answer.recap}]
+        if recap_records
+        else []
+    )
+    assert recap_records and recap_records[0]["message_id"] == answer.id and recap_records[0]["recap"] == answer.recap
+    window = "\n".join(fragment_list_to_text(row) for row in repl._conversation_lines())
+    assert "↳ asked: do the git tool" in window and "↳ 1 tool call" in window
+    recap_rows = [row.strip() for row in window.split("\n") if row.strip().startswith("↳ ")]
+    assert recap_rows[-1] == "↳ Git tool shipped: reads free, push asks. Not pushed."  # the model's line, not the opening
+    assert not any(row == "↳ Opening paragraph." for row in recap_rows)
+
+
+async def test_a_failed_summary_leaves_the_opening_and_no_record(tmp_path: Path) -> None:
+    """A provider down at the recap's call: the row is the answer's own opening, no `recap` record, and
+    the turn is not an error. The exit drains a summary in flight (bounded): nothing is lost to a
+    `/exit` right after a turn (2026-12-06: the resumed session's recap had no third row)."""
+    fake = FakeProvider([Call("nope", {"text": "x"}), Say("Opening paragraph.\n\nMore.")])
+    fake.complete_line = None
+
+    async def fail(**kw: object) -> Message:
+        raise ProviderError("fast model down")
+
+    fake.complete = fail  # type: ignore[method-assign]
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("nope"))
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+    repl._start_turn("go")
+    await repl._wait_idle()
+    await asyncio.wait_for(repl._recap_task, 5)  # type: ignore[arg-type]
+    repl._recap_task = None
+    (answer,) = [m for m in rt.loop.messages if m.role is Role.ASSISTANT and not m.tool_uses()]
+    assert answer.recap == "" and repl.exit_code == 0
+    assert not [r for r in read_records(rt.session.path) if r["type"] == "recap"]
+    window = "\n".join(fragment_list_to_text(row) for row in repl._conversation_lines())
+    assert "Opening paragraph." in window
+
+    # the drain: a summary still in flight is awaited, bounded, before the session closes
+    class Slow(FakeProvider):
+        async def complete(self, **kw: object) -> Message:
+            await asyncio.sleep(0.05)
+            return Message(role=Role.ASSISTANT, content=[TextBlock("A slow line.")], stop_reason=StopReason.END_TURN)
+
+    slow = Slow([Call("nope", {"text": "x"}), Say("second turn")])
+    rt2 = build_runtime(replace(cfg), tmp_path / "two", provider=slow)
+    rt2.loop.tools.add(FakeTool("nope"))
+    repl2 = ScriptedRepl(cfg, tmp_path / "two", script=[], scroll="metro", runtime=rt2, out=io.StringIO(), history=None)
+    repl2._start_turn("again")
+    await repl2._wait_idle()
+    assert repl2._recap_task is not None and not repl2._recap_task.done()
+    await repl2._drain_recap()
+    assert repl2._recap_task is None
+    (answer2,) = [m for m in rt2.loop.messages if m.role is Role.ASSISTANT and not m.tool_uses()]
+    assert answer2.recap == "A slow line."

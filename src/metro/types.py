@@ -215,6 +215,7 @@ class Message:
     stop_reason: StopReason | None = None
     usage: Usage | None = None
     api_turn: int | None = None
+    recap: str = ""  # the fast model's one line on the answer (`recap.summarise`), kept with it — the recap row reads it back
 
     @property
     def text(self) -> str:
@@ -239,6 +240,8 @@ class Message:
             d["usage"] = self.usage.to_dict()
         if self.api_turn is not None:
             d["api_turn"] = self.api_turn
+        if self.recap:
+            d["recap"] = self.recap  # a new key, never a changed shape: an older record has none
         return d
 
     @classmethod
@@ -251,6 +254,7 @@ class Message:
             stop_reason=StopReason.parse(d["stop_reason"]) if d.get("stop_reason") else None,
             usage=Usage.from_dict(d["usage"]) if d.get("usage") else None,
             api_turn=d.get("api_turn"),
+            recap=str(d.get("recap") or ""),
         )
 
 

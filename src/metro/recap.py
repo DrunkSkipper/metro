@@ -8,19 +8,32 @@ is done and what stands open ("Done in the tree — make check green. Nothing is
 daemon is still the 12:51 build") — 116 of 135 turns with four steps or more named something open or
 ready in the message itself — so no second model call is made to restate it. A prose-only turn has
 a count of nothing to list and no recap rows. Pure text: no terminal, no I/O.
+
+The summary row changed on 2026-12-06 (the user: "does not look correct", then "2" — a model
+summary): on the real turns the opening was the status opener, not the result ("make check is green…",
+"Sent (1/1)…", raw markdown). `summarise` asks the fast model for one line at the turn's end, after
+the answer is on screen — never on the prompt's path — and the line is kept on the final assistant
+message (`Message.recap`, in the record), so the renderers read it back as they read the usage. A
+turn whose summary has not landed yet, or never will (a provider down), shows the old opening.
 """
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Sequence
+from typing import Protocol
 
-from metro.types import Message, RawBlock, Role, ToolResultBlock, ToolUseBlock, is_prompt
+from metro.prompts import RECAP_PROMPT
+from metro.types import Message, RawBlock, Role, ToolResultBlock, ToolUseBlock, is_prompt, user_message
 
 _SUMMARY_LINES = 3  # the answer's opening: this many lines, the first paragraph at most
 _SUMMARY_CHARS = 360
 _QUESTION_CHARS = 200  # the prompt that started the turn, one row
+RECAP_CHARS = 200  # the model's line: cut here, at a sentence's end
+RECAP_TIMEOUT_S = 8.0  # the recap must never hold the prompt: past this, the row is the old opening
 _TRAIL = re.compile(r"[\s:;,—-]+$")
+_MARK = re.compile(r"^\[from telegram\] ?")  # `prompts.TELEGRAM_MARK`: the model's, never the recap's
 
 
 def _pairs(messages: Sequence[Message]) -> list[tuple[ToolUseBlock, ToolResultBlock | None]]:
@@ -72,7 +85,9 @@ def question_line(prompt: str) -> str | None:
     """`asked: <the turn's prompt>` — the user's own words, one row, the first non-empty line and a
     sentence's cut past `_QUESTION_CHARS` (the user, 2026-12-05: "what was the question being answered
     should be included"). A `> ` quote (the Claude-to-Claude convention) and the slash of a command
-    are kept as written: the row is a quote."""
+    are kept as written: the row is a quote. A Telegram prompt's mark (`[from telegram]`) is not: it is
+    for the model (2026-12-06)."""
+    prompt = _MARK.sub("", prompt.strip(), count=1)
     first = next((ln.strip() for ln in prompt.split("\n") if ln.strip()), "")
     if not first:
         return None
@@ -90,22 +105,86 @@ def _cut_sentence(text: str, budget: int) -> str:
     return cut[: at + 1].rstrip() if at >= 0 else _TRAIL.sub("", cut) + "…"
 
 
-def recap_lines(messages: Sequence[Message], prompt: str = "") -> list[str]:
-    """A finished turn's recap rows: the question asked, the count, then the answer's opening. A turn
-    that only talked has none; a turn whose only tools were the endpoint's own (a server-side
-    `web_search`: a `RawBlock`, not a `ToolUseBlock`) has the question and the summary and no count —
-    it did work, and the answer is worth its line (2026-12-05)."""
-    count = count_line(messages)
-    answer = ""
+def recap_answer(messages: Sequence[Message]) -> Message | None:
+    """The turn's answer: the last assistant message without a call — what the recap summarises
+    (`Repl._recap`) and what carries its line (`Message.recap`)."""
+    return _answer_of(messages)
+
+
+def _answer_of(messages: Sequence[Message]) -> Message | None:
+    """The turn's answer: the last assistant message without a call."""
     for m in reversed(messages):
         if m.role is Role.ASSISTANT and not any(isinstance(b, ToolUseBlock) for b in m.content):
-            answer = m.text
-            break
+            return m
+    return None
+
+
+def summary_rows(answer: Message) -> list[str]:
+    """The recap's summary rows for a finished turn: the fast model's line when the answer carries one
+    (`Message.recap`), else the answer's own opening — a turn whose summary has not landed yet, or a
+    session recorded before the feature. A line that is a single dash is the model saying there is
+    nothing to recap: no rows."""
+    if answer.recap:
+        line = answer.recap.strip()
+        if line in ("", "-"):
+            return []
+        return [line] if len(line) <= RECAP_CHARS else [_cut_sentence(line, RECAP_CHARS)]
+    return summary_lines(answer.text)
+
+
+class _Completer(Protocol):
+    async def complete(self, *, model: str, system: str, messages: list[Message], max_tokens: int) -> Message: ...  # type: ignore[override]
+
+
+async def summarise(provider: _Completer, model: str, prompt: str, answer: str) -> str:
+    """The fast model's one line on the turn (the user's choice, 2026-12-06: "2"). Bounded by
+    `RECAP_TIMEOUT_S`, and a failure is an empty line — the recap row falls back to the answer's own
+    opening; nothing here is ever a turn's error."""
+    text = RECAP_PROMPT.strip()
+    try:
+        msg = await asyncio.wait_for(
+            provider.complete(
+                model=model,
+                system=text,
+                messages=[user_message(f"## The user's prompt\n{prompt.strip()}\n\n## The assistant's answer\n{answer.strip()}")],
+                max_tokens=120,
+            ),
+            RECAP_TIMEOUT_S,
+        )
+        return clean_line(msg.text)
+    except Exception:
+        return ""
+
+
+def clean_line(text: str) -> str:
+    """The model's line as one plain row: the first non-empty line, its markdown gone (a leading
+    bullet, bold, heading, backticks), whitespace squeezed. A bare dash is the model saying there is
+    nothing to recap — kept as a dash, and `summarise`'s callers write no line for it: the answer's own
+    opening stands, and nothing is recorded (2026-12-06: the dash was written as the turn's summary,
+    and the resumed recap had no third row)."""
+    line = next((ln.strip() for ln in text.split("\n") if ln.strip()), "")
+    if line == "-":
+        return ""
+    line = re.sub(r"^#{1,6}\s+", "", line)
+    line = re.sub(r"^[-*•]\s+", "", line)
+    line = line.replace("**", "").replace("`", "")
+    return _TRAIL.sub("", re.sub(r"\s+", " ", line))
+
+
+def recap_lines(messages: Sequence[Message], prompt: str = "") -> list[str]:
+    """A finished turn's recap rows: the question asked, the count, then the summary — the fast model's
+    line when the answer carries one, else the answer's own opening (`summary_rows`). A turn that only
+    talked has none; a turn whose only tools were the endpoint's own (a server-side `web_search`: a
+    `RawBlock`, not a `ToolUseBlock`) has the question and the summary and no count — it did work, and
+    the answer is worth its line (2026-12-05)."""
+    count = count_line(messages)
+    answer = _answer_of(messages)
     asked = [q] if (q := question_line(prompt)) else []
+    summary = summary_rows(answer) if answer is not None else []
     if count is None:
         worked = any(isinstance(b, RawBlock) for m in messages for b in m.content)
-        return [*asked, *summary_lines(answer)] if worked else []  # the endpoint's tools alone: no count
-    return [*asked, count, *summary_lines(answer)]
+        return [*asked, *summary] if worked else []  # the endpoint's tools alone: no count
+    return [*asked, count, *summary]
 
 
 def turn_recaps(messages: Sequence[Message]) -> dict[int, list[str]]:

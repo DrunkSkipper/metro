@@ -25,6 +25,7 @@ scrolled output up while it is open; Tab / arrows pick, Enter runs what is in th
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import os
 import shutil
 import subprocess
@@ -79,7 +80,7 @@ from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, fil
 from metro.loop import AgentLoop
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.prompts import own_checkout
-from metro.recap import recap_lines, turn_recaps
+from metro.recap import RECAP_TIMEOUT_S, recap_answer, recap_lines, summarise, turn_recaps
 from metro.render import Printer, always_choice
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.sound import ATTENDED_S, muted, play, set_muted
@@ -345,6 +346,7 @@ class Repl:
         self.btw_tasks: set[asyncio.Task[None]] = set()  # side questions beside a turn
         self.sounds: set[asyncio.Task[None]] = set()  # the cues in flight, never on a turn's path
         self.sound_pending: str | None = None  # the cue a running turn owes at its end ("error"), or None
+        self._recap_task: asyncio.Task[str] | None = None  # the turn's summary in flight: drained on the way out
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
         self.turn_origin = "terminal"  # where the running turn's prompt came from: its asks and its answer go back there
         self.telegram: TelegramInbox | None = None  # the REPL's ear on the daemon, when one is configured
@@ -1621,6 +1623,7 @@ class Repl:
             if self._running():
                 self._cancel()
             await self._wait_idle()
+            await self._drain_recap()  # the turn's summary, still in flight: its record before the session closes
             if not self._runtime_closed:  # a restart closed it on its way out (SessionEnd's reason: "restart")
                 await self.rt.aclose("exit")
             # the conversation goes into the terminal's scrollback (under `metro` the window held it;
@@ -2158,10 +2161,11 @@ class Repl:
             cue = self.sound_pending
             self.sound_pending = None
             self._cue(cue)  # at the turn's end: a turn's end or an error, never a cancel
+            recap = await self._recap(loop, text, first)  # the fast model's line: kept on the answer, drawn under the usage
             if (
                 not self.metro_scroll and loop.turn
-            ):  # under `terminal`: the ledger after the usage line; the window renders it from the list
-                for line in recap_lines(loop.messages[first:]):
+            ):  # under `terminal`: the ledger after the usage line, the window renders it from the list
+                for line in recap:
                     self.printer.note(f"  ↳ {line}")
             self.model.end_turn()
             self.model.set_activity(None)
@@ -2169,6 +2173,46 @@ class Repl:
             self._invalidate()
         if to_chat:
             await self._answer_to_chat("".join(said).strip(), failure)
+
+    async def _recap(self, loop: AgentLoop, prompt: str, first: int) -> list[str]:
+        """The turn's summary (`recap.summarise`, the user's choice 2026-12-06: a model's line): fetched
+        after the answer is on screen — under `metro` in a task of its own (the window re-renders when
+        the line lands; the prompt is never held), under `terminal` awaited here, bounded by
+        `RECAP_TIMEOUT_S` (the prompt is idle at a turn's end; the recap prints with the usage line, as
+        it always did). Returns the rows to print under `terminal`; a turn with no answer to summarise
+        returns its count alone."""
+        rows = loop.messages[first:]
+        answer = recap_answer(rows)
+        if answer is None or answer.recap:
+            return recap_lines(rows, prompt)
+        provider = self.rt.provider
+        model = loop.fast_model or loop.model
+
+        async def fetch() -> str:
+            line = await summarise(provider, model, prompt, answer.text)
+            if line:
+                answer.recap = line
+                self.rt.session.append("recap", message_id=answer.id, recap=line)  # the audit log: what was written, for which answer
+                self._invalidate()
+            return line
+
+        if self.metro_scroll:
+            self._recap_task = asyncio.ensure_future(fetch())  # kept by name: the way out drains it (`run`'s finally)
+            self._tasks.add(self._recap_task)
+            self._recap_task.add_done_callback(self._tasks.discard)
+            return []
+        await fetch()
+        return recap_lines(rows, prompt)  # the line if it landed, the answer's own opening if not
+
+    async def _drain_recap(self) -> None:
+        """The way out: a summary still in flight is awaited, bounded — a `/exit` right after a turn
+        must not lose the line its record would have carried (2026-12-06: the resumed session's recap
+        had no third row because the process left before the task wrote it)."""
+        task, self._recap_task = self._recap_task, None
+        if task is None or task.done():
+            return
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.shield(task), RECAP_TIMEOUT_S + 1)
 
     async def _answer_to_chat(self, answer: str, failure: str | None) -> None:
         """A Telegram-originated turn's answer to the chat, as the Telegram front-end delivers it at its

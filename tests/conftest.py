@@ -152,6 +152,7 @@ class FakeProvider:
         self._n = 0
         self.models = [ModelInfo("fake", "The fake model", "2026-01-01T00:00:00Z")]  # what list_models answers
         self.model_error: Exception | None = None  # raised by list_models when set
+        self.complete_line: str | None = None  # the recap's answer when set; None = a dash (nothing to recap)
 
     async def stream(
         self,
@@ -235,9 +236,11 @@ class FakeProvider:
         self.complete_requests.append({"model": model, "system": system, "messages": list(messages)})
         if self.script and isinstance(self.script[0], Fail):
             raise self.script.pop(0).error
+        recap = system.lstrip().startswith("# The recap")  # RECAP_PROMPT: nothing to recap, the opening stands
+        text = self.complete_line if recap and self.complete_line is not None else ("-" if recap else "summary")
         return Message(
             role=Role.ASSISTANT,
-            content=[TextBlock("summary")],
+            content=[TextBlock(text)],
             stop_reason=StopReason.END_TURN,
             usage=Usage(input_tokens=50, output_tokens=5),
         )

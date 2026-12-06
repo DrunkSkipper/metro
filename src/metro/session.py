@@ -263,6 +263,13 @@ def replay(records: list[dict[str, Any]], saved: dict[str, list[Message]] | None
         kind = rec.get("type")
         if kind == "message":
             messages.append(Message.from_dict(rec))
+        elif kind == "recap":
+            # the fast model's line, written after its answer (`Repl._recap`): back onto that message,
+            # so a resumed session's recap reads the line and not the answer's opening
+            for m in reversed(messages):
+                if m.id == rec.get("message_id"):
+                    m.recap = str(rec.get("recap") or "")
+                    break
         elif kind == "compaction":
             kept = set(rec.get("kept_ids") or [])
             summary = summary_message(str(rec.get("summary", "")), id=str(rec.get("summary_id") or "") or None)
@@ -372,6 +379,8 @@ def dump(records: list[dict[str, Any]]) -> str:
             lines.append(f"--- {rec.get('event')} hook · {rec.get('message')}")
         elif kind == "model":
             lines.append(f"--- model: {rec.get('model')}")
+        elif kind == "recap":
+            lines.append(f"--- recap: {rec.get('recap')}")
         elif kind == "compaction":
             lines.append(f"--- compacted: {len(rec.get('summarized_ids') or [])} message(s) summarized")
     return "\n".join(lines)
