@@ -304,6 +304,11 @@ def test_markdown_rules_follow_the_theme() -> None:
     # the rules are the theme's roles, whichever the palette: the tool class is `tool`, h3 the accent bold
     assert viewer_style(MONOKAI)["transcript.tool"] == MONOKAI.tool and MONOKAI.markdown_styles()["markdown.h3"] == f"bold {MONOKAI.accent}"
     assert viewer_style(MONOKAI)["transcript.ok"] == MONOKAI.ok == "#a6e22e"  # green for a succeeded call, as the printed REPL's ●
+    # `/` in the viewer (prompt_toolkit's top-level `search` / `incsearch` classes): a match is the
+    # accent's ground with the theme's ink on it; under the cursor the same, reversed and bold
+    searched = viewer_style(MONOKAI)
+    assert searched["search"] == searched["incsearch"] == f"noinherit {MONOKAI.bg} bg:{MONOKAI.accent}"
+    assert searched["search.current"] == searched["incsearch.current"] == f"noinherit bold reverse {MONOKAI.bg} bg:{MONOKAI.accent}"
     # inline code — a function or a variable named in prose — is the theme's `code` (a role of its own,
     # 2026-12-03), not bold, on the prompt's ground; a theme without `code` falls back to `ok`
     assert MONOKAI.code and MONOKAI.markdown_styles()["markdown.code"] == f"{MONOKAI.code} on {MONOKAI.prompt_bg}"

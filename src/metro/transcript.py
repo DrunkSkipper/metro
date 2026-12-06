@@ -30,10 +30,11 @@ from collections.abc import Callable, Sequence
 from functools import lru_cache
 from typing import Any, Protocol
 
+from prompt_toolkit import search
 from prompt_toolkit.application import Application
 from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
-from prompt_toolkit.filters import has_arg
+from prompt_toolkit.filters import Condition, has_arg, is_searching
 from prompt_toolkit.formatted_text import (
     ANSI,
     StyleAndTextTuples,
@@ -41,10 +42,11 @@ from prompt_toolkit.formatted_text import (
     split_lines,
     to_formatted_text,
 )
-from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.key_binding import DynamicKeyBindings, KeyBindings, merge_key_bindings
 from prompt_toolkit.keys import Keys
-from prompt_toolkit.layout import HSplit, Layout, Window
-from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl
+from prompt_toolkit.layout import ConditionalContainer, HSplit, Layout, Window
+from prompt_toolkit.layout.controls import BufferControl, FormattedTextControl, SearchBufferControl
+from prompt_toolkit.layout.processors import BeforeInput
 from prompt_toolkit.lexers import Lexer
 from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import Style
@@ -68,7 +70,7 @@ from metro.types import (
 )
 
 MAX_RESULT_LINES = 12
-QUIT = " q / Ctrl-O closes "  # the footer's one row: the title, then this; the keys are not listed
+QUIT = " q / Ctrl-O closes · / search "  # the footer's one row: the title, then this; the keys are not listed
 USER, THINK, TOOL, RESULT, ERROR, NOTE, HOOK = "user", "thinking", "tool", "result", "error", "note", "hook"
 OK = "ok"  # a finished call's ● that succeeded — green, as a failed one is red (the user, 2026-12-05)
 # an OSC sequence (BEL- or ST-terminated): rich's hyperlinks, dropped before prompt_toolkit's lexer
@@ -122,6 +124,15 @@ def viewer_style(theme: Theme) -> dict[str, str]:
         f"transcript.{DIFF_ADD_MARK}": f"bold {theme.diff_add} bg:{theme.diff_add_bg}",
         "transcript.help": "reverse",
     }
+    # `/` in the viewer (prompt_toolkit's `search` / `incsearch` classes): a match is the accent's
+    # ground with the theme's ink on it; the one under the cursor, its colour instead, bold
+    if theme.accent:
+        painted = " ".join(filter(None, ("noinherit", theme.bg or theme.fg, f"bg:{theme.accent}")))
+        on_cursor = painted.replace("noinherit", "noinherit bold reverse", 1)
+        for name in ("search", "incsearch"):
+            style[name] = painted
+            style[f"{name}.current"] = on_cursor
+    style["transcript.search"] = theme.dim or ""
     if theme.base_style:
         style[""] = theme.base_style
     return style
@@ -922,6 +933,13 @@ async def show_transcript(
     on styled windows — prompt_toolkit writes no cell it was not asked for). Opens with
     the cursor after the last text, not after a code block's background padding.
 
+    `/` is vim's search, on prompt_toolkit's incremental search over this buffer: the first match
+    is previewed as the pattern is typed, Enter keeps it and paints every match, `n` / `N` walk them
+    round the ends, Esc leaves the cursor where `/` was typed, `/` then Enter clears the paint. While
+    a pattern is typed the viewer's own keys are off, so the `q` of `/query` is a letter. A match is
+    one row of the buffer — plain text, never across rows (the user, 2026-12-06: "transcript should
+    have / search capability(like in vim)").
+
     `refresh`: the lines as they are now, for a turn running behind the viewer — polled while
     the viewer is open, new rows appearing live; the view follows the end while the cursor is
     there and nothing was scrolled, and stays where the user moved it otherwise."""
@@ -932,11 +950,27 @@ async def show_transcript(
     text = "\n".join(fragment_list_to_text(line) for line in lines)
     buffer = Buffer(document=Document(text, cursor_position=end_of(text)), read_only=True)
     lexer = _LineLexer(lines)
+    # `/`: the pattern in a field of its own, shown `/` forward or `?` back. Case is ignored unless
+    # the pattern has an upper-case letter (vim's `smartcase`): what is typed is read while it is
+    # typed, the kept pattern after
+    search_control = SearchBufferControl(
+        buffer=Buffer(),
+        input_processors=[
+            BeforeInput(
+                lambda: "?" if search_control.searcher_search_state.direction is search.SearchDirection.BACKWARD else "/",
+                style="class:transcript.search",
+            )
+        ],
+        ignore_case=Condition(
+            lambda: (search_control.buffer.text if is_searching() else search_control.searcher_search_state.text).islower()
+        ),
+    )
+    control = BufferControl(buffer=buffer, lexer=lexer, focusable=True, preview_search=True, search_buffer_control=search_control)
     # the theme's ground under the whole screen: a Window with a style gets its whole area written
     # (`class:transcript` carries no rule of its own; the base rule colours the cells)
-    window = Window(BufferControl(buffer=buffer, lexer=lexer, focusable=True), wrap_lines=True, style="class:transcript")
+    window = Window(control, wrap_lines=True, style="class:transcript")
     pager = _Pager(buffer, _WindowView(window))
-    kb = KeyBindings()
+    kb = KeyBindings()  # the motions: off while a pattern is typed
 
     def typed(event: Any) -> int | None:
         """The count that was typed, None when none — `gg` and `G` read the difference."""
@@ -1097,10 +1131,59 @@ async def show_transcript(
             pager.scroll(-notch * WHEEL_ROWS)
         return None
 
+    # -- search -------------------------------------------------------------------------------
+    # vim's `/` on prompt_toolkit's incremental search: the match is previewed as the pattern is
+    # typed (a document of the preview's own — the cursor waits), Enter keeps it and paints every
+    # match, `n` / `N` walk them round the ends, Esc leaves the cursor where `/` was typed.
+    keys = KeyBindings()
+    origin = 0
+
+    def _start(direction: search.SearchDirection) -> None:
+        nonlocal origin
+        origin = buffer.cursor_position
+        search.start_search(control, direction)
+
+    def _jump(state: search.SearchState, count: int) -> None:
+        if state.text:  # nothing was ever searched: `n` is no motion
+            buffer.apply_search(state, include_current_position=False, count=count)
+
+    @keys.add("/", filter=~is_searching)
+    def _search_forward(event: Any) -> None:
+        _start(search.SearchDirection.FORWARD)
+
+    @keys.add("?", filter=~is_searching)
+    def _search_backward(event: Any) -> None:
+        _start(search.SearchDirection.BACKWARD)
+
+    @keys.add("n", filter=~is_searching)
+    def _search_next(event: Any) -> None:
+        _jump(event.app.current_search_state, event.arg)
+
+    @keys.add("N", filter=~is_searching)
+    def _search_previous(event: Any) -> None:
+        _jump(~event.app.current_search_state, event.arg)
+
+    @keys.add("enter", filter=is_searching)
+    def _search_accept(event: Any) -> None:
+        if search_control.buffer.text:
+            search.accept_search()
+        else:
+            control.search_state.text = ""  # `/` then Enter: the last search's paint goes, vim's :nohlsearch
+            search.stop_search(control)
+
+    @keys.add("escape", filter=is_searching, eager=True)
+    @keys.add("c-c", filter=is_searching)
+    @keys.add("c-g", filter=is_searching)
+    def _search_abort(event: Any) -> None:
+        search.stop_search(control)
+        buffer.cursor_position = origin
+
     layout = Layout(
         HSplit(
             [
                 window,
+                # the pattern as it is typed: a row of its own while the search field has the focus
+                ConditionalContainer(Window(search_control, height=1, style="class:transcript"), filter=is_searching),
                 Window(
                     FormattedTextControl([(_class(USER), title), ("class:transcript.help", QUIT)]),
                     height=1,
@@ -1111,7 +1194,9 @@ async def show_transcript(
     )
     app: Application[None] = Application(
         layout=layout,
-        key_bindings=kb,
+        # the search keys always stand; the motions go while a pattern is typed, so a letter of it
+        # is never a motion — the `q` of `/query` does not close the viewer
+        key_bindings=merge_key_bindings([keys, DynamicKeyBindings(lambda: None if is_searching() else kb)]),
         full_screen=True,
         mouse_support=True,
         style=Style.from_dict(viewer_style(theme or default_theme())),

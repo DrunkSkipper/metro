@@ -5,6 +5,7 @@
     uv run python tests/fixtures/_pty.py --completion [WIDTH HEIGHT]  # the /command popup (80x10)
     uv run python tests/fixtures/_pty.py --transcript [WIDTH HEIGHT]  # Ctrl-O viewer (80x18)
     uv run python tests/fixtures/_pty.py --transcript-keys [WIDTH HEIGHT]  # its vim keys (80x12)
+    uv run python tests/fixtures/_pty.py --transcript-search [WIDTH HEIGHT]  # `/` search in the viewer (80x12)
     uv run python tests/fixtures/_pty.py --wheel [WIDTH HEIGHT]  # the mouse wheel: opens, scrolls, closes (80x12)
     uv run python tests/fixtures/_pty.py --resume [WIDTH HEIGHT]  # `--resume` draws the transcript into the scrollback (80x24)
     uv run python tests/fixtures/_pty.py --restart [WIDTH HEIGHT]  # a turn changes "the sources": the REPL restarts itself (80x24)
@@ -617,6 +618,38 @@ def run_vim_keys(width: int = 80, height: int = 12, *, timeout: float = 60.0) ->
         raise
 
 
+def run_search(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """`/` in the viewer, as in vim: it opens at the end (`open`); `/Plan` previews the match as the
+    pattern is typed — the view jumps to the thinking row, the pattern in a row of its own above the
+    footer (`search`); Enter keeps it and paints the match (`accepted`); `/query` types a `q` without
+    leaving, and a pattern nothing matches moves nothing (`miss`); Esc leaves the search, the cursor
+    where `/` was typed (`aborted`); `j` the cursor off the match (`below`); `G` the end (`end`), `n`
+    wraps back to the match (`next`)."""
+    t = _Pty(width, height, mode="transcript")
+    try:
+        _open_viewer(t, timeout)
+        t.raw("/Plan")
+        t.wait("search", "/Plan", timeout=timeout)
+        t.key(b"\r")
+        t.gone("accepted", "/Plan", timeout=timeout)
+        t.raw("/query")
+        t.wait("miss", "/query", timeout=timeout)
+        assert "closes" in "\n".join(t.screen.display), "the `q` of the pattern closed the viewer"
+        t.key(b"\x1b")
+        t.gone("aborted", "/query", timeout=timeout)
+        assert "closes" in "\n".join(t.screen.display), "Esc left the viewer, not the search"
+        t.key(b"j")  # the cursor off the match: the paint stays, the cursor's own colour goes
+        t.wait("below", "Plan first.", timeout=timeout)
+        t.key(b"G")
+        t.wait("end", "x = 1", timeout=timeout)
+        t.key(b"n")
+        t.wait("next", "Plan first.", timeout=timeout)
+        return _leave_viewer(t, timeout)
+    except BaseException:
+        t.close()
+        raise
+
+
 def run_wheel(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
     """The wheel is the terminal's while the prompt runs: the first frame does not ask for mouse
     reporting (`mouse_asked` stays false — a notch scrolls the terminal's own scrollback, nothing
@@ -1083,10 +1116,10 @@ def main(argv: list[str]) -> int:
         for label, screen in run_inject(width, height).items():
             print(dump(screen, label))
         return 0
-    if argv[:1] in (["--transcript"], ["--transcript-keys"]):
-        run = run_vim_keys if argv[0] == "--transcript-keys" else run_transcript
+    if argv[:1] in (["--transcript"], ["--transcript-keys"], ["--transcript-search"]):
+        run = {"--transcript-keys": run_vim_keys, "--transcript-search": run_search}.get(argv[0], run_transcript)
         width = int(argv[1]) if len(argv) > 1 else 80
-        height = int(argv[2]) if len(argv) > 2 else (12 if run is run_vim_keys else 18)
+        height = int(argv[2]) if len(argv) > 2 else (18 if run is run_transcript else 12)
         for label, screen in run(width, height).items():
             print(dump(screen, label))
         return 0

@@ -321,6 +321,46 @@ def test_transcript_viewer_moves_with_vim_keys() -> None:
 
 
 @pytest.mark.slow
+def test_the_viewer_searches_with_slash_as_in_vim() -> None:
+    """The real key path. `/Plan`: the match is previewed while the pattern is typed — the view leaves
+    the end for the thinking row, the pattern in a row of its own above the footer, the cursor on its
+    first character; Enter keeps it and paints it, the accent's ground with the theme's ink on it —
+    under the cursor reversed and bold; `G` the end, `n` wraps back to the match; a `q` typed into a
+    pattern is a letter (the motions are off while one is typed) and a pattern nothing matches moves
+    nothing; Esc leaves the search with the cursor where `/` was typed, the viewer still open."""
+    shots: dict[str, Any] = _fixture().run_search(80, 12)
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    def cursor(shot: Any) -> tuple[int, int]:
+        return shot.cursor.y, shot.cursor.x
+
+    def paint(shot: Any, x: int) -> tuple[str, str, bool, bool]:
+        cell = shot.buffer[0][x]  # the row `✻ Plan first.`: the match is at columns 2-5
+        return cell.fg, cell.bg, bool(cell.bold), bool(cell.reverse)
+
+    assert rows(shots["open"])[10] == " x = 1" and cursor(shots["open"]) == (10, 6)  # at the end
+    search = shots["search"]
+    assert rows(search)[0] == "✻ Plan first." and "x = 1" not in rows(search)  # the view jumped to the match
+    assert rows(search)[10] == "/Plan" and "closes" in rows(search)[11]  # the pattern in its own row, the footer under it
+    assert cursor(search) == (10, 5)  # the field's own, after `/Plan`: the preview's cursor is in the paint alone
+    accepted = shots["accepted"]
+    assert rows(accepted)[:10] == rows(search)[:10] and "/Plan" not in rows(accepted) and cursor(accepted) == (0, 2)
+    on_cursor = (_hex(MONOKAI.bg), _hex(MONOKAI.accent), True, True)
+    assert {paint(search, x) for x in range(2, 6)} == {on_cursor}  # previewed: the match under the cursor, reversed and bold
+    assert {paint(accepted, x) for x in range(2, 6)} == {on_cursor}
+    below = shots["below"]
+    assert cursor(below) == (1, 0) and {paint(below, x) for x in range(2, 6)} == {(_hex(MONOKAI.bg), _hex(MONOKAI.accent), False, False)}
+    assert rows(shots["end"])[10] == " x = 1" and cursor(shots["end"]) == (10, 1)  # `G`
+    assert rows(shots["next"]) == rows(below) and cursor(shots["next"]) == (0, 2)  # `n` wrapped round the ends
+    miss = shots["miss"]
+    assert rows(miss)[:10] == rows(accepted)[:10] and rows(miss)[10] == "/query" and "closes" in rows(miss)[11]
+    assert cursor(miss) == (10, 6) and paint(miss, 2) == on_cursor  # the field's cursor; the kept search's paint, the cursor still on it
+    assert rows(shots["aborted"]) == rows(accepted) and cursor(shots["aborted"]) == (0, 2)  # Esc: back where `/` was typed
+
+
+@pytest.mark.slow
 def test_the_wheel_is_the_terminals_and_the_viewers_once_open() -> None:
     """The prompt never asks the terminal for mouse reporting (a notch is the terminal's to scroll its
     own scrollback; text selects without a bypass modifier). Ctrl-O opens the viewer, which asks and
