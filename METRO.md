@@ -487,10 +487,17 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   **The recap** (`recap.py`): dim `  ↳ ` rows under the usage line — the question asked (the turn's
   prompt, its first line verbatim, `asked: …`; the user, 2026-12-05: "what was the question being
   answered should be included"), the count of its tool calls (`12 tool calls · 1 failed`; no tool
-  names, no commands, no checks — "cut all the verbose data"), then the answer's own opening: up to
-  three lines of its first paragraph, verbatim, cut at a sentence past 360 characters
-  (`summary_lines`). Measured: of 135 turns with four steps or more, 116 named what is open or ready
-  in the message itself — so no second model call restates it. It **sits on the turn's *answer***
+  names, no commands, no checks — "cut all the verbose data"), then the summary: **the fast model's
+  one line** since 2026-12-06 (`recap.summarise`, `RECAP_PROMPT` — the user's "2"; measured:
+  ~1.4 s, ~1,140 tokens in, ~35 out on `glm-5.3-flash`), fetched after the answer is on screen — under
+  `metro` in a task of its own, the prompt never held, under `terminal` awaited in the turn's `finally`
+  — kept on the answer (`Message.recap`, a `recap` record keyed by its id, replayed back onto it) and
+  drained on the way out (`_drain_recap`: a `/exit` right after a turn must not lose it). A `-`, a
+  provider down or a hang past `RECAP_TIMEOUT_S` leaves no line and no record: the row falls back to
+  the answer's own opening, as it was before (`summary_lines`, up to three lines of the first
+  paragraph). A Telegram prompt's mark never reaches the `asked:` row. The old opening was the recap
+  until 2026-12-06 — measured on the day's 21 turns, it was the status opener, not the result
+  (`notes/scratch/recap_scan.py`). It **sits on the turn's *answer***
   (the assistant message without a tool use), so an open turn shows none; a turn with no tool calls
   has none — unless its only tools were the endpoint's own (a server-side `web_search`: `RawBlock`s),
   which gets the question and the summary. `turn_recaps` keys it like `turn_usage_lines`; under

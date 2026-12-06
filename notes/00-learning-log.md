@@ -2653,3 +2653,24 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   tail would do): asked, not done. `ea475601`'s thoughts stop at turn 13 (13:10) while its output
   tokens stay large; effort is not in the record, so a Ctrl-T cannot be told from the endpoint's
   own change. The toolbar's `#20261206`; Telegram's `/resume` cwd filter.
+
+## 2026-12-06 — the recap: the fast model's line
+- did: on "go with recap rewrite" and the user's "2": `recap.summarise` + `RECAP_PROMPT`,
+  `Message.recap` (in the record), the `recap` record read back by `replay`, `Repl._recap` — a
+  background task under `metro`, awaited in the `finally` under `terminal` — and `_drain_recap` on
+  the way out. `asked:` no longer carries the Telegram marker. Measured (`recap_cost.py`): ~1.4 s,
+  ~1,140 tokens in, ~35 out on `glm-5.3-flash`; the prompt now forbids retyping an identifier (the
+  first runs wrote `api.z.ai`).
+- learned: **a stand-in is a record** — the fake's `-` for "nothing to recap" was written as the
+  turn's summary, and a resumed session's recap had no third row; a dash is no line now, nothing
+  written. **A background summary dies at `/exit`** — the first REPL's line was lost before its
+  record; the exit drains the task, bounded. **A prose-only turn has no recap rows** — two of my
+  tests forgot the rule the file's own line 84 states. **The tree moved under me**: five commits I
+  did not make landed mid-session (`c7abe88`…`a02f669` — the silent suite, one turn at a time,
+  resume by half, the viewer's warm-up); `git status` before every doc edit, never a `Write` over
+  a file I have not re-read.
+- broke: nothing shipped. A dead `if False else None` left in `_recap` for one step; a heredoc
+  guard that created an empty file at a probe's path (the fifth empty heredoc of the day).
+- next: a push when the user says so (7 ahead); the sound pty scenario; **open question to the
+  user**: "sound should be always played, unless muted" arrived in the prompts they dropped — the
+  watched-turn rule (no cue within 5 s of the last key) stands against it, and is theirs to cut.
