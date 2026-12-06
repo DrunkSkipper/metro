@@ -538,7 +538,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   are still rendering" until the call returned; the user, 2026-12-06); the last `VIEWER_TAIL` while
   closed, `lines()` joining them under the live turn and memoised on a key (the identity pass runs on
   every call: a message replaced in place re-renders — 2026-12-06); the live thinking it adds is
-  `Printer.uncommitted_thinking`, never `thinking_all`). **Vim keys by default** (`editing_mode`, `/keys vi|emacs`; Ctrl-S is the sound's mute — `sound.py`: the cues on a turn's end, an ask and an error, `/sound [on|off]`, the mute a file under metro's home so a restart keeps it; the lower rule carries `-- INSERT --`, `Repl._showmode`, the footer the permission mode):
+  `Printer.uncommitted_thinking`, never `thinking_all`). **Vim keys by default** (`editing_mode`, `/keys vi|emacs`; Ctrl-S is the sound's mute — `sound.py`: the cues on a turn's end, an ask and an error, `/sound [on|off]`, the mute a file under metro's home so a restart keeps it; **a cue is awaited on the way out** (`Repl._drain_cues`, bounded by `PLAY_TIMEOUT_S`, beside the recap's drain — on the exit's `finally` and on a restart's: `afplay` needs a second, and an auto-restart's `execve` came first, 2026-12-07); the lower rule carries `-- INSERT --`, `Repl._showmode`, the footer the permission mode):
   no binding may start with Escape under vim (prompt_toolkit holds a key back while it could prefix
   a longer one); both timers are Vim's and low (`layout.KEY_FLUSH_TIMEOUT`, `KEY_PREFIX_TIMEOUT`).
   Sub-agents in flight get a row under the footer and a menu over the input block (Ctrl-A,

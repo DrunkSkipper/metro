@@ -2699,3 +2699,19 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   typographic minus in a comment.
 - next: the commit — the guard declined an implicit one ("verify with user"); the user's word.
   Then the sound pty scenario, and phase 2's turn economy / queued input / fork-is-a-menu.
+
+## 2026-12-07 — the cue that an auto-restart killed
+- did: on "no sound was played on turn end": `_drain_cues` on both ways out — the exit's `finally`
+  and `_restart`'s, beside the recap's drain. Two tests: one that the drain awaits a playing cue, one
+  that the way out calls it (on order). 626 green.
+- learned: **a report names its cause only after the facts are read** — the mute file (absent), the
+  config (defaults), `afplay` (present), the REPL's start against the sources' mtime (new code):
+  all clean, so the cue *was* created. The cause was a race between two things built the same day:
+  the cue in the turn's `finally`, and `_restart_if_due` as the turn task's done-callback — every
+  turn that changed a source left before `afplay` played. The record named it: a 36 s turn,
+  unwatched, silent. **The way out drains what the turn started** — the recap had that rule for
+  its record; a sound needs it for its second. **Run the counter-example against the right test**:
+  the first one passed with the exit's drain disabled (it calls the drain directly); the order test
+  is the one that fails, and did. **A `Read` without a path, twice in a row** — a slip, nothing more.
+- broke: nothing shipped; a test with a stray `contextlib` and a no-op `setattr` of its own.
+- next: the commit, on the user's word; the sound pty scenario; phase 2's last three.
