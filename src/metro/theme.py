@@ -89,6 +89,12 @@ def bg(hex: str) -> str:
     return f"\x1b[48;5;{xterm256(hex)}m"
 
 
+# the kinds of a row the Printer keeps for the conversation window (`Printer.lines`, its fourth element):
+# the colour the row was printed in, named — the SGR codes are stripped when it is kept, and the
+# window paints these from the theme (`transcript.note_lines`). Theme vocabulary: both renderers read it.
+WARN, ERROR = "warn", "error"
+
+
 @dataclass(frozen=True)
 class Theme:
     """One palette: every colour `#rrggbb`, "" = the terminal's own (no code, no rule)."""

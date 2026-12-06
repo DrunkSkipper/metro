@@ -1133,7 +1133,7 @@ class Repl:
             if loop.running and usage:
                 usage.pop(len(messages) - 1, None)  # the open turn gets its line when it closes, as the printed one
             at: dict[int, list[int]] = {}  # message index → the kept rows that precede it (a row kept mid-turn, or a `!` run's output)
-            for n, (_, _, where) in enumerate(notes):
+            for n, (_, _, where, *_) in enumerate(notes):  # a row is (text, dim, at[, kind]): the kind is optional
                 if n >= self._convo_head and where >= 0:
                     at.setdefault(min(where, len(messages)), []).append(n)
             shell_at = self._shell_at  # the message indices a `!` run's output precedes: its dim copy is left out
@@ -1166,8 +1166,8 @@ class Repl:
             body: list[StyleAndTextTuples] = []
             for i in range(len(messages)):
                 body += note_lines(
-                    [(notes[n][0], notes[n][1]) for n in at.get(i, [])]
-                )  # what happened before this message: a denial, a notice, a `!` output
+                    [notes[n] for n in at.get(i, [])]
+                )  # what happened before this message: a denial, a notice, a `!` output — whole rows, their kind with them
                 body += (
                     done[i][1]
                     if i < len(done)
@@ -1187,11 +1187,11 @@ class Repl:
                 )
             # after the last message: a resumed or restarted line (`Printer.tail_note`), filed at the
             # message count — an index the loop above never visits, so it vanished (2026-12-03)
-            body += note_lines([(notes[n][0], notes[n][1]) for n in at.get(len(messages), [])])
+            body += note_lines([notes[n] for n in at.get(len(messages), [])])
             taken = {n for ns in at.values() for n in ns}
             # the rest under it: a note kept while nothing ran, since the head
-            tail = note_lines([(t, d) for n, (t, d, _) in enumerate(notes[self._convo_head :], start=self._convo_head) if n not in taken])
-            lines = [*note_lines([(t, d) for t, d, _ in notes[: self._convo_head]]), *body, *echo_lines(self._echoed), *tail]
+            tail = note_lines([row for n, row in enumerate(notes[self._convo_head :], start=self._convo_head) if n not in taken])
+            lines = [*note_lines(notes[: self._convo_head]), *body, *echo_lines(self._echoed), *tail]
             self._convo_lines = lines
             self._convo_key = key
             if top is not None:

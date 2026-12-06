@@ -72,6 +72,7 @@ from metro.types import (
 MAX_RESULT_LINES = 12
 QUIT = " q / Ctrl-O closes · / search "  # the footer's one row: the title, then this; the keys are not listed
 USER, THINK, TOOL, RESULT, ERROR, NOTE, HOOK = "user", "thinking", "tool", "result", "error", "note", "hook"
+WARN = "warn"  # a kept row the Printer coloured as a warning (⟳ retry, ⚠ hook, ⚡ auto-denied): yellow in Monokai
 OK = "ok"  # a finished call's ● that succeeded — green, as a failed one is red (the user, 2026-12-05)
 # an OSC sequence (BEL- or ST-terminated): rich's hyperlinks, dropped before prompt_toolkit's lexer
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
@@ -113,6 +114,7 @@ def viewer_style(theme: Theme) -> dict[str, str]:
         f"transcript.{TOOL}": theme.tool or theme.accent,
         f"transcript.{RESULT}": "",
         f"transcript.{ERROR}": theme.error,
+        f"transcript.{WARN}": theme.warn,
         f"transcript.{OK}": theme.ok,
         f"transcript.{NOTE}": theme.dim or "",
         f"transcript.{HOOK}": theme.dim or "",
@@ -629,13 +631,19 @@ def _typed_prompt(text: str) -> list[StyleAndTextTuples]:
     return [[("class:transcript.user", row)] for row in [f"> {first}", *(f"  {line}" for line in rest)]]
 
 
-def note_lines(notes: Sequence[tuple[str, bool]]) -> list[StyleAndTextTuples]:
+def note_lines(notes: Sequence[tuple[str, ...]]) -> list[StyleAndTextTuples]:
     """The REPL's own rows under `scroll = metro` (`Printer.lines`: the banner, notes, a usage line,
     a `! command`'s output) as fragment lines after the transcript — a note dim, a `> ` row (a
-    dispatched command: `/btw …`) in the prompt's style, the rest plain."""
+    dispatched command: `/btw …`) in the prompt's style, the rest plain. A row's fourth element is its
+    kind: `warn` or `error` — the colour the Printer gave it in print, kept for the window too (the user,
+    2026-12-06: "Fix 4" — `⟳ retry`, `⚠ hook` and `✗` rows were plain here). A 3-tuple is an older row."""
     rows: list[StyleAndTextTuples] = []
-    for text, dim in notes:
-        if dim:
+    for row in notes:
+        text, dim = row[0], row[1]
+        kind = row[3] if len(row) > 3 else ""
+        if kind in (WARN, ERROR):
+            rows.append([(_class(kind), text)])
+        elif dim:
             rows.append([(_class(NOTE), text)])
         elif text.startswith("> "):
             rows += _typed_prompt(text[2:])  # several rows when the typed command had a newline

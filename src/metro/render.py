@@ -41,7 +41,7 @@ from metro.text import (
     terminal_size,
     thinking_lines,
 )
-from metro.theme import Theme, default_theme
+from metro.theme import ERROR, WARN, Theme, default_theme
 from metro.tools import summary_of
 from metro.types import (
     SUMMARY_OPEN,
@@ -172,12 +172,12 @@ class Printer:
         self.ask = ask
         self.silent = silent  # `scroll = metro`: the conversation window renders; writes go to a sink
         self._sink: TextIO = _Sink()
-        # under `silent`: metro's own rows, (text, dim, at), in order. `at` is where the conversation
+        # under `silent`: metro's own rows, (text, dim, at[, kind]), in order. `at` is where the conversation
         # window places a row: the message index it precedes, from `at()` when a turn is running (a
         # denial, a hook notice, a `! command`'s output — in the sequence, where it happened), -1
         # when nothing runs (a head or tail note, as before). Rows kept without `at` are all -1.
         self.at = at
-        self.lines: list[tuple[str, bool, int]] = []
+        self.lines: list[tuple[str, bool, int]] = []  # (text, dim, at[, kind]) — `kind` last: the 3-unpacks hold
         self.context_limit = context_limit
         self.show_thinking = show_thinking
         self.thinking_expanded = thinking == "expanded"
@@ -209,14 +209,16 @@ class Printer:
         if self.color:
             self._count(text)
 
-    def _keep(self, text: str, *, dim: bool) -> None:
+    def _keep(self, text: str, *, dim: bool, kind: str = "") -> None:
         """A row outside the conversation proper — a note, a banner, a usage line, a hook notice —
         written as `_line` would, and under `silent` kept in `lines` for the conversation window
         instead (the message list does not hold it). Its SGR codes go; a multi-row text is one entry
-        per row."""
+        per row. `kind` (`warn`, `error`) is the colour the text carries, named by the caller: the codes
+        are stripped here, and without it the window drew `⟳ retry`, `⚠ hook` and `✗` rows plain
+        (the user, 2026-12-06)."""
         if self.silent:
             at = self.at() if self.at else -1
-            self.lines.extend((ANSI.sub("", row).rstrip(), dim, at) for row in text.split("\n") if row.strip())
+            self.lines.extend((ANSI.sub("", row).rstrip(), dim, at, kind) for row in text.split("\n") if row.strip())
             return
         self._line(text)
 
@@ -417,7 +419,11 @@ class Printer:
         same marker. Counted lines like any other: a ● recoloured later reprints the block."""
         if self.silent:
             self._keep("  btw", dim=True)
-            self._keep(f"  ✗ {safe_text(error)}" if error is not None else safe_text(text), dim=error is not None)
+            self._keep(
+                f"  ✗ {safe_text(error)}" if error is not None else safe_text(text),
+                dim=error is not None,
+                kind=ERROR if error is not None else "",
+            )
             self._keep(f"  btw · {self._usage_line(ev, seconds)}", dim=True)
             return
         self._line(self._c(self.theme.dim_code, "  btw"))
@@ -820,7 +826,7 @@ class Printer:
                 ev.future.set_result(allowed)
         elif isinstance(ev, PermissionDecided):
             if ev.source == "auto" and not ev.allowed:  # an auto-allow is noise; a denial is news
-                self._keep(self._c(self.theme.warn_code, f"  ⚡ auto-denied: {ev.reason}"), dim=False)
+                self._keep(self._c(self.theme.warn_code, f"  ⚡ auto-denied: {ev.reason}"), dim=False, kind=WARN)
             elif not ev.allowed:
                 self._keep(self._c(self.theme.dim_code, f"  [denied] {ev.reason}"), dim=True)
         elif isinstance(ev, ToolCallFinished):
@@ -838,7 +844,7 @@ class Printer:
             # thinking (`uncommitted_thinking`) must not carry it into the next message (2026-12-05)
             self._think = []
             self._think_open.clear()
-            self._keep(self._c(self.theme.warn_code, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"), dim=False)
+            self._keep(self._c(self.theme.warn_code, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"), dim=False, kind=WARN)
         elif isinstance(ev, (CompactionStarted, CompactionFinished)):
             self._flush_text()
             if isinstance(ev, CompactionFinished):
@@ -853,10 +859,10 @@ class Printer:
                 self._keep(self._c(self.theme.dim_code, "⚙ compacting context…"), dim=True)
         elif isinstance(ev, LoopError):
             self._flush_text()
-            self._keep(self._c(self.theme.error_code, f"✗ {ev.message}"), dim=False)
+            self._keep(self._c(self.theme.error_code, f"✗ {ev.message}"), dim=False, kind=ERROR)
         elif isinstance(ev, HookNotice):
             self._flush_text()
-            self._keep(self._c(self.theme.warn_code, f"  ⚠ {safe_text(ev.text)}"), dim=False)
+            self._keep(self._c(self.theme.warn_code, f"  ⚠ {safe_text(ev.text)}"), dim=False, kind=WARN)
         elif isinstance(ev, TurnFinished):
             self._flush_text()
             self._bullets.clear()

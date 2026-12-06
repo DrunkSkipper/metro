@@ -654,7 +654,7 @@ async def test_a_silent_printer_writes_nothing_and_keeps_metro_s_own_rows() -> N
     p.shell_result("first\nsecond\n", is_error=False, duration_ms=12.0, truncated=False)
     p.side_answer("side answer", END, 0.5)
     assert out.getvalue() == "" and p.live_text == ""  # the turn's end hands the text to the message list
-    assert [(t, d) for t, d, _ in p.lines[:6]] == [  # a Printer alone has no `at`: every row is -1, a head or tail note
+    assert [(row[0], row[1]) for row in p.lines[:6]] == [  # a Printer alone has no `at`: every row is -1, a head or tail note
         ("metro 0.1.0 · glm", False),
         ("resumed session abc", True),
         ("  ⚠ hook says hi", False),
@@ -662,7 +662,8 @@ async def test_a_silent_printer_writes_nothing_and_keeps_metro_s_own_rows() -> N
         ("    second", False),
         ("    0.0s", True),
     ]
-    assert [text for text, _, _ in p.lines[6:8]] == ["  btw", "side answer"] and p.lines[8][0].startswith("  btw · ")
+    assert p.lines[2][3] == "warn" and p.lines[0][3] == ""  # the hook row keeps its kind: the window paints it warn; the banner has none
+    assert [row[0] for row in p.lines[6:8]] == ["  btw", "side answer"] and p.lines[8][0].startswith("  btw · ")
     # not silent: the same rows go to the stream, nothing is kept
     plain = Printer(out=out, color=False)
     plain.note("a note")

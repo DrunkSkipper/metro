@@ -2938,7 +2938,7 @@ async def test_under_scroll_metro_a_shell_output_stands_where_it_ran(tmp_path: P
     assert rows.index("the stats, read") < rows.index("> next question") < rows.index("the answer")  # each answer under its own prompt
     assert rows.count("  ⎿ stats") == 1  # the output once, never again under a later reply
     assert rows.index("the answer") < rows.index("> /exit") and rows[-1] == "> /exit"  # the kept /exit row is last
-    assert repl._shell_at == {0} and [where for _, _, where in repl.printer.lines[head : head + 2]] == [0, 0]  # before message 0
+    assert repl._shell_at == {0} and [row[2] for row in repl.printer.lines[head : head + 2]] == [0, 0]  # before message 0
 
 
 def test_a_kept_row_go_with_the_caches_on_a_new_list(tmp_path: Path) -> None:
@@ -2978,7 +2978,7 @@ async def test_under_scroll_metro_a_denial_kept_mid_turn_stands_in_the_sequence(
         < rows.index("> next question")
         < rows.index("the answer")
     )
-    kept = [where for text, _, where in repl.printer.lines if "[denied]" in text]
+    kept = [row[2] for row in repl.printer.lines if "[denied]" in row[0]]
     assert kept == [2]  # filed before the results message, the one that followed it
     assert not any("[denied]" in r for r in rows[rows.index("> next question") :])  # never under a later reply
 
