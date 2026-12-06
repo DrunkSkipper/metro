@@ -2674,3 +2674,28 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: a push when the user says so (7 ahead); the sound pty scenario; **open question to the
   user**: "sound should be always played, unless muted" arrived in the prompts they dropped — the
   watched-turn rule (no cue within 5 s of the last key) stands against it, and is theirs to cut.
+  *(Resolved: "keep" — the rule stays. The 9 were pushed; the two `afplay` hooks removed on
+  "do both 1 & 2"; the footer names Ctrl-S.)*
+
+## 2026-12-06 — `Scroll`: the one owner, to its honest size
+- did: on "Proceed with window's geometry owner" then "go ahead": `scroll.py` — `Scroll` owns
+  `following` / `first` and answers `cursor()`, `scroll_by()`, `at_end()`, `keep_top()` over a
+  `Reader`. The window asks it (the old names are properties over it — 15 uses unchanged), the
+  viewer's refresh asks `keep_top`. `test_scroll.py`: seven tests, no terminal.
+- learned: **the plan's first wording was wrong** — one owner cannot drive both surfaces: the
+  window scrolls by lines through prompt_toolkit's cursor, the viewer by screen rows owning its
+  offset. The state and the questions can be one; the arithmetic cannot. **The tests caught two
+  flaws in my first rule**: the top-row search ran from the span's start and jumped to a far
+  duplicate (nearest-match, outward); and it re-read the top text *after* the rebuild, when the old
+  index already shows a later row (the caller passes the text from before). **A counter-example
+  decides a test's worth**: I wrote a pty scenario for the viewer's `keep_top`, it passed, and it
+  passed *with the rule disabled* — a turn's rebuild grows the transcript at its end, so no row
+  above the reader moves. Removed rather than shipped green-and-empty; the README says so. **An
+  `edits` pair that is a no-op refuses the whole update** (three times today), and a wrong anchor
+  refuses it too — re-read, then redo. **`WindowRenderInfo` has no `vertical_scroll`**: the offset
+  is the Window's; caught by reading before the first run.
+- broke: a scenario inserted *inside* `run_vim_keys` by an anchor that matched the previous
+  function's tail (a `NameError` on the next run); a fixture miscounted by one (`20 - 7`); a
+  typographic minus in a comment.
+- next: the commit — the guard declined an implicit one ("verify with user"); the user's word.
+  Then the sound pty scenario, and phase 2's turn economy / queued input / fork-is-a-menu.

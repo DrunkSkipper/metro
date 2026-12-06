@@ -86,7 +86,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`parse_slash`, `parse_shell`, `shell_body`); `text.py` is pure text geometry with no terminal
   writes; `render.py` is the `Printer` alone; `mouse.py` is the wheel (`wheel`, `dispatch`) the
   viewer — and under `scroll = metro` the REPL's window — reads before prompt_toolkit's mouse
-  handling; `transcript.py` renders a message list to fragment lines (the one renderer the window,
+  handling; `scroll.py` is where a scrolled surface is — `Scroll`: `following` / `first`, and the
+  questions `cursor()`, `scroll_by()`, `at_end()`, `keep_top()` over a `Reader` (the last render's
+  facts), asked by both the conversation window and the viewer; `transcript.py` renders a message list to fragment lines (the one renderer the window,
   the viewer and the replay share) and nothing else; `viewer.py` is the Ctrl-O viewer over them —
   `ViewerCache`, `_Pager`, `show_transcript` (split out 2026-12-06: one file held the style, the
   rows, the cache and the app); `status.py` the toolbar fragments and the Telegram status text.
