@@ -29,7 +29,8 @@ One process, one bot token, any number of metro instances and Claude Code sessio
   the users the bot has *seen* (Telegram does not resolve arbitrary usernames).
 - **state on the volume** (`~/.metro/telegram/` by default): `offset.json` (the poller's, saved
   after every batch `poll_telegram` returns — a restart replays at most that batch, never a day),
-  `whitelist.json`, `sessions.json` (the default per chat). `sent` is memory only.
+  `whitelist.json`, `sessions.json` (the default per chat), `sent.json` (the sends: a tap on an old
+  button reaches the session that posted it, across a restart).
 
 The token is the environment's (`METRO_BOT_TOKEN`), never in the image or on disk here.
 """
@@ -72,7 +73,7 @@ TYPING_EVERY_S = 4.0  # `sendChatAction(typing)` lives ~5 s on the client: refre
 # Telegram there is nothing to show them in, and the instance would sit waiting on a prompt nobody
 # sees. Refused by the daemon before they are routed (claude-tg's BLOCKED_COMMANDS, 2026-12-03);
 # with an argument they set directly and go through (`/effort low`, `/theme monokai`, `/keys vi`).
-BLOCKED_COMMANDS = frozenset({"model", "permissions", "agents", "mcp", "hooks", "doctor", "export", "queue"})
+BLOCKED_COMMANDS = frozenset({"permissions", "agents", "mcp", "hooks", "doctor", "export", "queue"})
 BLOCKED_BARE = frozenset({"effort", "theme", "keys"})
 
 # The bot's own commands: `setMyCommands` at start (the `/` menu of the client), `/help`, and the
@@ -187,12 +188,15 @@ class Router:
     id>` read that way went to a session called `allow` (2026-12-04).
     """
 
-    def __init__(self, defaults: dict[str, str] | None = None, live: Callable[[], set[str]] | None = None) -> None:
-        self.sent: dict[int, str] = {}
+    def __init__(
+        self, defaults: dict[str, str] | None = None, live: Callable[[], set[str]] | None = None, sent: dict[int, str] | None = None
+    ) -> None:
+        self.sent: dict[int, str] = dict(sent or {})  # what a restart remembered (`sent.json`): old buttons work
         self.defaults: dict[str, str] = dict(defaults or {})
         self.queue: list[dict[str, Any]] = []  # shaped updates, routed or not yet
         self.claimed: set[int] = set()  # update ids handed out
         self.live = live  # which sessions are live, or None: every default counts (the tests')
+        self.persist: Callable[[dict[int, str]], None] | None = None  # the daemon's: `sent.json` after every send
         self.pending: dict[str, list[dict[str, Any]]] = {}  # session -> what it took and has not acknowledged
         self.taken_by: dict[str, str] = {}  # session -> the client (a connection's id) that took it
 
@@ -201,9 +205,23 @@ class Router:
         if len(self.sent) > SENT_MAX:
             for key in list(self.sent)[: len(self.sent) - SENT_MAX]:
                 del self.sent[key]
+        if self.persist is not None:
+            self.persist(self.sent)
 
     def register(self, session: str, chat_id: str) -> None:
-        self.defaults.setdefault(chat_id, session)
+        """A live session of a chat is its default when the chat has none — or has one whose instance
+        is gone: what arrived unrouted meanwhile is its too. Until 2026-12-06 the first of a chat stayed
+        the default for the table's life (`setdefault`): a new day's metro was a new session, the chat's
+        plain messages kept going to yesterday's, unrouted — and while today's REPL sat mid-turn (its
+        heartbeat takes taps, never unrouted messages) the 120 s sweep answered "No metro instance took
+        …" (the user, two days running). A live default is never displaced: `/sessions` is the user's word."""
+        current = self.defaults.get(chat_id)
+        if current is not None and (self.live is None or current in self.live()):
+            return
+        self.defaults[chat_id] = session
+        for upd in self.queue:
+            if upd.get("chat_id") == chat_id and upd["kind"] == "message" and "session" not in upd:
+                upd["session"] = session
 
     def set_default(self, chat_id: str, session: str) -> None:
         self.defaults[chat_id] = session
@@ -491,7 +509,13 @@ class TelegramDaemon:
         self.store = Store(store_dir)
         self.whitelist = Whitelist(self.store, seed=seed_users, chat_id_file=chat_id_file)
         self.sessions = Sessions(ttl)
-        self.router = Router(self.store.read("sessions.json", {}), live=lambda: {s for s, _ in self.sessions.live()})
+        # what a restart remembered: the sends — a tap on an old ask's button routes to the session that
+        # posted it, across a rebuild (the user, 2026-12-06: "got another no metro instance took a button
+        # press" — the map was memory-only, so every button from before a restart was dead). JSON keys are
+        # strings: back to the ints the router reads
+        sent = {int(k): v for k, v in self.store.read("sent.json", {}).items()}
+        self.router = Router(self.store.read("sessions.json", {}), live=lambda: {s for s, _ in self.sessions.live()}, sent=sent)
+        self.router.persist = lambda sends: self.store.write("sent.json", {str(k): v for k, v in sends.items()})
         self.daemon = Daemon(api, self.store, self.whitelist, self.router, self.sessions)
         self.long_poll = long_poll
         self.wake: asyncio.Event = asyncio.Event()  # set when the poller queues something

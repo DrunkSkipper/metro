@@ -167,6 +167,65 @@ def test_a_default_whose_instance_is_gone_does_not_hold_the_chats_messages() -> 
     assert tg.Router({"1": "probe"}).route({"kind": "message"}, "1") == "probe"  # no live fact: every default counts (the tests')
 
 
+def test_a_live_instance_takes_over_a_dead_default() -> None:
+    """The user, two days running (2026-12-05/06): the chat's default was yesterday's session, today's
+    REPL was mid-turn, a plain message was routed to nobody and the 120 s sweep answered "No metro
+    instance took …". `register` was a `setdefault`: the first of a chat stayed its default for the
+    table's life. A live session's heartbeat now takes a dead default over — the chat's unrouted
+    messages waiting in the queue with it — and never displaces a live one (`/sessions` is the user's)."""
+    live = {"today"}
+    r = tg.Router({"1": "yesterday"}, live=lambda: live)
+    r.push({"kind": "message", "text": "also: tg feels unresponsive", "chat_id": "1"}, "1")
+    assert r.queue[0].get("session") is None  # arrived while the chat had no live default
+    r.register("today", "1")
+    assert r.defaults == {"1": "today"} and r.queue[0]["session"] == "today"  # routed from here on, and retroactively
+    r.queue[0]["queued_at"] -= tg.ROUTED_TIMEOUT_S + 1
+    assert r.expired() == []  # routed: it waits for the turn, never the sweep's
+    r.push({"kind": "message", "text": "and again", "chat_id": "1"}, "1")
+    assert r.queue[-1]["session"] == "today"
+    live.add("other")
+    r.register("other", "1")
+    assert r.defaults["1"] == "today"
+    assert [u["text"] for u in r.take("today", client="c1")] == ["also: tg feels unresponsive", "and again"]
+
+
+@pytest.mark.asyncio
+async def test_a_plain_message_mid_turn_reaches_the_live_repl_however_the_default_began(tmp_path: Path) -> None:
+    """End to end on the daemon, the morning of 2026-12-06: `sessions.json` names yesterday's session,
+    today's REPL heartbeats in a turn, a plain message arrives — routed to today's, still queued past
+    the sweep's 120 s, nothing answered in the chat; the turn's end takes it."""
+    store = tg.Store(tmp_path)
+    store.write("sessions.json", {"1": "20261205T014402"})
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "20261206T030005", "metro", "1", busy=True)  # the REPL's heartbeat
+    await d._command_or_queue(d.daemon.shape(wire(1, user=1, chat=1, text="Tg connectivity is up"))[0])
+    (queued,) = d.router.queue
+    assert queued["session"] == "20261206T030005"
+    queued["queued_at"] -= tg.ROUTED_TIMEOUT_S + 200
+    assert d.router.expired() == [] and api.calls == []  # not the sweep's: the turn is still reading nothing, and will
+
+
+@pytest.mark.asyncio
+async def test_a_tap_on_a_button_from_before_a_restart_reaches_its_session(tmp_path: Path) -> None:
+    """The sends are the daemon's state, not its memory: `ask_permission` writes `sent.json`, a rebuilt
+    daemon reads it back — and a tap on the old ask's button routes to the session that posted it. Until
+    2026-12-06 `sent` was memory-only, so every button from before a restart was dead for good."""
+    api = FakeAPI()
+    tg.Store(tmp_path).write("chats.json", {"1": "1"})  # the chat the daemon answers in, as its first message teaches it
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "today", "metro", "1")
+    asked = await d.mcp.call_tool("ask_permission", {"text": "Write x?", "buttons": [["Allow", "allow:call_1"]], "session": "today"})
+    msg_id = asked.structured_content["result"]  # the SDK's result envelope: the tool's string under `result`
+    assert msg_id.isdigit() and d.router.sent == {int(msg_id): "today"}
+    stored = json.loads((tmp_path / "sent.json").read_text())
+    assert stored == {msg_id: "today"}  # string keys on disk: JSON's
+    rebuilt = tg.TelegramDaemon(FakeAPI(), store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    assert rebuilt.router.sent == {int(msg_id): "today"}
+    tap = {"kind": "callback", "data": "allow:call_1", "message_id": int(msg_id), "chat_id": "1"}
+    assert rebuilt.router.route(tap, "1") == "today"  # the old button works
+
+
 # -- Whitelist -------------------------------------------------------------------------------
 
 
@@ -589,23 +648,29 @@ async def test_messages_nobody_takes_are_answered_not_lost(tmp_path: Path) -> No
 async def test_terminal_only_commands_are_refused_before_routing(tmp_path: Path) -> None:
     api = FakeAPI()
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
-    for rec in (
-        d.daemon.shape(wire(1, user=1, chat=1, text="/model"))
-        + d.daemon.shape(wire(2, user=1, chat=1, text="/theme"))
-        + d.daemon.shape(wire(3, user=1, chat=1, text="/effort@mybot"))
-    ):
+    for rec in d.daemon.shape(wire(2, user=1, chat=1, text="/theme")) + d.daemon.shape(wire(3, user=1, chat=1, text="/effort@mybot")):
         await d._command_or_queue(rec)
     assert d.router.queue == []  # nothing reached an instance
     assert [c[1]["text"] for c in api.calls] == [
-        "<code>/model</code> needs the terminal — not available over Telegram.",
         "<code>/theme</code> needs the terminal — not available over Telegram.",
         "<code>/effort</code> needs the terminal — not available over Telegram.",
     ]
     await d._command_or_queue(d.daemon.shape(wire(4, user=1, chat=1, text="/effort low"))[0])  # with an argument: sets directly
     await d._command_or_queue(d.daemon.shape(wire(5, user=1, chat=1, text="/status"))[0])
     await d._command_or_queue(d.daemon.shape(wire(6, user=1, chat=1, text="/theme"))[0])  # bare: the picker
-    assert [u["text"] for u in d.router.queue] == ["/effort low", "/status"] and len(api.calls) == 4
-    assert "/theme" in api.calls[-1][1]["text"] and "/effort" in api.calls[2][1]["text"]
+    assert [u["text"] for u in d.router.queue] == ["/effort low", "/status"] and len(api.calls) == 3
+    assert "/theme" in api.calls[2][1]["text"] and "/effort" in api.calls[1][1]["text"]  # the third refusal, the second
+
+
+@pytest.mark.asyncio
+async def test_a_bare_model_goes_through_to_the_instance(tmp_path: Path) -> None:
+    """`/model` bare is the instance's, not refused: its own fetch of the list with a button a model,
+    a tap routed back to it (`Repl._post_telegram_models`) — the daemon has no provider key, so a
+    picker of its own could never list anything (the user, 2026-12-06)."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    await d._command_or_queue(d.daemon.shape(wire(1, user=1, chat=1, text="/model"))[0])
+    assert [u["text"] for u in d.router.queue] == ["/model"] and api.calls == []  # routed, nothing said by the daemon
 
 
 def test_store_writes_atomically_and_reads_back(tmp_path: Path) -> None:

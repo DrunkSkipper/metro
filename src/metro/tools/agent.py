@@ -255,6 +255,7 @@ class Agent:
                     provider=parent.provider,
                     model=parent.model,
                     fast_model=parent.fast_model,
+                    degenerate_guard=parent.degenerate_guard,
                     system=parent.system + SUBAGENT_PROMPT,
                     session=NullSession(),
                     tools=ToolRegistry(
