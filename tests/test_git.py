@@ -1,0 +1,139 @@
+"""The Git tool against a real repository: every operation is a vetted argv, the read side is free,
+and nothing the model writes reaches git as an option."""
+
+from __future__ import annotations
+
+import asyncio
+import subprocess
+from pathlib import Path
+from typing import Any
+
+from metro.config import Config
+from metro.permissions import PermissionPolicy
+from metro.tools import ReadOnlyView, ToolContext, read_only_call
+from metro.tools.git import Git
+from metro.types import Allow, Ask, Deny, ToolCall
+
+
+def repo(tmp_path: Path) -> tuple[Git, ToolContext]:
+    """A repository with one commit and one uncommitted change; git needs an identity to commit."""
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.email", "t@t"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "config", "user.name", "t"], cwd=tmp_path, check=True)
+    (tmp_path / "a.txt").write_text("one\n")
+    subprocess.run(["git", "add", "-A"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "first"], cwd=tmp_path, check=True)
+    (tmp_path / "a.txt").write_text("one\ntwo\n")
+    return Git(), ToolContext(root=tmp_path, write_roots=[tmp_path])
+
+
+def run(git: Git, ctx: ToolContext, **args: Any):
+    return asyncio.run(git.run(args, ctx))
+
+
+def test_status_is_free_and_the_rest_ask_per_call(tmp_path: Path) -> None:
+    """The measured point of the tool: `git status --short` was the most frequent shell command in a
+    week (4,346 calls, 2026-12-06) and every one asked. The read operations are read-only per call —
+    unasked, and parallel-safe — and the writes ask; `push` asks whatever the mode (the user's rule)."""
+    git, ctx = repo(tmp_path)
+    policy = PermissionPolicy()
+    for op in ("status", "diff", "log", "show"):
+        call = ToolCall("c", "Git", {"operation": op})
+        assert read_only_call(git, call.input) and isinstance(policy.decide(call, git, ctx), Allow)
+    assert not read_only_call(git, {"operation": "branch", "branch": "x"})  # a branch made is a write
+    assert read_only_call(git, {"operation": "branch"})  # the list is a read
+    for op, extra in (("add", {}), ("commit", {"message": "m"}), ("checkout", {"branch": "x"}), ("fetch", {}), ("pull", {}), ("push", {})):
+        call = ToolCall("c", "Git", {"operation": op, **extra})
+        assert not read_only_call(git, call.input), op
+        decision = policy.decide(call, git, ctx)
+        assert isinstance(decision, Ask), op
+    assert isinstance(PermissionPolicy(mode="read-only").decide(ToolCall("c", "Git", {"operation": "push"}), git, ctx), Deny)
+    assert isinstance(PermissionPolicy(mode="read-only").decide(ToolCall("c", "Git", {"operation": "status"}), git, ctx), Allow)
+    # `a` (always, this session) on a `commit` grants the tool by name — and `push` must ask still:
+    # the user's rule is that publishing is their call every time (METRO.md, 2026-12-06)
+    policy.session_grants.add("Git")
+    assert isinstance(policy.decide(ToolCall("c", "Git", {"operation": "commit", "message": "m"}), git, ctx), Allow)
+    push = policy.decide(ToolCall("c", "Git", {"operation": "push"}), git, ctx)
+    assert isinstance(push, Ask), "a session grant never covers `push`"
+
+
+def test_the_operations_on_a_real_repository(tmp_path: Path) -> None:
+    git, ctx = repo(tmp_path)
+    out = run(git, ctx, operation="status")
+    assert "## main" in out.content or ("## master" in out.content and " M a.txt" in out.content and not out.is_error)
+    out = run(git, ctx, operation="diff")
+    assert "+two" in out.content and not out.is_error
+    out = run(git, ctx, operation="log", limit=5)
+    assert "first" in out.content and not out.is_error
+    out = run(git, ctx, operation="add")
+    assert not out.is_error
+    out = run(git, ctx, operation="commit", message="second: the message is one argument")
+    assert not out.is_error, out.content
+    out = run(git, ctx, operation="log", limit=1)
+    assert "second: the message is one argument" in out.content
+    out = run(git, ctx, operation="branch", branch="feature")
+    assert not out.is_error
+    out = run(git, ctx, operation="checkout", branch="feature")
+    assert not out.is_error
+    out = run(git, ctx, operation="branch")
+    assert "feature" in out.content
+    out = run(git, ctx, operation="show")
+    assert "second" in out.content
+
+
+def test_nothing_the_model_writes_reaches_git_as_an_option(tmp_path: Path) -> None:
+    """No shell, and no argument that starts a new option: `-`-leading paths, branches, revisions,
+    remotes and unknown extras are refused before git runs (a ValueError, never a git error)."""
+    git, ctx = repo(tmp_path)
+    for args in (
+        {"operation": "checkout", "branch": "--force"},
+        {"operation": "add", "paths": ["--all"]},
+        {"operation": "show", "rev": "--output=x"},
+        {"operation": "push", "args": {"remote": "--exec=sh"}},
+        {"operation": "log", "limit": 0},
+        {"operation": "status", "args": {"unexpected": 1}},
+        {"operation": "commit", "message": "   "},
+        {"operation": "checkout"},
+        {"operation": "nope"},
+    ):
+        out = run(git, ctx, **args)
+        assert out.is_error and "Git:" in out.content, args
+        assert "[exit" not in out.content, f"{args}: git ran when it should have been refused"
+
+
+def test_commit_message_with_a_quote_and_a_dollar_is_one_argument(tmp_path: Path) -> None:
+    """The reason `commit` is a parameter and never a shell line: whatever the message holds, it is
+    one argv element — no quote to balance, no `$HOME` to expand."""
+    git, ctx = repo(tmp_path)
+    (tmp_path / "b.txt").write_text("b\n")
+    run(git, ctx, operation="add")
+    message = 'fix "the" $HOME `thing`; rm -rf nothing'
+    out = run(git, ctx, operation="commit", message=message)
+    assert not out.is_error
+    subject = subprocess.run(["git", "log", "-1", "--format=%s"], cwd=tmp_path, capture_output=True, text=True, check=True).stdout.strip()
+    assert subject == message
+    assert (tmp_path / "b.txt").exists()
+
+
+def test_a_sub_agent_sees_the_read_operations_alone(tmp_path: Path) -> None:
+    """A sub-agent gets read-only tools only: the mixed tool comes as a view that runs `status` and
+    refuses `push` before it reaches git — never a `git push` through a sub-agent."""
+    git, ctx = repo(tmp_path)
+    view = ReadOnlyView(git)
+    assert view.name == "Git" and read_only_call(view, {"operation": "status"})
+    out = asyncio.run(view.run({"operation": "status"}, ctx))
+    assert not out.is_error
+    before = subprocess.run(["git", "log", "--format=%s"], cwd=tmp_path, capture_output=True, text=True).stdout
+    out = asyncio.run(view.run({"operation": "commit", "message": "never"}, ctx))
+    after = subprocess.run(["git", "log", "--format=%s"], cwd=tmp_path, capture_output=True, text=True).stdout
+    assert out.is_error and "not a read-only operation" in out.content and before == after
+
+
+def test_git_is_registered_with_the_other_tools(tmp_path: Path) -> None:
+    """In the registry beside `Bash`, and sorted by name with the rest: the cached prefix holds."""
+    from metro.app import build_tools
+    from metro.skills import SkillRegistry
+
+    registry = build_tools(Config(), tmp_path, ToolContext(root=tmp_path), SkillRegistry([]))
+    assert "Git" in registry.names() and registry.names() == sorted(registry.names())
+    assert registry.get("Git").name == "Git"  # Claude Code's casing, so hook matchers apply

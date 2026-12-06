@@ -17,7 +17,7 @@ from collections.abc import Iterable, Sequence
 from typing import Any
 
 from metro.auto_mode import AutoModeClassifier
-from metro.tools import Tool, ToolContext
+from metro.tools import Tool, ToolContext, always_asks, read_only_call
 from metro.types import Allow, Ask, Decision, Deny, ToolCall, preview_of
 
 _SEPARATORS = re.compile(r"&&|\|\||;|\n|\r|&|\|")
@@ -244,10 +244,15 @@ class PermissionPolicy:
         return d
 
     def decide(self, call: ToolCall, tool: Tool, ctx: ToolContext) -> Decision:
+        if always_asks(tool, call.input) and self.mode != "read-only" and not _name_match(tool.name, self.allow_tools):
+            # `Git`'s `push`: asks in every mode but read-only (which denies without prompting), under any
+            # session grant — publishing is the user's call every time (their rule); only their own explicit
+            # `allow_tools` entry stands over it. Before the mode: yolo does not publish for them.
+            return Ask(preview_of(tool.name, call.input))
         if self.mode == "yolo":
             return Allow("yolo")
         if self.mode == "read-only":
-            return Allow("read-only") if tool.is_read_only else Deny("read-only mode")
+            return Allow("read-only") if read_only_call(tool, call.input) else Deny("read-only mode")
         name = tool.name
         if _name_match(name, self.deny_tools):
             return Deny("denied by rule (tool)")
@@ -263,7 +268,7 @@ class PermissionPolicy:
             return self._decide_mcp(call, tool)
         if _name_match(name, self.ask_tools):
             return Ask(preview_of(name, call.input))
-        if tool.is_read_only:
+        if read_only_call(tool, call.input):
             return Allow("default")
         return Ask(preview_of(name, call.input))
 
@@ -301,7 +306,7 @@ class PermissionPolicy:
             return Allow("rule")
         if level == "none":
             return Deny("MCP server is not trusted (trust = none)")
-        if tool.is_read_only:
+        if read_only_call(tool, call.input):
             return Allow("default")
         return Ask(preview_of(call.name, call.input))
 

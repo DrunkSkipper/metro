@@ -11,6 +11,7 @@ from metro.render import always_choice
 from metro.tools import ToolContext
 from metro.tools.bash import Bash
 from metro.tools.files import ReadFile, WriteFile
+from metro.tools.git import Git
 from metro.types import Allow, Ask, Deny, ToolCall
 
 bash = Bash()
@@ -282,3 +283,22 @@ def test_docker_s_read_only_queries_are_allowed_and_the_rest_of_docker_asks(tmp_
     ):
         decision = p.decide(call("Bash", command=cmd), bash, ctx)
         assert not isinstance(decision, Allow), cmd
+
+
+def test_push_asks_in_every_mode_but_read_only_and_under_any_grant() -> None:
+    """`Git`'s `push` is the user's call every time (their rule, METRO.md 2026-12-06): an `a` (always,
+    this session) on a `commit` grants the tool by name and still leaves `push` asking — in yolo too.
+    `read-only` denies without prompting, as it does everything; an explicit `allow_tools` entry is
+    the user's own writing and stands ("tools.always_asks")."""
+    git = Git()
+    push = call("Git", operation="push")
+    grant = PermissionPolicy()
+    grant.session_grants.add("Git")
+    assert isinstance(grant.decide(call("Git", operation="commit", message="m"), git, None), Allow)  # the grant covers the rest
+    assert isinstance(grant.decide(push, git, None), Ask)
+    assert isinstance(PermissionPolicy(mode="yolo").decide(push, git, None), Ask)
+    assert isinstance(PermissionPolicy(mode="read-only").decide(push, git, None), Deny)
+    assert isinstance(PermissionPolicy(allow_tools=["Git"]).decide(push, git, None), Allow)
+    assert isinstance(
+        PermissionPolicy(mode="yolo").decide(call("Git", operation="status"), git, None), Allow
+    )  # yolo still yolo for the rest

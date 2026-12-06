@@ -31,7 +31,7 @@ from metro.prompts import (
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
 from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS, wire_messages
 from metro.session import SessionSink
-from metro.tools import Tool, ToolContext, ToolRegistry, summary_of, validate_args
+from metro.tools import Tool, ToolContext, ToolRegistry, read_only_call, summary_of, validate_args
 from metro.types import (
     Allow,
     Ask,
@@ -776,9 +776,9 @@ class AgentLoop:
         for i, reason in blocked.items():
             finished[i] = (ToolOutput(f"Blocked by a PreToolUse hook: {reason}", True, summary="blocked by a hook"), 0.0)
 
-        # read-only tools are parallel-safe; everything else runs sequentially in model order
-        read_only = [i for i in run if tools[i].is_read_only]
-        rest = [i for i in run if not tools[i].is_read_only]
+        # read-only calls are parallel-safe; everything else runs sequentially in model order
+        read_only = [i for i in run if read_only_call(tools[i], calls[i].input)]
+        rest = [i for i in run if not read_only_call(tools[i], calls[i].input)]
         if read_only:
             await asyncio.gather(*(one(i) for i in read_only))
         for i in rest:

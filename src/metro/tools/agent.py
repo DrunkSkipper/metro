@@ -24,7 +24,7 @@ from metro.loop import MAX_TURNS_REACHED, AgentLoop
 from metro.prompts import BUDGET_NOTE, SUBAGENT_PROMPT
 from metro.provider import ProviderError
 from metro.session import NullSession
-from metro.tools import ToolContext, ToolOutput, ToolRegistry, schema, summary_of, truncate
+from metro.tools import ReadOnlyView, ToolContext, ToolOutput, ToolRegistry, schema, summary_of, truncate
 from metro.types import (
     LoopError,
     PermissionRequest,
@@ -258,9 +258,14 @@ class Agent:
                     degenerate_guard=parent.degenerate_guard,
                     system=parent.system + SUBAGENT_PROMPT,
                     session=NullSession(),
+                    # read-only, and never a sub-agent of its own. A mixed tool (Git: `status` reads,
+                    # `push` does not) comes as a view that runs its read-only operations and refuses the rest —
+                    # `is_read_only` alone would either hand a sub-agent `git push` or take `git status` away
                     tools=ToolRegistry(
-                        t for t in parent.tools if t.is_read_only and t.name != self.name
-                    ),  # read-only, and never a sub-agent of its own
+                        ReadOnlyView(t) if callable(getattr(t, "is_read_only_call", None)) and not t.is_read_only else t
+                        for t in parent.tools
+                        if (t.is_read_only or callable(getattr(t, "is_read_only_call", None))) and t.name != self.name
+                    ),
                     permissions=policy,
                     context=dataclasses.replace(ctx, read_files={}, read_texts={}),  # its reads are not the parent's:
                     # the read-before-write guard must not pass on a file the parent never saw

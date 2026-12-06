@@ -154,6 +154,58 @@ class Tool(Protocol):
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput: ...
 
 
+def read_only_call(tool: Tool, args: dict[str, Any]) -> bool:
+    """Is this *call* read-only? A tool with mixed operations (git: `status` reads, `push` does not)
+    declares them with `is_read_only_call(args)`; one without it is read-only as a whole or not at
+    all. The one answer the policy, the loop's parallel grouping and the sub-agent's tool view share
+    (2026-12-06) — never three readings of `is_read_only` drifting apart."""
+    fn = getattr(tool, "is_read_only_call", None)
+    return bool(fn(args)) if callable(fn) else bool(tool.is_read_only)
+
+
+def always_asks(tool: Tool, args: dict[str, Any]) -> bool:
+    """Does this *call* ask whatever the rules and grants say? A tool declares its own with
+    `always_asks(args)`: `Git`'s `push` (the user's rule — publishing is their call every time, so an
+    `a` (always, this session) on a `commit` never covers a `push`, METRO.md 2026-12-06). Only an
+    explicit allow rule (`allow_tools`) may still stand over it: that is the user's own writing."""
+    fn = getattr(tool, "always_asks", None)
+    return bool(fn(args)) if callable(fn) else False
+
+
+class ReadOnlyView:
+    """A mixed tool as a sub-agent sees it: its read-only operations run, every other one is refused
+    before it reaches the tool — a sub-agent gets read-only tools only (`Agent`), and `git push` is not
+    read-only whatever the mode. Holds the real tool: same name, same schema, so the model is offered
+    the same contract."""
+
+    def __init__(self, tool: Tool) -> None:
+        self._tool = tool
+
+    @property
+    def name(self) -> str:
+        return self._tool.name
+
+    @property
+    def description(self) -> str:
+        return self._tool.description
+
+    @property
+    def input_schema(self) -> dict[str, Any]:
+        return self._tool.input_schema
+
+    is_read_only = False  # as a whole it is not: read_only_call decides per call
+
+    def is_read_only_call(self, args: dict[str, Any]) -> bool:
+        return read_only_call(self._tool, args)
+
+    async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
+        if not read_only_call(self._tool, args):
+            what = args.get("operation", "this operation")
+            refused = f"{self.name}: {what} is not a read-only operation — a sub-agent may only read"
+            return ToolOutput(refused, True, summary="refused: not read-only")
+        return await self._tool.run(args, ctx)
+
+
 class ToolRegistry:
     def __init__(self, tools: Sequence[Tool] = ()) -> None:
         self._tools: dict[str, Tool] = {t.name: t for t in tools}
@@ -188,11 +240,14 @@ class ToolRegistry:
 
 __all__ = [
     "Probe",
+    "ReadOnlyView",
     "Tool",
     "ToolContext",
     "ToolRegistry",
     "ToolSpec",
+    "always_asks",
     "probe",
+    "read_only_call",
     "schema",
     "summary_of",
     "truncate",
