@@ -797,7 +797,7 @@ class Repl:
             *rows,
             ("", "  "),
             (colour, text),
-            (dim, " · Shift+Tab cycles · Ctrl-O transcript · Ctrl-T effort · /help"),
+            (dim, " · Shift+Tab cycles · Ctrl-O transcript · Ctrl-T effort · Ctrl-S sound · /help"),
         ]
 
     def _cycle_permission_mode(self) -> None:
