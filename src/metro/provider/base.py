@@ -8,7 +8,7 @@ import random
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Protocol, runtime_checkable
 
-from metro.types import Message, ProviderEvent, ToolSpec
+from metro.types import Message, ModelInfo, ProviderEvent, ToolSpec
 
 
 class ProviderError(Exception):
@@ -41,6 +41,8 @@ class Provider(Protocol):
         max_tokens: int,
         on_text: Callable[[str], None] | None = None,
     ) -> Message: ...
+
+    async def list_models(self) -> list[ModelInfo]: ...
 
 
 def backoff_delay(attempt: int, *, base: float = 1.0, cap: float = 30.0) -> float:

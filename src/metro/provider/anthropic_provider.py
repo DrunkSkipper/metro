@@ -7,6 +7,7 @@ the iterator, which `map_sdk_error` turns into metro's retryable / fatal classes
 
 from __future__ import annotations
 
+import asyncio
 import copy
 from collections.abc import AsyncIterator, Callable, Sequence
 from typing import Any
@@ -20,6 +21,7 @@ from metro.types import (
     Message,
     MessageDone,
     MessageStart,
+    ModelInfo,
     ProviderEvent,
     Role,
     StopReason,
@@ -110,6 +112,10 @@ def to_sdk_messages(messages: Sequence[Message], *, cache_last: bool) -> list[di
 def to_sdk_tools(tools: Sequence[ToolSpec]) -> list[dict[str, Any]]:
     # sorted by name: deterministic order keeps the cached prefix (tools render before system)
     return [{"name": t.name, "description": t.description, "input_schema": t.input_schema} for t in sorted(tools, key=lambda t: t.name)]
+
+
+LIST_MODELS_PAGE = 100
+LIST_MODELS_TIMEOUT = 10.0
 
 
 class AnthropicProvider:
@@ -255,6 +261,36 @@ class AnthropicProvider:
         except Exception as e:
             raise map_sdk_error(e) from e
         return message_from_sdk(msg)
+
+    async def list_models(self) -> list[ModelInfo]:
+        """The endpoint's models — the Models API, `GET {base_url}/v1/models`, which is what the SDK's
+        `models.list()` calls: Z.ai serves it on its Anthropic-compatible base (probed 2026-12-06:
+        thirteen ids, Bearer, the same client). Newest released first. Pages are followed while one
+        comes back full, the cursor its last id: Z.ai paginates in camelCase (`hasMore`, `lastId`),
+        which the SDK does not read, so `has_more` and `last_id` are None there."""
+        found: dict[str, ModelInfo] = {}
+        after: str | None = None
+        try:
+            while True:
+                page = await asyncio.wait_for(
+                    self._client.models.list(limit=LIST_MODELS_PAGE, **({"after_id": after} if after else {})),
+                    timeout=LIST_MODELS_TIMEOUT,
+                )
+                for m in page.data:
+                    found[m.id] = ModelInfo(
+                        id=m.id,
+                        name=str(getattr(m, "display_name", "") or ""),
+                        created_at=str(getattr(m, "created_at", "") or ""),
+                    )
+                last = page.data[-1].id if page.data else None
+                if page.has_more is False or not last or len(page.data) < LIST_MODELS_PAGE or last == after:
+                    break
+                after = last
+        except TimeoutError:
+            raise ProviderError(f"model list: no answer in {LIST_MODELS_TIMEOUT:.0f}s") from None
+        except Exception as e:
+            raise map_sdk_error(e) from e
+        return sorted(found.values(), key=lambda m: (m.created_at, m.id), reverse=True)
 
 
 __all__ = [

@@ -106,6 +106,20 @@ async def test_round_trip_through_real_store(tmp_path: Path) -> None:
     assert meta.model == "fake" and meta.frontend == "terminal"
 
 
+def test_a_model_record_is_what_the_session_shows_and_resumes_on(tmp_path: Path) -> None:
+    """`/model <id>` appends a `model` record: the list shows the model the session ended on, not the
+    header's, and the dump says each time it changed — a new record type, so an older transcript still
+    replays (2026-12-06)."""
+    store = SessionStore.create(cwd=tmp_path, model="first", provider="fake", system_prompt="sys")
+    store.append("turn_start", turn=1)
+    store.append("model", model="second")
+    store.append("model", model="third")
+    store.close()
+    meta = scan_session(store.path)
+    assert meta is not None and meta.model == "third"
+    assert "--- model: second\n--- model: third" in dump(read_records(store.path))
+
+
 def test_replay_applies_compaction_and_repair_fixes_orphans(tmp_path: Path) -> None:
     base = [
         {"type": "message", "id": "u1", "role": "user", "content": [{"type": "text", "text": "a"}]},

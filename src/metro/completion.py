@@ -46,7 +46,7 @@ class Sources:
     arg_hints: dict[str, str]  # command → " [level]": shown after the name, never inserted
     skills: Callable[[], Choices]  # (qualified name, description)
     sessions: Callable[[], Choices]  # (id, summary) for /resume
-    models: Callable[[], Sequence[str]]  # for /model
+    models: Callable[[], Choices]  # (id, name) for /model
     levels: Sequence[str]  # for /effort
     keys: Sequence[str] = ("vi", "emacs")  # for /keys
     themes: Sequence[str] = tuple(BUILT_INS)  # for /theme
@@ -98,7 +98,7 @@ class SlashCompleter(Completer):
         if command == "resume":
             return [("latest", "the newest session for this directory"), *s.sessions()]
         if command == "model":
-            return [(model, "") for model in s.models()]
+            return list(s.models())
         return []
 
 

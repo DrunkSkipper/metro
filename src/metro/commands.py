@@ -47,7 +47,7 @@ COMMANDS = (
 
 ARG_HINTS = {
     "compact": " [focus]",
-    "model": " <id>",
+    "model": " [id|refresh]",
     "resume": " [name|id]",
     "mcp": " [reload]",
     "save": " <name>",
@@ -71,7 +71,7 @@ COMMAND_HELP = {
     "usage": "tokens, cost and context so far",
     "skills": "list the loaded skills",
     "permissions": "the permission mode and the session grants",
-    "model": "show or set the model id",
+    "model": "list the endpoint's models; <id> sets the model, refresh asks the endpoint again",
     "reload": "reload instructions, memory index and skills",
     "retry": "run the last prompt again",
     "sessions": "recent sessions for this directory (all: every one, with its directory)",

@@ -11,6 +11,7 @@ from pathlib import Path
 
 from metro import __version__
 from metro.auto_mode import AutoModeClassifier
+from metro.catalog import ModelCatalog
 from metro.compact import Compactor
 from metro.config import SCRATCH, Config, ProviderConfig, cwd_trusted, metro_config_paths, metro_dir
 from metro.hooks import Hooks
@@ -51,6 +52,7 @@ class Runtime:
     hooks: Hooks | None = None  # Claude Code's lifecycle hooks; None with --no-hooks
     trusted: bool = True  # the project's executable config loads (cwd_trusted): the gate `reload_mcp` keeps
     hook_notes: list[str] = field(default_factory=list)  # malformed settings entries, start notes
+    catalog: ModelCatalog | None = None  # the provider's models for /model: kept five minutes, one fetch at a time
     _closed: bool = False  # aclose() ran: a second call is a no-op (a frontend's second finally, a test)
 
     async def connect_mcp(self) -> list[str]:
@@ -280,6 +282,7 @@ def build_runtime(
         ),
         context=ctx,
         max_turns=cfg.max_turns,
+        degenerate_guard=cfg.degenerate_guard,
         max_tokens=pc.max_tokens,
         prices=cfg.prices,
         messages=messages,
@@ -290,8 +293,10 @@ def build_runtime(
         keep_results_turns=cfg.keep_results_turns,
     )
     attach_agent(loop.tools, loop)
+    list_models = getattr(provider, "list_models", None)  # a provider that lists none leaves /model its configured names
     return Runtime(
         cfg=cfg,
+        catalog=ModelCatalog(list_models) if callable(list_models) else None,
         trusted=trusted,
         cwd=cwd,
         provider=provider,
@@ -343,6 +348,8 @@ def resume_runtime(
     if last is not None:
         rt.loop.context_used = last.usage.next_context
     rt.loop.turn = meta.turns
+    if meta.model and meta.model != rt.loop.model:
+        rt.loop.model = meta.model  # the session's last `/model <id>`: `--resume` — a restart's successor too — comes back on it
     rt.loop.usage = Usage(
         input_tokens=max(0, meta.tokens_in - meta.cache_read),
         cache_read_input_tokens=meta.cache_read,

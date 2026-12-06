@@ -296,6 +296,10 @@ class Config:
     effort: str | None = None  # overrides the provider's effort
     permission_mode: str = "auto"  # auto | ask | yolo
     max_turns: int | None = None  # None = no cap on API turns per user turn (Ctrl-C is the brake)
+    # Off by default. On, a stream repeating a line or phrase back to back ends the turn (`degenerate
+    # output`) with the text before the loop kept — but no recorded stream ever looped (2026-12-06:
+    # the degeneration the user saw was random generation, which no repetition rule sees).
+    degenerate_guard: bool = False
     max_agents: int = 4  # sub-agents (the Agent tool) running at a time; more wait their turn
     max_agent_turns: int = DEFAULT_MAX_TURNS  # steps a sub-agent may take at most: the ceiling on its `max_turns`
     no_mcp: bool = False

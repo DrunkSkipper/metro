@@ -203,6 +203,10 @@ def scan_session(path: Path) -> SessionMeta | None:
         elif r.get("type") == "message" and not meta.first_prompt and r.get("role") == "user":
             first = next((b.get("text") for b in r.get("content", []) if b.get("type") == "text"), "")
             meta.first_prompt = " ".join(str(first).split())[:80]
+        elif r.get("type") == "model":
+            meta.model = str(
+                r.get("model") or meta.model
+            )  # the last `/model <id>`: what the session ended on, and what a resume comes back on
         if r.get("ts"):
             meta.last_ts = str(r["ts"])
     return meta
@@ -317,6 +321,8 @@ def dump(records: list[dict[str, Any]]) -> str:
             lines.append(f"--- turn {rec.get('turn')} · error · {rec.get('message')}")
         elif kind == "hook_error":
             lines.append(f"--- {rec.get('event')} hook · {rec.get('message')}")
+        elif kind == "model":
+            lines.append(f"--- model: {rec.get('model')}")
         elif kind == "compaction":
             lines.append(f"--- compacted: {len(rec.get('summarized_ids') or [])} message(s) summarized")
     return "\n".join(lines)

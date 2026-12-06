@@ -192,6 +192,40 @@ def make_provider(recorder: Recorder, **kw: Any) -> AnthropicProvider:
     return AnthropicProvider(api_key="test-key", http_client=client, **kw)
 
 
+async def test_list_models_reads_the_models_api_in_pages() -> None:
+    """`GET {base}/v1/models` — the Models API on the provider's own base — a page of 100, then the
+    rest: Z.ai paginates in camelCase (`hasMore`, `lastId`), which the SDK does not read, so the cursor
+    is the last id of a full page and a short page ends it. Newest released first."""
+    asked: list[tuple[str, dict[str, str]]] = []
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        asked.append((request.url.path, dict(request.url.params)))
+        ids = range(100) if "after_id" not in request.url.params else range(100, 103)
+        data = [
+            {
+                "type": "model",
+                "id": f"m{i:03d}",
+                "display_name": f"Model {i}",
+                "created_at": f"2025-{1 + i % 12:02d}-{1 + i % 28:02d}T00:00:00Z",
+            }
+            for i in ids
+        ]
+        return httpx2.Response(200, json={"data": data, "hasMore": True, "firstId": data[0]["id"], "lastId": data[-1]["id"]})
+
+    provider = AnthropicProvider(api_key="test-key", http_client=DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handler)))
+    models = await provider.list_models()
+    assert asked == [("/v1/models", {"limit": "100"}), ("/v1/models", {"limit": "100", "after_id": "m099"})]
+    assert len(models) == 103 and (models[0].id, models[0].name) == ("m083", "Model 83")  # the latest release date in the data
+    assert all(models[i].created_at >= models[i + 1].created_at for i in range(len(models) - 1))
+
+
+async def test_list_models_turns_the_endpoint_s_refusal_into_a_provider_error() -> None:
+    down = httpx2.MockTransport(lambda request: httpx2.Response(500, json={"error": {"type": "api_error"}}))
+    provider = AnthropicProvider(api_key="test-key", http_client=DefaultAsyncHttpxClient(transport=down))
+    with pytest.raises(ProviderError):
+        await provider.list_models()
+
+
 async def drain(provider: AnthropicProvider, **kw: Any) -> tuple[list[Any], MessageDone]:
     events = []
     async for ev in provider.stream(

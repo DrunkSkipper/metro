@@ -34,7 +34,7 @@ def sources(**over: object) -> Sources:
         "arg_hints": {"effort": " [level]"},
         "skills": lambda: [("review-full", "full review")],
         "sessions": lambda: [("abc123", "3 turns · fix the bug")],
-        "models": lambda: ["glm-5.4", "glm-5.3-flash"],
+        "models": lambda: [("glm-5.4", "GLM-5.4"), ("glm-5.3-flash", "the fast one")],
         "levels": ("low", "medium", "high"),
     }
     return Sources(**{**base, **over})  # type: ignore[arg-type]
@@ -73,10 +73,11 @@ def test_second_word_completes_argument_values() -> None:
     got = complete("/queue c")
     assert [g[0] for g in got] == ["clear"] and got[0][3] == "drop the queued inputs"
     assert [g[0] for g in complete("/resume ")] == ["latest", "abc123"]
-    assert [g[0] for g in complete("/model g")] == [
-        "glm-5.4",
-        "glm-5.3-flash",
-    ]  # the sources' order
+    got = complete("/model g")
+    assert [(g[0], g[3]) for g in got] == [
+        ("glm-5.4", "GLM-5.4"),
+        ("glm-5.3-flash", "the fast one"),
+    ]  # the sources' order, the name as its meta
     assert complete("/effort x") == []  # no value matches
 
 
