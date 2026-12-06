@@ -7,8 +7,8 @@ import asyncio
 from prompt_toolkit.formatted_text import fragment_list_to_text
 
 from metro.theme import MONOKAI, Theme
-from metro.transcript import ViewerCache
 from metro.types import Message, Role, TextBlock, user_message
+from metro.viewer import ViewerCache
 
 
 class _Printer:

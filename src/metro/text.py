@@ -2,7 +2,7 @@
 markdown reduced to plain lines, rich's markdown dressed in the theme, and a user message split
 into the typed words and the hooks' context.
 
-Pure functions over strings, shared by the `Printer` (`render.py`), the transcript viewer
+Pure functions over strings, shared by the `Printer` (`render.py`), the transcript's rows
 (`transcript.py`) and Telegram's converter: nothing here writes to a terminal.
 """
 

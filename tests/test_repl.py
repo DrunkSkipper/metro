@@ -334,7 +334,7 @@ async def test_exit_line_says_how_to_resume_and_the_apps_wait_like_vim(tmp_path:
     assert (repl.pt.app.timeoutlen, repl.pt.app.ttimeoutlen) == (KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT)
     from prompt_toolkit.application import Application
 
-    from metro.transcript import show_transcript
+    from metro.viewer import show_transcript
 
     seen: list[Application[None]] = []
 
@@ -3026,8 +3026,9 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     is exactly `render_transcript_lines` over the whole list with the thinking (the gaps render on
     demand, under a dim row saying how much is still coming), and the open poll (0.4 s) is a key
     compare, not a re-render."""
-    from metro.transcript import VIEWER_TAIL, render_transcript_lines, rich_color_system, tool_outcomes
+    from metro.transcript import render_transcript_lines, rich_color_system, tool_outcomes
     from metro.types import Role, TextBlock, Usage, user_message
+    from metro.viewer import VIEWER_TAIL
 
     # a resumed session past the tail: the warm-up renders the newest VIEWER_TAIL, nothing older
     many = [user_message(f"q{i}") for i in range(VIEWER_TAIL + 10)]

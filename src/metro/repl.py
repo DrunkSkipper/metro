@@ -14,7 +14,7 @@ erases the input block on accept — under `scroll = metro`, the default, the co
 window over the message list instead, and the wheel and the scrolling keys are metro's; under
 `--scroll terminal` the prompt never asks for mouse reporting and the wheel is the terminal's,
 scrolling its own scrollback); Ctrl-O opens the full transcript on the alternate screen
-(`transcript.py`); Ctrl-T floats the effort slider (`widgets.py`) over the input block — modal
+(`viewer.py`); Ctrl-T floats the effort slider (`widgets.py`) over the input block — modal
 while open: h / l / arrows move, Enter sets, Esc cancels, every other key is swallowed. Typing
 `/` completes commands, skills and argument values (`commands.py`, `completion.py`): a list of up
 to `COMPLETION_ROWS` rows between the thinking row and the input's upper rule, which pushes the
@@ -90,13 +90,11 @@ from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
 from metro.tools.skill import SkillTool
 from metro.transcript import (
-    ViewerCache,
     echo_lines,
     markdown_lines,
     note_lines,
     render_transcript_lines,
     rich_color_system,
-    show_transcript,
     tool_outcomes,
     tool_paths,
     tool_results,
@@ -117,6 +115,7 @@ from metro.types import (
     TurnStep,
     UserInjected,
 )
+from metro.viewer import ViewerCache, show_transcript
 from metro.widgets import ANSWER_ROWS, agents_menu, answer_box, effort_slider
 
 _EXIT = object()
@@ -149,7 +148,20 @@ def startable(root: Path) -> str | None:
     restart into it is refused. Every module the REPL pulls in lazily (`cli.py` imports them on the
     verb) is named: `metro.cli` alone would pass a syntax error in `repl.py`, the file self-changes
     touch most."""
-    modules = ("cli", "repl", "layout", "commands", "completion", "widgets", "mouse", "transcript", "render", "doctor", "telegram_ui")
+    modules = (
+        "cli",
+        "repl",
+        "layout",
+        "commands",
+        "completion",
+        "widgets",
+        "mouse",
+        "transcript",
+        "viewer",  # since 2026-12-06: the Ctrl-O viewer, split out of transcript — a broken tree must be refused
+        "render",
+        "doctor",
+        "telegram_ui",
+    )
     code = "import " + ", ".join(f"metro.{m}" for m in modules)
     try:
         done = subprocess.run([sys.executable, "-c", code], cwd=root, capture_output=True, text=True, timeout=120)
@@ -308,7 +320,7 @@ class Repl:
         self._echoed: list[str] = []  # under `metro`: inputs echoed before their message is in the list
         self._shell_at: set[int] = set()  # the message index each `! command`'s output precedes: the prompt's dim copy is left out
         # the Ctrl-O viewer's rows per message (thinking included), warmed in the background from the
-        # end backwards (`transcript.ViewerCache`); its callbacks read the runtime and the printer as
+        # end backwards (`viewer.ViewerCache`); its callbacks read the runtime and the printer as
         # they are — both change under it (a swap, `/theme`)
         self.viewer = ViewerCache(messages=lambda: self.rt.loop.messages, printer=lambda: self.printer, stopping=lambda: self.exiting)
         self.printer = Printer(

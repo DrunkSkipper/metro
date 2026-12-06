@@ -1,6 +1,6 @@
 """The mouse wheel, read by metro before prompt_toolkit's own mouse handling.
 
-The Ctrl-O viewer (`transcript.py`) asks the terminal for mouse reporting while it runs, and so does
+The Ctrl-O viewer (`viewer.py`) asks the terminal for mouse reporting while it runs, and so does
 the REPL's prompt under `scroll = metro` (the default: the conversation window above the block takes
 the notches). Under `--scroll terminal` the prompt does not ask: there the wheel is the terminal's own
 and scrolls its scrollback (tmux with `mouse on` scrolls the pane's history), and selecting text
