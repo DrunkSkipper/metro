@@ -82,6 +82,7 @@ from metro.prompts import own_checkout
 from metro.recap import recap_lines, turn_recaps
 from metro.render import Printer, always_choice
 from metro.session import SessionError, find_session, format_usage, list_sessions
+from metro.sound import ATTENDED_S, muted, play, set_muted
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
 from metro.telegram_api import code_span
 from metro.telegram_ui import MCPBus, TelegramInbox, telegram_daemon_url
@@ -294,6 +295,7 @@ class Repl:
             effort=pc.effort,
             mode=cfg.permission_mode,
             ctx_limit=pc.context_limit,
+            muted=muted(),  # the file's: a restart keeps the mute, and the toolbar says so from the first frame
         )
         if self.restart_effort in EFFORT_LEVELS:
             # a restart's successor starts at the effort the user had picked live, not the file's default
@@ -341,6 +343,8 @@ class Repl:
         self.turn_task: asyncio.Task | None = None
         self.in_shell = False  # a `! command` is running: the turn task is not the loop's yet
         self.btw_tasks: set[asyncio.Task[None]] = set()  # side questions beside a turn
+        self.sounds: set[asyncio.Task[None]] = set()  # the cues in flight, never on a turn's path
+        self.sound_pending: str | None = None  # the cue a running turn owes at its end ("error"), or None
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
         self.turn_origin = "terminal"  # where the running turn's prompt came from: its asks and its answer go back there
         self.telegram: TelegramInbox | None = None  # the REPL's ear on the daemon, when one is configured
@@ -555,6 +559,10 @@ class Repl:
         @kb.add("c-t")
         def _ctrl_t(event: Any) -> None:
             self._toggle_effort_slider()
+
+        @kb.add("c-s")
+        def _ctrl_s(event: Any) -> None:
+            self._toggle_sound()  # the mute, kept across restarts: a row says which way it went
 
         # the sub-agent menu, a popup over the input: Ctrl-A, /agents or ↓ on the empty prompt opens
         # it; j / k move the pick (off the top: closed), Enter opens that sub-agent's transcript,
@@ -1454,6 +1462,7 @@ class Repl:
             if to_terminal:
                 self.pending = req  # the question is a layout row right above the input (see _prompt_message)
                 self._invalidate()
+                self._cue("ask")  # the ask's cue, unless the user is here
             return await req.future
         finally:
             if posted is not None:
@@ -1737,6 +1746,7 @@ class Repl:
         except (EOFError, KeyboardInterrupt):
             raise _ExitSignal from None
         self._draft = ""
+        self.cfg.sound.last_key = time.monotonic()  # the prompt returned: the user is here — a turn ending within `ATTENDED_S` is watched
         if result is _EXIT:
             raise _ExitSignal
         if result is _RESTART:
@@ -2075,18 +2085,26 @@ class Repl:
                 if isinstance(ev, TurnFinished) and ev.cancelled:
                     self.exit_code = 130
                     self.turn_cancelled = True
+                    self.sound_pending = None  # a cancelled turn is the user's own doing: no cue
                     if self.printer.silent and not any(m.role is Role.ASSISTANT for m in loop.messages[first:]):
                         # cut before a message landed — only thought, or nothing: the list closes no turn, so the
                         # window would show the prompt alone (the user, 2026-12-06). The line is kept for it, as
                         # the printed REPL prints it.
                         self.printer.note(self.printer._usage_line(ev))
+                elif isinstance(ev, TurnFinished):
+                    # owed at the turn's end, unless the user was here all along — and never over an
+                    # error: the loop yields its `LoopError` first and `TurnFinished` after (loop.py)
+                    self.sound_pending = self.sound_pending or "turn_end"
                 elif isinstance(ev, LoopError):
                     self.exit_code = 1
+                    if to_chat:
+                        failure = ev.message
+                    self.sound_pending = "error"
                 if to_chat:
                     if isinstance(ev, TextDelta):
                         said.append(ev.text)
                     elif isinstance(ev, LoopError):
-                        failure = ev.message
+                        pass  # the failure was taken above, with the cue
                     elif isinstance(ev, TurnFinished) and ev.cancelled:
                         failure = "cancelled"
                 if isinstance(ev, UserInjected):  # its message is in the list now: its pending echo goes, the others stay
@@ -2102,6 +2120,9 @@ class Repl:
         finally:
             ticker.cancel()
             self.printer.close_calls()  # a turn that died in the handler leaves its ●s to no one
+            cue = self.sound_pending
+            self.sound_pending = None
+            self._cue(cue)  # at the turn's end: a turn's end or an error, never a cancel
             if (
                 not self.metro_scroll and loop.turn
             ):  # under `terminal`: the ledger after the usage line; the window renders it from the list
@@ -2317,6 +2338,44 @@ class Repl:
             self._set_effort(args.strip())
             self.printer.message(f"effort: {self.model.effort} (applies from the next request)")
         return False
+
+    async def _cmd_sound(self, args: str) -> bool:
+        """The cues, and the mute (the user, 2026-12-06: "rework sound capability from hook to harness
+        natural feature, together with mute ability"). `/sound off` writes `~/.metro/sound-muted` — a
+        file, so a restart keeps it; `/sound on` removes it. `[sound]` in the config names the files."""
+        arg = args.strip()
+        if arg in ("on", "off"):
+            self._set_muted(arg == "off")
+        state = "muted" if muted() else ("on" if self.cfg.sound.enabled else "off ([sound] enabled = false)")
+        self.printer.message(f"sound: {state}")
+        if not muted() and self.cfg.sound.enabled:
+            for event in ("turn_end", "ask", "error"):
+                name = self.cfg.sound.files.get(event, "")
+                self.printer.message(f"  {event}: {name.rsplit('/', 1)[-1] if name else 'the terminal bell'}")
+            self.printer.message(f"  a turn answered within {ATTENDED_S:.0f}s of your last key is being watched: no cue")
+        self.printer.message("  /sound on|off · Ctrl-S")
+        return False
+
+    def _cue(self, event: str | None) -> None:
+        """The cue, in a task of its own — never on a turn's or an ask's path, and never a fault there:
+        `play` answers None when nothing is to sound (muted, watched, off), and the task is dropped when
+        done so the set never grows."""
+        if event is None:
+            return
+        task = play(event, self.cfg.sound)
+        if task is None:
+            return
+        self.sounds.add(task)
+        task.add_done_callback(self.sounds.discard)
+
+    def _set_muted(self, on: bool) -> None:
+        set_muted(on)
+        self.model.muted = on  # the toolbar's 🔇
+        self.printer.note("  sound muted" if on else "  sound on")
+        self._invalidate()
+
+    def _toggle_sound(self) -> None:
+        self._set_muted(not muted())
 
     async def _cmd_keys(self, args: str) -> bool:
         mode = args.strip() or self.cfg.editing_mode
@@ -2797,6 +2856,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "compact": Repl._cmd_compact,
     "queue": Repl._cmd_queue,
     "effort": Repl._cmd_effort,
+    "sound": Repl._cmd_sound,
     "keys": Repl._cmd_keys,
     "theme": Repl._cmd_theme,
     "agents": Repl._cmd_agents,

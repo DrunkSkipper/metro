@@ -75,6 +75,7 @@ class StatusModel:
     queued: int = 0  # inputs waiting behind the running turn
     mcp_ok: int = 0
     mcp_total: int = 0
+    muted: bool = False  # sound muted (`/sound off`, Ctrl-S): a 🔇 in the toolbar, so the state is on screen
 
     def set_activity(self, text: str | None) -> None:
         if text != self.activity:
@@ -254,6 +255,8 @@ def segments(m: StatusModel) -> list[Seg]:
     if m.cost_usd:
         segs += [Seg(" ", "dim"), Seg(f"${m.cost_usd:.4f}", "dim")]
     segs += [Seg(" ", "dim"), Seg(m.mode, "red" if m.mode == "yolo" else "dim")]
+    if m.muted:
+        segs.append(Seg(" 🔇", "yellow"))
     if m.mcp_total:
         ok = "dim" if m.mcp_ok == m.mcp_total else "yellow"
         segs += [Seg(" ", "dim"), Seg(f"mcp {m.mcp_ok}/{m.mcp_total}", ok)]

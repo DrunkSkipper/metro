@@ -8,6 +8,7 @@ import os
 import re
 import shutil
 import sys
+import time
 from collections.abc import AsyncIterator, Callable
 from dataclasses import replace
 from pathlib import Path
@@ -15,7 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from conftest import AllowAll, Call, FakeProvider, FakeTool, Hold, Say, Tty, collect, driver
+from conftest import AllowAll, Call, Fail, FakeProvider, FakeTool, Hold, Say, Tty, collect, driver
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.layout import ConditionalContainer
@@ -25,6 +26,7 @@ from metro.app import build_runtime, resume_runtime
 from metro.commands import from_telegram, parse_shell, parse_slash, shell_body, telegram_echo
 from metro.config import EFFORT_LEVELS, Config, load_config
 from metro.layout import GLYPH
+from metro.provider import ProviderError
 from metro.repl import Repl
 from metro.session import find_session, list_sessions, read_records, scan_session
 from metro.status import StatusTheme, render_toolbar
@@ -3283,3 +3285,113 @@ async def test_a_telegram_prompt_is_marked_for_the_model_and_shown_unmarked(tmp_
     assert len(fake.requests) == 1 and repl.rt.provider.effort == "low"
     # a prompt that joins a turn carries the mark the same way: `from_telegram` is idempotent
     assert from_telegram(from_telegram("x")) == "[from telegram] x" and telegram_echo("plain") is None
+
+
+@pytest.fixture
+def cues(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """Each cue recorded by name, nothing on a speaker: `_play` is the recorder, metro's home the test's own."""
+    from metro import sound as snd
+
+    seen: list[str] = []
+
+    async def record(name: str) -> None:
+        seen.append(name)
+
+    monkeypatch.setenv("METRO_DIR", str(tmp_path))
+    monkeypatch.setattr(snd, "_play", record)
+    return seen
+
+
+async def test_a_turn_s_end_and_an_error_sound_unless_watched_or_muted(tmp_path: Path, cues: list[str]) -> None:
+    """The cues ride metro's own events (the user, 2026-12-06: "rework sound capability from hook to
+    harness natural feature"): a turn's end plays `turn_end`, a `LoopError` plays `error`, a cancelled
+    turn plays nothing. A turn that ended within `ATTENDED_S` of the prompt's return is being watched —
+    no cue; a muted session (`~/.metro/sound-muted`) plays nothing at all. Each case its own Repl and
+    its own script: a spent fake is a retry to the loop (a dead fake, not a dead endpoint)."""
+    from metro import sound as snd
+
+    async def settled() -> None:
+        for _ in range(6):
+            await asyncio.sleep(0)
+
+    async def run(script: list, *, key_age: float, prompt: str = "go") -> ScriptedRepl:
+        cfg = replace(Config(), no_hooks=True)
+        rt = build_runtime(cfg, tmp_path, provider=FakeProvider(script))
+        repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+        repl.cfg.sound.last_key = time.monotonic() - key_age
+        repl._start_turn(prompt)
+        await repl._wait_idle()
+        await settled()
+        return repl
+
+    # watched: the prompt returned this instant, and the turn ended at once
+    await run([Say("hi")], key_age=0)
+    assert cues == []  # the user is here
+
+    # unwatched: the key was a minute ago
+    await run([Say("hi")], key_age=60)
+    assert cues == [snd.DEFAULT_SOUNDS["turn_end"]]
+
+    # an error: the error's cue, watched or not — and it is not overwritten by the turn's own end
+    await run([Fail(ProviderError("endpoint down"))], key_age=0)
+    assert cues == [snd.DEFAULT_SOUNDS["turn_end"], snd.DEFAULT_SOUNDS["error"]]
+
+    # muted: nothing
+    snd.set_muted(True)
+    await run([Say("hi"), Say("again")], key_age=60)
+    await run([Fail(ProviderError("endpoint down"))], key_age=0)
+    assert len(cues) == 2
+    snd.set_muted(False)
+
+    # a cancelled turn is the user's own doing: no cue (Ctrl-C's stand-in: `_cancel` under a held stream)
+    cfg = replace(Config(), no_hooks=True)
+    hold = Hold("partial")
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([hold]))
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+    repl.cfg.sound.last_key = time.monotonic() - 60
+    repl._start_turn("hold")
+    async with asyncio.timeout(5):
+        while not hold.holding.is_set():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    repl._cancel()
+    await repl._wait_idle()
+    await settled()
+    assert len(cues) == 2
+
+
+async def test_an_ask_sounds_and_the_mute_survives_a_restart(tmp_path: Path, cues: list[str], monkeypatch: pytest.MonkeyPatch) -> None:
+    """`/sound` says the state; `off` writes the mute file, a fresh Repl (a restart) reads it; `Ctrl-S`
+    toggles; an ask plays `ask` — unless muted."""
+    from metro import sound as snd
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)  # a terminal: the question is asked here, and so the cue plays
+
+    cfg = replace(Config(), no_hooks=True, permission_mode="ask")  # a write tool asks, in the terminal too
+    ask = FakeTool("ask_me", is_read_only=False)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Call("ask_me", {"text": "x"})]))
+    rt.loop.tools.add(ask)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)  # `terminal`: its rows go to `out`
+    await driver(repl).run_input("/sound")
+    assert "sound: on" in out.getvalue() and "Glass.aiff" in out.getvalue() and "Ctrl-S" in out.getvalue()
+    await driver(repl).run_input("/sound off")
+    assert snd.muted() and (tmp_path / "sound-muted").exists() and "sound muted" in out.getvalue()
+    assert snd.muted()  # the file, not a flag in this Repl: a restart's successor reads the same file
+    await driver(repl).run_input("/sound on")
+    assert not snd.muted()
+    repl._toggle_sound()  # Ctrl-S: the other way, a row says so
+    assert snd.muted() and out.getvalue().rstrip().endswith("sound muted")
+    snd.set_muted(False)
+    repl.cfg.sound.last_key = time.monotonic() - 60
+    repl._start_turn("go")
+    task = asyncio.ensure_future(repl._wait_idle())
+    for _ in range(200):
+        await asyncio.sleep(0.01)
+        if repl.pending is not None:
+            break
+    assert repl.pending is not None
+    for _ in range(4):
+        await asyncio.sleep(0)
+    assert cues == [snd.DEFAULT_SOUNDS["ask"]]
+    repl._answer("deny")  # sync: the future resolves, the turn goes on to its script's `Say`
+    await asyncio.wait_for(task, 5)

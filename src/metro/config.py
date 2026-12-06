@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS
+from metro.sound import Sound, from_toml
 from metro.status import StatusTheme
 from metro.theme import Theme, default_theme, resolve_theme, themes_from_dir
 from metro.types import Prices
@@ -324,6 +325,7 @@ class Config:
     theme_files: dict[str, Path] = field(default_factory=dict)  # the themes that came from a file: `/theme` reads one again
     code_theme: str = "monokai"  # markdown code blocks: the theme's unless [markdown] sets one
     editing_mode: str = "vi"  # REPL keys: vi (Esc → normal mode, j/k history) or emacs
+    sound: Sound = field(default_factory=Sound)  # the cues (turn end, ask, error) and the mute's settings half
     clear_screen: bool = True  # REPL: the shell's page into the scrollback at start, the screen metro's
     auto_restart: bool = True  # REPL: restart itself (`--resume`, the session kept) after a turn that changed its own sources
     scroll: str = "metro"  # REPL: who scrolls the conversation — metro (a window over the message list), or the terminal's scrollback
@@ -497,6 +499,15 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         if scroll not in ("metro", "terminal"):
             raise ConfigError("[repl] scroll must be metro or terminal")
         cfg = replace(cfg, editing_mode=str(mode), clear_screen=clear, auto_restart=auto, scroll=str(scroll))
+    if "sound" in data:
+        section = data["sound"] or {}
+        if not isinstance(section, dict):
+            raise ConfigError("[sound] must be a table")
+        try:
+            sound = from_toml(section)
+        except ValueError as e:
+            raise ConfigError(f"[sound] {e}") from e
+        cfg = replace(cfg, sound=sound)
     if "status" in data:
         section = data["status"] or {}
         if not isinstance(section, dict):
