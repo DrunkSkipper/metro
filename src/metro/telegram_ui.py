@@ -769,7 +769,7 @@ class TelegramInbox:
         self.session = session
         self.on_input = on_input
         self.on_callback = on_callback
-        self.busy = busy  # a turn runs under the REPL: the inbox must not take what the turn is not reading
+        self.busy = busy  # a turn runs under the REPL, or a taken message is not run yet: the inbox must not take what nothing is reading
         self.pulse_seconds = pulse_seconds  # the busy heartbeat's period: a quarter of the daemon's TTL
         self.poll_seconds = 40
         # one id per connection, told to the daemon with every poll: what this process took is kept

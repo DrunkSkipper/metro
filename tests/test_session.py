@@ -1,4 +1,4 @@
-"""Sessions: replay, tail repair, listing/finding, resume runtime, dump, cost aggregation."""
+"""Sessions: replay, pairing repair, listing/finding, resume runtime, dump, cost aggregation."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ from conftest import Call, Calls, FakeProvider, FakeTool, Say, collect, make_loo
 
 from metro.app import build_runtime, resume_runtime
 from metro.config import Config
-from metro.loop import assert_pairing
+from metro.loop import PairingError, assert_pairing
 from metro.session import (
     INTERRUPTED,
     SessionError,
@@ -21,7 +21,7 @@ from metro.session import (
     format_usage,
     list_sessions,
     read_records,
-    repair_tail,
+    repair_pairing,
     replay,
     scan_session,
 )
@@ -30,6 +30,7 @@ from metro.types import (
     Prices,
     Role,
     StopReason,
+    ToolResultBlock,
     ToolUseBlock,
     user_message,
 )
@@ -152,13 +153,61 @@ def test_replay_applies_compaction_and_repair_fixes_orphans(tmp_path: Path) -> N
             "stop_reason": "tool_use",
         },
     ]
-    repaired = repair_tail(replay(orphan))
+    repaired = repair_pairing(replay(orphan))
     assert repaired[-1].role is Role.USER
     assert [b.tool_use_id for b in repaired[-1].tool_results()] == ["t1", "t2"]
     assert all(b.is_error and b.content == INTERRUPTED for b in repaired[-1].tool_results())
     assert_pairing(repaired)
-    assert [m.id for m in repair_tail(replay(base))] == ["s1", "a1"]  # nothing to do
-    assert repair_tail([]) == []
+    assert [m.id for m in repair_pairing(replay(base))] == ["s1", "a1"]  # nothing to do
+    assert repair_pairing([]) == []
+
+
+def test_replay_repairs_a_pairing_a_second_turn_broke() -> None:
+    """2026-12-06: two turns ran on one loop, and the second's prompt landed between the first turn's
+    tool_use message and its results. The tail repair saw nothing (the list ended in a prompt), every
+    later turn failed `assert_pairing` before its first request, and a day's session was unusable. On a
+    resume each tool_use message gets the message that answers it directly after it; what came between
+    follows, a prompt still. Calls nobody answered get error results; results whose call is not right
+    before them are dropped — neither is a shape the API takes."""
+
+    def msg(id: str, role: str, content: list[dict], **kw: object) -> dict:
+        return {"type": "message", "id": id, "role": role, "content": content, **kw}
+
+    def use(id: str) -> dict:
+        return {"type": "tool_use", "id": id, "name": "x", "input": {}}
+
+    def res(id: str) -> dict:
+        return {"type": "tool_result", "tool_use_id": id, "content": f"r {id}"}
+
+    def text(t: str) -> dict:
+        return {"type": "text", "text": t}
+
+    broken = [
+        msg("u1", "user", [text("first")]),
+        msg("a1", "assistant", [use("t1"), use("t2")], stop_reason="tool_use"),
+        msg("u2", "user", [text("the second turn's prompt")]),
+        msg("u3", "user", [res("t1"), res("t2")]),
+        msg("u4", "user", [text("a prompt that never ran")]),
+    ]
+    with pytest.raises(PairingError):
+        assert_pairing(replay(broken))
+    repaired = repair_pairing(replay(broken))
+    assert [m.id for m in repaired] == ["u1", "a1", "u3", "u2", "u4"]
+    assert_pairing(repaired)
+    assert repaired[2].tool_results()[1].content == "r t2"  # the results as they were, whole
+    # calls nobody answered, then a prompt: error results right after them, the prompt still after
+    lost = repair_pairing(replay([broken[0], broken[1], broken[4]]))
+    assert [m.id for m in lost][:2] == ["u1", "a1"] and lost[2].role is Role.USER
+    assert [b.tool_use_id for b in lost[2].tool_results()] == ["t1", "t2"]
+    assert all(b.is_error and b.content == INTERRUPTED for b in lost[2].tool_results())
+    assert lost[3].id == "u4" and len(lost) == 4
+    assert_pairing(lost)
+    # results whose call is not right before them: dropped — with a message that carried nothing else
+    orphan = repair_pairing(replay([broken[0], broken[1], broken[4], msg("u5", "user", [res("t9")])]))
+    assert len(orphan) == 4 and orphan[-1].id == "u4" and assert_pairing(orphan) is None
+    # …and without one whose words were a prompt's
+    mixed = repair_pairing(replay([broken[0], broken[1], broken[4], msg("u6", "user", [text("a note"), res("t9")])]))
+    assert mixed[-1].id == "u6" and mixed[-1].text == "a note" and not mixed[-1].tool_results()
 
 
 def test_list_and_find(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -270,6 +319,49 @@ async def test_resume_repairs_orphaned_tail(tmp_path: Path) -> None:
     await collect(rt.loop, "continue")
     sent = [m for m in fake.requests[0]["messages"] if m.role is Role.USER]
     assert sent[1].tool_results()[0].content == INTERRUPTED and sent[-1].text == "continue"
+
+
+async def test_resume_repairs_a_pairing_broken_mid_transcript(tmp_path: Path) -> None:
+    """The session of 2026-12-06 (records 2524-2536): turn 24's tool_use message, turn 25's prompt right
+    under it, turn 24's results after that. Resumed as it was, every turn failed `assert_pairing` before
+    its first request — four times, a new prompt appended each time. On a resume the results go back
+    under their calls; the prompts that never ran follow, and the next turn is sent with all of them."""
+    loop = make_loop(FakeProvider([]), tmp_path, tools=[])
+    for m in (
+        user_message("2"),
+        Message(
+            role=Role.ASSISTANT, content=[ToolUseBlock("t1", "Read", {}), ToolUseBlock("t2", "Grep", {})], stop_reason=StopReason.TOOL_USE
+        ),
+        user_message("[from telegram] Sound should be always played, unless muted"),
+        user_message(blocks=[ToolResultBlock("t1", "read"), ToolResultBlock("t2", "grep")]),
+        user_message("[from telegram] How so?"),
+        user_message("what is this?"),
+    ):
+        loop.messages.append(m)
+        loop.session.append_message(m)
+    loop.session.close()
+    meta = find_session("latest", cwd=tmp_path)
+    fake = FakeProvider([Say("recovered")])
+    rt = resume_runtime(Config(), meta, provider=fake)
+    assert [m.text for m in rt.loop.messages] == [
+        "2",
+        "",
+        "",
+        "[from telegram] Sound should be always played, unless muted",
+        "[from telegram] How so?",
+        "what is this?",
+    ]
+    assert_pairing(rt.loop.messages)  # before the first request, where the session had failed
+    await collect(rt.loop, "go on")
+    sent = [m.text for m in fake.requests[0]["messages"] if m.role is Role.USER]
+    assert sent == [
+        "2",
+        "",
+        "[from telegram] Sound should be always played, unless muted",
+        "[from telegram] How so?",
+        "what is this?",
+        "go on",
+    ]
 
 
 def test_store_close_and_torn_line(tmp_path: Path) -> None:

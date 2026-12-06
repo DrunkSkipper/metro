@@ -406,6 +406,13 @@ class AgentLoop:
     # -- the turn -------------------------------------------------------------------
 
     async def run_turn(self, user_text: str) -> AsyncIterator[UIEvent]:
+        if self.running:
+            # one turn at a time: a second turn's prompt lands between this turn's tool_use message and
+            # its results, and the transcript fails `assert_pairing` from there on (2026-12-06: a Telegram
+            # message taken under a turn started one — every later turn of that session died at the check)
+            yield self._error(f"a turn is already running (turn {self.turn}): this prompt was not appended")
+            yield TurnFinished(StopReason.UNKNOWN, Usage(), 0.0, 0, False, self.context_used)
+            return
         self.turn += 1
         self.running = True
         self.session.append("turn_start", turn=self.turn)

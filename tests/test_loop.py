@@ -357,6 +357,34 @@ def test_assert_pairing_detects_violations() -> None:
     assert_pairing(msgs)
 
 
+async def test_a_second_turn_on_a_running_loop_is_refused_and_appends_nothing(tmp_path: Path) -> None:
+    """One turn at a time. Until 2026-12-06 `run_turn` took a second caller on a running loop: the
+    REPL's inbox ended the prompt with a Telegram message under a turn, and the prompt of the turn the
+    branch started landed between the first turn's tool_use message and its results — both turns failed
+    the pairing check, and so did every later turn of that session. The second call is a failed turn to
+    its caller (a `LoopError`, a `TurnFinished`); nothing of it reaches the transcript."""
+    block = asyncio.Event()
+    tool = FakeTool("Slow", block=block, is_read_only=True)
+    fake = FakeProvider([Call("Slow", {"text": "x"}), Say("done")])
+    loop = make_loop(fake, tmp_path, tools=[tool])
+    first = asyncio.ensure_future(collect(loop, "first"))
+    async with asyncio.timeout(5):
+        while not tool.calls:  # noqa: ASYNC110 — nothing to await but the tool's record
+            await asyncio.sleep(0.01)
+    events = [ev async for ev in loop.run_turn("second")]
+    assert [type(e) for e in events] == [LoopError, TurnFinished] and "already running" in events[0].message
+    assert loop.turn == 1 and loop.running and len(loop.messages) == 2  # the first turn's: nothing appended
+    block.set()
+    assert finished(await first).stop_reason is StopReason.END_TURN
+    assert_pairing(loop.messages)
+    assert [m.text for m in loop.messages if m.role is Role.USER and not m.tool_results()] == ["first"]
+    assert len(fake.requests) == 2
+    records = read_records(loop.session.path)
+    types = [r["type"] for r in records]
+    assert types.count("turn_start") == types.count("turn_end") == 1  # the record says one turn —
+    assert [r["message"] for r in records if r["type"] == "turn_error"] == [events[0].message]  # — and why the second never was one
+
+
 def test_allow_defaults() -> None:
     assert Allow().source == "rule"
 

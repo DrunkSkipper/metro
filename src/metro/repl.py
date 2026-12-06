@@ -216,8 +216,8 @@ class _RestartSignal(Exception):
 
 
 class _InputSignal(Exception):
-    """The prompt returned `_INPUT`: a Telegram message arrived while it was idle — dispatched as
-    the next turn before the prompt returns (the draft survives, as the detours' does)."""
+    """The prompt returned `_INPUT`: a Telegram message ended it — dispatched as the next turn before
+    the prompt returns (the draft survives, as the detours' does); under a running turn it waits for it."""
 
     def __init__(self, text: str) -> None:
         super().__init__(text)
@@ -353,7 +353,7 @@ class Repl:
         self._telegram_ask: PermissionRequest | None = None  # the ask waiting for a tap (one at a time)
         self._telegram_ask_msg = ""  # its message id in the chat, for the decision edit
         self._telegram_models_msg = ""  # the chat's model picker, its message id for the `→ <id>` edit
-        self._telegram_pending: str | None = None  # a Telegram message taken between prompts: the loop dispatches it next
+        self._telegram_taken: list[str] = []  # Telegram messages the inbox took and the loop has not run: the next turn each
         self._quit_at = 0.0  # the first quit key on an empty prompt: a warning, not an exit
         self.last_prompt: str | None = None
         self.exit_code = 0
@@ -1412,6 +1412,11 @@ class Repl:
         turn = self.turn_task is not None and not self.turn_task.done()
         return turn or bool(self.btw_tasks)
 
+    def _turn_running(self) -> bool:
+        """A turn task is under way (a `! command`'s included). Not `_running`: a side question alone is
+        nothing to wait for — a Telegram message may run beside it, as a typed prompt may."""
+        return self.turn_task is not None and not self.turn_task.done()
+
     def _cancel(self) -> None:
         if self._running():
             for t in self.btw_tasks:  # a side question goes with the turn it was asked beside
@@ -1549,21 +1554,30 @@ class Repl:
                 self._sessions = None  # /resume completes the sessions as they are now
                 self._invalidate()
                 try:
-                    if self._telegram_pending is not None:
-                        raise _InputSignal(self._telegram_pending)  # taken between prompts: dispatched as the prompt's
+                    # a taken message between prompts, or parked under a turn: dispatched as the prompt's
+                    if self._telegram_taken and not self._turn_running():
+                        raise _InputSignal(self._telegram_taken[0])
                     text = await self._prompt()
                 except _ExitSignal:
                     break
                 except _InputSignal as sig:
-                    self._telegram_pending = None
-                    # a Telegram message the inbox took while the prompt was idle: as if typed — the
+                    if self._telegram_taken[:1] != [sig.text]:
+                        self._telegram_taken.append(sig.text)  # ended with a message the loop was not holding: it is now
+                    if self._turn_running():
+                        # taken under a running turn — the idle poll in flight when the turn began came
+                        # back with it: the turn after this one, never a second one on the loop (2026-12-06:
+                        # its prompt landed between a tool_use message and its results, and every later
+                        # turn of that session failed the pairing check). Its end ends the prompt again.
+                        continue
+                    text = self._telegram_taken.pop(0)
+                    # a Telegram message the inbox took: as if typed — the
                     # note row says where it came from, the turn's asks go back to the chat
                     self.printer.note("↘ from telegram")
                     self.turn_origin = "telegram"
                     # the mark is the model's (`prompts.TELEGRAM_MARK`): a prompt — one that joins a turn, queues,
                     # or runs now — carries it on the wire; a `/command` or `! shell` never does (it is not sent
                     # to the model, and a marked `/model` would not parse). The echo shows the typed words.
-                    marked = sig.text if parse_slash(sig.text) is not None or sig.text.startswith("!") else from_telegram(sig.text)
+                    marked = text if parse_slash(text) is not None or text.startswith("!") else from_telegram(text)
                     if not self._running() and not self.metro_scroll:
                         self._echo(
                             telegram_echo(marked) or marked
@@ -1623,7 +1637,9 @@ class Repl:
     def _start_inbox(self) -> None:
         """The REPL's ear on the Telegram daemon (`TelegramInbox`), when one is configured for it and
         `--no-telegram` was not given: a record the inbox takes while the prompt is idle ends the
-        prompt with `_InputSignal` and runs as the next turn; a callback resolves the pending ask.
+        prompt with `_InputSignal` and runs as the next turn; a callback resolves the pending ask;
+        one taken under a turn waits for it (`_telegram_input`), and the inbox stays on its heartbeat
+        until the loop has run what it took (`_telegram_busy`).
         The inbox has its OWN connection to the daemon (`MCPBus(url=…)`, its own manager): on the
         REPL's client, a call waits behind any call in flight, and a turn keeps that client busy —
         the heartbeat never got through while a turn ran, the tap waited for the sweep (2026-12-04:
@@ -1636,13 +1652,20 @@ class Repl:
         self.telegram = TelegramInbox(
             bus.manager,
             self.rt.session.id,
-            busy=self._running,
+            busy=self._telegram_busy,
             on_input=self._telegram_input,
             on_callback=self._telegram_callback,
         )
         self.telegram_bus = bus
         bus.session = self.rt.session.id
         self._tasks.add(asyncio.ensure_future(self._connect_inbox(bus)))  # the handshake in its own task; a failure is said, never fatal
+
+    def _telegram_busy(self) -> bool:
+        """The inbox's `busy`: a turn runs — or a taken message is not run yet. The turn a message starts
+        is a task the prompt loop spawns after its next resume, and in that window the inbox polled
+        idle again: for the 40 s of that poll the daemon handed it the chat's next message under a
+        running turn (2026-12-06)."""
+        return self._running() or bool(self._telegram_taken)
 
     async def _connect_inbox(self, bus: MCPBus) -> None:
         """The inbox's own handshake to the daemon, then its loop. A daemon that is down is said once
@@ -1656,18 +1679,26 @@ class Repl:
             self.telegram.start()
 
     def _telegram_input(self, text: str) -> None:
-        """A Telegram message, taken at an idle prompt: with the prompt up it ends with it
-        (`app.exit(_InputSignal)`, as a queued `/exit` does); between prompts — before the first one,
-        in the moment after a turn — the loop dispatches it at the top of its next iteration
-        (`_telegram_pending`). Never queued behind an Enter: at an idle prompt it *is* the next turn.
-        While a turn runs the inbox takes nothing, so this is always at an idle prompt."""
-        app = self.pt.app
+        """A Telegram message the inbox took: the next input, as if typed. It joins `_telegram_taken`,
+        whose first ends the prompt with it (`app.exit(_InputSignal)`, as a queued `/exit` does) when the
+        prompt is up and no turn runs under it; between prompts, or under a turn, it waits — the top of
+        the loop dispatches it when no turn runs, `_turn_over` ends the prompt with it once the turn
+        under way is over. Never queued behind an Enter: at an idle prompt it *is* the next turn; never
+        a second turn on one loop (2026-12-06)."""
         if self.exiting:
             return
-        if not app.is_running:
-            self._telegram_pending = text
+        self._telegram_taken.append(text)
+        self._telegram_end_prompt()
+
+    def _telegram_end_prompt(self) -> None:
+        """End the prompt with the first taken Telegram message — when one waits and no turn runs under
+        the prompt (under a turn a message is the *next* turn: it waits for `_turn_over`). A prompt
+        already ending (a typed Enter won the race) leaves it to the loop's next iteration."""
+        app = self.pt.app
+        if not self._telegram_taken or self._turn_running() or not app.is_running:
             return
-        app.exit(result=_InputSignal(text))
+        if app.future is not None and not app.future.done():
+            app.exit(result=_InputSignal(self._telegram_taken[0]))
 
     def _telegram_callback(self, rec: dict[str, Any]) -> None:
         """A tap on a permission ask's button (`<decision>:<call id>`): the ask's future resolves; a tap
@@ -1916,9 +1947,13 @@ class Repl:
 
     def _turn_over(self) -> None:
         """The turn task's end: a `/restart` queued behind the turn, or a turn that changed the sources,
-        restarts (`_restart_if_due`); and the Telegram inbox is kicked off whatever it waits in — by now
-        `busy` is false, so its next poll is an idle one (`TelegramInbox.kick`)."""
+        restarts (`_restart_if_due`); a Telegram message that waited under the turn ends the prompt
+        with it (`_telegram_end_prompt`: the next turn); and the inbox is kicked off whatever it waits
+        in — no turn runs now, so its next poll is an idle one unless a taken message still waits."""
         self._restart_if_due()
+        # a restart goes first: what was taken is the daemon's to hand the successor (its pending, to a new client)
+        if self.restart_why is None:
+            self._telegram_end_prompt()
         if self.telegram is not None:
             self.telegram.kick()
 

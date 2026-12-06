@@ -11,7 +11,7 @@ from __future__ import annotations
 import datetime as dt
 import json
 import secrets
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Protocol, TextIO
 
@@ -268,17 +268,60 @@ def replay(records: list[dict[str, Any]], saved: dict[str, list[Message]] | None
     return messages
 
 
-def repair_tail(messages: list[Message], reason: str = INTERRUPTED) -> list[Message]:
-    """An assistant message with unanswered tool_use blocks (crash, kill -9) gets error results."""
-    out = list(messages)
-    if out and out[-1].role is Role.ASSISTANT and out[-1].tool_uses():
-        uses = out[-1].tool_uses()
-        out.append(user_message(blocks=[ToolResultBlock(u.id, reason, True) for u in uses]))
-    return out
+REPAIR_LOOKAHEAD = 8  # how far below its tool_use message a results message may have landed
+
+
+def repair_pairing(messages: list[Message], reason: str = INTERRUPTED) -> list[Message]:
+    """A transcript `assert_pairing` would refuse, made sendable: every tool_use message gets the message
+    that answers it directly after it. A paired list comes back as it is.
+
+    The tail (a crash, kill -9): calls left unanswered get error results. And a list two turns broke at
+    once (2026-12-06: a Telegram message started a second turn under a running one, and its prompt
+    landed between the first turn's tool_use message and its results — the tail repair saw nothing, and
+    every later turn of that session failed the check before its first request): the results go back
+    under their calls, and what came between follows them, a prompt the turn never read still a prompt.
+    Calls nobody answered within `REPAIR_LOOKAHEAD` messages get error results; results whose call is
+    not right before them are dropped, with a message they alone filled: the API takes neither."""
+    out: list[Message] = []
+    i = 0
+    while i < len(messages):
+        m = messages[i]
+        uses = m.tool_uses() if m.role is Role.ASSISTANT else []
+        if not uses:
+            out.append(m)
+            i += 1
+            continue
+        want = {u.id for u in uses}
+        found = next(
+            (
+                j
+                for j in range(i + 1, min(len(messages), i + REPAIR_LOOKAHEAD + 1))
+                if messages[j].role is Role.USER and {b.tool_use_id for b in messages[j].tool_results()} == want
+            ),
+            None,
+        )
+        if found is None:
+            out += [m, user_message(blocks=[ToolResultBlock(u.id, reason, True) for u in uses])]
+            i += 1
+        else:
+            out += [m, messages[found], *repair_pairing(messages[i + 1 : found], reason)]
+            i = found + 1
+    fixed: list[Message] = []
+    for m in out:
+        results = m.tool_results()
+        if results:
+            asked = {u.id for u in fixed[-1].tool_uses()} if fixed and fixed[-1].role is Role.ASSISTANT else set()
+            stray = {b.tool_use_id for b in results} - asked
+            if stray:
+                m = replace(m, content=[b for b in m.content if not (isinstance(b, ToolResultBlock) and b.tool_use_id in stray)])
+                if not m.content:
+                    continue
+        fixed.append(m)
+    return fixed
 
 
 def load_session(meta: SessionMeta, saved: dict[str, list[Message]] | None = None) -> list[Message]:
-    return repair_tail(replay(read_records(meta.path), saved))
+    return repair_pairing(replay(read_records(meta.path), saved))
 
 
 def format_usage(tokens_in: int, tokens_out: int, cache_read: int, cost_usd: float) -> str:

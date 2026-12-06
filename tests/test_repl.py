@@ -2636,6 +2636,152 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     assert sent == [{"text": "done", "session": rt.session.id}]
 
 
+async def test_a_telegram_message_taken_under_a_running_turn_is_the_next_turn_never_a_second_one(tmp_path: Path) -> None:
+    """2026-12-06, a day's session lost: the idle poll in flight when a turn began came back under it with
+    a message, the inbox ended the prompt with `_InputSignal` — and the branch started a second turn on
+    the running loop. Its prompt landed between the first turn's tool_use message and its results; both
+    turns failed the pairing check, and every later turn of that session failed it before its first
+    request. A message taken under a turn waits for it (`_telegram_taken`): the turn's end ends the
+    prompt with it, and it runs as the next turn."""
+    import metro.repl as repl_mod
+
+    class PromptUp:
+        """prompt_toolkit's app with the prompt up under the turn, as the REPL has it: `exit` keeps its
+        result for the scripted prompt to raise — what the real prompt does with it. `_turn_over` ends
+        the prompt from the turn task's done callback, as a queued `/restart` does."""
+
+        def __init__(self) -> None:
+            self.exited: asyncio.Queue[BaseException] = asyncio.Queue()
+            self.future = SimpleNamespace(done=lambda: False)
+
+        is_running = True
+
+        def exit(self, result: BaseException | None = None, **_: Any) -> None:
+            assert result is not None
+            self.exited.put_nowait(result)
+
+        def invalidate(self) -> None:
+            pass
+
+    gate = asyncio.Event()
+    tool = FakeTool("Slow", block=gate, is_read_only=True)
+    fake = FakeProvider([Call("Slow", {"text": "x"}), Say("first done"), Say("second done")])
+    app = PromptUp()
+
+    class Prompt(ScriptedRepl):
+        """The first prompt is typed. The second is up while that turn runs: the inbox's message arrives
+        under it (`_telegram_input`), and it returns when the turn's end ends it — with the signal the
+        app was exited with. The last ends the run."""
+
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts == 1:
+                return "first"
+            if self.prompts == 2:
+                async with asyncio.timeout(5):
+                    while not tool.calls:  # noqa: ASYNC110 — nothing to await but the tool's record
+                        await asyncio.sleep(0.01)
+                    self._telegram_input("second")  # the idle poll in flight came back under the turn
+                    asyncio.get_running_loop().call_later(0.05, gate.set)  # the turn goes on under the message
+                    signal = await app.exited.get()
+                raise signal
+            raise repl_mod._ExitSignal
+
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    rt.loop.tools.add(tool)
+    out = io.StringIO()
+    repl = Prompt(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl.serialize_prompts = False  # as the REPL runs: the prompt is live under a turn
+    repl.pt.app = app  # type: ignore[method-assign]
+    await repl.run()
+    assert [m.role for m in rt.loop.messages] == [Role.USER, Role.ASSISTANT, Role.USER, Role.ASSISTANT, Role.USER, Role.ASSISTANT]
+    assert [m.text for m in rt.loop.messages if m.text] == ["first", "first done", "[from telegram] second", "second done"]
+    assert rt.loop.turn == 2 and repl._telegram_taken == []
+    assert len(fake.requests) == 3 and all("second" not in m.text for m in fake.requests[1]["messages"])
+    assert "↘ from telegram" in out.getvalue() and "transcript invariant" not in out.getvalue()
+
+
+async def test_a_taken_telegram_message_keeps_the_inbox_on_the_heartbeat_until_the_loop_runs_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Until 2026-12-06 the inbox polled *idle* again the moment it had handed a message over: the turn
+    that message starts is a task the prompt loop spawns after its next resume, so `busy` was still
+    false — and for as long as that poll hangs (40 s) the daemon handed the session's next message to a
+    REPL already in a turn. A taken message is the REPL's to run: until the loop has it the inbox
+    heartbeats, and the daemon keeps the chat's messages queued."""
+    import metro.repl as repl_mod
+
+    class TelegramMCP(FakeMCP):
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            from metro.types import ToolOutput
+
+            return ToolOutput("4242" if name == "ask_permission" else "[]")
+
+    class InboxMCP:
+        """The inbox's own manager: the first idle poll takes a message, every later poll comes back empty."""
+
+        def __init__(self) -> None:
+            self.calls: list[dict] = []
+            self.idle = 0
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            from metro.types import ToolOutput
+
+            self.calls.append(args)
+            if args.get("busy"):
+                return ToolOutput("[]")
+            self.idle += 1
+            return ToolOutput('[{"kind": "message", "text": "hello"}]' if self.idle == 1 else "[]")
+
+    inbox = InboxMCP()
+
+    class Prompt(ScriptedRepl):
+        """The first prompt returns once the inbox has polled again after taking the message — the
+        window in which the loop has not run it yet; the second ends the run."""
+
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts == 1:
+                async with asyncio.timeout(5):
+                    while len(inbox.calls) < 2:  # noqa: ASYNC110 — nothing to await but the fake's record
+                        await asyncio.sleep(0.01)
+                return None
+            raise repl_mod._ExitSignal
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("done")]))
+    rt.mcp = TelegramMCP()  # type: ignore[assignment]
+    monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    repl = Prompt(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=inbox, start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+    await repl.run()
+    assert [c.get("busy") for c in inbox.calls[:2]] == [
+        None,
+        True,
+    ]  # the poll that took it, then the heartbeat: no idle poll while the message waits
+    assert [m.text for m in rt.loop.messages] == ["[from telegram] hello", "done"]
+
+
+async def test_two_telegram_messages_taken_between_prompts_each_run_as_a_turn(tmp_path: Path) -> None:
+    """Until 2026-12-06 one slot held the message taken between prompts: a second taken before the loop
+    came round replaced it — and the daemon hands a poll everything queued for the session, so two
+    messages sent while the REPL was away arrive in one answer. Each is the next turn, in order."""
+    import metro.repl as repl_mod
+
+    class Prompt(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts == 1:  # between prompts: no prompt_toolkit app is up
+                self._telegram_input("one")
+                self._telegram_input("two")
+                return None
+            raise repl_mod._ExitSignal
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("one done"), Say("two done")]))
+    repl = Prompt(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    await repl.run()
+    assert [m.text for m in rt.loop.messages] == ["[from telegram] one", "one done", "[from telegram] two", "two done"]
+
+
 async def test_a_telegram_turn_s_ask_posted_to_the_chat_is_answered_in_the_repl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The other direction of the user's "duplicate permission requests to repl, even when sent to tg,
     user may answer in repl" (2026-12-05): the ask is in the chat with its buttons, the user answers

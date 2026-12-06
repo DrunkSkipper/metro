@@ -324,8 +324,9 @@ def resume_runtime(
     on_activity: Callable[[str | None], None] | None = None,
     trusted: bool | None = None,
 ) -> Runtime:
-    """Continue an existing transcript: same file (append), same frozen prompt, repaired tail, and the
-    read-before-write guard seeded from the transcript (`tools.files.seed_read_files`)."""
+    """Continue an existing transcript: same file (append), same frozen prompt, a repaired transcript
+    (`session.repair_pairing`), and the read-before-write guard seeded from the transcript
+    (`tools.files.seed_read_files`)."""
     cwd = (cwd or Path(meta.cwd)).resolve()
     saved: dict[str, list[Message]] = {}  # the transcript's checkpoints, for /resume <name>
     messages = load_session(meta, saved)
