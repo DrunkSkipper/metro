@@ -31,6 +31,8 @@ class StopReason(StrEnum):
     PAUSE_TURN = "pause_turn"
     REFUSAL = "refusal"
     UNKNOWN = "unknown"
+    INTERRUPTED = "interrupted"  # metro's own, as UNKNOWN: a stream cut by Ctrl-C, its text kept (`AgentLoop._keep_cut_text`)
+    DEGENERATE = "degenerate"  # … a stream the guard stopped for repeating itself: what came before the loop is kept
 
     @classmethod
     def parse(cls, value: str | None) -> StopReason:
@@ -250,6 +252,16 @@ class Message:
             usage=Usage.from_dict(d["usage"]) if d.get("usage") else None,
             api_turn=d.get("api_turn"),
         )
+
+
+@dataclass(slots=True)
+class ModelInfo:
+    """One model of the provider's list (`Provider.list_models`): the id the API takes, the name the
+    endpoint shows for it, when it was released — what `/model` offers."""
+
+    id: str
+    name: str = ""
+    created_at: str = ""
 
 
 def user_message(text: str | None = None, *, blocks: list[Block] | None = None) -> Message:

@@ -15,7 +15,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from conftest import AllowAll, Call, FakeProvider, FakeTool, Say, Tty
+from conftest import AllowAll, Call, FakeProvider, FakeTool, Hold, Say, Tty, collect, driver
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.layout import ConditionalContainer
@@ -26,7 +26,7 @@ from metro.commands import parse_shell, parse_slash, shell_body
 from metro.config import EFFORT_LEVELS, Config, load_config
 from metro.layout import GLYPH
 from metro.repl import Repl
-from metro.session import find_session, list_sessions, read_records
+from metro.session import find_session, list_sessions, read_records, scan_session
 from metro.status import StatusTheme, render_toolbar
 from metro.theme import MONOKAI
 from metro.types import (
@@ -34,6 +34,8 @@ from metro.types import (
     Message,
     MessageDone,
     MessageStart,
+    ModelInfo,
+    Prices,
     ProviderEvent,
     Role,
     StopReason,
@@ -419,6 +421,7 @@ class FakeMCP:
         self.connects = 0
         self.closes = 0
         self.status: dict = {}
+        self.dead: list[str] = []  # as the real manager: the servers whose transport died
 
     async def connect_all(self):
         self.connected = True
@@ -3057,3 +3060,183 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     assert "✻ let me think" in text and "hello there" in text
     assert any(("class:transcript.ok", "● ") in line for line in lines)  # the finished call's ●: green, as the window's
     assert live.viewer.lines() is lines  # memoised: the poll compares the key, not the rows
+
+
+async def test_the_window_keeps_what_a_cancelled_turn_had_written(tmp_path: Path) -> None:
+    """Ctrl-C mid-stream: the text stays in the window — a message whose stop reason is `interrupted`, its
+    usage line marked `[cancelled]` (the user, 2026-12-06: "transcript from the cancelled turn is not
+    shown" — a turn cut after two minutes showed its prompt and nothing under it). The thought is not kept."""
+    cfg = replace(Config(), no_hooks=True)
+    hold = Hold("I must stop", think="only thinking")
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([hold]))
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+    repl._start_turn("go")
+    async with asyncio.timeout(5):
+        while not hold.holding.is_set():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    repl._cancel()  # what the c-c binding does
+    await repl._wait_idle()
+    window = "\n".join(fragment_list_to_text(row) for row in repl._conversation_lines())
+    assert "I must stop" in window and "only thinking" not in window
+    assert window.count("[cancelled]") == 1 and window.index("I must stop") < window.index("[cancelled]")
+    (cut,) = [m for m in rt.loop.messages if m.role is Role.ASSISTANT]
+    assert cut.stop_reason is StopReason.INTERRUPTED and repl.turn_cancelled
+
+
+async def test_a_turn_cut_before_any_message_landed_is_still_said_in_the_window(tmp_path: Path) -> None:
+    """Only thought, or nothing, then Ctrl-C: no message can join the list, so the window gets the usage
+    line as a kept row — `… [cancelled]` under the prompt, where the printed REPL prints it (2026-12-06).
+    A turn cut during a tool step needs none: its results and its usage line are in the list."""
+    cfg = replace(Config(), no_hooks=True)
+    hold = Hold("", think="thinking alone")
+    slow = FakeTool("slow", block=asyncio.Event())
+    cfg = replace(cfg, permission_mode="yolo")  # the tool runs unasked, as in the binding's test
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([hold, Call("slow", {"text": "x"})]))
+    rt.loop.tools.add(slow)
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+
+    async def cut_turn(prompt: str, until) -> None:
+        repl._start_turn(prompt)
+        async with asyncio.timeout(5):
+            while not until():  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        repl._cancel()
+        await repl._wait_idle()
+
+    await cut_turn("go", hold.holding.is_set)
+    window = "\n".join(fragment_list_to_text(row) for row in repl._conversation_lines())
+    assert "[cancelled]" in window and "thinking alone" not in window
+    assert [m.role for m in rt.loop.messages] == [Role.USER]  # nothing was appended: the row is the REPL's
+    await cut_turn("again", lambda: bool(slow.calls))
+    window = "\n".join(fragment_list_to_text(row) for row in repl._conversation_lines())
+    assert window.count("[cancelled]") == 1 and "Interrupted: the turn was cancelled" in window
+
+
+async def test_model_lists_the_endpoint_s_models_and_sets_one(tmp_path: Path) -> None:
+    """`/model`: the current line, then the endpoint's models — newest released first, `●` on the current
+    one, its roles, its price where `[prices]` has it. `/model <id>` sets it from the next request on
+    and writes a `model` record: the audit log says when it changed, and a resume comes back on it
+    (the user, 2026-12-06: "it should allow to choose the current used model, models should be
+    available from api endpoint")."""
+    fake = FakeProvider([Say("hi")])
+    # the endpoint's order: shown as it comes (the real provider sorts newest released first)
+    fake.models = [ModelInfo("glm-5.4", "GLM-5.4", "2026-06-01T00:00:00Z"), ModelInfo("glm-fast", "GLM Fast", "2026-01-01T00:00:00Z")]
+    cfg = replace(Config(), no_hooks=True, prices={"glm-fast": Prices(input=1.0, output=2.0)})
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.fast_model = "glm-fast"
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    await driver(repl).run_input("/model")
+    shown = out.getvalue()
+    assert f"model: {rt.loop.model} (fast: glm-fast" in shown
+    rows = [line for line in shown.splitlines() if line.strip().startswith(("●", "○"))]
+    assert rows == [
+        "  ● glm-5.4  GLM-5.4",
+        "  ○ glm-fast  GLM Fast  fast  $1 in / $2 out per M",
+    ]  # the endpoint's order; the fast model named as one, its price where `[prices]` has it
+    await driver(repl).run_input("/model glm-fast")
+    assert rt.loop.model == "glm-fast" and repl.model.model == "glm-fast" and "model set to glm-fast" in out.getvalue()
+    assert [r["model"] for r in read_records(rt.session.path) if r["type"] == "model"] == ["glm-fast"]
+    await collect(rt.loop, "go")
+    assert fake.requests[0]["model"] == "glm-fast"  # the next request's model
+    meta = scan_session(rt.session.path)
+    assert meta is not None and meta.model == "glm-fast"
+    again = resume_runtime(cfg, meta, provider=FakeProvider([]), cwd=tmp_path)
+    assert again.loop.model == "glm-fast"  # `--resume` — a restart's successor too — comes back on it
+
+
+async def test_model_refresh_asks_again_and_a_dead_endpoint_keeps_the_list(tmp_path: Path) -> None:
+    """`/model ` offers `refresh`, then the configured names until the endpoint's list lands behind the
+    popup, and the list after. `/model refresh` asks whatever the cache; when the endpoint fails the
+    list stays and the reason is said; a provider that lists none says so."""
+    fake = FakeProvider([])
+    fake.models = [ModelInfo("glm-5.4", "GLM-5.4", "2026-06-01T00:00:00Z")]
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    offered = repl._model_choices()
+    assert offered[0] == ("refresh", "ask the endpoint again") and ("glm-5.4", "configured") in offered  # nothing fetched yet
+    await asyncio.sleep(0.05)
+    assert repl._model_choices() == [("refresh", "ask the endpoint again"), ("glm-5.4", "GLM-5.4")]  # the list landed behind the popup
+    fake.models = [ModelInfo("glm-new", "GLM New", "2026-07-01T00:00:00Z")]
+    await driver(repl).run_input("/model refresh")
+    assert "○ glm-new  GLM New" in out.getvalue() and "GLM-5.4" not in out.getvalue()  # the old row is gone
+    fake.model_error = RuntimeError("endpoint down")
+    await driver(repl).run_input("/model refresh")
+    assert "model list unavailable: RuntimeError: endpoint down — the list as it was" in out.getvalue()
+    assert out.getvalue().count("○ glm-new") == 2  # the list as it was, under the reason
+
+    class NoList(FakeProvider):
+        list_models = None  # type: ignore[assignment]
+
+    plain = build_runtime(cfg, tmp_path, provider=NoList([]))
+    assert plain.catalog is None
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=plain, out=out, history=None)
+    await driver(repl).run_input("/model")
+    assert "this provider lists no models" in out.getvalue()
+
+
+async def test_a_model_from_telegram_is_the_chat_s_picker_and_a_tap_sets_the_model(tmp_path: Path) -> None:
+    """`/model` sent from the chat: the endpoint's list comes back as a message with a button a model
+    (`ask_permission`'s, the tap routed to this session), nothing in the terminal but the current line;
+    the tap (`model:<id>`) sets the model from the next request on, writes its record, and edits the
+    message to the new model with its buttons gone (the user, 2026-12-06: "1", buttons through the
+    session). The daemon has no provider key: the list is this session's own fetch."""
+    from metro.types import ToolOutput
+
+    class TelegramMCP(FakeMCP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict]] = []
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            self.calls.append((name, args))
+            return ToolOutput("4242" if name == "ask_permission" else "[]")
+
+    fake = FakeProvider([Say("hi")])
+    fake.models = [ModelInfo("glm-5.4", "GLM-5.4", "2026-06-01T00:00:00Z"), ModelInfo("glm-fast", "GLM Fast", "2026-01-01T00:00:00Z")]
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    mcp = TelegramMCP()
+    rt.mcp = mcp  # type: ignore[assignment]
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl.turn_origin = "telegram"
+    await driver(repl).run_input("/model")
+    (name, ask), *rest = mcp.calls
+    assert name == "ask_permission" and rest == []  # one message, nothing printed as a list
+    assert ask["text"] == "Model: `glm-5.4`" and ask["session"] == rt.session.id
+    assert ask["buttons"] == [["● GLM-5.4", "model:glm-5.4"], ["GLM Fast", "model:glm-fast"]]  # a list of rows: one button each
+    assert "○ glm-fast" not in out.getvalue() and repl._telegram_models_msg == "4242"
+    repl._telegram_callback({"kind": "callback", "data": "model:glm-fast", "callback_id": "cb7", "message_id": 4242})
+    async with asyncio.timeout(5):
+        while repl._telegram_models_msg:  # noqa: ASYNC110 — the pick is a task: the edit is its last call
+            await asyncio.sleep(0.01)
+    assert rt.loop.model == "glm-fast" and repl.model.model == "glm-fast"
+    assert [(n, a) for n, a in mcp.calls[1:]] == [
+        ("answer_callback", {"callback_id": "cb7", "text": "glm-fast"}),  # the toast names the model
+        (
+            "edit_telegram",
+            {"message_id": 4242, "text": "Model: `glm-fast`", "clear_keyboard": True, "session": rt.session.id},
+        ),
+    ]
+    assert [r["model"] for r in read_records(rt.session.path) if r["type"] == "model"] == ["glm-fast"]
+    await collect(rt.loop, "go")
+    assert fake.requests[0]["model"] == "glm-fast"  # the next request's model
+
+
+async def test_the_window_shows_a_degenerate_turn_as_its_kept_text_and_the_error(tmp_path: Path) -> None:
+    """The guard, switched on, ends the turn: the window keeps the text up to the first copy and the
+    error row under it — not the loop, not the salad after it."""
+    cfg = replace(Config(), no_hooks=True, degenerate_guard=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("Looking at it.\n\n" + "I must stop\n" * 8 + "沙拉 salad")]))
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+    repl._start_turn("go")
+    await repl._wait_idle()
+    window = "\n".join(fragment_list_to_text(row) for row in repl._conversation_lines())
+    kept, _, error = window.partition("✗")  # the transcript, then the error row (which names the loop)
+    assert kept.count("I must stop") == 1 and "Looking at it." in kept and "沙拉" not in window
+    assert "degenerate output" in error and "'I must stop'" in error
+    assert repl.exit_code == 1

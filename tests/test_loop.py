@@ -11,6 +11,7 @@ from conftest import (
     Calls,
     FakeProvider,
     FakeTool,
+    Hold,
     Policy,
     Say,
     Stop,
@@ -19,7 +20,7 @@ from conftest import (
     retryable,
 )
 
-from metro.loop import PairingError, assert_pairing
+from metro.loop import DegenerateOutput, PairingError, assert_pairing, before_loop, repeating_unit
 from metro.provider import ProviderError
 from metro.prune import OMITTED
 from metro.session import read_records
@@ -42,6 +43,7 @@ from metro.types import (
     ToolResultBlock,
     ToolUseBlock,
     TurnFinished,
+    Usage,
     UserInjected,
     block_to_dict,
     user_message,
@@ -553,3 +555,157 @@ async def test_save_and_resume_a_context(tmp_path: Path) -> None:
     assert [m.text for m in loop.messages] == ["one", "first"]  # the second exchange is behind it
     kinds = [r["type"] for r in read_records(loop.session.path)]
     assert kinds.count("checkpoint") == 1 and kinds[-1] == "restore"
+
+
+async def test_a_cancelled_stream_leaves_its_text_in_the_transcript(tmp_path: Path) -> None:
+    """Ctrl-C mid-stream keeps what the model had written: a message with the text alone, its stop reason
+    `interrupted` — not the thought (an unfinished block has no signature to be resent with), not a call
+    cut in its input. The next request carries it (the user, 2026-12-06: "transcript from the cancelled
+    turn is not shown")."""
+    hold = Hold("I must stop", think="weighing it")
+    fake = FakeProvider([hold, Say("fresh")])
+    loop = make_loop(fake, tmp_path)
+    run = asyncio.ensure_future(collect(loop, "go"))
+    async with asyncio.timeout(5):
+        while not hold.holding.is_set():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    run.cancel()
+    (events,) = await asyncio.gather(run, return_exceptions=True)
+    assert events[-1].cancelled
+    prompt, cut = loop.messages
+    assert prompt.role is Role.USER and cut.role is Role.ASSISTANT and cut.text == "I must stop"
+    assert cut.stop_reason is StopReason.INTERRUPTED and cut.usage == Usage() and cut.api_turn == 1
+    assert [type(b) for b in cut.content] == [TextBlock]
+    assert_pairing(loop.messages)
+    (record,) = [r for r in read_records(loop.session.path) if r["type"] == "message" and r["role"] == "assistant"]
+    assert record["stop_reason"] == "interrupted"  # the audit log says what happened, by name
+    await collect(loop, "again")
+    assert any(m.text == "I must stop" for m in fake.requests[1]["messages"])  # on the wire as it was kept
+
+
+async def test_a_cancelled_stream_that_wrote_nothing_appends_nothing(tmp_path: Path) -> None:
+    """Thought alone, then Ctrl-C: no message — an assistant message may not be empty, and the thought
+    is not kept. The front-end says such a turn another way (the REPL keeps its usage line)."""
+    hold = Hold("", think="thinking alone")
+    loop = make_loop(FakeProvider([hold]), tmp_path)
+    run = asyncio.ensure_future(collect(loop, "go"))
+    async with asyncio.timeout(5):
+        while not hold.holding.is_set():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    assert [m.role for m in loop.messages] == [Role.USER]
+
+
+async def test_a_cancel_during_a_tool_step_does_not_repeat_the_message_that_landed(tmp_path: Path) -> None:
+    """The step's message is in the list by the time its calls run: a Ctrl-C then answers the calls
+    with the interrupted result and adds no second copy of the step's text."""
+    slow = FakeTool("slow", block=asyncio.Event())
+    loop = make_loop(FakeProvider([Call("slow", {"text": "x"}, text="calling")]), tmp_path, tools=[slow])
+    run = asyncio.ensure_future(collect(loop, "go"))
+    async with asyncio.timeout(5):
+        while not slow.calls:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    run.cancel()
+    await asyncio.gather(run, return_exceptions=True)
+    assert [m.role for m in loop.messages] == [Role.USER, Role.ASSISTANT, Role.USER]
+    assert loop.messages[1].text == "calling" and loop.messages[1].stop_reason is StopReason.TOOL_USE
+    (result,) = loop.messages[2].tool_results()
+    assert result.is_error and result.content.startswith("Interrupted")
+
+
+def test_the_guard_tells_a_loop_from_layout() -> None:
+    """ "I must stop" line after line, a phrase over and over, a short word six times, a run with no
+    spaces to split by (CJK), a phrase in three scripts: a loop. Closing braces, rules, table cells,
+    dates, `end`: layout, never a loop — and of 3010 real assistant texts none repeated a line even
+    twice (`notes/scratch/repeat_scan.py`, 2026-12-06)."""
+    assert repeating_unit("Notes.\nI must stop\nI must stop\nI must stop") == "I must stop"
+    assert repeating_unit("I must stop I must stop I must stop") == "I must stop"
+    assert repeating_unit("the the the the the the") == "the"
+    assert repeating_unit("我必须停止。我必须停止。我必须停止。") == "我必须停止。"
+    assert repeating_unit("停止 stop стоп 停止 stop стоп 停止 stop стоп") == "停止 stop стоп"
+    assert repeating_unit("Notes.\nI must stop\nI must stop\nI must stop\nI mu") == "I must stop"  # the look landed mid-word
+    assert repeating_unit("x I must stop I must stop I must stop I m") == "I must stop"  # a phrase, mid-word: the copy the loop began on
+    for layout in (
+        "| none | none | none | none |",
+        "    }\n  }\n}",
+        "A\n\n\nB\n\n\nC",
+        "---\n---\n---",
+        "x = 1\nx = 1\nx = 1",
+        "end\n  end\nend",
+        "I must stop\nI must stop\nI must stop\nThen the fix:",  # it moved on: `Then` is not a copy
+        "total 1000000000000000",  # a glued ASCII run is a number, not a loop
+        "stopstopstop",
+    ):
+        assert repeating_unit(layout) == ""
+    assert repeating_unit("so I must stop I must stop I must stop and on") == ""  # it moved on: the end is not the loop
+
+
+def test_before_loop_keeps_the_first_copy_and_nothing_after() -> None:
+    """What the transcript keeps of a degenerate stream: up to the first copy of the last run — the
+    separator before it intact; the loop, a copy cut mid-way and the salad after it gone."""
+    assert before_loop("Intro.\n\nI must stop\nI must stop\nI must stop\nI must", "I must stop") == "Intro.\n\nI must stop"
+    assert before_loop("x I must stop I must stop I must stop 沙拉 salad", "I must stop") == "x I must stop"
+    assert before_loop("我必须停止我必须停止我必须停止我", "我必须停止") == "我必须停止"
+    assert before_loop("nothing here", "I must stop") == "nothing here"
+    assert (
+        before_loop("x I must stop I must stop I must stop I m", "I must stop") == "x I must stop"
+    )  # the phrase as the tail showed it was `must stop I`
+
+
+async def test_a_stream_that_repeats_itself_ends_the_turn_with_what_came_before_kept(tmp_path: Path) -> None:
+    """The model comes off the rails (the user, 2026-12-06: garbled notes, "I must stop" a few times,
+    then word salad — two minutes before Ctrl-C, none of it in the record). The guard looks every 40
+    characters; a stream still looping when it does is ended: a `LoopError` of the `DegenerateOutput`
+    kind and a `turn_error` record, the text up to the first copy kept with the stop reason
+    `degenerate`, the loop never sent back, nothing more asked of the endpoint."""
+    fake = FakeProvider([Say("Looking at it.\n\n" + "I must stop\n" * 8 + "沙拉 salad салат salad")])
+    loop = make_loop(fake, tmp_path)
+    loop.degenerate_guard = True  # off by default: on for this
+    events = await collect(loop, "go")
+    (err,) = [e for e in events if isinstance(e, LoopError)]
+    assert err.kind is DegenerateOutput and "'I must stop'" in err.message and "in its text" in err.message
+    kept = loop.messages[-1]
+    assert kept.role is Role.ASSISTANT and kept.text == "Looking at it.\n\nI must stop"
+    assert kept.stop_reason is StopReason.DEGENERATE and [type(b) for b in kept.content] == [TextBlock]
+    errors = [r for r in read_records(loop.session.path) if r["type"] == "turn_error"]
+    assert len(errors) == 1 and "I must stop" in errors[0]["message"]
+    assert len(fake.requests) == 1  # the turn is over: no step runs on a degenerate message
+    await collect(loop, "go on")
+    assert [m.text for m in fake.requests[1]["messages"] if m.role is Role.ASSISTANT] == ["Looking at it.\n\nI must stop"]  # as kept
+
+
+async def test_a_loop_in_the_thinking_ends_the_turn_and_keeps_no_thinking(tmp_path: Path) -> None:
+    """The thought loops before any text: the turn ends the same way, and nothing joins the list — the
+    thinking is never kept, as a cancelled stream's is not."""
+    fake = FakeProvider([Say("", think="hm\n" + "I must check this\n" * 8 + "and more")])
+    loop = make_loop(fake, tmp_path)
+    loop.degenerate_guard = True
+    events = await collect(loop, "go")
+    (err,) = [e for e in events if isinstance(e, LoopError)]
+    assert err.kind is DegenerateOutput and "in its thinking" in err.message
+    assert [m.role for m in loop.messages] == [Role.USER]
+
+
+async def test_the_guard_is_off_unless_switched_on(tmp_path: Path) -> None:
+    """Off by default — no recorded stream ever looped (2026-12-06) — so a looping stream is an
+    ordinary answer, loop and all; switched on, the turn ends."""
+    text = "Looking at it.\n\n" + "I must stop\n" * 8
+    loop = make_loop(FakeProvider([Say(text)]), tmp_path)
+    events = await collect(loop, "go")
+    assert not any(isinstance(e, LoopError) for e in events)
+    assert loop.messages[-1].text == text and loop.messages[-1].stop_reason is StopReason.END_TURN
+    on = make_loop(FakeProvider([Say(text)]), tmp_path)
+    on.degenerate_guard = True
+    events = await collect(on, "go")
+    assert [e.kind for e in events if isinstance(e, LoopError)] == [DegenerateOutput]
+
+
+async def test_a_repeat_that_stops_on_its_own_is_an_answer(tmp_path: Path) -> None:
+    """The guard's boundary: it is for a stream that does not stop. Three copies and the message ends,
+    or moves on — an answer, however odd; nothing is cut and no turn ends (the guard looks every 40
+    characters, and never at a finished message)."""
+    for text in ("I must stop\nI must stop\nI must stop", "I must stop\nI must stop\nI must stop\n" + "Then the fix: " + "x" * 50):
+        loop = make_loop(FakeProvider([Say(text)]), tmp_path)
+        events = await collect(loop, "go")
+        assert not any(isinstance(e, LoopError) for e in events) and loop.messages[-1].text == text

@@ -57,6 +57,7 @@ from metro.app import (
     expand_slash_skill,
     resume_runtime,
 )
+from metro.catalog import ModelCatalog
 from metro.commands import ARG_HINTS, COMMAND_HELP, COMMANDS, Command, help_text, parse_shell, parse_slash, shell_body, shell_prompt
 from metro.compact import Compactor
 from metro.completion import SlashCompleter, Sources, completion_menu
@@ -246,6 +247,8 @@ class Repl:
         self.cwd = cwd
         self.out = out
         self.rt = runtime or build_runtime(cfg, cwd, on_activity=self._on_activity)
+        if self.rt.catalog is not None:
+            self.rt.catalog.on_update = self._models_arrived  # a fetched list re-offers itself in an open `/model ` popup
         self.rt.loop.on_activity = self._on_activity  # an injected runtime (tests) reports too
         self.restarted = bool(os.environ.pop(RESTART_ENV, None))  # a restart's successor: the transcript is on screen
         self.restart_draft = os.environ.pop(RESTART_DRAFT_ENV, None)  # what was on the line when the predecessor exec'd
@@ -321,6 +324,7 @@ class Repl:
         self.inbox_bus_factory: Callable[[], MCPBus] = lambda: MCPBus(url=telegram_daemon_url(self.cfg, self.cwd))  # the tests replace it
         self._telegram_ask: PermissionRequest | None = None  # the ask waiting for a tap (one at a time)
         self._telegram_ask_msg = ""  # its message id in the chat, for the decision edit
+        self._telegram_models_msg = ""  # the chat's model picker, its message id for the `→ <id>` edit
         self._telegram_pending: str | None = None  # a Telegram message taken between prompts: the loop dispatches it next
         self._quit_at = 0.0  # the first quit key on an empty prompt: a warning, not an exit
         self.last_prompt: str | None = None
@@ -848,11 +852,29 @@ class Repl:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    def _model_choices(self) -> list[str]:
-        """`/model` values: the configured models of the active provider and the priced ones."""
-        pc = self.cfg.active_provider()
-        names = {pc.model, pc.fast_model, pc.auto_mode_model, *self.cfg.prices}
-        return sorted(n for n in names if n)
+    def _model_choices(self) -> list[tuple[str, str]]:
+        """`/model ` values: `refresh`, then the endpoint's models as the catalog has them. The
+        completion never waits — a stale list is fetched behind the popup and offered when it lands
+        (`_models_arrived`) — and until one was fetched, or from a provider that lists none, the
+        configured names are what is offered."""
+        catalog = self.rt.catalog
+        listed = [(m.id, m.name) for m in catalog.peek().models] if catalog is not None else []
+        if catalog is not None:
+            catalog.warm()
+        if not listed:
+            pc = self.cfg.active_provider()
+            named = {pc.model, pc.fast_model, pc.auto_mode_model, *self.cfg.prices}
+            listed = [(n, "configured") for n in sorted(named) if n]
+        return [("refresh", "ask the endpoint again"), *listed]
+
+    def _models_arrived(self) -> None:
+        """A fetched list landed: an open `/model ` popup offers it now, its completion run again;
+        anything else on the line is left alone."""
+        self._invalidate()
+        app = getattr(self.pt, "app", None)
+        buffer = getattr(app, "current_buffer", None)
+        if buffer is not None and getattr(app, "is_running", False) and buffer.text.startswith("/model"):
+            buffer.start_completion()
 
     def _toggle_effort_slider(self) -> None:
         """Ctrl-T: open the slider at the current level, or close it without applying."""
@@ -1609,9 +1631,16 @@ class Repl:
         app.exit(result=_InputSignal(text))
 
     def _telegram_callback(self, rec: dict[str, Any]) -> None:
-        """A tap on a permission ask's button (`<decision>:<call id>`): the ask's future resolves; the
-        daemon is answered so the tap shows its toast."""
-        action, _, call_id = str(rec.get("data") or "").partition(":")
+        """A tap on a permission ask's button (`<decision>:<call id>`): the ask's future resolves; a tap
+        on the model picker's (`model:<id>`): the model is set. The daemon is answered either way so
+        the tap shows its toast."""
+        data = str(rec.get("data") or "")
+        if data.startswith("model:"):
+            task = asyncio.ensure_future(self._telegram_pick_model(rec))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            return
+        action, _, call_id = data.partition(":")
         req = self.pending_ask_for(call_id)
         mcp = self.rt.mcp
         if mcp is not None and rec.get("callback_id"):
@@ -1636,6 +1665,24 @@ class Repl:
         # and the row vanishing with no word looked like nothing happened (the user, 2026-12-05)
         self.printer.note(f"  → {display_tool_name(req.call.name)}: {action} via Telegram")
         req.future.set_result(action in ("allow", "always"))
+
+    async def _telegram_pick_model(self, rec: dict[str, Any]) -> None:
+        """A tap on the chat's model picker: the model from the next request on, the message edited to
+        `→ <id>` with its buttons gone, the tap answered. A tap on a picker the session left behind
+        still sets a model — the data names one, never a secret — and says which; a stale id fails
+        loudly on the next request, as `/model <id>` does."""
+        model = str(rec.get("data") or "")[len("model:") :]
+        mcp = self.rt.mcp
+        if mcp is not None and rec.get("callback_id"):
+            await mcp.call("telegram", "answer_callback", {"callback_id": rec["callback_id"], "text": model})
+        self._set_model(model)
+        msg_id, self._telegram_models_msg = getattr(self, "_telegram_models_msg", ""), ""
+        if mcp is not None and msg_id.isdigit():
+            await mcp.call(
+                "telegram",
+                "edit_telegram",
+                {"message_id": int(msg_id), "text": f"Model: `{model}`", "clear_keyboard": True, "session": self.rt.session.id},
+            )
 
     def pending_ask_for(self, call_id: str) -> PermissionRequest | None:
         req = self._telegram_ask
@@ -1996,6 +2043,11 @@ class Repl:
                 if isinstance(ev, TurnFinished) and ev.cancelled:
                     self.exit_code = 130
                     self.turn_cancelled = True
+                    if self.printer.silent and not any(m.role is Role.ASSISTANT for m in loop.messages[first:]):
+                        # cut before a message landed — only thought, or nothing: the list closes no turn, so the
+                        # window would show the prompt alone (the user, 2026-12-06). The line is kept for it, as
+                        # the printed REPL prints it.
+                        self.printer.note(self.printer._usage_line(ev))
                 elif isinstance(ev, LoopError):
                     self.exit_code = 1
                 if to_chat:
@@ -2039,7 +2091,12 @@ class Repl:
         mcp = self.rt.mcp
         if mcp is None:
             return
-        for text in (answer, f"✗ {failure}" if failure else ""):
+        if mcp.dead:  # the daemon restarted under this turn: its client is dead for good — reopen it, bounded
+            try:
+                await asyncio.wait_for(mcp.connect_all(), 10)
+            except Exception as e:
+                self.printer.note(f"telegram: the daemon is not back — {type(e).__name__}: {e}")
+        for text in (answer, f"✗ {failure}" if failure else None):
             if not text:
                 continue
             try:
@@ -2280,15 +2337,79 @@ class Repl:
         return False
 
     async def _cmd_model(self, args: str) -> bool:
-        if not args:
-            policy = self.rt.loop.permissions
-            classifier = f" · classifier: {policy.auto.model}" if policy is not None and policy.auto is not None else ""
-            self.printer.message(f"model: {self.rt.loop.model} (fast: {self.rt.loop.fast_model}{classifier})")
-        else:
-            self.rt.loop.model = args
-            self.model.model = args
-            self.printer.message(f"model set to {args} (the prompt cache resets on a model change)")
+        """The current line, then the endpoint's models (`●` on the current one, its roles, its price
+        where `[prices]` has it). `/model <id>` sets; `/model refresh` asks the endpoint again; a
+        failed fetch keeps the list as it was and says why. A `/model` that came from Telegram is the
+        chat's picker instead (`_post_telegram_models`): the list with a button a model, a tap sets it
+        (the user, 2026-12-06: "it should allow to choose the current used model, models should be
+        available from api endpoint")."""
+        loop = self.rt.loop
+        policy = loop.permissions
+        classifier = f" · classifier: {policy.auto.model}" if policy is not None and policy.auto is not None else ""
+        self.printer.message(f"model: {loop.model} (fast: {loop.fast_model}{classifier})")
+        if args and args != "refresh":
+            self._set_model(args)
+            return False
+        catalog = self.rt.catalog
+        if catalog is None:
+            self.printer.note("this provider lists no models")
+            return False
+        if self.turn_origin == "telegram" and not self.metro_scroll:
+            await self._post_telegram_models(catalog)
+            return False
+        refresh = args == "refresh"
+        if refresh or catalog.stale():
+            self.printer.note("fetching the model list…")
+        got = await catalog.get(refresh=refresh)
+        if got.error:
+            self.printer.note(f"model list unavailable: {got.error}" + (" — the list as it was" if got.models else ""))
+        roles: dict[str, list[str]] = {}
+        if loop.fast_model:
+            roles.setdefault(loop.fast_model, []).append("fast")
+        if policy is not None and policy.auto is not None and policy.auto.model:
+            roles.setdefault(policy.auto.model, []).append("classifier")
+        for m in got.models:
+            price = self.cfg.prices.get(m.id)
+            cost = f"  ${price.input:g} in / ${price.output:g} out per M" if price is not None else ""
+            named = f"  {m.name}" if m.name and m.name != m.id else ""
+            marks = "  ".join(roles.get(m.id, []))
+            self.printer.message(f"  {'●' if m.id == loop.model else '○'} {m.id}{named}{'  ' + marks if marks else ''}{cost}")
         return False
+
+    async def _post_telegram_models(self, catalog: ModelCatalog) -> None:
+        """The chat's model picker, a `/model` that came from Telegram: the endpoint's list as a message
+        with a button a model — `ask_permission`'s message, the tap routed back to this session
+        (`_telegram_callback`, `model:<id>`), which sets it and edits the message to `→ <id>`. The list
+        is the session's own fetch: the daemon has no provider key, only the Telegram ones."""
+        mcp = self.rt.mcp
+        if mcp is None:
+            self.printer.note("telegram: no connection to the daemon — the list is the terminal's")
+            await self._cmd_model("")  # the terminal's list, once
+            return
+        got = await catalog.get()
+        loop = self.rt.loop
+        head = f"Model: `{loop.model}`" + (f"\nmodel list unavailable: {got.error}" if got.error else "")
+        buttons = [[f"{'● ' if m.id == loop.model else ''}{m.name or m.id}", f"model:{m.id}"] for m in got.models]
+        if got.error:
+            buttons = []  # nothing fetched, ever: no picker
+        if not buttons:
+            out = await mcp.call("telegram", "send_telegram", {"text": head, "session": self.rt.session.id})
+            if out.is_error:
+                self.printer.note(f"telegram: the list was not sent — {out.content.strip()}")
+            return
+        out = await mcp.call("telegram", "ask_permission", {"text": head, "buttons": buttons, "session": self.rt.session.id})
+        self._telegram_models_msg = out.content.strip() if not out.is_error else ""
+
+    def _set_model(self, model: str) -> None:
+        """`/model <id>`: the model from the next request on — `AgentLoop.model` is read per request, so
+        one in flight finishes on the model it began with. The id is taken as given: the endpoint's
+        word on it is the next request's error. A `model` record in the session says when it changed,
+        and a resume — a restart's successor too — comes back on it."""
+        self.rt.loop.model = model
+        self.model.model = model
+        self.rt.session.append("model", model=model)
+        self.printer.message(f"model set to {model} (the prompt cache resets on a model change)")
+        self._invalidate()
 
     async def _cmd_reload(self, args: str) -> bool:
         skills = build_skills(self.cfg, self.cwd)

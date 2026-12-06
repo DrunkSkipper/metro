@@ -625,7 +625,15 @@ class Printer:
         def close_turn() -> None:
             if last_i is not None and last is not None and last.usage is not None:
                 cost = total.cost_usd(prices) if prices else 0.0
-                ev = TurnFinished(last.stop_reason or StopReason.UNKNOWN, total, cost, turns, False, last.usage.next_context)
+                # a cancelled turn's kept text (`_keep_cut_text`) carries `interrupted`: the line says so
+                ev = TurnFinished(
+                    last.stop_reason or StopReason.UNKNOWN,
+                    total,
+                    cost,
+                    turns,
+                    last.stop_reason is StopReason.INTERRUPTED,
+                    last.usage.next_context,
+                )
                 # a turn that ended on a tool step (cancelled, `max_tokens`, a fault): its results are the
                 # message after the last assistant one, and the window draws a step as its calls then its
                 # results — the line goes under THEM, or it lands between the `●`s and the `⎿`s of the

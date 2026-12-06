@@ -1,8 +1,10 @@
 """AgentLoop: one user turn = stream -> (tools)* -> answer, keeping the transcript valid.
 
 Invariants: every tool_use gets exactly one tool_result in the immediately following user message
-(success, error, denial or interruption); a partial assistant message is never appended; the pairing
-is asserted before every API call.
+(success, error, denial or interruption); a stream cut by Ctrl-C leaves its text as a message whose stop
+reason is `interrupted` — never its thinking, never a half-written call (`_keep_cut_text`); a stream that
+repeats itself ends the turn (`DegenerateOutput`), the text before the loop kept; the pairing is
+asserted before every API call.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import itertools
+import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
 from dataclasses import dataclass, field
@@ -108,6 +111,99 @@ class MaxTurnsReached(Exception):
     pass
 
 
+# -- the degenerate-stream guard ----------------------------------------------------------------
+# A model that comes off the rails loops: "I must stop" line after line, a phrase over and over, then
+# word salad (the user, 2026-12-06 — two minutes of it before Ctrl-C, none of it in the record). One
+# line or phrase three times over back to back is nothing a sane stream does: of 3010 real assistant
+# texts none repeated one even twice (`notes/scratch/repeat_scan.py`). Looked at this often, over this
+# much of each channel's tail. Off by default: no recorded stream ever looped — the degeneration the
+# user saw (2026-12-06) was random generation, which no repetition rule sees.
+GUARD_EVERY_CHARS = 40
+GUARD_WINDOW = 600
+
+
+def _has_word(s: str) -> bool:
+    """Four letters or digits in a row: what a loop's unit has and layout has not — `}`, `---`,
+    `</div>`, the cells of a table row."""
+    return re.search(r"[^\W_]{4,}", s) is not None
+
+
+def repeating_unit(text: str) -> str:
+    """What the end of `text` is stuck repeating — one line, a phrase of up to 12 words, a short word
+    six times over, or a run of characters in a script with no spaces to split by (CJK) — or "".
+    The last line and word may be still streaming: looked at again without them, so the phase the
+    look lands on does not matter (the probe of 2026-12-06 missed a twelve-character line twice that
+    way). Table rows are left alone: three alike in a row is a table; so is a glued ASCII run — a
+    number, an ellipsis."""
+    lines = [ln.strip() for ln in text.split("\n") if ln.strip()]
+    words = " ".join(text.split()).split(" ")
+    unit = _unit(text, lines, words)
+    if unit or not text or text[-1].isspace():
+        return unit
+    half_line, half_word = (lines[-1] if lines else ""), (words[-1] if words else "")
+    unit = _unit(text, lines[:-1], words[:-1])
+    if not unit:
+        return ""
+    # ... and only if the stream is still in the loop: the half-streamed line is the start of another
+    # copy, or the half-streamed word the start of one of its words. `Then` after the third copy is a
+    # new sentence, not a loop (the probe of 2026-12-06)
+    return unit if unit.startswith(half_line) or any(w.startswith(half_word) for w in unit.split(" ")) else ""
+
+
+def _first_copy(text: str, unit: list[str]) -> str:
+    """The rotation of a periodic tail's phrase whose repeating run starts earliest in `text` — the copy
+    the stream was on when the loop began, which is what `before_loop` keeps up to (the tail alone
+    shows `must stop I`: the look landed mid-phrase). No run of any rotation matches `text` as it is
+    written: the phrase as the tail has it."""
+    best, best_start = " ".join(unit), len(text)
+    for i in range(len(unit)):
+        name = " ".join(unit[i:] + unit[:i])
+        runs = list(re.finditer(re.escape(name) + r"(?:\s*" + re.escape(name) + r"){2,}", text))
+        if runs and runs[-1].start() < best_start:
+            best, best_start = name, runs[-1].start()
+    return best
+
+
+def _unit(text: str, lines: list[str], words: list[str]) -> str:
+    if len(lines) >= 3 and lines[-1] == lines[-2] == lines[-3] and not lines[-1].startswith("|") and _has_word(lines[-1]):
+        return lines[-1]
+    for k in range(1, min(12, len(words) // 3) + 1):
+        unit = words[-k:]
+        if unit[0].startswith("|") or unit[-1].endswith("|"):
+            continue
+        if words[-2 * k : -k] == unit and words[-3 * k : -2 * k] == unit and any(_has_word(w) for w in unit):
+            return _first_copy(text, unit)
+    if len(words) >= 6 and len(words[-1]) >= 3 and words[-1].isalnum() and words[-6:] == [words[-1]] * 6:
+        return words[-1]
+    flat = " ".join(text.split())
+    for width in range(2, min(80, len(flat) // 3) + 1):
+        unit = flat[-width:]
+        if " " in unit or unit.isascii() or not _has_word(unit):
+            continue  # a script with spaces is the word rules'; a glued ASCII run is a number, an ellipsis
+        for cut in range(width):  # the last copy may be still streaming
+            if flat.endswith(unit[:cut]) and flat[: len(flat) - cut].endswith(unit * 3):
+                return unit
+    return ""
+
+
+def before_loop(text: str, unit: str) -> str:
+    """`text` up to and including the first copy of `unit` in the last run of it — what the transcript
+    keeps of a degenerate stream. The loop is gone, and so is what came after it: the guard looks every
+    `GUARD_EVERY_CHARS`, so some of the salad that follows a loop has always arrived by then."""
+    runs = list(re.finditer(re.escape(unit) + r"(?:\s*" + re.escape(unit) + r"){2,}", text))
+    return text[: runs[-1].start()] + unit if runs else text
+
+
+class DegenerateOutput(Exception):
+    """The stream is repeating itself (`repeating_unit`): the turn ends with what came before the loop
+    kept (`AgentLoop._keep_before_loop`) and nothing of it sent back."""
+
+    def __init__(self, unit: str, channel: str) -> None:
+        super().__init__(f"degenerate output: the model repeats {unit[:60]!r} in its {channel} — stopped")
+        self.unit = unit
+        self.channel = channel
+
+
 @dataclass
 class _TurnState:
     final: Message | None = None
@@ -115,6 +211,10 @@ class _TurnState:
     api_turns: int = 0
     stop: StopReason = StopReason.UNKNOWN
     chars: int = 0  # what the current step streamed: text, thinking, tool input — the frontends' estimate of its output
+    text: list[str] = field(default_factory=list)  # the current step's text: what a cancelled stream leaves (`_keep_cut_text`)
+    text_tail: str = ""  # the guard's window on each channel (`_guard`): the last `GUARD_WINDOW` characters
+    thought_tail: str = ""
+    unchecked: int = 0  # characters since the guard last looked
     extra_usage: Usage = field(default_factory=Usage)  # not this loop's own requests:
     # compaction summaries, sub-agents (the Agent tool's `ToolOutput.usage`)
     extra_cost: float = 0.0
@@ -151,6 +251,7 @@ class AgentLoop:
         compactor: Compactor | None = None,
         context: ToolContext | None = None,
         max_turns: int | None = None,  # None = no cap (the default): Ctrl-C is the brake
+        degenerate_guard: bool = False,  # on: a stream repeating itself ends the turn; the config's, off by default
         max_tokens: int = 64_000,
         prices: dict[str, Prices] | None = None,
         fast_model: str | None = None,
@@ -173,6 +274,7 @@ class AgentLoop:
         self.ctx = context or ToolContext(root=Path.cwd())
         self.checkpoints = dict(checkpoints or {})  # name -> the message list when saved
         self.max_turns = max_turns or None
+        self.degenerate_guard = degenerate_guard
         self.max_tokens = max_tokens
         self.prices = prices or {}
         self.messages: list[Message] = list(messages or [])
@@ -352,6 +454,10 @@ class AgentLoop:
         except MaxTurnsReached:
             st.stop = StopReason.UNKNOWN
             yield self._error(f"{MAX_TURNS_REACHED} ({self.max_turns}); raise --max-turns", kind=MaxTurnsReached)
+        except DegenerateOutput as e:
+            st.stop = StopReason.UNKNOWN
+            self._keep_before_loop(st, e)
+            yield self._error(str(e), kind=DegenerateOutput)
         except ProviderError as e:
             st.stop = StopReason.UNKNOWN
             yield self._error(str(e), kind=type(e))
@@ -362,6 +468,8 @@ class AgentLoop:
             st.stop = StopReason.UNKNOWN
             yield self._error(f"{type(e).__name__}: {e}", kind=type(e))
         finally:
+            if cancelled:
+                self._keep_cut_text(st)  # first: a message that landed whole gets its calls answered below
             self._close_open_tool_uses(
                 "Interrupted: the turn was cancelled" if cancelled else "Interrupted: the turn ended before this tool call completed"
             )
@@ -400,6 +508,8 @@ class AgentLoop:
                 yield ev
         except asyncio.CancelledError:
             cancelled = True
+        except DegenerateOutput as e:
+            yield LoopError(str(e))
         except ProviderError as e:
             yield LoopError(str(e))
         except Exception as e:  # as run_turn: a fault becomes a line, never a task that dies silently
@@ -444,6 +554,7 @@ class AgentLoop:
             assert msg is not None
             msg.api_turn = api_turn
             self._append(msg)
+            st.text.clear()  # in the list now: a later cancel has nothing of this step to keep
             st.usage = st.usage + (msg.usage or Usage())
             if msg.usage is not None:
                 self.context_used = msg.usage.next_context
@@ -516,6 +627,9 @@ class AgentLoop:
     ) -> AsyncIterator[UIEvent]:
         attempt = 0
         st.chars = 0  # counted per step; a retry restarts a stream that showed no text
+        st.text.clear()
+        st.text_tail = st.thought_tail = ""  # the guard's windows start empty too
+        st.unchecked = 0
         while True:
             shown = False
             try:
@@ -542,7 +656,10 @@ class AgentLoop:
                             # machine's sleep ended as `StreamInterrupted` with nothing on screen)
                             shown = shown or isinstance(ev, TextDelta)
                             st.chars += len(ev.text if isinstance(ev, (TextDelta, ThinkingDelta)) else ev.partial_json)
+                        if isinstance(ev, TextDelta):
+                            st.text.append(ev.text)  # what a cancelled stream leaves behind
                         if isinstance(ev, (TextDelta, ThinkingDelta)):
+                            self._guard(st, ev)  # may end the stream: it is repeating itself
                             yield ev
                 return
             except ProviderError as e:
@@ -742,6 +859,61 @@ class AgentLoop:
             if self._active_tools == 0:
                 self._activity(None)
         return out, (time.monotonic() - start) * 1000
+
+    def _keep_cut_text(self, st: _TurnState) -> None:
+        """What a stream cut by Ctrl-C had written stays in the transcript (the user, 2026-12-06: "transcript
+        from the cancelled turn is not shown" — it was the front-end's buffer alone, and the window draws
+        from the list). The text alone: an unfinished thinking block has no signature to be resent with,
+        and a call cut in its input never ran. `StopReason.INTERRUPTED` marks it, in the record too: a
+        usage line from the list alone says `[cancelled]`, live and on resume."""
+        text = "".join(st.text)
+        if text.strip():
+            self._append(
+                Message(
+                    role=Role.ASSISTANT,
+                    content=[TextBlock(text)],
+                    stop_reason=StopReason.INTERRUPTED,
+                    usage=Usage(),
+                    api_turn=st.api_turns,
+                )
+            )
+
+    def _keep_before_loop(self, st: _TurnState, err: DegenerateOutput) -> None:
+        """A degenerate stream's text stays in the transcript — up to the first copy of what it was
+        repeating, when the loop was in the text — with the stop reason `degenerate`; the loop itself is
+        never sent back to the model. A loop in the thinking alone keeps the text as it was written."""
+        text = "".join(st.text)
+        if err.channel == "text":
+            text = before_loop(text, err.unit)
+        if text.strip():
+            self._append(
+                Message(
+                    role=Role.ASSISTANT,
+                    content=[TextBlock(text)],
+                    stop_reason=StopReason.DEGENERATE,
+                    usage=Usage(),
+                    api_turn=st.api_turns,
+                )
+            )
+
+    def _guard(self, st: _TurnState, ev: TextDelta | ThinkingDelta) -> None:
+        """The degenerate-stream guard: every `GUARD_EVERY_CHARS` of a channel, is its tail repeating
+        itself? `degenerate_guard` off: never."""
+        if not self.degenerate_guard:
+            return
+        in_text = isinstance(ev, TextDelta)
+        tail = ((st.text_tail if in_text else st.thought_tail) + ev.text)[-GUARD_WINDOW:]
+        if in_text:
+            st.text_tail = tail
+        else:
+            st.thought_tail = tail
+        st.unchecked += len(ev.text)
+        if st.unchecked < GUARD_EVERY_CHARS:
+            return
+        st.unchecked = 0
+        unit = repeating_unit(tail)
+        if unit:
+            raise DegenerateOutput(unit, "text" if in_text else "thinking")
 
     def _close_open_tool_uses(self, reason: str) -> None:
         """Guarantee the transcript never ends in unanswered tool_use blocks (resume safety)."""

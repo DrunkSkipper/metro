@@ -680,6 +680,19 @@ def test_turn_usage_lines_close_each_turn_by_its_last_message() -> None:
     assert p.turn_usage_lines([user_message("first"), Message(Role.ASSISTANT, [TextBlock("x")])]) == {}
 
 
+def test_a_message_that_never_finished_gets_its_usage_line_marked_cancelled() -> None:
+    """A cancelled turn's kept text carries `interrupted` as its stop reason (`AgentLoop._keep_cut_text`):
+    the window's usage line says `[cancelled]`, as the live one does — live and again on resume, from
+    the list alone (2026-12-06). A finished message's line never does."""
+    p = Printer(out=io.StringIO(), color=False)
+    cut = Message(Role.ASSISTANT, [TextBlock("I must stop")], stop_reason=StopReason.INTERRUPTED, usage=Usage())
+    (line,) = p.turn_usage_lines([user_message("go"), cut]).values()
+    assert line.endswith("[cancelled]")
+    whole = Message(Role.ASSISTANT, [TextBlock("done")], stop_reason=StopReason.END_TURN, usage=Usage())
+    (line,) = p.turn_usage_lines([user_message("go"), whole]).values()
+    assert "[cancelled]" not in line
+
+
 def test_a_turn_ending_on_a_tool_step_puts_its_usage_line_under_the_results() -> None:
     """The window draws a step as its calls, then its results — so a turn whose last assistant message
     carries tool uses (a Ctrl-C, `max_tokens`) has its `⎿` rows AFTER that message. The usage line keyed

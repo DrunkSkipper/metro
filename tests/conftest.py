@@ -19,6 +19,7 @@ from metro.types import (
     Message,
     MessageDone,
     MessageStart,
+    ModelInfo,
     ProviderEvent,
     Role,
     StopReason,
@@ -113,7 +114,16 @@ class FailAfter:
         self.text, self.error, self.think = text, error, think  # the deltas first (thinking, text), then the failure
 
 
-Step = Say | Call | Calls | Stop | Fail | FailAfter
+class Hold:
+    """Streams its thinking and text, then holds the stream open until the turn is cancelled: what a
+    Ctrl-C mid-stream lands on. `holding` is set once the deltas are out."""
+
+    def __init__(self, text: str, *, think: str = "") -> None:
+        self.text, self.think = text, think
+        self.holding = asyncio.Event()
+
+
+Step = Say | Call | Calls | Stop | Fail | FailAfter | Hold
 
 
 class FakeProvider:
@@ -125,6 +135,8 @@ class FakeProvider:
         self.requests: list[dict[str, Any]] = []
         self.complete_requests: list[dict[str, Any]] = []
         self._n = 0
+        self.models = [ModelInfo("fake", "The fake model", "2026-01-01T00:00:00Z")]  # what list_models answers
+        self.model_error: Exception | None = None  # raised by list_models when set
 
     async def stream(
         self,
@@ -165,6 +177,9 @@ class FakeProvider:
             yield TextDelta(text[i : i + self.chunk])
         if isinstance(step, FailAfter):
             raise step.error
+        if isinstance(step, Hold):
+            step.holding.set()
+            await asyncio.Event().wait()  # the stream stays open until the turn is cancelled
         blocks: list[Any] = []
         if think:
             blocks.append(ThinkingBlock(think))
@@ -187,6 +202,11 @@ class FakeProvider:
 
     async def close(self) -> None:
         return None
+
+    async def list_models(self) -> list[ModelInfo]:
+        if self.model_error is not None:
+            raise self.model_error
+        return list(self.models)
 
     async def complete(
         self,
