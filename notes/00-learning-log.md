@@ -2529,3 +2529,25 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   guard (rightly) — `git show HEAD:<path>` answers the same question without touching the tree.
 - next: the transcript viewer's architecture sweep, then sound, then the recap rewrite — in the
   user's order.
+
+## 2026-12-06 — the viewer's architecture sweep: three leads, two fixes, one unlearned
+- did: the sweep as the skill says — my own map (`notes/archmap.py`, the week's co-change), three
+  sub-agents with one finite question each, every lead re-read before it became anything. Fixed:
+  `ViewerCache`'s memo (a message replaced in place was invisible to a key that only counted) and
+  `_show_transcript`'s `suspend()` outside the `try`. `tests/test_viewer_cache.py` is the cache's first
+  unit test — it had none, which is where a stale memo lives.
+- learned: **a lead is a lead until its evidence is re-read — and a repro is not a cause**. The
+  theme lead reproduced (the rows differed after `/theme`) for a reason that was not the lead's: the
+  rows carry class names and the hexes go on at paint time, so there was nothing to fix; I built
+  `_theme_id`/`_first` and removed both. The probe had said `rows changed: True` and I read it as
+  confirmation. **The first fix's cost is a finding too**: every message's id in the key lost the
+  first frame's race with the warm-up (the wheel scenario caught it) — a generation counter is O(1).
+  **The stored key's slot order is a contract**: `(*key[:-1], len(have))` rewrites the last slot, so
+  the count must stay last; a generation appended after it turned the count into the generation and
+  the memo never matched — the memoisation test said so in one run. **An empty heredoc, three times
+  in a day** (`python - <<'EOF'` with nothing in it): a slip each time, nothing ran — the scratch-file
+  rule exists for the times something would have.
+- broke: the wheel scenario (first frame), then memoisation, each for one run; six lines of
+  `permissions.py` earlier the same day, restored.
+- next: the sweep's open drifts are the user's to pick (the `●`, the `> ` bar, the result rows, the
+  warn rows' colour; `transcript.py` as four things in one file); then sound, then the recap rewrite.

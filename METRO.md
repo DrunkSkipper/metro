@@ -508,8 +508,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   searches — prompt_toolkit's incremental search on the viewer's buffer: the match previewed as the
   pattern is typed, Enter paints every match, `n`/`N` round the ends, Esc back where `/` was typed, the
   motions off while a pattern is typed (`DynamicKeyBindings`: the `q` of `/query` is a letter); rows
-  from `Repl._viewer_lines` — cached per message in `_viewer_done`, warmed newest first in
-  `_warm_viewer`, the last `VIEWER_TAIL` while closed; the live thinking it adds is
+  from `transcript.ViewerCache` — rendered per message in `done` (the thinking through rich), warmed
+  newest first in `_warm`, the last `VIEWER_TAIL` while closed, `lines()` joining them under the live
+  turn and memoised on a key (the identity pass runs on every call: a message replaced in place
+  re-renders — 2026-12-06); the live thinking it adds is
   `Printer.uncommitted_thinking`, never `thinking_all`). **Vim keys by default** (`editing_mode`, `/keys vi|emacs`; the lower rule carries `-- INSERT --`, `Repl._showmode`, the footer the permission mode):
   no binding may start with Escape under vim (prompt_toolkit holds a key back while it could prefix
   a longer one); both timers are Vim's and low (`layout.KEY_FLUSH_TIMEOUT`, `KEY_PREFIX_TIMEOUT`).
@@ -575,6 +577,8 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
 - A daemon rebuilt under a **running** REPL takes effect for it in two steps: the new daemon is live
   at once, the REPL's connections only when its sources reload (a restart) — a rebuild from a terminal
   turn, never a Telegram one, whose answer would be lost with the old connection.
+- Ctrl-O's `suspend()` and its first `lines()` sit inside the `try` (`Repl._show_transcript`): a renderer
+  fault there must still resume the Printer — else every later row is held for the rest of the session.
 
 ## Conventions
 
