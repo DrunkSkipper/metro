@@ -13,6 +13,7 @@ style, the row renderer, the cache and the app — four reasons to change, 1,258
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable, Sequence
 from typing import Any, Protocol
 
@@ -50,6 +51,12 @@ from metro.types import Message, ToolResultBlock, ToolUseBlock
 VIEWER_TAIL = 40  # messages whose viewer rows (thinking included) stay rendered: the end it opens at, a few screens past it
 
 
+def _running(m: Message, outcomes: dict[str, bool]) -> bool:
+    """A call of this message has no result yet: not final — never cached, drawn again on each ask until
+    its result lands."""
+    return any(isinstance(b, ToolUseBlock) and b.id not in outcomes for b in m.content)
+
+
 class ViewerCache:
     """The Ctrl-O viewer's rows, per message: `done` keeps (message, lines) by index — rendered in
     the background newest first (`warm`), only the last VIEWER_TAIL while the viewer is closed —
@@ -68,6 +75,7 @@ class ViewerCache:
         self._key: tuple[Any, ...] | None = None
         self._generation = 0  # bumped when the identity pass drops a row: the key, without every id in it
         self._task: asyncio.Task[None] | None = None
+        self._run: object | None = None  # the warm-up in flight: `cancel` retires it by clearing this
 
     @property
     def task(self) -> asyncio.Task[None] | None:
@@ -130,7 +138,7 @@ class ViewerCache:
                 entry = have.get(i)
                 if entry is None:
                     entry = (messages[i], self.render(messages[i], outcomes, blocks))
-                    if not any(isinstance(b, ToolUseBlock) and b.id not in outcomes for b in messages[i].content):
+                    if not _running(messages[i], outcomes):
                         have[i] = entry  # final: cached. A call not answered yet is shown as running, and
                         # rendered again next pass until its result lands (2026-12-05: the viewer showed a
                         # result without the call above it when such a message was simply left out)
@@ -150,35 +158,50 @@ class ViewerCache:
         return self.memo
 
     def schedule_warm(self) -> None:
-        """Render the messages the viewer will show (thinking through rich) in the background, one
-        message per thread hop, newest first — the end it opens at; only the last VIEWER_TAIL while
-        the viewer is closed, the rest while it is open. Both scroll modes: the viewer is the same."""
+        """Render the messages the viewer will show (thinking through rich) in the background, newest
+        first — the end it opens at; only the last VIEWER_TAIL while the viewer is closed, the rest
+        while it is open. Both scroll modes: the viewer is the same."""
         if self._task is None or self._task.done():
-            self._task = asyncio.create_task(self._warm())
+            self._run = object()  # this warm-up's token
+            self._task = asyncio.create_task(self._warm(self._run))
 
-    async def _warm(self) -> None:
+    async def _warm(self, run: object) -> None:
+        """Start the warm-up in a worker thread (`_render_ready`) and wait for its end: nothing goes
+        through the event loop between messages. Until 2026-12-06 each message was a hop — the thread
+        rendered one, the loop stored it and sent the next — so a main thread that stalled between
+        hops stalled the warm-up with it: a terminal slow to take the viewer's frames blocks it in
+        `write`, and the warm-up advanced one message per blocked write (41 s for 163 messages where
+        a continuous reader took 3 s — `notes/scratch/warm_probe.py`)."""
+        await asyncio.to_thread(self._render_ready, run)
+
+    def _render_ready(self, run: object) -> None:
+        """The warm-up itself, in that thread: message after message until nothing is left, the viewer
+        closes on the tail, or the run is retired. A message with a call not answered yet is passed
+        over — never cached — and the warm-up goes on below it: until 2026-12-06 it was skipped one
+        index at a time, so the newest final message rendered again and again (170 renders a second)
+        and nothing earlier while a tool ran — Ctrl-O under a two-minute shell command sat at "… 90
+        earlier messages are still rendering" (the user: "very long rendering"). `done` is written
+        here and read by `lines()` on the main thread: one assignment at a time, under the GIL. The
+        sleep between messages hands the GIL over — rich holds it — so the UI keeps its frames."""
         color = rich_color_system()
-        while not self._stopping():
+        while not self._stopping() and self._run is run:
             messages = self._messages()
             printer = self._printer()
-            have = self.done
             limit = 0 if self.open else max(0, len(messages) - VIEWER_TAIL)
+            outcomes = tool_outcomes(messages)  # a finished call's ● green or red, from the whole list
+            blocks = tool_results(messages)  # … and each one's result, drawn under it
             index = next(
-                (i for i in range(len(messages) - 1, limit - 1, -1) if i not in have or have[i][0] is not messages[i]),
+                (
+                    i
+                    for i in range(len(messages) - 1, limit - 1, -1)
+                    if (i not in self.done or self.done[i][0] is not messages[i]) and not _running(messages[i], outcomes)
+                ),
                 None,
             )
             if index is None:
                 return
             m = messages[index]
-            outcomes = tool_outcomes(messages)  # a finished call's ● green or red, from the whole list
-            blocks = tool_results(messages)  # … and each one's result, drawn under it
-            if any(isinstance(b, ToolUseBlock) and b.id not in outcomes for b in m.content):
-                index -= 1  # a call of this message is not answered yet: not final, not cached — the one below it
-                if index < limit:
-                    return
-                m = messages[index]
-            lines = await asyncio.to_thread(
-                render_transcript_lines,
+            lines = render_transcript_lines(
                 [m],
                 color=color,
                 code_theme=printer.code_theme,
@@ -190,7 +213,7 @@ class ViewerCache:
             now = self._messages()
             if index < len(now) and now[index] is m and self.done.get(index, (None,))[0] is not m:
                 self.done[index] = (m, lines)  # nobody rendered it meanwhile: take it
-            await asyncio.sleep(0.005)  # rich holds the GIL: spread the warm-up so the UI keeps its frames
+            time.sleep(0.002)
 
     def closed(self) -> None:
         """The viewer is gone: the rows rendered for it beyond the tail go too — the memo with them,
@@ -210,7 +233,9 @@ class ViewerCache:
         self.memo = []
 
     def cancel(self) -> None:
-        """The way out: the background render is not needed anymore."""
+        """The way out: the background render is not needed anymore. The thread reads `_run` between
+        messages — a cancelled await alone would not reach it."""
+        self._run = None
         if self._task is not None:
             self._task.cancel()
 

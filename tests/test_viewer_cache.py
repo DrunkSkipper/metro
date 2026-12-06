@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import time
 
 from prompt_toolkit.formatted_text import fragment_list_to_text
 
 from metro.theme import MONOKAI, Theme
-from metro.types import Message, Role, TextBlock, user_message
+from metro.types import Message, Role, TextBlock, ToolResultBlock, ToolUseBlock, user_message
 from metro.viewer import ViewerCache
 
 
@@ -67,3 +68,40 @@ async def test_the_first_call_keeps_the_warmed_tail() -> None:
     cache = await _warmed(_messages(), _Printer())
     rows = cache.lines()
     assert sorted(cache.done) == [0, 1, 2] and "answer one" in _text(rows) and "still rendering" not in _text(rows)
+
+
+async def test_a_running_call_is_passed_over_and_the_earlier_messages_render() -> None:
+    """A message whose call has no result yet is not final — never cached — and the warm-up goes on below
+    it. Until 2026-12-06 it was skipped one index at a time, so the newest final message rendered again
+    and again (170 renders a second) and nothing earlier did while a tool ran: Ctrl-O under a long
+    shell command sat at "… 90 earlier messages are still rendering" (the user: "very long
+    rendering"). The result landing is the next TurnStep's warm-up, which takes the message then."""
+    messages: list = [user_message("one"), Message(Role.ASSISTANT, [TextBlock("answer one")])]
+    messages.append(Message(Role.ASSISTANT, [ToolUseBlock("c1", "Bash", {"command": "sleep 9"})]))
+    cache = ViewerCache(messages=lambda: messages, printer=lambda: _Printer(), stopping=lambda: False)
+    cache.open = True
+    cache.schedule_warm()
+    await asyncio.wait_for(asyncio.gather(cache.task), 5)  # type: ignore[arg-type]
+    assert sorted(cache.done) == [0, 1]
+    assert "still rendering" not in _text(cache.lines())  # the end is shown whole: the running call is drawn on demand
+    messages.append(Message(Role.USER, [ToolResultBlock("c1", "ok")]))
+    cache.schedule_warm()
+    await asyncio.wait_for(asyncio.gather(cache.task), 5)  # type: ignore[arg-type]
+    assert sorted(cache.done) == [0, 1, 2, 3]
+
+
+async def test_a_stalled_main_thread_does_not_stall_the_warm_up() -> None:
+    """The warm-up renders in one worker thread: nothing goes through the event loop between messages.
+    Until 2026-12-06 each was a hop, so a main thread stalled between hops — a terminal slow to take
+    the viewer's frames blocks it in `write` — advanced the warm-up one message per stall (41 s for 163
+    messages, 3 s behind a continuous reader). The loop is blocked here for half a second: every
+    message is rendered by the time it comes back, where the hops had rendered none."""
+    messages = [user_message(f"prompt {i}") for i in range(12)]
+    cache = ViewerCache(messages=lambda: messages, printer=lambda: _Printer(), stopping=lambda: False)
+    cache.open = True
+    cache.schedule_warm()
+    await asyncio.sleep(0.01)  # the task takes its first step: the thread is dispatched before the loop stands still
+    time.sleep(0.5)  # noqa: ASYNC251 — the point of the test: the loop, and every task on it, stands still
+    assert len(cache.done) == len(messages)
+    await asyncio.gather(cache.task)  # type: ignore[arg-type]
+    assert sorted(cache.done) == list(range(12)) and "still rendering" not in _text(cache.lines())
