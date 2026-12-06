@@ -22,7 +22,7 @@ from prompt_toolkit.layout import ConditionalContainer
 
 from metro import __version__
 from metro.app import build_runtime, resume_runtime
-from metro.commands import parse_shell, parse_slash, shell_body
+from metro.commands import from_telegram, parse_shell, parse_slash, shell_body, telegram_echo
 from metro.config import EFFORT_LEVELS, Config, load_config
 from metro.layout import GLYPH
 from metro.repl import Repl
@@ -2599,6 +2599,10 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     tapper.cancel()
     assert tool.calls == [{"text": "hello.txt"}] and "done" in out.getvalue()
     assert "↘ from telegram" in out.getvalue() and "> write hello.txt" in out.getvalue()
+    # the model's copy carries the mark (the user, 2026-12-06: "mark messages received from tg by tg:
+    # marks or something useful/comfortable for model context"); the terminal's echo does not
+    assert fake.requests[0]["messages"][0].text == "[from telegram] write hello.txt"
+    assert "[from telegram]" not in out.getvalue()
     assert seen == ["Write"]  # the terminal was asked too (2026-12-05): its question was up when the tap answered
     ask = next(a for n, a in rt.mcp.calls if n == "ask_permission")  # type: ignore[union-attr]
     assert [pair[0] for pair in ask["buttons"]] == ["Allow", "Deny", "Always (session)"] and "Write" in ask[
@@ -3240,3 +3244,28 @@ async def test_the_window_shows_a_degenerate_turn_as_its_kept_text_and_the_error
     assert kept.count("I must stop") == 1 and "Looking at it." in kept and "沙拉" not in window
     assert "degenerate output" in error and "'I must stop'" in error
     assert repl.exit_code == 1
+
+
+async def test_a_telegram_prompt_is_marked_for_the_model_and_shown_unmarked(tmp_path: Path) -> None:
+    """A prompt from the chat carries `prompts.TELEGRAM_MARK` on its first line on the wire and in the
+    record — the model knows the user is at a phone — while the window shows the typed words alone
+    under its `↘ from telegram` row. A `/command` or `! shell` from the chat is never marked: it is
+    not sent to the model, and a marked `/model` would not parse (the user, 2026-12-06)."""
+    cfg = replace(Config(), no_hooks=True)
+    fake = FakeProvider([Say("ok"), Say("ok again")])
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=out, history=None)
+    repl.printer.note("↘ from telegram")  # what the prompt loop prints before a Telegram input
+    repl.turn_origin = "telegram"
+    repl._start_turn(from_telegram("tg feels slow"))  # the mark is added where a Telegram input is handed over
+    await repl._wait_idle()
+    assert fake.requests[0]["messages"][0].text == "[from telegram] tg feels slow"
+    assert rt.loop.messages[0].text == "[from telegram] tg feels slow"  # the list, and so the record: marked
+    window = "\n".join(fragment_list_to_text(row) for row in repl._conversation_lines())
+    assert "> tg feels slow" in window and "↘ from telegram" in window and "[from telegram]" not in window
+    # a command: marked or not, it is dispatched as typed and nothing reaches the model
+    await driver(repl).run_input("/effort low")
+    assert len(fake.requests) == 1 and repl.rt.provider.effort == "low"
+    # a prompt that joins a turn carries the mark the same way: `from_telegram` is idempotent
+    assert from_telegram(from_telegram("x")) == "[from telegram] x" and telegram_echo("plain") is None

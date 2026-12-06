@@ -418,7 +418,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   lasts the turn it names: reset at `_turn`'s end, and in the prompt loop after a Telegram
   `/command` that ran no turn. A record ends the idle prompt with `_InputSignal` (`app.exit`, or
   `_telegram_pending` between prompts) and runs as the next turn with a `↘ from telegram` row and
-  `turn_origin = "telegram"`; a callback resolves the pending ask. **Asks follow "report to tg"**:
+  `turn_origin = "telegram"`; a callback resolves the pending ask. **The prompt is marked for the
+  model** (`prompts.TELEGRAM_MARK`, `[from telegram]` on its first line — the user is at a phone:
+  short answers, the answer goes back to the chat; the user, 2026-12-06): on the wire and in the
+  record, never in the echo — the window shows the typed words (`commands.telegram_echo`); a
+  `/command` or `! shell` is not marked. **Asks follow "report to tg"**:
   with the inbox on, *every* permission ask is posted to the chat (Allow / Deny / Always;
   `_post_telegram_ask`) **and is the terminal's question too** — whichever resolves the future first
   wins; a tap's answer is a kept row in the terminal (`→ Write: allow via Telegram`), a terminal

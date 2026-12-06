@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import importlib.util
 import json
 import sys
@@ -27,7 +28,7 @@ class FakeAPI:
         self.next_id = 100
 
     async def get_updates(self, offset, long_poll):
-        self.calls.append(("getUpdates", {"offset": offset}))
+        self.calls.append(("getUpdates", {"offset": offset, "long_poll": long_poll}))
         await asyncio.sleep(3600)  # a long poll that never returns: the tests drive the router themselves
         return []
 
@@ -705,3 +706,19 @@ def test_load_env_file_reads_the_old_bridge_s_format_and_the_shell_wins(tmp_path
 
     assert os.environ["TELEGRAM_HTTP_PROXY"] == "http://from-shell:1"  # the shell's kept
     assert os.environ["TELEGRAM_BOT_TOKEN"] == "123:abc" and os.environ["ALLOWED_TELEGRAM_USER_IDS"] == "1, 2"
+
+
+@pytest.mark.asyncio
+async def test_the_poller_holds_a_short_poll(tmp_path: Path) -> None:
+    """`getUpdates`' timeout is the worst-case delivery latency (the user, 2026-12-06: "it took about 20
+    seconds between tg delivery & repl response" — a message landing just after a 25 s poll began waited
+    it out). The daemon asks Telegram for `LONG_POLL_S`, not the 25 s it used to."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    poller = asyncio.ensure_future(d._poller())
+    await asyncio.sleep(0.05)
+    poller.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await poller
+    (call,) = [c for c in api.calls if c[0] == "getUpdates"]
+    assert call[1]["long_poll"] == tg.LONG_POLL_S == 3  # the daemon's default, and a short one

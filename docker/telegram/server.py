@@ -60,6 +60,11 @@ SESSION_TTL_S = 600  # a session silent for this long leaves /sessions
 BUSY_TTL_S = 3600  # a busy one is kept this long: its turn is not the daemon's to time out
 SENT_MAX = 4000  # message ids remembered for reply-to routing; older replies fall to the default
 ROUTED_TIMEOUT_S = 120  # an update nobody claims for this long is answered in the chat: no instance picked it up
+# `getUpdates`' timeout: how long Telegram holds a poll with nothing to deliver. It is the worst-case
+# delivery latency too (the user, 2026-12-06: "The sweep is too long, it took about 20 seconds between
+# tg delivery & repl response" — a message landing just after a 25 s poll began waited it out). 3 s:
+# the poll re-issues at once when a batch comes back, and an idle second costs nothing.
+LONG_POLL_S = 3
 MENU_ATTEMPTS = 5  # `setMyCommands` at start: retried with a backoff, in a task of its own
 MENU_RETRY_S = 2.0
 # The scopes an older bridge may have left its list in: a client reads the narrowest scope with a list
@@ -502,7 +507,7 @@ class TelegramDaemon:
         seed_users: tuple[str, ...] = (),
         chat_id_file: Path | None = None,
         ttl: float = SESSION_TTL_S,
-        long_poll: int = 25,
+        long_poll: int = LONG_POLL_S,
     ) -> None:
         from mcp.server import MCPServer
 
@@ -557,7 +562,8 @@ class TelegramDaemon:
     async def _poller(self) -> None:
         """The one long-poller per bot token. Errors back off; the offset advances past everything
         received (whitelisted or not), and is saved after every batch a client took. Between polls:
-        the messages nobody will take, answered in the chat."""
+        the messages nobody will take, answered in the chat. A short poll (`LONG_POLL_S`): the worst-case
+        delivery latency is its timeout."""
         backoff = 1.0
         while True:
             await self._sweep()

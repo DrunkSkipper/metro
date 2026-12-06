@@ -122,6 +122,13 @@ Each memory file looks like:
 # (`AgentLoop.inject`), marked so the model knows it is not the transcript's next turn
 INJECTED_NOTE = "The user sent this while you were working: {text}"
 
+# a prompt that came from Telegram, not the terminal: marked on its first line — the model knows
+# the user is at a phone (short answers, no path to click; the answer goes back to the chat). A label,
+# never a sentence: 3 tokens. The renderers show the typed words alone (`commands.telegram_echo`)
+# with a `↘ from telegram` row above (the user, 2026-12-06: "mark messages received from tg by tg:
+# marks or something useful/comfortable for model context").
+TELEGRAM_MARK = "[from telegram]"
+
 # a hook's stdout when it is context (UserPromptSubmit, SessionStart), appended to the user's
 # message and marked — the model must know the user did not type it; a Stop hook's
 # `decision: block` sends the model on, its reason as the next user message

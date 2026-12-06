@@ -58,7 +58,19 @@ from metro.app import (
     resume_runtime,
 )
 from metro.catalog import ModelCatalog
-from metro.commands import ARG_HINTS, COMMAND_HELP, COMMANDS, Command, help_text, parse_shell, parse_slash, shell_body, shell_prompt
+from metro.commands import (
+    ARG_HINTS,
+    COMMAND_HELP,
+    COMMANDS,
+    Command,
+    from_telegram,
+    help_text,
+    parse_shell,
+    parse_slash,
+    shell_body,
+    shell_prompt,
+    telegram_echo,
+)
 from metro.compact import Compactor
 from metro.completion import SlashCompleter, Sources, completion_menu
 from metro.config import EFFORT_LEVELS, Config, cwd_trusted, metro_dir, project_dirs, trust_file
@@ -1527,9 +1539,15 @@ class Repl:
                     # note row says where it came from, the turn's asks go back to the chat
                     self.printer.note("↘ from telegram")
                     self.turn_origin = "telegram"
+                    # the mark is the model's (`prompts.TELEGRAM_MARK`): a prompt — one that joins a turn, queues,
+                    # or runs now — carries it on the wire; a `/command` or `! shell` never does (it is not sent
+                    # to the model, and a marked `/model` would not parse). The echo shows the typed words.
+                    marked = sig.text if parse_slash(sig.text) is not None or sig.text.startswith("!") else from_telegram(sig.text)
                     if not self._running() and not self.metro_scroll:
-                        self._echo(sig.text)  # the `> ` row the prompt loop would have printed; under `metro` the message list has it
-                    if await self._run_input(sig.text, drain=False):
+                        self._echo(
+                            telegram_echo(marked) or marked
+                        )  # the `> ` row the prompt loop would have printed; under `metro` the message list has it
+                    if await self._run_input(marked, drain=False):
                         break
                     if not self._running():  # a `/command`, not a turn: no turn's end resets the origin — the next typed turn asks here
                         self.turn_origin = "terminal"

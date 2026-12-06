@@ -52,7 +52,7 @@ from prompt_toolkit.output.color_depth import ColorDepth
 from prompt_toolkit.styles import Style
 from rich.console import Console
 
-from metro.commands import injected_echo, shell_echo
+from metro.commands import injected_echo, shell_echo, telegram_echo
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.text import diff_box, display_tool_name, highlight_diff, model_markdown, rich_theme, safe_text, split_hook_note
@@ -539,6 +539,12 @@ def render_transcript_lines(
                 out += _marked(_plain([f"! {run[0]}"], USER), "> ", USER)
                 if shell_output and run[1].strip():
                     out += _marked(_plain(run[1].split("\n"), NOTE), "⎿ ", NOTE)  # as a tool's result, dim
+                out.append([("", "")])
+            elif (
+                text.strip() and (typed := telegram_echo(text.strip())) is not None
+            ):  # from the chat: the typed words only — the `↘ from telegram` row says where
+                out.append([("", "")])
+                out += _marked(_plain(typed.strip().split("\n"), USER), "> ", USER)  # never the mark: that is the API call's
                 out.append([("", "")])
             elif text.strip() and (typed := injected_echo(text.strip())) is not None:  # injected mid-turn: the typed words only
                 out.append([("", "")])

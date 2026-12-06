@@ -13,9 +13,10 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
-from metro.prompts import INJECTED_NOTE, SHELL_NOTE
+from metro.prompts import INJECTED_NOTE, SHELL_NOTE, TELEGRAM_MARK
 
 INJECTED_NOTE_PREFIX = INJECTED_NOTE.format(text="").rstrip(": ") + ": "  # the note up to the text
+TELEGRAM_PREFIX = TELEGRAM_MARK + " "  # what a Telegram prompt's first line starts with
 
 COMMANDS = (
     "help",
@@ -164,3 +165,15 @@ def injected_echo(text: str) -> str | None:
     is told it came in mid-work) back as what the user typed, or None. The renderers show that as a
     `> ` row, never the note's wording — it is for the API call alone (the user, 2026-12-03)."""
     return text[len(INJECTED_NOTE_PREFIX) :] if text.startswith(INJECTED_NOTE_PREFIX) else None
+
+
+def from_telegram(text: str) -> str:
+    """A Telegram prompt as the model reads it (`prompts.TELEGRAM_MARK` on its first line). Once: a
+    message that already carries the mark — a `/command` the drain re-dispatches — is left alone."""
+    return text if text.startswith(TELEGRAM_PREFIX) else TELEGRAM_PREFIX + text
+
+
+def telegram_echo(text: str) -> str | None:
+    """The typed words of a Telegram prompt, or None: the renderers show those, never the mark — it is
+    for the API call alone, as `injected_echo`'s note is."""
+    return text[len(TELEGRAM_PREFIX) :] if text.startswith(TELEGRAM_PREFIX) else None

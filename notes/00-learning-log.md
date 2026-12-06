@@ -2496,3 +2496,17 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   running twice (`start_new_session` re-parents them: `pkill -f` the port).
 - next: the daemon rebuild that carries `sent.json`, `register` and the bare `/model` — and the REPL
   restart that loads the owner fix; the sources changed this turn, so the restart is the turn's own.
+
+## 2026-12-06 — a 20-second reply, and the mark
+- did: on "The sweep is too long, it took about 20 seconds between tg delivery & repl response":
+  `LONG_POLL_S = 3` (was 25) — pinned by a test through the real poller. On "mark messages received
+  from tg by tg: marks": `prompts.TELEGRAM_MARK` + `commands.from_telegram` / `telegram_echo`, added
+  where a Telegram input is handed over; a `/command` never marked.
+- learned: **the sweep was innocent** — the log, with timestamps, named the long poll: a message
+  landing just after a 25 s `getUpdates` began waits it out. **An `edits` list with a wrong anchor
+  deletes live lines**: my old-string for the `! command` branch ended one line too late and ate the
+  branch's body with the injected branch's header — `git diff` against the committed state showed it
+  at once, and restoring was six lines. Diff after every risky edit.
+- broke: six lines of `transcript.py` for one step (restored, the diff is the four intended lines);
+  `driver(repl).run_input(...)` taken for a turn-starter twice in one day (it dispatches commands).
+- next: nothing open from this sitting.
