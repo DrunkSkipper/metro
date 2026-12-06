@@ -84,7 +84,7 @@ from metro.recap import RECAP_TIMEOUT_S, recap_answer, recap_lines, summarise, t
 from metro.render import Printer, always_choice
 from metro.scroll import Scroll
 from metro.session import SessionError, find_session, format_usage, list_sessions
-from metro.sound import ATTENDED_S, muted, play, set_muted
+from metro.sound import ATTENDED_S, PLAY_TIMEOUT_S, muted, play, set_muted
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
 from metro.telegram_api import code_span
 from metro.telegram_ui import MCPBus, TelegramInbox, telegram_daemon_url
@@ -1655,6 +1655,7 @@ class Repl:
                 self._cancel()
             await self._wait_idle()
             await self._drain_recap()  # the turn's summary, still in flight: its record before the session closes
+            await self._drain_cues()  # … and its cue, still sounding
             if not self._runtime_closed:  # a restart closed it on its way out (SessionEnd's reason: "restart")
                 await self.rt.aclose("exit")
             # the conversation goes into the terminal's scrollback (under `metro` the window held it;
@@ -1941,6 +1942,10 @@ class Repl:
             return False
         sid = self.rt.session.id if self.rt.session.started else None  # nothing recorded: a fresh session, nothing to resume
         self.exiting = True
+        # the turn that brought the restart owes a summary and a cue: both are drained here, bounded —
+        # the exec below is the process's last act, and neither could finish after it (2026-12-07)
+        await self._drain_recap()
+        await self._drain_cues()
         await self.rt.aclose("restart")
         self._runtime_closed = True
         # what was on the line goes along — unless no prompt is up (a restart that came due between
@@ -2244,6 +2249,18 @@ class Repl:
             return
         with contextlib.suppress(Exception, asyncio.CancelledError):
             await asyncio.wait_for(asyncio.shield(task), RECAP_TIMEOUT_S + 1)
+
+    async def _drain_cues(self) -> None:
+        """The way out: a cue still sounding is awaited, bounded — `afplay` needs a second for Glass, and
+        the process left before it played (the user, 2026-12-07: "no sound was played on turn end":
+        every turn that changed a source restarted the REPL at its end, and the `execve` came first).
+        A turn's cue is created in the turn's `finally` and never awaited; here it is, at most
+        `PLAY_TIMEOUT_S` — the same bound the player has."""
+        pending = [t for t in self.sounds if not t.done()]
+        if not pending:
+            return
+        with contextlib.suppress(Exception, asyncio.CancelledError):
+            await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), PLAY_TIMEOUT_S + 1)
 
     async def _answer_to_chat(self, answer: str, failure: str | None) -> None:
         """A Telegram-originated turn's answer to the chat, as the Telegram front-end delivers it at its

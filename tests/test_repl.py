@@ -3622,3 +3622,63 @@ async def test_a_failed_summary_leaves_the_opening_and_no_record(tmp_path: Path)
     assert repl2._recap_task is None
     (answer2,) = [m for m in rt2.loop.messages if m.role is Role.ASSISTANT and not m.tool_uses()]
     assert answer2.recap == "A slow line."
+
+
+async def test_the_way_out_lets_a_cue_finish_playing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user, 2026-12-07: "no sound was played on turn end". Every turn that changed a source
+    restarted the REPL at its end, and the `execve` came before `afplay` had played its second of
+    Glass. A cue is created in the turn's `finally` and never awaited — so the way out awaits it,
+    bounded: the exit's drain, and a restart's."""
+    from metro import sound as snd
+
+    monkeypatch.setenv("METRO_DIR", str(tmp_path))
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("hi"), Say("again")]))
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+    done: list[str] = []
+
+    async def slow_glass(name: str) -> None:
+        await asyncio.sleep(0.15)  # afplay's second, shrunk
+        done.append(name)
+
+    monkeypatch.setattr(snd, "_play", slow_glass)
+    repl.cfg.sound.last_key = time.monotonic() - 60  # unwatched: the cue is owed
+    repl._start_turn("go")
+    await repl._wait_idle()
+    assert repl.sounds and not done  # in flight, not yet played
+    await repl._drain_cues()
+    assert done == [snd.DEFAULT_SOUNDS["turn_end"]]  # played before the process could leave
+
+    # a restart's way out drains it too (the exec is the process's last act)
+    repl.cfg.sound.last_key = time.monotonic() - 60
+    repl._start_turn("again")
+    await repl._wait_idle()
+    assert len(done) == 1 and repl.sounds  # the second cue in flight
+    await asyncio.wait_for(repl._drain_cues(), 3)
+    assert len(done) == 2
+
+
+async def test_the_exit_s_finally_drains_the_cue_before_closing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`run`'s way out: the recap's drain and the cue's, before `aclose` — a restart closed nothing yet
+    and the session is still open, so both records and both sounds land. Pinned on the order: the
+    drains run before `aclose`."""
+    order: list[str] = []
+
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+
+    async def drain_recap() -> None:
+        order.append("recap")
+
+    async def drain_cues() -> None:
+        order.append("cues")
+
+    monkeypatch.setattr(repl, "_drain_recap", drain_recap)
+    monkeypatch.setattr(repl, "_drain_cues", drain_cues)
+    monkeypatch.setattr(repl.pt, "app", SimpleNamespace(is_running=False))  # the prompt loop ends at once
+    try:
+        await asyncio.wait_for(repl.run(), 5)
+    except BaseException as e:
+        order.append(type(e).__name__)
+    assert order[:2] == ["recap", "cues"]  # and both before the session closed
