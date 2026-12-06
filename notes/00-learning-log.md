@@ -2509,4 +2509,23 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   at once, and restoring was six lines. Diff after every risky edit.
 - broke: six lines of `transcript.py` for one step (restored, the diff is the four intended lines);
   `driver(repl).run_input(...)` taken for a turn-starter twice in one day (it dispatches commands).
-- next: nothing open from this sitting.
+- next: nothing open from that sitting.
+
+## 2026-12-06 — the Git tool; a tool's risk is per call
+- did: on "go with git tool" then "1" (structured) and "No" (no test-run guard on `commit`):
+  `tools/git.py` — twelve operations, each a vetted argv; `is_read_only_call` / `always_asks` on a
+  tool, `read_only_call` / `always_asks` / `ReadOnlyView` in `tools/__init__.py`, the policy, the
+  loop's grouping and the sub-agent filter all on the one predicate. The README item closed.
+- learned: **measure before designing, then measure the premise too** — `git status --short` was
+  4,346 calls, but it was already in `allow_bash`: those were not prompts. I had told the user they
+  were (corrected in the report). **A reorder is a behaviour change** — moving the deny rule above
+  the mode broke an old test, and `git show HEAD:` said why: yolo came first by design (its title
+  lied). Put back; the new rule placed before the mode instead. **A generated file can come out
+  garbage**: the first `git.py` had contradictory blocks and a syntax error — written whole again,
+  checked by import and lint before anything read it. **A multi-line edit eats its neighbours**
+  (three times today): `git diff` after every such edit, no exceptions.
+- broke: one syntax error in a not-yet-registered file (the REPL never saw it); six lines of
+  `permissions.py` eaten and restored; a `stash` attempt under 30 uncommitted files, refused by the
+  guard (rightly) — `git show HEAD:<path>` answers the same question without touching the tree.
+- next: the transcript viewer's architecture sweep, then sound, then the recap rewrite — in the
+  user's order.

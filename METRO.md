@@ -138,7 +138,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   failed attempt's thought on `RetryScheduled` — and a turn stalled by the machine's sleep no longer
   ends with nothing on screen.
 - **Permissions are pure rules** (`permissions.py`): deny rules > allow rules > session grants
-  > MCP trust > class default (`is_read_only` → allow, else ask). The trust table is the specs'
+  > MCP trust > class default (`is_read_only` → allow, else ask — **per call** for a tool with mixed
+  operations, `read_only_call`; and a tool's `always_asks` — `Git`'s `push` — asks before any mode
+  but read-only and over any session grant, an explicit `allow_tools` entry aside). The trust table is the specs'
   (`app.trust_of`: metro's `[mcp.servers.*]` and `mcp.json`'s `trust` alike — it read metro's table
   alone, so a `trust` in `mcp.json` was ignored; the user, 2026-12-04), seeded into the policy at
   build and re-seeded by `/mcp reload`. Bash: an allow-prefix must
@@ -263,8 +265,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   co-change), kept by the orchestrator; sub-agents get one finite question each with a step budget
   (`~/.metro/skills/architecture-review`). Every rule's number is `notes/turn-stats.py`'s and lives in
   the README's log, not here. The tools are `Read`, `Write`, `Update`, `list_dir`,
-  `glob`, `Grep`, `Bash`, `Skill`, `Agent` (Claude Code's casing, so its hook matchers apply; the
-  permission lists use the same names). Bash and `rg` are subprocesses (own process group,
+  `glob`, `Grep`, `Bash`, `Git`, `Skill`, `Agent` (Claude Code's casing, so its hook matchers apply; the
+  permission lists use the same names). **A tool's risk is per call** (`is_read_only_call(args)`,
+  `always_asks(args)`; `tools.read_only_call` / `tools.always_asks` are the one answer the policy, the
+  loop's grouping and a sub-agent's `ReadOnlyView` share — never three readings of `is_read_only`
+  drifting apart, 2026-12-06): `Git` (`tools/git.py`) is a fixed operation list, each a vetted argv
+  (no flag string, no option, no shell from the model; `commit`'s message a parameter) — its reads are
+  free and parallel-safe, its writes ask, and `push` asks in every mode but read-only and under any
+  session grant. Bash and `rg` are subprocesses (own process group,
   cancellable); file tools do their I/O through `asyncio.to_thread` so the status line never
   stalls. `Write`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`) and
   the hunks' line ranges — the model wrote the text; the hunks (`_changed`, cut at
