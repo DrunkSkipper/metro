@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sys
 import time
@@ -213,6 +214,41 @@ async def test_aclose_of_a_dead_manager_does_not_hang(tmp_path: Path) -> None:
     await asyncio.wait_for(manager.aclose(), 10)
     assert time.monotonic() - t < MCPManager.DEAD_CLOSE_S + 7, "the dead close was awaited, not abandoned"
     assert manager._clients == {}
+
+
+async def test_a_dead_owner_is_replaced_and_the_stack_reopens(tmp_path: Path) -> None:
+    """The daemon died under an idle poll and its transport's generator was swept after it: anyio's
+    `Attempted to exit cancel scope in a different task` killed the manager's owner task, and
+    `connect_all` — the inbox's recovery — waited on the corpse for good (measured 2026-12-06: 20 s and
+    hung; the chat went deaf, "no metro instance took a button press"). An owner that died is replaced:
+    the dead stack dropped (its scope belonged to a task that is gone), a fresh owner connects afresh."""
+    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    await manager.connect_all()
+    assert manager._owner is not None
+    manager._owner.cancel()  # what the swept generator's RuntimeError did, in the owner
+    with contextlib.suppress(asyncio.CancelledError):
+        await manager._owner
+    manager._dead.add("echo")
+    assert manager._owner.done() and manager.dead == ["echo"]
+    tools = {t.name: t for t in await asyncio.wait_for(manager.connect_all(), 15)}  # hung for good before
+    assert manager.dead == [] and manager.connected and not manager._owner.done()
+    out = await tools["mcp__echo__echo"].run({"text": "after"}, None)  # type: ignore[union-attr]
+    assert out.content == "echo: after" and not out.is_error
+    await asyncio.wait_for(manager.aclose(), 10)
+
+
+async def test_aclose_with_a_dead_owner_does_not_hang(tmp_path: Path) -> None:
+    """A REPL whose daemon died under a poll exits while its owner is already dead: `aclose` returns at
+    once — nothing is queued onto the corpse — and the manager is left closed."""
+    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    await manager.connect_all()
+    assert manager._owner is not None
+    manager._owner.cancel()
+    with contextlib.suppress(asyncio.CancelledError):
+        await manager._owner
+    manager._dead.add("echo")
+    await asyncio.wait_for(manager.aclose(), 5)
+    assert manager._clients == {} and manager._owner is None and not manager.connected
 
 
 async def test_close_from_another_task_than_connect(tmp_path: Path) -> None:

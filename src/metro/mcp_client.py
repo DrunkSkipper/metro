@@ -163,9 +163,12 @@ class MCPManager:
         return sorted(self._dead)
 
     async def _owned(self, fn: Callable[[], Awaitable[Any]]) -> Any:
-        """Run `fn` in the owner task and return its result (its exception is re-raised here)."""
+        """Run `fn` in the owner task and return its result (its exception is re-raised here). An owner
+        that died — anyio's `Attempted to exit cancel scope in a different task` when a dead HTTP
+        transport's generator is swept, 2026-12-06 — is replaced: a fresh owner for a fresh stack, never a
+        queue onto a corpse (`connect_all` waited on one for good: the inbox hung, the chat went deaf)."""
         loop = asyncio.get_running_loop()
-        if self._owner is None:
+        if self._owner is None or self._owner.done():
             self._owner = loop.create_task(self._owner_loop())
         fut: asyncio.Future[Any] = loop.create_future()
         self._calls.put_nowait((fn, fut))
@@ -206,14 +209,29 @@ class MCPManager:
         still waiting). The owner is never abandoned — anyio insists the scope is exited by the task that
         entered it — so the owner stays on the hung close and whatever is queued next runs there after it
         (the transport's own httpx timeout ends the DELETE); the caller gets its answer at the deadline.
-        When the close is done (`_stack` is None, `_dead` cleared), `connect_all` connects afresh."""
-        if self._owner is None:
+        When the close is done (`_stack` is None, `_dead` cleared), `connect_all` connects afresh.
+
+        An owner that died on the close — a dead *HTTP* transport's generator, swept after the server
+        went, raises `Attempted to exit cancel scope in a different task` inside the owner (2026-12-06:
+        the inbox's `connect_all` then waited on the dead owner for good) — is let go: the next
+        `_owned` starts a fresh one. The dead stack is not closed twice."""
+        if self._owner is None or self._stack is None:
             return
+        owner, stack = self._owner, self._stack
         try:
             await asyncio.wait_for(asyncio.shield(self._owned(self._aclose)), self.DEAD_CLOSE_S)
         except TimeoutError:
             if self._warn is not None:
                 self._warn("an MCP server's dead connection took too long to close — it closes in the background")
+        except RuntimeError:  # anyio's: the close was already running in the owner when the owner died
+            pass
+        if stack is not None and stack is self._stack and owner.done():
+            # the owner died with the stack still open: the scope belongs to a task that is gone, so the
+            # stack can never be closed properly — dropped, and a fresh owner opens a fresh stack
+            self._stack = None
+            self._clients.clear()
+            self._dead.clear()
+            self._owner = None
 
     async def _connect_all(self) -> list[MCPTool]:
         self._stack = AsyncExitStack()
@@ -363,7 +381,8 @@ class MCPManager:
             return
         if self._dead:
             await self._drop_dead()  # bounded; a hung close goes on in its own task and is not waited for
-            return
+            if self._owner is None:  # the owner died on it: nothing is left to close
+                return
         await self._owned(self._aclose)
         owner, self._owner = self._owner, None
         self._calls.put_nowait((None, None))  # the owner exits after this
