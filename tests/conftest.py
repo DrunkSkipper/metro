@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from metro import sound as snd
 from metro.loop import AgentLoop
 from metro.provider import RetryableProviderError
 from metro.session import SessionStore
@@ -45,6 +46,20 @@ def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
     return tmp_path
+
+
+@pytest.fixture(autouse=True)
+def silent_cues(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No test reaches a speaker: the player is a no-op, suite-wide. A Repl a test builds is unmuted
+    and its last keystroke long ago, so every test turn's end was the real cue — 81 `afplay` runs in
+    test_repl + test_pty alone (2026-12-06, the user at the machine: "a lot of prompt end sounds").
+    A test that counts cues replaces the recorder with its own (`cues`, `home`); the pty child does
+    the same to itself (`_pty.child`)."""
+
+    async def silent(name: str) -> None:
+        return None
+
+    monkeypatch.setattr(snd, "_play", silent)
 
 
 @pytest.fixture(autouse=True)

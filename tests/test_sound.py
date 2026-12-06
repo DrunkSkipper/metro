@@ -12,6 +12,8 @@ from metro import sound as snd
 from metro.config import load_config
 from metro.sound import Sound, from_toml, muted, play, set_muted
 
+_REAL_PLAY = snd._play  # taken at import, before `silent_cues` (conftest, autouse) makes the player a no-op for a test
+
 
 @pytest.fixture
 def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
@@ -36,6 +38,12 @@ def _drain() -> None:
         await asyncio.sleep(0)
 
     asyncio.run(once())
+
+
+@pytest.fixture
+def real_player(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The suite makes the player a no-op (`silent_cues`, conftest): a test of the player itself wants the real one."""
+    monkeypatch.setattr(snd, "_play", _REAL_PLAY)
 
 
 def test_the_mute_is_a_file_and_outlives_the_session(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -107,7 +115,9 @@ def test_a_missing_file_is_the_bell_not_silence(monkeypatch: pytest.MonkeyPatch,
     assert run == ["", ""]  # the missing file and the empty name both reach `_play` as the bell
 
 
-def test_the_bell_writes_a_bel_and_a_player_is_awaited(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_the_bell_writes_a_bel_and_a_player_is_awaited(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], real_player: None
+) -> None:
     """`_play`'s two halves: the bell is a BEL on stdout; a real file is the platform player, awaited
     and cut at `PLAY_TIMEOUT_S`."""
     seen: dict[str, object] = {}

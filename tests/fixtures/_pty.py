@@ -78,10 +78,16 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
     sys.path.insert(0, str(ROOT))
     import asyncio
 
+    from metro import sound as snd
     from metro.app import build_runtime, resume_runtime
     from metro.config import Config
     from metro.repl import Repl
     from metro.session import find_session
+
+    async def silent(name: str) -> None:
+        return None  # the suite is silent (conftest's `silent_cues`): a scenario's turn end never reaches a speaker
+
+    snd._play = silent
 
     c = _conftest()
     script = [
