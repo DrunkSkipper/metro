@@ -2423,3 +2423,76 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   neighbouring scenario).
 - next: a live confirmation of the error row at a turn's death (it is drawn; its absence was not
   reproduced); the queued input after a restart; the git tool; the fifth reading.
+
+## 2026-12-06 — a cancelled turn keeps its text; the viewer's `/`; `/model` from the endpoint
+- did: on "transcript from the cancelled turn is not shown": `AgentLoop._keep_cut_text` — a stream
+  cut by Ctrl-C leaves its text as a message whose stop reason is `interrupted`
+  (`StopReason.INTERRUPTED`), never its thinking or a half-written call; `turn_usage_lines` marks that
+  line `[cancelled]`; `Repl._turn` keeps the line as a row when no message landed at all. On
+  "transcript should have / search capability(like in vim)": `/` on prompt_toolkit's incremental
+  search over the viewer's buffer, the motions behind `DynamicKeyBindings`. On the `/model` redesign:
+  `list_models`, `ModelCatalog`, the `model` record, the completion's list, `/model refresh`. README
+  phase 2 got "a fork in the work is a menu" (the user).
+- learned: **the record decides** — turn 6 ran two minutes, degenerated (garbled notes, "I must stop"
+  repeated, word salad in three languages), was cancelled, and the session kept its prompt alone: the
+  text lived in the Printer's buffer. **A marker by absence misfires** — "no stop reason means
+  unfinished" read every hand-built transcript as cancelled (a replay test); a named value does not.
+  **A design option's premise is an experiment too** — I offered "the daemon's own fetch" for the
+  Telegram keyboard without looking at what the daemon mounts (state + Telegram secrets, no API key).
+  **An anchor inside a longer token** — `def drain(` matched inside `async def drain(` and left
+  `async async`; an inverted condition (`ModelCatalog.warm`: `if not self.stale()`) was caught by its
+  own test. **`make format` between a Read and an Update** refuses the edit — the known trap, met again.
+- broke: nothing lasting; a syntax error in a test file for one step; two wrong expectations of mine
+  in new tests (the terminal's cursor is the search field's while a pattern is typed; the fake
+  provider returns its list as given — the real one sorts newest first).
+- next: a repetition guard for a degenerating stream (a repeated line is detectable, word salad is
+  not) — asked the user over Telegram, awaiting the answer. One pty frame showed a stale paint on a
+  row that had scrolled out and back (`G` then `n`) — cosmetic, not reproduced in four probe runs, so
+  no paint is asserted there.
+
+## 2026-12-06 — a dead default ate the chat's messages; a guard built on a description, switched off
+- did: on "Got another No metro instance took message answer from bot": `Router.register` takes a
+  dead default over (a live session's heartbeat) and re-routes the chat's unrouted messages to it.
+  On "Go with 1": the repetition guard — `repeating_unit` / `before_loop` / `DegenerateOutput`,
+  `StopReason.DEGENERATE`, `degenerate_guard` — then, on "I must stop was a random generation, you
+  cant make guard based on that": left off by default. README phase 2 got sound as a harness feature
+  with a mute (the user).
+- learned: **the log before the code** — four lines with timestamps said it: 09:10:32 the message,
+  `routed to nobody`, 09:12:38 the sweep; `sessions.json` named yesterday's session; a reply to a
+  bot message went through (`sent`), a plain one did not. **A description is not a sample**: the
+  guard's rules were set on the user's account of a turn whose text the old bug had dropped; the
+  account changed ("random generation") and nothing measured says streams loop — so the switch is
+  off until a recorded one does. **A look's phase matters**: the guard missed a twelve-character line
+  at two looks running (each landed mid-word) — a retry without the half-streamed line and word,
+  accepted only when what was dropped is the start of another copy; the first retry flagged "three
+  copies, then `Then the fix:`". **Filler is periodic**: an existing test streamed `"hello " * 40`
+  to make up a token count — a loop to any repetition rule. **Do not restart the daemon from a
+  Telegram-originated turn**: `rt.mcp` marks itself dead on the next call and reopens only on
+  `/mcp reload` or a process restart — the turn's answer would not reach the chat.
+- broke: nothing shipped on. A shell call with an empty heredoc (the scratch-file rule); a backtick
+  in double quotes under zsh (`~/.metro` ran as a command: permission denied, nothing else).
+- next: the daemon rebuild that carries `register` and the bare `/model` — a terminal turn, or the
+  user's hand. The guard stays off (the user, "1", 2026-12-06) until a degenerate turn is recorded —
+  `_keep_cut_text` keeps one on Ctrl-C — and the rules are set on that sample. `sessions.json`
+  carries a default for the chat `""` (harmless, never a real chat id).
+
+## 2026-12-06 — the inbox that never came back; the sends that were memory
+- did: on "why can't you mcp reload yourself?" then "yes": `MCPManager._owned` replaces an owner that
+  died, `_drop_dead` drops a stack whose owner is gone (never closes it twice), `aclose` on a dead
+  manager returns at once; `Repl._answer_to_chat` reopens a dead turn-client before the answer goes
+  out; the daemon's `sent` is `sent.json` — a tap on a button from before a restart reaches its session.
+- learned: **the reproduction is the whole answer** — a scratch daemon on another port, killed under
+  an idle poll: the inbox was dead at t+1 s and never came back; the stack trace said why. **The owner
+  dies, not the close**: anyio's `Attempted to exit cancel scope in a different task` is raised *inside
+  the owner task* when a dead HTTP transport's generator is swept — `connect_all` then queued onto a
+  corpse for good (20 s and hung, measured). A stdio server's `die` never showed it: the pipe's close
+  is clean. **A test that "hangs" may be failing in 1 s**: a missing `contextlib` import failed the
+  body, and asyncio's shutdown then spent ~24 s sweeping the orphaned server generator — I read that
+  as a hang for five runs. **`-n 0` + a `kill` at a fixed sleep eats the output**: a worker that fails
+  and cannot report looks like a hang. **A probe must not poll with a synthetic session id** (it
+  registers a live session in the user's chat, and `register` now moves a dead default onto it).
+- broke: three wrong statements in one sitting about whether the inbox had reconnected, each from
+  inference; a rebuild done from a Telegram turn, which cut the chat off; scratch daemons left
+  running twice (`start_new_session` re-parents them: `pkill -f` the port).
+- next: the daemon rebuild that carries `sent.json`, `register` and the bare `/model` — and the REPL
+  restart that loads the owner fix; the sources changed this turn, so the restart is the turn's own.

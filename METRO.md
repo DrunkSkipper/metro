@@ -45,7 +45,8 @@ the whole user-level setup — at a tmp dir, and strips the key env vars.
 
 - `FakeProvider(script)` — scripted provider, each `stream()` call consumes one step:
   `Say(text)`, `Call(name, input, text=…)`, `Calls(...)`, `Stop(reason, tool=…)`, `Fail(err)`,
-  `FailAfter(text, err, think=…)` (fails after the deltas); `Say`/`Call`/`Calls` take `think="…"`
+  `FailAfter(text, err, think=…)` (fails after the deltas), `Hold(text, think=…)` (holds the stream
+  open until the turn is cancelled); `Say`/`Call`/`Calls` take `think="…"`
   (streamed as `ThinkingDelta` before the text). Every request lands in `.requests`.
 - `make_loop(provider, tmp_path, tools=…, permissions=…)` builds a loop on a tmp session;
   `collect(loop, prompt)` runs a turn and auto-answers permission asks (`answer=False` denies).
@@ -111,8 +112,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a TTY).
 - **The loop owns transcript validity.** `assert_pairing` runs before every API call; every
   `tool_use` gets exactly one `tool_result` in the immediately following user message — success,
-  error, denial or Ctrl-C (`_close_open_tool_uses` in `finally`); a partial assistant message is
-  never appended; a `max_tokens` tool call is answered with errors and never executed. No turn cap
+  error, denial or Ctrl-C (`_close_open_tool_uses` in `finally`); a stream cut by Ctrl-C leaves its
+  text as a message whose stop reason is `interrupted` — never its thinking, never a half-written call
+  (`_keep_cut_text`); a `max_tokens` tool call is answered with errors and never executed. The
+  repetition guard (`degenerate_guard`, off by default) ends a stream still repeating a line or phrase
+  at its next look as `degenerate output`, the text before the loop kept (`StopReason.DEGENERATE`).
+  No turn cap
   by default (`max_turns=None`; `--max-turns` opts in). Tool step: permissions decided first in
   model order (so asks appear in order), then `is_read_only` tools run concurrently, everything
   else sequentially in model order.
@@ -162,7 +167,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   variation into anything that precedes the message list — and none between prompts inside it
   (the wire view changes where a prompt starts only).
 - **Sessions** are append-only JSONL under `$METRO_DIR/sessions/`: records `session_start`,
-  `turn_start`, `message`, `tool_result`, `turn_end`, `turn_error` (every `LoopError`: the audit
+  `turn_start`, `message`, `tool_result`, `model` (`/model <id>`: what the session ended on and a resume comes back on), `turn_end`, `turn_error` (every `LoopError`: the audit
   log says why a turn ended), `hook_error`, `compaction`, `checkpoint`/`restore`, `session_resume`,
   `session_end`. `replay()` rebuilds the message list (compaction and restore records applied);
   the transcript is the audit log (`metro sessions <id> --dump`). A result block records
@@ -193,9 +198,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `call` sets `dead` on `CONNECTION_CLOSED` — the SDK's client has no reconnect; a daemon restart
   *under a call in flight* (the inbox's 40 s poll, its normal idle state) makes every later call answer
   `Connection closed` in 0 ms — and `connect_all()` drops the dead stack first (the close in the owner
-  task under `DEAD_CLOSE_S`; the owner is never abandoned, a hung close goes on in its own task) and
-  reconnects; `aclose()` on a dead manager is bounded the same way; the REPL's `TelegramInbox` calls
-  `connect_all()` when its manager is dead. Two transports: stdio (`command`, `args`, `env`, `cwd`) and streamable-HTTP
+  task under `DEAD_CLOSE_S`) and reconnects; `aclose()` on a dead manager is bounded the same way; the
+  REPL's `TelegramInbox` calls `connect_all()` when its manager is dead. **The owner can die on the
+  way** (2026-12-06): a dead *HTTP* transport's generator, swept after the server went, raises anyio's
+  `Attempted to exit cancel scope in a different task` *inside the owner* — and `connect_all` then
+  queued onto the corpse for good (the inbox hung: "no metro instance took a button press" for good).
+  `_owned` replaces an owner that died; `_drop_dead` drops a stack whose owner is gone and never closes
+  it twice. The turn's own client has no loop to heal it: `Repl._answer_to_chat` reopens it when it is
+  dead before the answer is sent. Two transports: stdio (`command`, `args`, `env`, `cwd`) and streamable-HTTP
   (`type: "http"`, `url`, `headers` — a URL without a `type` is one too; Claude Code's shape), the
   same `Client` over the SDK's `streamable_http_client`, the headers on its httpx client,
   `terminate_on_close`; any other `type` is a note and skipped. `metro doctor` connects every
@@ -319,16 +329,27 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   sent as `output_config.effort` per streamed request, read per request so the REPL can change it
   live (Ctrl-T), while `complete()` (classifier, compaction summaries) is pinned to
   `utility_effort=low`. `keep_thinking_turns` / `keep_results_turns` are the wire view's (above);
-  `compact_at` / `keep_turns` the compactor's. The classifier's model is `auto_mode_model` —
+  `compact_at` / `keep_turns` the compactor's; `degenerate_guard` (off) the loop's repetition guard
+  (above). The classifier's model is `auto_mode_model` —
   top-level (also `--auto-mode-model`), then the provider's, then its `fast_model`, then the main
   model (`Config.active_provider` resolves it; `/model` and `/permissions` show it).
+  **`/model`** lists the endpoint's models and sets one: `Provider.list_models` — the Models API,
+  `GET {base_url}/v1/models`, which Z.ai serves on its Anthropic-compatible base (pages followed by
+  hand: its pagination is camelCase, invisible to the SDK) — behind `catalog.ModelCatalog` (five
+  minutes, one fetch at a time, the last good list kept through a failure, `refresh` asks again).
+  `/model <id>` sets `loop.model` from the next request on and appends a `model` record — what a
+  resume, a restart's successor too, comes back on; `/model ` completes the list in the popup, the
+  configured names until the fetch lands behind it.
 - **Telegram is MCP end to end — one dockerised daemon for every client.** `docker/telegram/`
   (`server.py`, `Dockerfile`, `compose.yaml`): the SDK's `MCPServer` over streamable HTTP on
   `127.0.0.1:8765`, its tools over a `Daemon` (`TelegramState` subclass, `telegram_mcp.py` — the
   tool bodies are the state's methods, so the stdio server `metro mcp telegram` shares them), and
   **the one long-poller** in the lifespan (`getUpdates`; Telegram answers a second poller with 409).
   Routing by reply-to (`sent: {message_id → session}`), else the chat's default session
-  (`/sessions`, an inline keyboard; a tap sets it), a button tap to the session whose ask posted
+  (`/sessions`, an inline keyboard; a tap sets it; the first live session of a chat, and the next live
+  one when that default's instance is gone — `Router.register`, with the chat's unrouted messages
+  waiting in the queue: a `setdefault` kept yesterday's REPL as today's default, 2026-12-06),
+  a button tap to the session whose ask posted
   that message (`sent` again — the button data is the caller's `<decision>:<call id>`, never a
   session); a whitelist of Telegram *users* (`whitelist.json` on the volume; `/allow`, `/revoke` the
   admin's); the first line of every message is the instance's name (`config.session_label`, plain
@@ -357,8 +378,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   took is `pending` until the same client asks again, and a *new* client for the session — the
   successor of a restart — is handed the pending first; a session gone past the TTL gets its pending
   back on the queue, unrouted; a client that names no id takes and is done). TTY-only commands
-  (`/model /permissions /agents /mcp /hooks /doctor /export /queue`, a bare `/effort /theme /keys`)
-  are refused before routing (`_refuse` — with an argument they set directly and pass). `/help` is
+  (`/permissions /agents /mcp /hooks /doctor /export /queue`, a bare `/effort /theme /keys`)
+  are refused before routing (`_refuse` — with an argument they set directly and pass); a bare
+  `/model` goes through: the instance answers with the chat's picker (`_post_telegram_models`, the
+  list with a button a model, a tap `model:<id>` routed back to it through `_telegram_callback` — the
+  daemon has no provider key, so the list is the session's own fetch, 2026-12-06). `/help` is
   the daemon's (`help_text`, and `setMyCommands` at its start — both from the one `BOT_COMMANDS`
   table, the instance's commands listed too, per chat: `scope: chat` + each known `chat_id`, a newly
   remembered chat's at once, `Daemon.note_user`). `/oneshot <q>` is the front-end's: `loop.ask`, on
@@ -468,7 +492,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   a list that shrinks gives its rows back. The renderer is given one message at a time and a result
   lives in the next one, so `tool_results(messages)` rides in whole-list beside `tool_outcomes`, and
   a result whose call is not in the list (a slice's) is drawn on its own. **Ctrl-O** shows `transcript.show_transcript` on the alternate screen
-  (vim normal-mode keys, the wheel `mouse.WHEEL_ROWS` a notch, a notch down at the end closes; rows
+  (vim normal-mode keys, the wheel `mouse.WHEEL_ROWS` a notch, a notch down at the end closes, `/`
+  searches — prompt_toolkit's incremental search on the viewer's buffer: the match previewed as the
+  pattern is typed, Enter paints every match, `n`/`N` round the ends, Esc back where `/` was typed, the
+  motions off while a pattern is typed (`DynamicKeyBindings`: the `q` of `/query` is a letter); rows
   from `Repl._viewer_lines` — cached per message in `_viewer_done`, warmed newest first in
   `_warm_viewer`, the last `VIEWER_TAIL` while closed; the live thinking it adds is
   `Printer.uncommitted_thinking`, never `thinking_all`). **Vim keys by default** (`editing_mode`, `/keys vi|emacs`; the lower rule carries `-- INSERT --`, `Repl._showmode`, the footer the permission mode):
@@ -533,6 +560,9 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   user-level assertion prevents — `sudo pmset -a disablesleep 1` would, and is the user's to set.
   `pmset -g log` and the session's `ts` fields reconstruct the night; nothing else will say what
   happened.
+- A daemon rebuilt under a **running** REPL takes effect for it in two steps: the new daemon is live
+  at once, the REPL's connections only when its sources reload (a restart) — a rebuild from a terminal
+  turn, never a Telegram one, whose answer would be lost with the old connection.
 
 ## Conventions
 
