@@ -39,7 +39,8 @@ error shapes, the pruned wire). Run it after any SDK, provider-endpoint or wire-
 findings are what the `[providers.*]` flags in `config.py` are based on.
 
 Tests need no keys or network: `tests/conftest.py` (autouse) points `METRO_DIR` — the sessions and
-the whole user-level setup — at a tmp dir, and strips the key env vars.
+the whole user-level setup — at a tmp dir, strips the key env vars, and makes the player a no-op
+(`silent_cues`; the pty child too): no test's turn end reaches a speaker.
 
 ## Test harness (`tests/conftest.py`)
 
@@ -104,7 +105,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **`app.py` is the wiring** every frontend goes through: config → provider → skills →
   instructions/memory → *frozen* system prompt → tools → `PermissionPolicy` (with
   `AutoModeClassifier` attached as `.auto`) → `MCPManager` → `Compactor` → `AgentLoop` →
-  `Runtime`. `resume_runtime` reuses the frozen prompt, repairs the transcript tail and seeds the
+  `Runtime`. `resume_runtime` reuses the frozen prompt, repairs the transcript (`session.repair_pairing`:
+  an unanswered tail, and a pairing broken mid-list — the results back under their calls) and seeds the
   read-before-write guard from the transcript (`tools.files.seed_read_files`). Every way a runtime
   ends is `Runtime.aclose(reason=…)` — the `session_end` record, the SessionEnd hooks, then the
   closes; never a by-hand record or a second close (it is idempotent); a project's executable
@@ -113,7 +115,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   A frontend built around an existing loop gets its activity through `AgentLoop.on_activity`.
   Permission asks reach the frontend as `PermissionRequest.future`; each frontend resolves it its
   own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a TTY).
-- **The loop owns transcript validity.** `assert_pairing` runs before every API call; every
+- **The loop owns transcript validity, one turn at a time** (`run_turn` on a running loop is refused:
+  a second turn's prompt lands between a `tool_use` message and its results). `assert_pairing` runs
+  before every API call; every
   `tool_use` gets exactly one `tool_result` in the immediately following user message — success,
   error, denial or Ctrl-C (`_close_open_tool_uses` in `finally`); a stream cut by Ctrl-C leaves its
   text as a message whose stop reason is `interrupted` — never its thinking, never a half-written call
@@ -179,7 +183,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `duration_ms`, `truncated`, `summary` and `diff` with the message — the frontends' rows, never
   on the wire. Records are additive: a new `type` is fine, an existing record's shape never
   changes. A new session's file is created by its first record (`SessionStore.create` keeps the
-  header in memory): one that ran no turn and saved no context is never saved.
+  header in memory): one that ran no turn and saved no context is never saved. An id is
+  `YYYYMMDDTHHMMSS-<8 hex>`; `find_session` (every resume path) takes it by a prefix of the whole
+  id or of its random half (`ea475601`, `ea475`) — the date half is every session of that day's, so
+  that is the half a transcript names a session by (the user, 2026-12-06: "resume session names are
+  invalid").
 - **Compaction** (`compact.py`) is client-side: `loop.context_used` is the last response's
   usage, trigger at `context_limit × compact_at`, split at the k-th-from-last *real* user turn so
   a tool_use/tool_result pair is never cut; the fast model's `<summary>` becomes the first user
@@ -427,9 +435,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   its tap. **A Telegram-originated turn's answer goes back to the chat** (`Repl._answer_to_chat`:
   the text the model showed during the turn, then `✗ …` on an error or a cancel). `turn_origin`
   lasts the turn it names: reset at `_turn`'s end, and in the prompt loop after a Telegram
-  `/command` that ran no turn. A record ends the idle prompt with `_InputSignal` (`app.exit`, or
-  `_telegram_pending` between prompts) and runs as the next turn with a `↘ from telegram` row and
-  `turn_origin = "telegram"`; a callback resolves the pending ask. **The prompt is marked for the
+  `/command` that ran no turn. A taken record waits in `_telegram_taken`; its first ends the idle prompt
+  with `_InputSignal` (`app.exit`) and runs as the next turn with a `↘ from telegram` row and
+  `turn_origin = "telegram"` — **one taken under a turn is the turn after it, never a second turn on
+  the loop** (the idle poll in flight when the turn began can come back with it; while one waits, the
+  inbox heartbeats); a callback resolves the pending ask. **The prompt is marked for the
   model** (`prompts.TELEGRAM_MARK`, `[from telegram]` on its first line — the user is at a phone:
   short answers, the answer goes back to the chat; the user, 2026-12-06): on the wire and in the
   record, never in the echo — the window shows the typed words (`commands.telegram_echo`); a
@@ -513,9 +523,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   pattern is typed, Enter paints every match, `n`/`N` round the ends, Esc back where `/` was typed, the
   motions off while a pattern is typed (`DynamicKeyBindings`: the `q` of `/query` is a letter); rows
   from `viewer.ViewerCache` — rendered per message in `done` (the thinking through rich), warmed
-  newest first in `_warm`, the last `VIEWER_TAIL` while closed, `lines()` joining them under the live
-  turn and memoised on a key (the identity pass runs on every call: a message replaced in place
-  re-renders — 2026-12-06); the live thinking it adds is
+  newest first; **the warm-up is one worker thread** (`_render_ready`: nothing between messages goes
+  through the event loop — a stalled main thread does not stall it — and a message whose call is not
+  answered is passed over, never spun on: Ctrl-O under a running tool call sat at "… N earlier messages
+  are still rendering" until the call returned; the user, 2026-12-06); the last `VIEWER_TAIL` while
+  closed, `lines()` joining them under the live turn and memoised on a key (the identity pass runs on
+  every call: a message replaced in place re-renders — 2026-12-06); the live thinking it adds is
   `Printer.uncommitted_thinking`, never `thinking_all`). **Vim keys by default** (`editing_mode`, `/keys vi|emacs`; Ctrl-S is the sound's mute — `sound.py`: the cues on a turn's end, an ask and an error, `/sound [on|off]`, the mute a file under metro's home so a restart keeps it; the lower rule carries `-- INSERT --`, `Repl._showmode`, the footer the permission mode):
   no binding may start with Escape under vim (prompt_toolkit holds a key back while it could prefix
   a longer one); both timers are Vim's and low (`layout.KEY_FLUSH_TIMEOUT`, `KEY_PREFIX_TIMEOUT`).

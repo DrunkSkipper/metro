@@ -2585,3 +2585,71 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   value after the change); a `Sound.from_toml` called as a method; an `await` on a sync `_answer`.
 - next: the recap's rewrite (the user's menu is open: what the summary row should be); the sound
   pty scenario; the one owner for the window's geometry; a push when the user says so.
+
+## 2026-12-06 — the session that died at the pairing check
+- did: on "look at latest transcript, got a lot of tg errors": `ea475601` read record by record
+  (`pairing_probe.py`, `pairing_records.py`) — `turn_start 25` 0.23 s after turn 24's tool_use message,
+  its prompt between that message and its results; turns 26–29 each died before a request. Four
+  changes: the inbox's `busy` covers a taken message not yet run (`Repl._telegram_busy`);
+  `_telegram_pending` (one slot) is `_telegram_taken` (a list), and a message taken under a turn waits
+  for `_turn_over`; `AgentLoop.run_turn` refuses a running loop; `repair_tail` is `repair_pairing`.
+  Reproduced on the unfixed tree first (`incident_repro.py`: the incident's own `✗ … mismatch` line).
+  Not committed.
+- learned: **the record log says when, the code only how** — the `ts` fields and a `turn_start` between
+  an assistant message and its results named the bug before any code was read. **A hole has as many
+  layers as let it through**: the idle re-poll, the branch without the running check, the loop without a
+  guard — each alone harmless. **A repair is a claim about the endpoint**: eight user messages in a row
+  were sent before "the session is usable" was said (`user_run_probe.py`). **`uv run pytest` is not a
+  thing here** — `make fast`, or `uv run python -m pytest`.
+- broke: nothing shipped. Two test drafts written with placeholder assertions (`… or True`) — caught on
+  the first read-back, never run.
+- next: commit when the user says so; the user resumes `ea475601` to see it load; no pty scenario for
+  "a Telegram message under a turn" yet (the scripted one covers the path).
+
+## 2026-12-06 — the name a transcript gave a session
+- did: on "resume session names are invalid": `metro --resume ea475601` (the previous turn's own advice)
+  answered `no session matches` — `find_session` matched a prefix of the whole id only, and the random
+  half is a suffix of it. It now tries the half by prefix when no prefix of the id matched (a first
+  draft matched a suffix of the id — its own test showed a shortened half (`ea475`) is a prefix of
+  the half, not a suffix of the id); the `--resume` help,
+  `/sessions` and METRO.md say so; `test_find_session_by_the_random_half`. The path then probed on a
+  *copy* of the transcript (`resume_path_probe.py`: the CLI's own lookup, `resume_runtime`, pairing
+  ok, 1211 messages) — the real file untouched, no request sent.
+- learned: **a name is what the prose and the short forms make it** — an id's first 8 chars are the
+  date, so every short form metro showed (`#20261206`) named a day; the model's abbreviation in prose
+  was the useful one, and the lookup refused it. **The user's words for an error are a paraphrase**:
+  "invalid session name" is in no source file — the session records and a re-run of the command gave
+  the real row.
+- broke: nothing.
+- next: the toolbar's and the viewer's short form (`[:8]` → the random half) and Telegram's
+  `/resume <id>` cwd filter — asked, not done.
+
+## 2026-12-06 — the notes, then the viewer's "still rendering"
+- did: "commit" on a tree with two fixes in it — and the user, at the machine: "why did i hear two
+  prompt complete notes just now?", then "A LOT of prompt end sounds". The suite: `test_repl` +
+  `test_pty` ran `afplay` 81 times (a stand-in on the PATH counted them); nothing muted a test's
+  home. `silent_cues` (conftest, autouse) and the pty child's own no-op; 0 after; the test of the
+  player takes the real one back. Then "… 90 earlier messages are still rendering — the end is shown
+  first" with no lines above it, "very long rendering": measured before touching anything — the
+  render is cheap (0.5 s for 130 messages), the cache's warm-up 1.0 s even under a streaming turn;
+  the real REPL under a pty: 24–41 s behind a lagging reader, 3 s behind a continuous one, the
+  child's main thread 36.5 s of 42 inside 31 `write` calls. Two causes, both in `_warm`: a hop
+  through the event loop per message (a stalled main thread stalls the warm-up), and an unanswered
+  call skipped one index at a time — a spin (87 renders in 0.5 s) that kept every earlier message
+  from rendering until the tool returned: what the user sat in. One worker thread
+  (`_render_ready`), `_running` passed over in the search; two tests.
+- learned: **"starved" has two looks** — a loop waiting on a busy thread, and a loop that cannot
+  reach its work at all; the second was the user's, found only by reading the loop after measuring
+  the first. **A stand-in on the PATH beats a grep**: a fake `afplay` counted the suite's cues in
+  one run, where the grep showed only that nothing muted the tests. **The pty's reader is part of
+  the measurement**: the harness reads one chunk per sample, and that lag alone turned 3 s into 41 s.
+  **A hand-filtered zero-context patch misplaced a hunk** (`git apply --cached --recount`: 15 lines
+  off, a test without its first line) — stage by content, the working file with the later hunks
+  reverted (`revert_hunks.py`), and run the suite on the exported index tree before each commit.
+- broke: a staged `test_session.py` that did not run — caught on the exported tree, nothing shipped;
+  the first viewer probe read the transcript's *end* for its top; the drain thread fed its own tail
+  back into the parser; `time.sleep` in a test before the warm-up's task had started.
+- next: the viewer's refresh still renders the whole live thought each poll (≤100 ms at 50 KB — its
+  tail would do): asked, not done. `ea475601`'s thoughts stop at turn 13 (13:10) while its output
+  tokens stay large; effort is not in the record, so a Ctrl-T cannot be told from the endpoint's
+  own change. The toolbar's `#20261206`; Telegram's `/resume` cwd filter.
