@@ -2568,3 +2568,20 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the one owner for "where the window is and why" (the item's first ask) is not built — the
   window's geometry is `Repl._conversation*`'s and the viewer's is `_Pager`'s; then sound, then the
   recap rewrite.
+
+## 2026-12-06 — sound without hooks; the recap read on real turns
+- did: on "continue next items": `sound.py` — the cues on a turn's end, an ask and an error; the
+  mute as a file; `/sound`, Ctrl-S, the toolbar's 🔇. Committed, not pushed. The recap's rewrite
+  started as a measurement (`recap_scan.py`, 21 turns) and a menu in the chat.
+- learned: **an errored turn ends twice** — the loop yields its `LoopError` and then `TurnFinished`,
+  so a cue owed at "the turn's end" was overwritten by the plainer event; the error sticks now
+  (`sound_pending or "turn_end"`). **A spent fake is not an error**: it is a retry to the loop, and
+  the turn ends as an ordinary one — two of my test cases were built on that wrong assumption and
+  read as a bug in the feature. **`_ask` returns before the cue without a TTY** ("scripts never hang
+  on a prompt"): the test needs `monkeypatch.setattr("sys.stdin.isatty", lambda: True)`. **The
+  recap's summary is the answer's status opener**: my reports open with "make check is green…" and
+  put the result in a heading — so the one line the recap keeps is the one the reader least needs.
+- broke: nothing shipped. A `set_muted(False)` read backwards in a test (the function returns the
+  value after the change); a `Sound.from_toml` called as a method; an `await` on a sync `_answer`.
+- next: the recap's rewrite (the user's menu is open: what the summary row should be); the sound
+  pty scenario; the one owner for the window's geometry; a push when the user says so.

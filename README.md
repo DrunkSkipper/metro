@@ -559,15 +559,15 @@ driver. Phase 2 is three things the harness leans on others for:
       `Question` tool whose result is the answer; a bounded wait with a stated default, as the
       Telegram ask has. Accepted when a pty scenario shows the menu and answers it by key, and the
       transcript says what was asked and chosen.
-- [ ] **Sound is the harness's, with a mute.** The user, 2026-12-06: "rework sound capability from
-      hook to harness natural feature, together with mute ability". Today two hooks in
-      `~/.metro/settings.json` shell out to `afplay` — `Notification` plays Submarine, `Stop` plays
-      Glass — so the sound lives in a settings file, sees only what a hook sees, and has no mute but
-      editing the file. To do: a harness feature — which events sound (a turn's end, a permission ask,
-      an error), a terminal bell or a command — played where the event happens in every front-end, and
-      a mute that outlasts the session (a command, a toggle key, a row in the toolbar). Accepted when a
-      pty scenario shows the bell on a turn's end, none with the mute on, and the mute survives a
-      restart.
+- [x] **Sound is the harness's, with a mute** (2026-12-06). The user: "rework sound capability from
+      hook to harness natural feature, together with mute ability". It was two hooks in
+      `~/.metro/settings.json` shelling out to `afplay`. Now `sound.py`: the cues ride metro's own events
+      — a turn's end, an ask, an error — in a task of their own; the mute is `~/.metro/sound-muted`, so
+      a restart keeps it; `/sound [on|off]`, Ctrl-S, a 🔇 in the toolbar; `[sound]` names the files (the
+      two hooks' carried forward). A turn answered within 5 s of the last key is being watched — no cue;
+      a cancelled turn is silent; an error sounds whatever the watching. **Open:** the pty scenario of
+      its acceptance (the bell on a turn's end, none muted, the mute across a restart) is not written —
+      the cues are unit-tested (`test_sound.py`, two `Repl` tests), not driven through a terminal yet.
 
 ## Product phase 3 — the feature list
 
@@ -764,6 +764,7 @@ The items that outgrew phase 2 (the user, 2026-12-05: "move metro api client to 
 | 2026-12-06 | The viewer's memo never outlives its list: `ViewerCache.lines()`'s identity pass runs on every call and bumps a generation the key carries; and Ctrl-O's `suspend()` is inside the `try` (`Repl._show_transcript`) | the transcript viewer's architecture sweep (three sub-agents, one question each). A message replaced in place — the same length — left the memo as it was: the key counted, and the identity pass ran only once the key had moved (a probe). The first fix put every message's id in the key: the first frame then lost its race with the warm-up (the wheel scenario); a generation counter is O(1). Its first order put the generation where the fill rewrites the count, and the memo never matched again — caught by the memoisation test. A third "fix", for `/theme` leaving two themes in one viewer, was built and removed: the rows carry class names, the hexes go on at paint time — a lead, verified, that was not true |
 | 2026-12-06 | The `Git` tool, and **a tool's risk is per call**: `is_read_only_call(args)` / `always_asks(args)` on a tool, read by `tools.read_only_call` / `tools.always_asks` — the policy, the loop's parallel grouping and a sub-agent's `ReadOnlyView` share the one predicate; `Git`'s reads are free, its writes ask, `push` asks in every mode but read-only and under any session grant | the user's choice ("structured tool", "no commit guard"). Measured first: `git status --short` was 4,346 of 9,487 git-bearing Bash calls in a week — and already in `allow_bash`, so the read side's saving is tokens and classifier calls, not prompts. The first `decide()` reorder put the deny rule above the mode and broke an old test: at `HEAD` yolo came first, so a denied tool *was* allowed there — the test's title was the lie, and the order was put back as it was, `push`'s always-ask placed before the mode instead |
 | 2026-12-06 | A short poll: `getUpdates` asks Telegram for `LONG_POLL_S = 3` s, not 25 — the poll's timeout is the worst-case delivery latency; and a Telegram prompt is marked for the model (`prompts.TELEGRAM_MARK`, `[from telegram]` on its first line; `commands.from_telegram` / `telegram_echo`) — on the wire and in the record, never in the echo | the user: "The sweep is too long, it took about 20 seconds between tg delivery & repl response" — the log ruled out the backoff and named the long poll: the message was taken 81 s after the previous update, inside a 25 s `getUpdates`; "mark messages received from tg by tg: marks or something useful/comfortable for model context". The mark follows `INJECTED_NOTE`'s idiom — a label for the API call, the typed words for the renderers — and a `/command` is never marked (a marked `/model` would not parse) |
+| 2026-12-06 | Sound is the harness's own: `sound.py` — the cues ride metro's events (a turn's end, an ask, an error) in a task of their own; the mute is `~/.metro/sound-muted` (a restart keeps it), `/sound [on|off]`, Ctrl-S, a 🔇 in the toolbar; a turn answered within `ATTENDED_S` of the last key is watched — no cue; a cancelled turn is silent | the user: "rework sound capability from hook to harness natural feature, together with mute ability". Two `afplay` hooks before, in the settings file. Found by the tests: an errored turn ends with both `LoopError` and `TurnFinished` (the loop yields the error first), so the turn's own end overwrote the error's cue — an error sticks now. **Not yet:** the pty scenario of the item's acceptance. The recap's rewrite is next — a scan of today's 21 turns (`notes/scratch/recap_scan.py`): `asked: 1` for a one-word menu answer, the summary is the answer's status opener and not its result, raw markdown in a dim row, and a Telegram prompt's `asked:` starts with the marker this morning's change added |
 
 ## Home (`~/.metro`)
 
