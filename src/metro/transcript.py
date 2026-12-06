@@ -302,6 +302,7 @@ class ViewerCache:
         self.done: dict[int, tuple[Message, list[StyleAndTextTuples]]] = {}
         self.memo: list[StyleAndTextTuples] = []
         self._key: tuple[Any, ...] | None = None
+        self._generation = 0  # bumped when the identity pass drops a row: the key, without every id in it
         self._task: asyncio.Task[None] | None = None
 
     @property
@@ -329,21 +330,32 @@ class ViewerCache:
         refresh poll picks it up)."""
         printer = self._printer()
         messages = self._messages()
+        have = self.done
+        # rows of another list (a /resume, a /clear, a compaction) are not this one's: an index
+        # holds its message, or nothing. Every call, before the key — the key counts, and a message
+        # replaced in place (the same length) must still re-render (2026-12-06, a probe). The pass
+        # bumps a generation rather than keying the identities: a tuple of every message's id per
+        # frame lost the first frame's race with the warm-up on a long session
+        dropped = False
+        for i, (m, _) in list(have.items()):
+            if i >= len(messages) or messages[i] is not m:
+                del have[i]
+                dropped = True
+        if dropped:
+            self._generation += 1
+        # the generation sits before the count: the stored key is `(*key[:-1], len(have))` — the count
+        # is the slot the fill rewrites, and it must stay the last one (2026-12-06: the other order
+        # turned the count into the generation and the memo never matched again)
         key = (
             len(messages),
             len(printer.live_text),
             len(printer.uncommitted_thinking),
             printer.code_theme,
             id(printer.theme),
-            len(self.done),
+            self._generation,
+            len(have),
         )
         if key != self._key:
-            have = self.done
-            # rows of another list (a /resume, a /clear, a compaction) are not this one's: an index
-            # holds its message, or nothing
-            for i, (m, _) in list(have.items()):
-                if i >= len(messages) or messages[i] is not m:
-                    del have[i]
             first = min(have) if have else len(messages)
             body: list[StyleAndTextTuples] = []
             if first > 0:

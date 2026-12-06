@@ -1751,8 +1751,10 @@ class Repl:
         a key compare."""
         self.viewer.open = True  # the warm-up may render past the tail until the viewer closes
         self.viewer.schedule_warm()
-        self.printer.suspend()
         try:
+            self.printer.suspend()  # inside the try: an exception from here or from the first `lines()`
+            # must still resume — else every later row is held in `_held` for the rest of the session (a lead
+            # of the architecture sweep, 2026-12-06)
             await show_transcript(
                 self.viewer.lines(),
                 title=f" transcript · session {self.rt.session.id[:8]} ",

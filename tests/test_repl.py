@@ -878,6 +878,19 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, mon
         monkeypatch.setattr(PromptSession, "prompt_async", prompt)
         assert await repl._prompt() == "hello" and seen["default"] == "typed before Ctrl-O"
         assert repl._draft == ""  # consumed
+
+        # the first `lines()` raises (a broken message, a renderer fault): the Printer is still resumed and
+        # the viewer marked closed — `suspend()` sat outside the try, and a row written after was held in
+        # `_held` for the rest of the session (a lead of the viewer's architecture sweep, 2026-12-06)
+        def broken() -> object:
+            raise RuntimeError("the renderer faulted")
+
+        monkeypatch.setattr(repl.viewer, "lines", broken)
+        with pytest.raises(RuntimeError, match="renderer faulted"):
+            await repl._show_transcript()
+        assert repl.printer._held is None and repl.viewer.open is False
+        repl.printer.message("after the fault")
+        assert "after the fault" in out.getvalue()  # written at once, not held
     finally:
         await rt.aclose()
 
