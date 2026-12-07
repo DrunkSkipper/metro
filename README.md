@@ -389,6 +389,21 @@ driver. Phase 2 is three things the harness leans on others for:
       `Read`s go in one step; a failed anchor's error shows whole lines, cut at 100 characters before;
       `Grep` takes `context`), and the prompt keeps one rule per fact: a range with `Read`, a match
       is not a read, a check is a step.
+      *Fifth reading (2026-12-07, `turn-stats.py --since 20261206`: 20 sessions, 84 turns, 1.3k steps —
+      a cut is judged on the window after it; the cumulative line above holds phase 1):* **worked:**
+      single-`Update` steps 2 %, file reads through the shell 8 % of reads (50 %). **Retired as targets:**
+      re-reads and reads-after-edit — not one step in the window held a single `Read` of a file already
+      read: the 534 re-reads ride in steps with other calls (80 % a different range of a file walked at a
+      median 26 lines a read, 16 % after a formatter run, 3 % after a refused edit). **Still the item:**
+      checks — 17 per 100 steps, 61 % of tool time (7 % of the wall: every other tool is instant), 40 %
+      of the runs errored. Landed: `make check` 30 s → 20–22 s — the pty fixture's settle 0.4 → 0.2 s
+      (measured over the suite's 147 waits: the screen's last change comes within 38 ms of the
+      waited-for text), the 18-second test split in three (three scenarios in one function), its tool
+      call's 3 s → 1.5 s, the recap's hang case at a 0.3 s timeout. Measured and dropped: ruff over the
+      whole tree is 0.03 s (not "the changed files only"); `make fast`'s fixed cost is 2–3 s of 12; the
+      slow tests first under xdist changes nothing (21–23 s). Open: the pty child's boot (25 × 1.2 s of
+      CPU, about a second on the wall) — and the count of checks, which is the prompt's and the task's,
+      not the suite's.
 - [x] **The Telegram front-end's runtime lifecycle.** `telegram_ui.py` closes runtimes with a bare
       `aclose()` and writes the `session_end` record by hand on `/new` and `/cd` — not on `/resume`,
       not at shutdown — so the SessionEnd hooks never fire from a chat and the fire-and-forget hooks
@@ -472,11 +487,19 @@ driver. Phase 2 is three things the harness leans on others for:
       body is not a `ProviderError` and is never retried (`notes/scratch/readtimeout_probe.py`); a
       model that keeps findings in its head writes no trail to hand back — the prompt asks, the
       harness cannot make it.
-- [ ] **The queued input runs after a restart.** A restart's successor (the auto-restart after a
-      turn that changed the sources, `/restart`) starts at an empty prompt — while a prompt typed
-      during the turn, or a Telegram message taken, sits queued and waits for a keystroke. The
-      successor takes the queue with it, as it takes the draft, and runs the first input as its
-      first turn. The one piece kept of "a tool that restarts the REPL" (closed above), 2026-12-05.
+- [x] **The queued input runs after a restart** (measured 2026-12-07, then fixed). The item said a
+      prompt typed during the turn, or a Telegram message taken, sat queued after a restart and waited
+      for a keystroke. Measured first: a prompt typed during a turn joins it, and the turn's drain
+      delivers it before the turn task ends; a Telegram message taken under a turn is the daemon's to
+      hand the successor (a record stays its taker's pending until it polls *idle* again, and the inbox
+      does not while a taken message waits — the successor, a new client, is handed it:
+      `test_a_message_taken_under_a_turn_…`, through the real `Router`). The keystroke was the
+      terminal's: the restart's exit runs with no prompt up, the terminal back in cooked mode, where the
+      line discipline turns Enter into a newline — two prompts typed in that second reached the
+      successor as one unsubmitted draft on its line. Now `_restart` holds the terminal until the exec
+      (no canonical lines, no echo, Enter kept): the successor's prompt reads each key and submits it
+      (`run_restart_typed`: without the hold the scenario fails every time). The one piece kept of
+      "a tool that restarts the REPL" (closed above), 2026-12-05.
 - [x] **A git tool — the frequent operations, vetted, a plain commit included** (2026-12-06).
       Measured first (`notes/scratch/git_usage_scan.py`, a week of sessions): 9,487 Bash calls held
       git, and `git status --short` alone was 4,346 of them — the most frequent shell command of
@@ -507,7 +530,7 @@ driver. Phase 2 is three things the harness leans on others for:
       the turn ends, the blocks ride the wire back untouched. No key but the provider's, nothing
       fetched or installed on this side; the third-party survey is moot. The docker MCP: closed above.
   No test runner tool: one per project (the user).
-- [ ] **The transcript viewer: a full architecture sweep.** The scroll mechanics live in four
+- [x] **The transcript viewer: a full architecture sweep.** The scroll mechanics live in four
       places — `Repl._conversation*` (the rows, the memo, `_convo_first`, `following`),
       `layout.ConversationControl` (the per-frame read), `transcript._Pager` (the Ctrl-O viewer's own
       cursor), and the `vertical_scroll`/`render_info` coupling with prompt_toolkit's
@@ -544,6 +567,66 @@ driver. Phase 2 is three things the harness leans on others for:
       viewer:** a pty scenario that passes with the rule disabled was written and removed — a turn's
       rebuild grows the transcript at its end, so no row above the reader ever moves; the case that
       would (rows inserted above the top) needs a compaction or a resume under an open viewer.
+      **The second sweep (2026-12-07, deep — four read-only sub-agents, every lead re-read) and the one
+      owner made true, on the user's "go" after the design was agreed (`scroll.py` re-authored):**
+      `Reader` names its quantities (`height`, `first`, `shown`, `rows_of`, `offset`) — two adapters had
+      answered the same `rows` with a count of lines in one and the screen rows in the other;
+      `WindowReader` is the one adapter (`repl._WindowReader`, `viewer._WindowView` and the duplicate
+      `viewer._View` are gone); `at_end` is exact over wrapped rows, and `end_in_view` is the one answer
+      both surfaces ask; `Scroll.preset` replaces the REPL's direct `vertical_scroll` write; the aliases
+      (`following`, `_convo_first`, `_convo_down`) are gone. *Found and fixed with it:* **the Ctrl-O
+      viewer never followed a turn on a real session** — its refresh read "at the end" off the Window's
+      offset, past zero on any transcript taller than the screen (the suite's scenario passed on one
+      that fits); `run_live_transcript_tall` is its regression, `run_wide_scroll` the window's over
+      wrapped rows. A first cut of `scroll_by` broke the window's own scenario — a batch of notches
+      re-read a stale frame; `end_first` keeps the state the source in a batch. `test_scroll.py` is the
+      contract (11 tests); `make check` 669 in 21 s.
+      **Found, each a small fix or a product call (the next item):** *A1, critical, reproduced in a
+      real pty:* the window's memo key misses two events that change rows in place — the recap landing
+      (the window keeps the answer's opening) and the turn's usage line whenever a Stop hook outruns the
+      0.25 s ticker (this machine's is 0.28 s): with a 0.4 s Stop hook seeded into the suite's child the
+      usage line never appears. *A2:* the viewer has no error boundary. *A3:* an ask under the open
+      viewer is invisible in the terminal. *A4:* the endpoint's own tool blocks (`mcp_tool_use` /
+      `mcp_tool_result`: `web_search`, `web_fetch`, `web_reader`) are drawn by no surface. *A5:* the
+      suite's blind spots — no hooks, an instant recap, transcripts that fit the screen (the third is
+      closed by `run_live_transcript_tall`). *A7:* a `!` command's output sits above its prompt in the
+      window. *A8:* the viewer has none of metro's own rows. *A9:* the open viewer's memory is linear in
+      the session.
+- [x] **The viewer sweep's fixes.** A1, A2, A3, A5 — done 2026-12-07, each with a test that fails
+      without it; the product calls taken one at a time, by menu. *A1, the memo key:* it carries
+      `loop.running` and the recap lines as they stand, and the kept-rows rule what each message's rows
+      were drawn with (its usage line, its recap) — the key alone was not enough: the answer's old rows
+      were reused (three attempts; the recap is the one message field that changes in place after its
+      rows are drawn). Tests: the recap lands after a frame; a frame under a 0.4 s Stop hook; a real pty
+      under the hook (`_Pty(stop_hook=…)` — the suite's child had run no hook at all). *A2, the
+      viewer's boundary:* a fault on Ctrl-O or a sub-agent's transcript is a note and the prompt
+      returns; the live refresh, which died silently, says its fault in the footer and keeps polling.
+      *A3 (the user's choice: leave the viewer):* `show_transcript(leave=…)` — a permission ask or a
+      `Question` waiting closes the viewer on its beat and makes every motion refuse a key
+      (`Binding.filter` is a plain attribute: one walk, not forty handlers); the prompt block draws the
+      question. *A5:* the fixture's `stop_hook`; a frame drawn before the recap lands. *A4 (the
+      user's choice: call and result rows):* `transcript.server_tool_rows` — a `mcp_tool_use` and
+      its `mcp_tool_result` in one message as `● name (args)` with the result under it, the `●` green
+      or red; the window and the viewer, from the list. *Named open:* the printed REPL never sees an
+      event for these blocks (the loop emits none), so under `scroll = terminal` they show on a
+      replay alone. *A7 (the user's choice: under its prompt, as print):* a `!` run's output is spliced
+      into its prompt's own lines (`_message_lines(under=…)`), right under the `> !` row and before the
+      usage line — until 2026-12-07 it stood above, filed at the index its prompt's message took before
+      that message existed. *A8 (the user's choice: usage and recap in the viewer):* `ViewerCache` takes
+      a `closing` callback — the window's own two builders over the whole list — and splices a turn's
+      usage line and `↳` recap under its answer (`_with_closing`); the key says the recap lines and a
+      cached message is drawn again when its closing rows change (the same two facts A1 needed). The
+      kept rows and the resumed line stay the window's. *Cost of the change:* five pty scenarios pinned
+      to sixteen rows — the vim keys, the search, the wheel, the window's own scroll — were re-derived
+      from the viewer's real screens, not by hand; `gg` in the window's scenario instead of a notch
+      count. *A9, measured (2026-12-07, `notes/scratch/a9_memory.py`):* the open viewer holds ~3 KB a
+      message — 5 MB on 2,000 messages, ~51 MB at 20,000; the join adds references, not bytes;
+      `closed()` releases it all (the dropped rows have no referrers — checked with `gc`, not inferred)
+      and keeps the tail's 0.2 MB. Not a defect at any session a person reads; the "54 MB at 777" the
+      docstring carried was the cold open's one-shot render, not the cache — corrected there. **The
+      sweep is closed:** A1–A5, A7–A10 fixed or measured; the printed REPL's live path for the
+      endpoint's own tool calls is the one named open. The sweep's report:
+      `notes/scratch/viewer-sweep-2026-12-07.md` (gitignored; its essentials are above).
 - [x] **Rework the recap message.** The end-of-turn `↳` line (`recap.py`) was a ledger of what the
       turn's tool calls did — `files: a.py (+3 -1)`, `checks: ✓ make check`, `bash: docker ×2` — and
       the day's turns showed its limits: a recap that names no file when a write's summary does not,
@@ -800,6 +883,9 @@ The items that outgrew phase 2 (the user, 2026-12-05: "move metro api client to 
 | 2026-12-06 | `scroll.py`: one owner for where a scrolled surface is — `Scroll` owns `following` / `first` and answers `cursor()`, `scroll_by()`, `at_end()`, `keep_top()`; the conversation window asks it (its old names are properties over it), and the viewer's refresh asks `keep_top`, which it never had | the viewer's architecture sweep, the user's "go ahead". The plan's first wording — one owner driving both — was wrong: the window scrolls by lines through prompt_toolkit's cursor, the viewer by screen rows owning its offset. The state and the questions are one; the arithmetic is not. `test_scroll.py` caught two flaws in the first `keep_top` (a search that jumped to a far duplicate; a re-read of the top text after the rebuild). **Not proven end to end for the viewer:** a pty scenario written for it passed with the rule disabled — a turn's rebuild grows the transcript at its end — and was removed rather than shipped green-and-empty |
 | 2026-12-07 | The way out drains a cue still sounding: `_drain_cues` (bounded by `PLAY_TIMEOUT_S`) beside `_drain_recap`, on both ways out — the exit's `finally` and a restart's | the user: "no sound was played on turn end". The record: a 36 s turn, unwatched, silent. Every turn that changed a source restarted the REPL at its end (`_restart_if_due`, the turn task's done-callback) and the `execve` came before `afplay` had played its second of Glass — the cue is created in the turn's `finally` and awaited nowhere. A restart lost the turn's summary the same way. The counter-example was run against the right test this time: with the drain line removed the exit test fails on order |
 | 2026-12-07 | The `Question` tool: a fork the user's taste decides is a menu — `tools/question.py` (read-only), asked by the loop in a pre-pass before anything else of the step runs, one at a time in model order, the answer the call's result; the terminal's box over the input block with the line as its answer field; the Telegram keyboard with `Type something` and `Skip`; both at once in the REPL, whoever answers first wins; a busy daemon poll hands a session the replies to its messages that await one and nothing else | the user, 2026-12-06: "if there are multiple choices along the way to be made — go with interactive menu to choose one each step — like claude does". Asked by the capability (`tools.asks_question`), never by name; the question first because a step's siblings may depend on the answer; the line's text is the user's draft only while the prompt is live (a stash of an already-sent prompt concatenated five into one, found by the pty scenario); the daemon's rule narrowed to awaiting messages because "the session's own" took a follow-up quoting the answer under a busy poll. The same day, kept rows follow a compaction's cut (`CompactionFinished.summarized`, `Printer.refile`): "> /compact ⚙ compacting context… every turn" |
+| 2026-12-07 | The pty fixture's settle is 0.2 s (0.4 until today), one scenario a test, `turn-stats.py --since` | the turn-economy item's fifth reading, judged on the sessions after each cut: `make check` was 30 s with one 18-second test — three scenarios in one function — as its floor, and the fixture waited 0.4 s of silence after each of ~150 waits. Measured (`notes/scratch/settle_probe.py`): the screen's last change comes within 38 ms of the waited-for text, so 0.2 s is a five-fold margin; split, the three scenarios run beside each other. 30 s → 20–22 s, green over eleven loaded runs. The same reading retired the re-read targets: not one step in two days held a single `Read` of an already-read file |
+| 2026-12-07 | A restart's exit holds the terminal (`Repl._hold_terminal`): no canonical lines, no echo, Enter kept, until the exec; an exit under the hold releases it | the README item of 12-05 said a prompt typed while a restart was under way waited for a keystroke. Measured in the pty: the exit runs with no prompt up and the terminal back in cooked mode, where ICRNL turns an Enter into a newline — two prompts typed in that second sat in the successor's buffer as one unsubmitted draft (8 failures of 8 before the hold, the same scenario). The other halves were already right: a prompt typed during the turn joins it, and a Telegram message taken under it is the daemon's pending for the successor's new client |
+| 2026-12-07 | `scroll.py` re-authored: `Reader`'s named quantities, one `WindowReader`, `end_in_view` for both surfaces, `Scroll.preset` | the viewer's second sweep (README "The transcript viewer"): two adapters answered the same `rows` with lines in one and screen rows in the other, and the viewer's refresh read "at the end" off the Window's offset — false on any transcript taller than the screen, so Ctrl-O never followed a turn on a real session (the suite's transcript fitted). The user chose the design first, then "Go with the design": nine points, two pty scenarios, 669 green |
 
 ## Home (`~/.metro`)
 

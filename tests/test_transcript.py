@@ -23,6 +23,7 @@ from metro.transcript import (
 )
 from metro.types import (
     Message,
+    RawBlock,
     Role,
     TextBlock,
     ThinkingBlock,
@@ -552,3 +553,34 @@ def test_the_answer_stands_apart_from_the_call_it_leads_into() -> None:
     m = Message(role=Role.ASSISTANT, content=[TextBlock("Looking at it now."), ToolUseBlock("t1", "Bash", {"command": "ls"})])
     texts = [fragment_list_to_text(line) for line in render_transcript_lines([m], thinking=False)]
     assert texts == ["Looking at it now.", "", "● Bash (ls)"]
+
+
+def test_the_endpoint_s_own_tool_calls_wear_call_and_result_rows() -> None:
+    """The provider's server-side tools (`web_search`, `web_fetch`, `web_reader`) land as `mcp_tool_use` /
+    `mcp_tool_result` blocks — `RawBlock`s to metro — in one assistant message. They were drawn by no
+    surface until 2026-12-07: the recorded session 20261206T030005 holds a `webReader` call and its 500
+    error, on none of them (the viewer's sweep, A4; the user's choice: call and result rows). The shapes
+    here are that recording's."""
+    use = {"type": "mcp_tool_use", "id": "call_418", "name": "webReader", "server_name": "web_reader"}
+    use["input"] = {"url": "https://docs.z.ai/guides/overview", "return_format": "text"}
+    result = {"type": "mcp_tool_result", "tool_use_id": "call_418", "is_error": True}
+    result["content"] = [{"type": "text", "text": "MCP error -500: 500 Internal Server Error"}]
+    failed = [RawBlock("mcp_tool_use", use), RawBlock("mcp_tool_result", result), TextBlock("Could not read it.")]
+    use2 = {"type": "mcp_tool_use", "id": "call_9", "name": "web_search", "server_name": "web_search"}
+    use2["input"] = {"query": "z.ai glm-5.4 context window"}
+    result2 = {"type": "mcp_tool_result", "tool_use_id": "call_9"}
+    result2["content"] = [{"type": "text", "text": "Links: a titled list"}]
+    ok = [RawBlock("mcp_tool_use", use2), RawBlock("mcp_tool_result", result2)]
+    for thinking in (False, True):  # the window's rendering and the viewer's: the same rows
+        lines = render_transcript_lines([Message(role=Role.ASSISTANT, content=failed)], thinking=thinking)
+        texts = [fragment_list_to_text(line) for line in lines]
+        assert texts[1] == "✗ MCP error -500: 500 Internal Server Error" and texts[3] == "Could not read it."
+        assert texts[0].startswith("● webReader (") and "docs.z.ai/guides/overview" in texts[0]
+        assert lines[0][0][0].endswith("transcript.error")  # the ●: red for a failed call, as a metro one's
+        lines = render_transcript_lines([Message(role=Role.ASSISTANT, content=ok)], thinking=thinking)
+        assert [fragment_list_to_text(line) for line in lines] == [
+            '● web_search ({"query": "z.ai glm-5.4 context window"})',
+            "⎿ Links: a titled list",
+            "",
+        ]
+        assert lines[0][0][0].endswith("transcript.ok")

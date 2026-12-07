@@ -8,6 +8,8 @@ import asyncio
 import time
 from pathlib import Path
 
+import pytest
+
 from metro.types import Message, Role, StopReason, TextBlock, ToolResultBlock, ToolUseBlock, user_message
 
 
@@ -165,13 +167,15 @@ def test_the_line_is_asked_for_in_the_recap_s_own_words_and_cleaned() -> None:
     assert clean_line("- `Push` **asks** always.") == "Push asks always."
 
 
-def test_a_dash_a_failure_or_a_hang_leaves_no_line() -> None:
+def test_a_dash_a_failure_or_a_hang_leaves_no_line(monkeypatch: pytest.MonkeyPatch) -> None:
     """The model's `-` (nothing to recap), a provider error, a hang past `RECAP_TIMEOUT_S`: all an empty
     line — nothing is recorded, the recap row falls back to the answer's own opening, and nothing here
     is ever a turn's error. Until 2026-12-06 the dash was written as the summary, and a resumed
-    session's recap had no third row."""
+    session's recap had no third row. The hang waits its timeout for real: 0.3 s here, not the 8 s of
+    `RECAP_TIMEOUT_S` (the suite's second-longest test for one assertion, 2026-12-07)."""
+    from metro import recap
     from metro.provider import ProviderError
-    from metro.recap import RECAP_TIMEOUT_S, summarise
+    from metro.recap import summarise
 
     assert asyncio.run(summarise(Completer("-"), "m", "q", "a")) == ""
     assert asyncio.run(summarise(Completer(ProviderError("down")), "m", "q", "a")) == ""
@@ -181,9 +185,10 @@ def test_a_dash_a_failure_or_a_hang_leaves_no_line() -> None:
             await asyncio.sleep(60)
             raise AssertionError
 
+    monkeypatch.setattr(recap, "RECAP_TIMEOUT_S", 0.3)
     t0 = time.monotonic()
     assert asyncio.run(summarise(Hang(), "m", "q", "a")) == ""
-    assert time.monotonic() - t0 < RECAP_TIMEOUT_S + 5
+    assert 0.3 <= time.monotonic() - t0 < 0.3 + 5  # it was the timeout that ended it
 
 
 def test_the_recap_reads_the_kept_line_and_falls_back_to_the_opening() -> None:

@@ -1,7 +1,10 @@
 #!/usr/bin/env -S uv run python
 """Turn economy over the recorded sessions: what the API steps were, what they cost, where they repeat.
 
-    notes/turn-stats.py [--verbose]                      # ~/.metro/sessions/*.jsonl
+    notes/turn-stats.py [--verbose] [--since YYYYMMDD]     # ~/.metro/sessions/*.jsonl
+
+`--since` reads the sessions from that date on — a session's id starts with its date: the cumulative
+numbers hold phase 1, whose turns no later cut can change, so a cut is judged on the window after it.
 
 Reads the session records (`turn_start` → `message` → `tool_result` → `turn_end`) and prints, per
 user turn and over all of them: the steps, the calls by tool (names normalised across the renames),
@@ -73,6 +76,7 @@ def step_kind(step: dict) -> str:
 
 def main() -> int:
     verbose = "--verbose" in sys.argv
+    since = sys.argv[sys.argv.index("--since") + 1] if "--since" in sys.argv else ""  # YYYYMMDD: a session's id starts with its date
     turns: list[dict] = []
     tools, tool_errors, tool_ms = (collections.Counter() for _ in range(3))
     bash_cats, bash_ms = collections.Counter(), collections.Counter()
@@ -109,7 +113,7 @@ def main() -> int:
         )
         turns.append(cur)
 
-    for path in sorted(SESS.glob("*.jsonl")):
+    for path in sorted(p for p in SESS.glob("*.jsonl") if p.stem >= since):
         sessions += 1
         cur: dict | None = None
         calls: dict[str, dict] = {}

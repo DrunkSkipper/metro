@@ -64,7 +64,16 @@ the whole user-level setup — at a tmp dir, strips the key env vars, and makes 
   and shares `Style` objects by value, so one test's colour system would fix the next test's.
   The pty fixture runs its child with `COLORTERM=truecolor`: the theme's hexes come out whole. Under a
   turn the block redraws every 0.25 s (`Repl._ticker`): a scenario's wait there needs `_Pty.settle = 0.1`,
-  never the default 0.4 s of silence.
+  never the default 0.2 s of silence (measured 2026-12-07 over the suite's 147 waits: the screen's last
+  change comes within 38 ms of the waited-for text — 0.4 s was ten times the need). **One scenario a
+  test**: an 18-second test was three scenarios in one function, and so `make check`'s floor (20–22 s
+  now, from 30). **The suite's world is smaller than the machine's** (the viewer's sweep, 2026-12-07):
+  the child runs in `yolo` and, unless a scenario says `_Pty(stop_hook="sleep 0.4")`, with no hooks
+  at all; the fake fast model answers at once; most transcripts fit the screen. A path that depends on
+  timing, hooks or a long session is a reading until a scenario carries that timing, that hook, that
+  length. **A fake's signature is `**kw`**: a keyword the caller grows (`leave=`) reached three fakes
+  pinned to the old one — and a boundary that catches `Exception` turned each into a silent note where
+  a `TypeError` would have named the fake.
 - Provider wire tests replay recorded SSE through `httpx2.MockTransport`; MCP tests spawn
   `tests/fixtures/echo_mcp_server.py`.
 - `asyncio_mode = auto`: async test functions need no marker.
@@ -89,8 +98,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   writes; `render.py` is the `Printer` alone; `mouse.py` is the wheel (`wheel`, `dispatch`) the
   viewer — and under `scroll = metro` the REPL's window — reads before prompt_toolkit's mouse
   handling; `scroll.py` is where a scrolled surface is — `Scroll`: `following` / `first`, and the
-  questions `cursor()`, `scroll_by()`, `at_end()`, `keep_top()` over a `Reader` (the last render's
-  facts), asked by both the conversation window and the viewer; `transcript.py` renders a message list to fragment lines (the one renderer the window,
+  questions `cursor()`, `scroll_by()`, `follow()` / `preset()`, `at_end()`, `keep_top()` over a `Reader`
+  (the last render, each quantity named: `height` in rows, `first`, `shown`, `rows_of`, `offset`).
+  **`WindowReader` is the one adapter over a `Window`**, and `end_in_view` the one answer to "is the
+  surface at its end?" — asked by the window's scroll *and* the viewer's refresh (until 2026-12-07 two
+  adapters read the same `rows` as lines in one and screen rows in the other, and the viewer read "at
+  the end" off the Window's offset: false on any transcript taller than the screen, so Ctrl-O never
+  followed a turn on a real session); `transcript.py` renders a message list to fragment lines (the one renderer the window,
   the viewer and the replay share) and nothing else; `viewer.py` is the Ctrl-O viewer over them —
   `ViewerCache`, `_Pager`, `show_transcript` (split out 2026-12-06: one file held the style, the
   rows, the cache and the app); `status.py` the toolbar fragments and the Telegram status text.
@@ -499,7 +513,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`transcript._typed_prompt` — a newline inside a row is drawn `^J` by prompt_toolkit). A kept row
   (`Printer.lines`: `(text, dim, at)`) stands where it happened: `at = len(loop.messages)` at the
   time, `-1` when idle — filed at the message count like a mid-turn one (`Printer.at`), never a tail
-  note under every later turn. **A compaction moves them** (`Repl._compacted` on `CompactionFinished`,
+  note under every later turn. **A `!` run's output is under its own prompt** (`_shell_at` names the
+  prompt's index; `_message_lines(under=…)` splices the rows right under the `> !` row, the prompt's
+  closing blank after the pair — above it until 2026-12-07, filed at the index its message took before
+  it existed; the user's choice). **A compaction moves them** (`Repl._compacted` on `CompactionFinished`,
   which carries `summarized`; `Printer.refile`): the list is cut to `[summary, *kept]`, a row filed among
   the summarised messages goes with them, the rest move up by `cut - 1`, the `!` marks (`_shell_at`) with
   them — an index into the old list was clamped after the newest message, and later `cut - 1` messages
@@ -518,8 +535,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   startup notes as head notes). **Whole answers only**: the live message renders with `live=""` and
   lands in the window once, when done; the block's row says what the turn does meanwhile; Ctrl-O keeps
   the live text. **The window opens at its end, once**: `_follow_conversation` (on `G`, on resume,
-  when a scroll reaches the end) presets `vertical_scroll` once, in rows, and never per frame — a
-  preset on every invalidation fought the cursor rule as the wrapped heights settled. The window is
+  when a scroll reaches the end) presets the offset once (`Scroll.preset`, through the reader: past
+  the end) and never per frame — a preset on every invalidation fought the cursor rule as the wrapped
+  heights settled. A notch is counted in lines over the last render's row heights, and a batch of them
+  moves from the state (`end_first`: the end's first line as the last render that showed the end). The window is
   gated on the height being known (`layout`: the painted ground until then); the pty resume scenario
   keeps every whole frame and none may show the head without the end.
   **The recap** (`recap.py`): dim `  ↳ ` rows under the usage line — the question asked (the turn's
@@ -574,7 +593,23 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   are still rendering" until the call returned; the user, 2026-12-06); the last `VIEWER_TAIL` while
   closed, `lines()` joining them under the live turn and memoised on a key (the identity pass runs on
   every call: a message replaced in place re-renders — 2026-12-06); the live thinking it adds is
-  `Printer.uncommitted_thinking`, never `thinking_all`). **Vim keys by default** (`editing_mode`, `/keys vi|emacs`; Ctrl-S is the sound's mute — `sound.py`: the cues on a turn's end, an ask and an error, `/sound [on|off]`, the mute a file under metro's home so a restart keeps it; **a cue is awaited on the way out** (`Repl._drain_cues`, bounded by `PLAY_TIMEOUT_S`, beside the recap's drain — on the exit's `finally` and on a restart's: `afplay` needs a second, and an auto-restart's `execve` came first, 2026-12-07); the lower rule carries `-- INSERT --`, `Repl._showmode`, the footer the permission mode):
+  `Printer.uncommitted_thinking`, never `thinking_all`). **The viewer is a side view, never a
+  liability** (the sweep of 2026-12-07): a fault in it is a note and the prompt returns (the live
+  refresh says its fault in the footer and keeps polling); and `leave=` — a permission ask or a
+  `Question` waiting closes the viewer (asked on the refresh's beat; as the filter of every motion, so
+  no key lands blind on it) and the prompt block draws the question (the user's choice). The window's
+  memo key carries what changes rows in place — `loop.running` (the closing usage line is withheld
+  while the turn runs, and a Stop hook slower than the 0.25 s ticker gets a frame drawn there: this
+  machine's is 0.28 s) and the recap lines — and `_convo_done` keeps a message's rows only while they
+  were drawn with the usage line and the recap it has now. **The endpoint's own tool calls are rows**
+  (`transcript.server_tool_rows`): a `mcp_tool_use` and its `mcp_tool_result` — `RawBlock`s, the use
+  and its result in one message — as `● name (args)` with the result under it, drawn by the renderer
+  over the list (the window, the viewer, a replay); the printed REPL's live path emits no event for
+  them (open, 2026-12-07). **The viewer carries a turn's closing rows too** (the user's choice,
+  2026-12-07): `ViewerCache(closing=…)` — the window's own builders over the *whole* list (a slice has
+  its own first turn) — splices the usage line and the `↳` recap under each answer; the key says the
+  recap lines, and a cached message is drawn again when its closing rows change; the kept rows and the
+  resumed line stay the window's. **Vim keys by default** (`editing_mode`, `/keys vi|emacs`; Ctrl-S is the sound's mute — `sound.py`: the cues on a turn's end, an ask and an error, `/sound [on|off]`, the mute a file under metro's home so a restart keeps it; **a cue is awaited on the way out** (`Repl._drain_cues`, bounded by `PLAY_TIMEOUT_S`, beside the recap's drain — on the exit's `finally` and on a restart's: `afplay` needs a second, and an auto-restart's `execve` came first, 2026-12-07); the lower rule carries `-- INSERT --`, `Repl._showmode`, the footer the permission mode):
   no binding may start with Escape under vim (prompt_toolkit holds a key back while it could prefix
   a longer one); both timers are Vim's and low (`layout.KEY_FLUSH_TIMEOUT`, `KEY_PREFIX_TIMEOUT`).
   Sub-agents in flight get a row under the footer and a menu over the input block (Ctrl-A,
@@ -591,7 +626,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   sources import-checked first (`startable`), the runtime closed as an exit closes it, `os.execve`
   with `RESTART_ENV`; the successor clears nothing, prints no banner, carries the draft over
   (`RESTART_DRAFT_ENV`) and the live effort (`RESTART_EFFORT_ENV`, when it differs from the
-  provider's default). The same happens by itself (`[repl] auto_restart`) at the end of a turn that
+  provider's default), and **the exit holds the terminal** (`_hold_terminal`: no canonical lines, no
+  echo, Enter kept until the exec — cooked mode turns an Enter into a newline, and a prompt typed in
+  that second reached the successor as an unsubmitted draft, 2026-12-07; an exit under the hold
+  releases it). A Telegram message taken under the turn is the daemon's to hand the successor: its
+  pending, to the successor's new client (the inbox never polls idle while one waits). The same happens by itself (`[repl] auto_restart`) at the end of a turn that
   changed the package's `.py` files (`source_fingerprint`, `_restart_if_due`) — *during that turn*:
   the end against the turn's start (`_turn_sources`), never the last look, or two REPLs on one tree
   restart each other on every turn. A refused restart (the tree does not import) is a kept row.

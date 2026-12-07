@@ -28,8 +28,8 @@ def _messages() -> list:
     return [user_message("one"), Message(Role.ASSISTANT, [TextBlock("answer one")]), user_message("two")]
 
 
-async def _warmed(messages: list, printer: _Printer) -> ViewerCache:
-    cache = ViewerCache(messages=lambda: messages, printer=lambda: printer, stopping=lambda: False)
+async def _warmed(messages: list, printer: _Printer, closing: object = None) -> ViewerCache:
+    cache = ViewerCache(messages=lambda: messages, printer=lambda: printer, stopping=lambda: False, closing=closing)  # type: ignore[arg-type]
     cache.open = True
     cache.schedule_warm()
     await asyncio.gather(cache.task)  # type: ignore[arg-type]
@@ -105,3 +105,32 @@ async def test_a_stalled_main_thread_does_not_stall_the_warm_up() -> None:
     assert len(cache.done) == len(messages)
     await asyncio.gather(cache.task)  # type: ignore[arg-type]
     assert sorted(cache.done) == list(range(12)) and "still rendering" not in _text(cache.lines())
+
+
+async def test_a_turn_s_usage_line_and_recap_stand_under_its_answer_and_the_recap_lands_late() -> None:
+    """The viewer draws a turn's closing rows under its answer — the usage line, then the `↳` recap — as
+    the window does (the user's choice, 2026-12-07; until then the viewer had none of metro's own rows:
+    the sweep's A8). The recap lands on the answer *after* the viewer has drawn it: the key says the
+    recap lines as they stand, or the viewer keeps the answer's opening — the window's own defect (A1)."""
+    messages = [user_message("do it"), Message(Role.ASSISTANT, [TextBlock("Opening paragraph.")])]
+    printer = _Printer()
+    recaps: dict[int, list[str]] = {1: ["asked: do it", "1 tool call", "Opening paragraph."]}  # the fallback, before the line lands
+    closing = ({1: "in 300  · out 10  · 1 api turn  · 0.0s"}, recaps)
+
+    def lines_now() -> tuple[dict, dict]:
+        return closing[0], recaps
+
+    cache = await _warmed(messages, printer, closing=lines_now)
+    rows = [fragment_list_to_text(line) for line in cache.lines()]
+    assert rows[-5:] == [
+        "Opening paragraph.",
+        "in 300  · out 10  · 1 api turn  · 0.0s",
+        "  ↳ asked: do it",
+        "  ↳ 1 tool call",
+        "  ↳ Opening paragraph.",
+    ]
+    assert cache.lines() is cache.lines()  # memoised, closing rows and all
+    recaps[1] = ["asked: do it", "1 tool call", "Git tool shipped: reads free, push asks."]  # the fast model's line, after the frame
+    rows = [fragment_list_to_text(line) for line in cache.lines()]
+    assert rows[-1] == "  ↳ Git tool shipped: reads free, push asks." and "  ↳ Opening paragraph." not in rows
+    assert cache.lines() is cache.lines()  # and memoised again

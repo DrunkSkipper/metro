@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import io
+import json
 import os
 import re
 import shutil
@@ -862,9 +863,10 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, mon
 
         shown: list[str] = []
 
-        async def fake_viewer(lines: object, *, title: str = "", theme: object = None, refresh: object = None) -> None:
+        async def fake_viewer(lines: object, *, title: str = "", theme: object = None, refresh: object = None, **kw: object) -> None:
             shown.append("\n".join(fragment_list_to_text(line) for line in lines))  # type: ignore[arg-type]
-            shown.append("\n".join(fragment_list_to_text(line) for line in refresh()))  # type: ignore[operator]
+            if refresh is not None:  # the sub-agent's viewer has no live refresh
+                shown.append("\n".join(fragment_list_to_text(line) for line in refresh()))  # type: ignore[operator]
             repl.printer.message("written behind the viewer")  # held while the viewer is open
 
         monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
@@ -885,18 +887,68 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, mon
 
         # the first `lines()` raises (a broken message, a renderer fault): the Printer is still resumed and
         # the viewer marked closed — `suspend()` sat outside the try, and a row written after was held in
-        # `_held` for the rest of the session (a lead of the viewer's architecture sweep, 2026-12-06)
+        # `_held` for the rest of the session (a lead of the viewer's architecture sweep, 2026-12-06).
+        # And the fault costs the view alone: a note, the prompt returns (A2) — until 2026-12-07 it left
+        # the prompt loop uncaught and ended the session
         def broken() -> object:
             raise RuntimeError("the renderer faulted")
 
         monkeypatch.setattr(repl.viewer, "lines", broken)
-        with pytest.raises(RuntimeError, match="renderer faulted"):
-            await repl._show_transcript()
+        await repl._show_transcript()
+        assert "transcript viewer failed: RuntimeError: the renderer faulted" in out.getvalue()
         assert repl.printer._held is None and repl.viewer.open is False
         repl.printer.message("after the fault")
         assert "after the fault" in out.getvalue()  # written at once, not held
+
+        # a sub-agent's transcript: the Printer is held while the viewer is up, and a fault is a note too
+        async def broken_viewer(*a: object, **kw: object) -> None:
+            raise RuntimeError("the renderer faulted")
+
+        shown.clear()
+        monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
+        repl._agent_history = SimpleNamespace(id="a1", description="d", loop=rt.loop)
+        await repl._show_agent_history()
+        assert len(shown) == 1 and out.getvalue().endswith("written behind the viewer\n")  # its own rows, no refresh; the Printer held
+        monkeypatch.setattr(repl_mod, "show_transcript", broken_viewer)
+        repl._agent_history = SimpleNamespace(id="a1", description="d", loop=rt.loop)
+        await repl._show_agent_history()
+        assert "sub-agent transcript failed: RuntimeError: the renderer faulted" in out.getvalue()
+        assert repl.printer._held is None
     finally:
         await rt.aclose()
+
+
+async def test_a_fault_in_the_viewer_s_live_refresh_is_said_in_its_footer_and_the_poll_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A turn runs behind the viewer and its rows raise as they are re-read: the poll dies silently no
+    more — the footer says the fault, the viewer stays, and the poll goes on (the rows moved on: the
+    footer is itself again). Until 2026-12-07 the task died with the fault unseen and the viewer stayed
+    open on stale rows (the viewer's sweep, A2)."""
+    from metro.viewer import show_transcript
+
+    calls = 0
+
+    def refresh() -> list:
+        nonlocal calls
+        calls += 1
+        if 1 <= calls <= 2:
+            raise RuntimeError("the renderer faulted")
+        return [[("", "row")]]
+
+    footers: list[str] = []
+
+    async def run_async(self: object, **kw: object) -> None:  # the viewer's app: three polls, the footer read after each
+        layout = self.layout  # type: ignore[attr-defined]
+        for _ in range(3):
+            await asyncio.sleep(0.45)
+            window = layout.container.children[-1].content  # the HSplit's last window: the footer
+            footers.append(fragment_list_to_text(window.text))
+        # return: the viewer's own `finally` cancels the poll, as a q would
+
+    monkeypatch.setattr("metro.viewer.Application.run_async", run_async)
+    await show_transcript([[("", "old")]], refresh=refresh)
+    assert footers[0].count("live view failed") == 1 and "the renderer faulted" not in footers[0]  # said by its type, once
+    assert footers[-1].count("live view failed") == 0  # the rows moved on: the fault is over, the footer is itself again
+    assert calls == 3  # the poll went on
 
 
 async def test_the_running_turn_s_row_sits_above_the_thinking_line(tmp_path: Path) -> None:
@@ -1014,7 +1066,7 @@ async def test_run_loop_shows_the_transcript_then_reprompts(tmp_path: Path, monk
 
     shown: list[str] = []
 
-    async def fake_viewer(text: str, *, title: str = "", theme: object = None, refresh: object = None) -> None:
+    async def fake_viewer(text: str, *, title: str = "", theme: object = None, refresh: object = None, **kw: object) -> None:
         shown.append(text)
 
     monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
@@ -1281,7 +1333,7 @@ async def test_the_sub_agent_bar_shows_in_flight_agents_and_the_menu_controls_th
 
     shown: list[tuple[str, int]] = []
 
-    async def fake_viewer(lines: object, *, title: str = "", theme: object = None) -> None:
+    async def fake_viewer(lines: object, *, title: str = "", theme: object = None, **kw: object) -> None:
         shown.append((title, len(lines)))  # type: ignore[arg-type]
 
     monkeypatch.setattr(repl_mod, "show_transcript", fake_viewer)
@@ -2493,7 +2545,7 @@ async def test_under_scroll_metro_the_stream_stays_empty_and_the_window_holds_th
     rows = "\n".join(fragment_list_to_text(line) for line in repl._conversation_lines()).split("\n")
     assert rows[0].startswith("metro 0.1.0") and rows[1].startswith(" yolo mode") and repl._convo_head == 2
     assert "> hi" in rows and "● Bash (echo hi)" in rows and "hello there" in rows and any(r.startswith("in ") for r in rows)
-    assert repl.following and repl._cursor_line() == len(repl._convo_lines) - 1
+    assert repl.scroll.following and repl._cursor_line() == len(repl._convo_lines) - 1
     resumed = build_runtime(cfg, tmp_path, provider=FakeProvider([]), messages=rt.loop.messages)
     repl2 = ScriptedRepl(cfg, tmp_path, script=["/exit"], scroll="metro", runtime=resumed, out=out, history=None)
     repl2._replay()
@@ -2542,7 +2594,7 @@ async def test_under_scroll_metro_the_window_shows_whole_answers_only(tmp_path: 
     await repl._wait_idle()
     window = fragment_list_to_text([f for line in repl._conversation_lines() for f in line])
     assert (
-        window.count("The whole answer") == 3 and "in 10" in window and repl.following
+        window.count("The whole answer") == 3 and "in 10" in window and repl.scroll.following
     )  # done: the answer whole (its three phrases), once, at the end
 
 
@@ -3064,11 +3116,12 @@ async def test_under_scroll_metro_a_new_transcript_anchors_the_head(tmp_path: Pa
     assert "> hi" in rows[head:] and "back again" in rows[head:] and "> two" not in rows
 
 
-async def test_under_scroll_metro_a_shell_output_stands_where_it_ran(tmp_path: Path) -> None:
-    """`scroll = metro`: a `! command`'s output is before the prompt of the turn it started — in the
-    sequence, between the messages — and not a tail note under everything said after it: as one it
-    stood under each reply for the rest of the session (2026-12-03). The next turn's answer is under
-    its own prompt, and `/clear` drops the output with the transcript it belonged to."""
+async def test_under_scroll_metro_a_shell_output_stands_under_its_own_prompt(tmp_path: Path) -> None:
+    """`scroll = metro`: a `! command`'s output is under its own prompt, a unit with it — the result
+    under its call, as the printed REPL has it (the viewer's sweep, A7; the user's choice, 2026-12-07).
+    Until then it stood above the prompt: kept before the prompt's message existed and filed at the index
+    that message took. Not a tail note under everything said after it either — as one it stood under each
+    reply for the rest of the session (2026-12-03). The next turn's answer is under its own prompt."""
     cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
     provider = FakeProvider([Say("the stats, read"), Say("the answer")])
     rt = build_runtime(cfg, tmp_path, provider=provider)
@@ -3081,14 +3134,16 @@ async def test_under_scroll_metro_a_shell_output_stands_where_it_ran(tmp_path: P
     out_at = rows.index("  ⎿ stats")
     assert rows[out_at + 1] == "    0.0s" and rows[out_at + 2] == ""  # the output's rows, whole
     prompt_at = rows.index("> ! echo stats")  # what the user typed — never the note's wording, which is for the model
-    assert head <= out_at < prompt_at  # where it ran: after the head, before the prompt of the turn it started
+    assert out_at == prompt_at + 1  # under its own prompt, directly: a unit, as a call with its result
     assert (
-        not any("The user ran" in r or "shell-output" in r for r in rows) and rows[prompt_at + 1] == ""
+        not any("The user ran" in r or "shell-output" in r for r in rows) and rows[prompt_at - 1] == ""
     )  # once: pinned, the dim copy left out
-    assert rows.index("the stats, read") < rows.index("> next question") < rows.index("the answer")  # each answer under its own prompt
+    assert rows.index("the stats, read") > out_at and rows.index("> next question") > rows.index(
+        "the stats, read"
+    )  # each answer under its own prompt
     assert rows.count("  ⎿ stats") == 1  # the output once, never again under a later reply
     assert rows.index("the answer") < rows.index("> /exit") and rows[-1] == "> /exit"  # the kept /exit row is last
-    assert repl._shell_at == {0} and [row[2] for row in repl.printer.lines[head : head + 2]] == [0, 0]  # before message 0
+    assert repl._shell_at == {0} and [row[2] for row in repl.printer.lines[head : head + 2]] == [0, 0]  # the prompt of the turn it started
 
 
 def test_a_kept_row_go_with_the_caches_on_a_new_list(tmp_path: Path) -> None:
@@ -3134,7 +3189,7 @@ async def test_under_scroll_metro_a_denial_kept_mid_turn_stands_in_the_sequence(
 
 
 async def test_under_scroll_metro_a_scrolled_window_keeps_its_top_row_when_rows_land_above_it(tmp_path: Path) -> None:
-    """Scrolled up, the reader's top row stays the top row: `_convo_first` is an index into a list
+    """Scrolled up, the reader's top row stays the top row: `scroll.first` is an index into a list
     whose earlier part grows (a finished message's usage line, a `[denied]` filed before the
     viewport, a `!` output) — the same index then showed a later row, and the transcript crept
     under the reader with every update (the user, 2026-12-03). The rebuild re-anchors to the top
@@ -3152,20 +3207,20 @@ async def test_under_scroll_metro_a_scrolled_window_keeps_its_top_row_when_rows_
     await turn("two")
     rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
     top = rows.index("> one")  # the reader scrolled until the first prompt is the top row
-    repl.following, repl._convo_first = False, top
+    repl.scroll.following, repl.scroll.first = False, top
     assert repl._top_text() == "> one"
     # a new turn above nothing, below everything: rows grow only at the end — the top must not move
     await turn("three")
-    assert repl._top_text() == "> one" and repl._convo_first == top
+    assert repl._top_text() == "> one" and repl.scroll.first == top
     # and when rows land BEFORE the viewport — a note filed at an earlier message: still the top
     repl.printer.lines.append(("  metro: a note", True, 0))  # kept before message 0: filed above the top row
     repl._convo_key = None
     rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
-    assert repl._convo_first == top + 1 and rows[repl._convo_first] == "> one"  # found again, one row down
+    assert repl.scroll.first == top + 1 and rows[repl.scroll.first] == "> one"  # found again, one row down
     # following: no anchor — the window is at the end whatever lands
-    repl.following = True
+    repl.scroll.following = True
     await turn("four")
-    assert repl._convo_first == top + 1  # untouched while following; the cursor is the last line
+    assert repl.scroll.first == top + 1  # untouched while following; the cursor is the last line
     await repl.rt.aclose()
 
 
@@ -3176,9 +3231,25 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     is exactly `render_transcript_lines` over the whole list with the thinking (the gaps render on
     demand, under a dim row saying how much is still coming), and the open poll (0.4 s) is a key
     compare, not a re-render."""
-    from metro.transcript import render_transcript_lines, rich_color_system, tool_outcomes
+    from metro.recap import turn_recaps
+    from metro.transcript import note_lines, render_transcript_lines, rich_color_system, tool_outcomes
     from metro.types import Role, TextBlock, Usage, user_message
     from metro.viewer import VIEWER_TAIL
+
+    def expected(start: int = 0, stop: int | None = None) -> list:
+        """What the viewer should show for `many[start:stop]`: the one renderer's lines, and under each
+        answer the turn's closing rows — built by the window's builders over the *whole* list (as the
+        viewer calls them: a slice has its own first turn), not by the viewer's helper, so a drift
+        between the two surfaces still fails here (the closing rows in the viewer since 2026-12-07)."""
+        usage = repl.printer.turn_usage_lines(many, None)
+        recaps = turn_recaps(many)
+        out: list = []
+        for i in range(start, len(many) if stop is None else stop):
+            closing = [(usage[i], True)] if usage.get(i) else []
+            closing += [(f"  ↳ {line}", True) for line in recaps.get(i) or []]
+            out += render_transcript_lines([many[i]], color=color, code_theme=repl.printer.code_theme, theme=repl.printer.theme)
+            out += note_lines(closing)
+        return out
 
     # a resumed session past the tail: the warm-up renders the newest VIEWER_TAIL, nothing older
     many = [user_message(f"q{i}") for i in range(VIEWER_TAIL + 10)]
@@ -3194,12 +3265,12 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
     lines = repl.viewer.lines()
     color = rich_color_system()
     assert fragment_list_to_text(lines[0]).startswith(f"… {n - VIEWER_TAIL} earlier messages are still rendering")
-    tail = render_transcript_lines(many[n - VIEWER_TAIL :], color=color, code_theme=repl.printer.code_theme, theme=repl.printer.theme)
+    tail = expected(n - VIEWER_TAIL)
     assert lines[1:] == tail  # the warmed tail under the row, as the whole-list render would show it
     repl.viewer.open = True  # the viewer is up: the rest renders in the background
     repl.viewer.schedule_warm()
     await repl.viewer.task
-    whole = render_transcript_lines(many, color=color, code_theme=repl.printer.code_theme, theme=repl.printer.theme)
+    whole = expected()
     assert repl.viewer.lines() == whole  # the row is gone, everything is there
     repl.viewer.closed()
     assert sorted(repl.viewer.done) == list(range(n - VIEWER_TAIL, n)) and repl.viewer.memo == []  # back to the tail, the memo gone
@@ -3219,6 +3290,14 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
         theme=live.printer.theme,
         outcomes=tool_outcomes(rt.loop.messages),  # the whole list decides each ●
     )
+    # the turn's closing rows under its answer, in the viewer too (2026-12-07): built by the window's
+    # builders over this list, the usage line's key the same as the window's
+    usage = live.printer.turn_usage_lines(rt.loop.messages, rt.loop.prices_for(rt.loop.model))
+    recaps = turn_recaps(rt.loop.messages)
+    answer = next(i for i, m in enumerate(rt.loop.messages) if m.role is Role.ASSISTANT and not m.tool_uses())
+    closing = [(usage[answer], True)] + [(f"  ↳ {line}", True) for line in recaps.get(answer) or []]
+    at = whole.index(next(line for line in whole if fragment_list_to_text(line).rstrip() == "hello there"))
+    whole = [*whole[: at + 1], *note_lines(closing), *whole[at + 1 :]]  # under the answer, as the window's
     # the rows the viewer has are the whole render's newest ones, in order — a message whose call is
     # not answered yet is shown as running and never cached as final (2026-12-05), so the cache can
     # have a hole above the end; what is shown is still the end of the whole, under its one note
@@ -3884,7 +3963,7 @@ async def test_under_scroll_metro_kept_rows_move_with_a_compaction_s_cut(tmp_pat
     the end of the old list, stand after the last kept turn and before the next prompt — never at their
     old index, which was after the newest message while the list was shorter, and 31 messages late once it
     was longer (the user, 2026-12-07: "> /compact ⚙ compacting context… every turn"). The `!` output of a
-    summarised turn goes with that turn; the one of a kept turn stays before its own prompt, its dim copy
+    summarised turn goes with that turn; the one of a kept turn stays under its own prompt, its dim copy
     still left out."""
     cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
     fake = FakeProvider([Say("first answer"), Say("second answer"), Say("third answer"), Say("fourth answer")])
@@ -3906,14 +3985,14 @@ async def test_under_scroll_metro_kept_rows_move_with_a_compaction_s_cut(tmp_pat
     assert summary < at["second answer"] < at["third answer"] < compact < at["> after"] < at["fourth answer"]
     assert rows[compact + 1] == "⚙ compacting context…" and rows[compact + 2].startswith("⚙ compacted")
     assert not any("echo gone" in r for r in rows)  # the summarised turn's output and prompt went with it
-    assert summary < at["  ⎿ kept"] < at["> ! echo kept"] < at["third answer"]  # the kept turn's, before its own prompt
+    assert summary < at["> ! echo kept"] < at["  ⎿ kept"] < at["third answer"]  # the kept turn's, under its own prompt
     assert rows.count("  ⎿ kept") == 1 and rows.count("> ! echo kept") == 1  # once each: its dim copy still left out
     assert repl._shell_at == {3}  # the kept turn's prompt, where it is now
 
 
 async def test_an_auto_compaction_moves_the_kept_rows_the_same_way(tmp_path: Path) -> None:
     """The loop's own compaction (the context over `compact_at`, cut at a step's end) reaches the window as
-    the same `CompactionFinished`: the `!` output kept before the cut stands before its own prompt still,
+    the same `CompactionFinished`: the `!` output kept before the cut stands under its own prompt still,
     the `!` mark with it — the typed `/compact` is not the only way a list is cut."""
     cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo", compact_at=0.0)
     fake = FakeProvider([Say("first answer"), Say("second answer"), Say("third answer")])
@@ -3931,7 +4010,7 @@ async def test_an_auto_compaction_moves_the_kept_rows_the_same_way(tmp_path: Pat
     rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
     at = {row: i for i, row in enumerate(rows)}
     assert repl.rt.loop.messages[0].text.startswith("<summary>")  # it compacted by itself, in the third turn
-    assert at["⚙ compacted — the summary the context carries:"] < at["  ⎿ kept"] < at["> ! echo kept"] < at["second answer"]
+    assert at["> ! echo kept"] < at["  ⎿ kept"] < at["second answer"]  # under its own prompt still, after the cut
     assert rows.count("  ⎿ kept") == 1 and rows.count("> ! echo kept") == 1
     assert repl._shell_at == {1}
 
@@ -4103,3 +4182,152 @@ async def test_the_terminal_s_answer_closes_the_chat_s_menu(tmp_path: Path, monk
         assert repl._telegram_question is None and repl.question is None
     finally:
         await repl.rt.aclose()
+
+
+# -- a restart and a Telegram message taken under the turn -------------------------------------------------------------
+
+
+def _router() -> Any:
+    """The daemon's `Router` (docker/telegram/server.py), loaded by path as its own tests load it."""
+    import importlib.util
+
+    spec = importlib.util.spec_from_file_location("tg_server", Path(__file__).resolve().parents[1] / "docker" / "telegram" / "server.py")
+    mod = importlib.util.module_from_spec(spec)
+    assert spec.loader is not None
+    spec.loader.exec_module(mod)
+    return mod.Router()
+
+
+class _DaemonMCP:
+    """The inbox's client over the daemon's real `Router`: an idle poll is a `take` by the client — it
+    acknowledges what that client took — and a busy heartbeat takes taps alone."""
+
+    def __init__(self, router: Any, session: str) -> None:
+        self.router, self.session, self.takes = router, session, 0
+
+    async def call(self, server: str, name: str, args: dict) -> Any:
+        import json
+
+        from metro.types import ToolOutput
+
+        out: list[dict] = []
+        if name == "poll_telegram":
+            if args.get("busy"):
+                out = self.router.take_callbacks(self.session)
+            else:
+                self.takes += 1
+                out = self.router.take(self.session, args.get("client", ""))
+        return ToolOutput(json.dumps(out))
+
+
+async def test_a_message_taken_under_a_turn_is_the_daemon_s_to_hand_a_restart_s_successor(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The README item said a Telegram message taken under a turn waited for a keystroke after a restart
+    (2026-12-05). It does not: what a client took is its pending until it polls *idle* again, and the inbox
+    does not while a taken message waits — `busy` is true, so it keeps heartbeating (taps alone) until the
+    exec; the successor, a new client, is handed the record. Measured through the daemon's real `Router`."""
+    from metro.telegram_ui import TelegramInbox
+
+    router = _router()
+    router.set_default("4242", "S")
+    router.push({"kind": "message", "chat_id": "4242", "message_id": 7, "text": "from the phone", "date": 0}, "4242")
+    repl, _ = _asking(tmp_path, monkeypatch)
+    mcp = _DaemonMCP(router, "S")
+    repl.telegram = TelegramInbox(
+        mcp,
+        "S",
+        on_input=repl._telegram_input,
+        on_callback=repl._telegram_callback,
+        busy=lambda: repl._running() or bool(repl._telegram_taken),
+        pulse_seconds=0.01,
+    )
+    try:
+        repl.telegram.start()
+        await asyncio.sleep(0.05)  # the idle poll takes it, as the one in flight when a turn began would
+        assert mcp.takes == 1 and repl._telegram_taken == ["from the phone"]
+        repl.restart_why = "the sources changed"  # the turn under way ends here: its task's done callback
+        repl._turn_over()
+        await asyncio.sleep(0.3)  # the restart's exit: heartbeats until the exec
+        assert mcp.takes == 1 and not repl.telegram._task.done()  # no idle poll: nothing acknowledged, the inbox still up
+        (handed,) = router.take("S", "the-successor")  # a new client: the pending first
+        assert handed["text"] == "from the phone"
+    finally:
+        repl.telegram.stop()
+        await repl.rt.aclose()
+
+
+# -- the window's memo key: rows that change in place (the viewer's sweep, A1) ------------------------------------
+
+
+def _window(repl: Repl) -> str:
+    return "\n".join(fragment_list_to_text(line) for line in repl._conversation_lines())
+
+
+async def test_the_recap_reaches_a_window_that_already_drew_the_turn(tmp_path: Path) -> None:
+    """The fast model's line lands ~1.4 s after the turn, on an answer the window has already drawn. The
+    memo key did not say `recap` (2026-12-07, A1): the window kept the answer's opening — the fallback —
+    until the next prompt changed the key. A real model loses the race the fake one wins, so the frame is
+    drawn here before the line lands."""
+    fake = FakeProvider([Call("nope", {"text": "x"}), Say("Opening paragraph.\n\nMore.")])
+    fake.complete_line = "Git tool shipped: reads free, push asks. Not pushed."
+    at_once = fake.complete
+
+    async def slow(**kw: object) -> Message:
+        await asyncio.sleep(0.3)
+        return await at_once(**kw)
+
+    fake.complete = slow  # type: ignore[method-assign]
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    try:
+        rt.loop.tools.add(FakeTool("nope"))
+        repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+        repl._start_turn("do the git tool")
+        await repl._wait_idle()
+        await asyncio.sleep(0.05)  # the turn's last frame is drawn by now (the Stop hooks are off)
+        assert "↳ Opening paragraph." in _window(repl)  # the fallback, before the line
+        await asyncio.wait_for(repl._recap_task, 5)
+        repl._recap_task = None
+        repl._invalidate()  # all the landing does
+        await asyncio.sleep(0.05)
+        window = _window(repl)
+        assert "↳ Git tool shipped: reads free, push asks. Not pushed." in window
+        assert not any(row == "↳ Opening paragraph." for row in window.split("\n"))
+    finally:
+        await rt.aclose()
+
+
+async def test_the_usage_line_reaches_a_window_drawn_while_a_stop_hook_ran(tmp_path: Path) -> None:
+    """A Stop hook outruns the 0.25 s ticker — this machine's takes 0.28 s — and the window is redrawn
+    while it runs, with the turn still `running` and its closing usage line withheld. That frame was the
+    last: the memo key did not say `running` (A1), and the line never came. The hook is the test's own, in
+    the isolated METRO_DIR; the fake provider is silent, so no cue reaches a speaker (conftest)."""
+    (tmp_path / "metro").mkdir(exist_ok=True)
+    (tmp_path / "metro" / "settings.json").write_text(
+        json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": "sleep 0.4"}]}]}})
+    )
+    fake = FakeProvider([Say("The answer.")])
+    cfg = replace(Config(), permission_mode="yolo")  # hooks on: the Stop hook is read from METRO_DIR
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    try:
+        repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+        drawn_under_the_hook = 0
+
+        async def frames() -> None:
+            nonlocal drawn_under_the_hook
+            while repl._running():
+                _window(repl)  # the ticker's frame
+                drawn_under_the_hook += bool(rt.loop.running and any(m.role is Role.ASSISTANT for m in rt.loop.messages))
+                await asyncio.sleep(0.02)
+
+        ticker = asyncio.create_task(frames())
+        repl._start_turn("go")
+        await repl._wait_idle()
+        await ticker
+        await asyncio.sleep(0.05)
+        assert drawn_under_the_hook >= 1  # the frame that lost the line, drawn: the turn still running, the answer in
+        window = _window(repl)
+        assert any(row.startswith("in ") for row in window.split("\n"))  # the usage line, after the turn
+    finally:
+        await rt.aclose()

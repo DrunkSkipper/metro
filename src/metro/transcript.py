@@ -37,6 +37,7 @@ from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
     SUMMARY_OPEN,
     Message,
+    RawBlock,
     Role,
     TextBlock,
     ThinkingBlock,
@@ -318,6 +319,30 @@ def _result_rows(r: ToolResultBlock, *, paths: dict[str, str], code_theme: str =
     return out
 
 
+def server_tool_rows(b: RawBlock, result: ToolResultBlock | None) -> list[StyleAndTextTuples]:
+    """The endpoint's own tool call — `web_search`, `web_fetch`, `web_reader`, run server-side by the
+    provider, their blocks in the answer as `mcp_tool_use` / `mcp_tool_result` — as the rows metro's own
+    calls wear: a `● name (args)` line (its `●` green or red by the result, the tool colour while it has
+    none) and the result's first lines under it. Drawn by nothing until 2026-12-07: the recorded session
+    20261206T030005 holds a `webReader` call and its 500 error, invisible on every surface (the viewer's
+    sweep, A4; the user's choice: call and result rows)."""
+    data = b.data
+    name = str(data.get("name") or b.type)
+    args = data.get("input") if isinstance(data.get("input"), dict) else {}
+    bullet_cls = TOOL if result is None else ERROR if result.is_error else OK
+    out = [
+        [
+            (_class(bullet_cls), "● "),
+            (f"{_class(TOOL)} bold", display_tool_name(name)),
+            ("", " (" + preview_of(name, args) + ")"),
+        ]
+    ]
+    if result is not None:
+        out += _result_rows(result, paths={})  # its text under the call, an error's under `✗`
+        out.append([("", "")])  # the pair stands alone, as metro's own does
+    return out
+
+
 def render_transcript_lines(
     messages: Sequence[Message],
     *,
@@ -431,6 +456,29 @@ def render_transcript_lines(
                 if res is not None:
                     out += _result_rows(res, paths=paths, code_theme=code_theme)
                     out.append([("", "")])  # the pair stands alone; the next call starts clean
+            elif isinstance(b, RawBlock) and b.type in ("mcp_tool_use", "server_tool_use"):
+                # the endpoint's own call, its result beside it in the same message: the rows of a call
+                use_id = str(b.data.get("id") or "")
+                res = next(
+                    (
+                        other
+                        for other in m.content
+                        if isinstance(other, RawBlock)
+                        and other.type in ("mcp_tool_result", "server_tool_result")
+                        and other.data.get("tool_use_id") == use_id
+                    ),
+                    None,
+                )
+                out += server_tool_rows(
+                    b,
+                    ToolResultBlock(
+                        tool_use_id=use_id,
+                        content="".join(str(c.get("text", "")) for c in (res.data.get("content") or []) if isinstance(c, dict)),
+                        is_error=bool(res.data.get("is_error")),
+                    )
+                    if res is not None
+                    else None,
+                )
     if thinking and live_thinking.strip():
         out += _marked(md(live_thinking, color=color, code_theme=code_theme, theme=theme, thinking=True, tool_names=names), "✻ ", THINK)
     if live_text.strip():

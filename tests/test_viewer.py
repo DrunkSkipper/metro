@@ -7,6 +7,7 @@ from prompt_toolkit.buffer import Buffer
 from prompt_toolkit.document import Document
 from prompt_toolkit.formatted_text import fragment_list_to_text
 
+from metro.scroll import end_in_view
 from metro.transcript import render_transcript_lines
 from metro.types import user_message
 from metro.viewer import QUIT, _LineLexer, _Pager
@@ -17,20 +18,21 @@ def _texts(lines: list) -> list[str]:
 
 
 class _FakeView:
-    """The last render as the pager reads it: `rows` screen rows over lines of the given heights
-    (one each by default), showing from line `scroll`."""
+    """The last render as the pager reads it (`scroll.Reader`): `height` screen rows over lines of the
+    given heights (one each by default), showing `shown` lines from `first`."""
 
     def __init__(self, lines: int, rows: int, heights: list[int] | None = None) -> None:
-        self.rows = rows
+        self.height = rows
         self._heights = heights or [1] * lines
-        self.scroll = 0
+        self.offset = 0
+        self.shown = min(rows, lines)
 
     def rows_of(self, lineno: int) -> int:
         return self._heights[lineno]
 
     @property
     def first(self) -> int:
-        return self.scroll
+        return self.offset
 
 
 def test_line_lexer_hands_back_the_lines_and_nothing_beyond() -> None:
@@ -158,20 +160,20 @@ def test_scrolling_moves_the_window_and_keeps_the_cursor_in_it() -> None:
         rows=6,
         heights=[1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1, 1],
     )
-    view.scroll = 2
+    view.offset = 2
     assert _at(pager) == (3, 0)
     pager.scroll(3)
-    assert (view.scroll, _at(pager)) == (4, (4, 0))  # rows 2-3 went; the cursor follows down
+    assert (view.offset, _at(pager)) == (4, (4, 0))  # rows 2-3 went; the cursor follows down
     pager.scroll(-3)
-    assert (view.scroll, _at(pager)) == (2, (4, 0))  # the cursor stays: line 4 is the last whole
+    assert (view.offset, _at(pager)) == (2, (4, 0))  # the cursor stays: line 4 is the last whole
     pager.scroll(-10)
-    assert (view.scroll, _at(pager)) == (0, (3, 0))  # the top; the cursor to the last whole line
+    assert (view.offset, _at(pager)) == (0, (3, 0))  # the top; the cursor to the last whole line
     pager.scroll(-10)
-    assert (view.scroll, _at(pager)) == (0, (3, 0))  # nothing to scroll
+    assert (view.offset, _at(pager)) == (0, (3, 0))  # nothing to scroll
     pager.scroll(100)
-    assert (view.scroll, _at(pager)) == (6, (6, 0))  # the last first line is 6 (six rows of 1)
+    assert (view.offset, _at(pager)) == (6, (6, 0))  # the last first line is 6 (six rows of 1)
     pager.scroll(3)
-    assert (view.scroll, _at(pager)) == (6, (6, 0))
+    assert (view.offset, _at(pager)) == (6, (6, 0))
 
 
 def test_h_m_l_are_the_windows_lines_counted_in_rows() -> None:
@@ -186,7 +188,7 @@ def test_h_m_l_are_the_windows_lines_counted_in_rows() -> None:
     assert _at(pager) == (3, 0)  # line 4 takes three rows: it is cut, so 3 is the last whole
     pager.window_line("bottom", 2)
     assert _at(pager) == (2, 0)
-    view.scroll = 4
+    view.offset = 4
     pager.window_line("bottom")
     assert _at(pager) == (7, 0)  # lines 4-7: 3 + 1 + 1 + 1 rows
 
@@ -195,27 +197,33 @@ def test_z_commands_put_the_cursor_line_top_middle_or_bottom() -> None:
     pager, view = _pager("\n".join(f"l{i}" for i in range(12)), rows=6, heights=[1, 1, 2, 1, 3, 1, 1, 1, 1, 1, 1, 1])
     pager.goto(5)
     pager.scroll_cursor("top")
-    assert view.scroll == 5 and _at(pager) == (5, 0)  # the cursor does not move
+    assert view.offset == 5 and _at(pager) == (5, 0)  # the cursor does not move
     pager.scroll_cursor("middle")
-    assert view.scroll == 4  # line 4 fills rows 0-2: line 5 starts at the middle row
+    assert view.offset == 4  # line 4 fills rows 0-2: line 5 starts at the middle row
     pager.scroll_cursor("bottom")
-    assert view.scroll == 0  # the next render raises it until line 5 is whole at the bottom
+    assert view.offset == 0  # the next render raises it until line 5 is whole at the bottom
     pager.goto(1)
     pager.scroll_cursor("middle")
-    assert view.scroll == 0  # near the top: as far as it goes
+    assert view.offset == 0  # near the top: as far as it goes
+
+
+def _at_end(pager: _Pager) -> bool:
+    """The surface shows the document's last row: `end_in_view` over the pager's own view — the question
+    both surfaces ask of `scroll.py` (the viewer's wheel closes on it, its refresh follows on it)."""
+    return end_in_view(pager.view.first, pager.doc.line_count, pager.view)
 
 
 def test_at_end_is_the_last_first_line_or_a_document_that_fits() -> None:
-    """The wheel's notch down closes on it: the last possible first line, a document that fits
-    from its first row — and never before a render."""
+    """The lines from the first one shown to the end fit the window: the last possible first line, a
+    document that fits from its first row — and never before a render."""
     pager, view = _pager("\n".join(f"l{i}" for i in range(12)), rows=6)
-    assert not pager.at_end
-    view.scroll = 6  # the last first line (see the scrolling test)
-    assert pager.at_end
+    assert not _at_end(pager)
+    view.offset = 6  # the last first line (see the scrolling test)
+    assert _at_end(pager)
     pager, _ = _pager("a\nb", rows=6)
-    assert pager.at_end
+    assert _at_end(pager)
     pager, _ = _pager("a\nb\nc", rows=0)
-    assert not pager.at_end
+    assert not _at_end(pager)
 
 
 def test_window_motions_do_nothing_before_a_render() -> None:
@@ -224,4 +232,4 @@ def test_window_motions_do_nothing_before_a_render() -> None:
     pager.scroll(3)
     pager.window_line("top")
     pager.scroll_cursor("bottom")
-    assert view.scroll == 0 and _at(pager) == (0, 0)
+    assert view.offset == 0 and _at(pager) == (0, 0)

@@ -4,37 +4,43 @@ answering them each in its own way)."""
 
 from __future__ import annotations
 
-from metro.scroll import KEEP_TOP_SPAN, Scroll
+from metro.scroll import KEEP_TOP_SPAN, Scroll, end_in_view
 
 
 class FakeReader:
-    """The last render's facts: a window of `rows` lines, each line one row tall unless `heights` says
-    otherwise (a wrapped line is two)."""
+    """The last render as `scroll.Reader` reads it: a window of `height` rows, each line one row tall
+    unless `heights` says otherwise (a wrapped line is two), showing `shown` lines from `first` — by
+    default the end's, as a surface that follows shows it."""
 
-    def __init__(self, rows: int, total: int = 100, heights: dict[int, int] | None = None) -> None:
-        self.window_rows = rows
+    def __init__(self, height: int, total: int = 100, heights: dict[int, int] | None = None, first: int | None = None) -> None:
+        self.window_height = height
         self.total = total
         self.heights = heights or {}
-        self._scroll = 0
+        self._first = max(0, total - height) if first is None else first
+        self._offset = 0
 
     @property
-    def rows(self) -> int:
-        return self.window_rows
+    def height(self) -> int:
+        return self.window_height
+
+    @property
+    def shown(self) -> int:
+        return min(self.window_height, max(0, self.total - self._first))
+
+    @property
+    def first(self) -> int:
+        return self._first
 
     def rows_of(self, lineno: int) -> int:
         return self.heights.get(lineno, 1)
 
     @property
-    def first(self) -> int:
-        return self._scroll
+    def offset(self) -> int:
+        return self._offset
 
-    @property
-    def scroll(self) -> int:
-        return self._scroll
-
-    @scroll.setter
-    def scroll(self, lineno: int) -> None:
-        self._scroll = lineno
+    @offset.setter
+    def offset(self, lineno: int) -> None:
+        self._offset = lineno
 
 
 def test_following_puts_the_cursor_on_the_last_line_whatever_the_rows_do() -> None:
@@ -90,6 +96,63 @@ def test_nothing_rendered_yet_is_no_move() -> None:
     assert s.scroll_by(-5, 100, None) is True and s.following
     assert s.scroll_by(-5, 100, FakeReader(0)) is True and s.following
     assert not Scroll().at_end(100, None)
+
+
+def test_at_end_counts_rows_not_lines_where_a_line_wraps() -> None:
+    """`at_end` — and `end_in_view` for any top line — is exact where a wrapped line costs a row more:
+    the lines from `first` to the end must fit the window's rows. Until 2026-12-07 the window asked
+    `first + rows >= total` with `rows` a count of lines, and the viewer its own question."""
+    tall = FakeReader(10, total=30, heights={27: 2, 28: 3})  # lines 23..29 are 4 + 2 + 3 + 1 = ten rows
+    assert end_in_view(23, 30, tall) and not end_in_view(22, 30, tall)  # 22..29: eleven rows
+    assert not end_in_view(23, 30, None) and not end_in_view(0, 30, FakeReader(0))  # no frame: nothing is
+    s = Scroll()
+    s.following, s.first = False, 23
+    assert s.at_end(30, tall)
+    s.first = 22
+    assert not s.at_end(30, tall)
+
+
+def test_the_ends_first_line_is_the_last_render_s_over_wrapped_rows() -> None:
+    """A notch up from the end starts from the end's first line as the last render showed it — the
+    truth, where a wrapped line costs a row more — and a notch back down returns to following in one
+    notch. Until 2026-12-07 the window took `total - rows`, a count of lines: over wrapped rows the
+    first notch jumped high and the last one did not land."""
+    end = FakeReader(10, total=30, heights={27: 2, 28: 3}, first=23)  # following: line 23 is the end's first
+    s = Scroll()
+    assert s.scroll_by(-3, 30, end) is False and s.first == 20  # three lines up from the end's first line
+    assert s.scroll_by(3, 30, end) is True and s.following  # back: the end's rows fit again
+
+
+def test_a_batch_of_notches_down_ends_following_whatever_the_stale_frame_says() -> None:
+    """Ten notches arrive before any frame. One of them reaches the end; the next must not start again
+    from the frame the batch began with — the window then sat at the end saying `↑ scrolled`
+    (2026-12-07, the first cut of the one owner). While following the start is the end's first line
+    as the last render that showed the end had it."""
+    end = FakeReader(9, total=20, first=11)  # following: the end starts at line 11
+    s = Scroll()
+    for _ in range(6):
+        s.scroll_by(-3, 20, end)  # a batch up: 11 -> 8 -> 5 -> 2 -> 0
+    assert s.first == 0 and not s.following
+    scrolled = FakeReader(9, total=20, first=3)  # the frame after one notch down
+    s.scroll_by(3, 20, scrolled)
+    assert s.first == 3 and s.down
+    for _ in range(10):
+        s.scroll_by(3, 20, scrolled)  # a batch down: it reaches the end, and must stay following
+    assert s.following
+
+
+def test_follow_presets_the_offset_once_through_the_reader() -> None:
+    """`follow(reader, total)` also puts the offset past the end (`total`), which the next render clamps —
+    once per follow, never per frame. Without a frame nothing is set: the rule raises the offset itself."""
+    s = Scroll()
+    r = FakeReader(10)
+    s.following, s.first = False, 50
+    s.follow(r, 100)
+    assert s.following and not s.down and r.offset == 100
+    bare = FakeReader(0)
+    s.following, s.first = False, 50
+    s.follow(bare, 100)
+    assert s.following and bare.offset == 0
 
 
 def test_keep_top_finds_the_row_that_was_at_the_top_after_a_rebuild() -> None:

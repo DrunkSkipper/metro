@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 import time
 from collections.abc import Callable, Sequence
-from typing import Any, Protocol
+from typing import Any
 
 from prompt_toolkit import search
 from prompt_toolkit.application import Application
@@ -33,7 +33,7 @@ from prompt_toolkit.styles import Style
 
 from metro.layout import KEY_FLUSH_TIMEOUT, KEY_PREFIX_TIMEOUT
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
-from metro.scroll import Scroll
+from metro.scroll import Reader, Scroll, WindowReader, end_in_view
 from metro.theme import Theme, default_theme
 from metro.transcript import (
     QUIT,
@@ -63,15 +63,32 @@ class ViewerCache:
     the background newest first (`warm`), only the last VIEWER_TAIL while the viewer is closed —
     and `lines()` joins them under the live turn, memoised on the key and the cache's size. The
     callbacks lend the message list (the loop's, read as it is), the Printer (the live text, the
-    thinking, the themes) and the stopping flag. A cold open rendered every thinking block through
-    rich at once — 1.3 s on a 777-message session, 54 MB for one session's rows: the first frame
-    joins the warmed tail, the rest renders while the viewer is open (a dim row says how much is
-    still coming), and the viewer's poll is a key compare."""
+    thinking, the themes), the stopping flag and `closing` — the usage line and the recap rows that close
+    each turn, by message index (the window's own two builders in the REPL). A turn's usage line and its
+    `↳` recap stand under its answer here as in the window (the user's choice, 2026-12-07; until then the
+    viewer had none of metro's own rows — the sweep's A8); the kept rows (denials, `!` outputs) and the
+    resumed line stay the window's.
 
-    def __init__(self, *, messages: Callable[[], list[Message]], printer: Callable[[], Any], stopping: Callable[[], bool]) -> None:
-        self._messages, self._printer, self._stopping = messages, printer, stopping
+    A cold open rendered every thinking block through rich at once — 1.3 s on a 777-message session: the
+    first frame joins the warmed tail, the rest renders while the viewer is open (a dim row says how much
+    is still coming), and the viewer's poll is a key compare. The open cache's memory is measured, not
+    guessed (`notes/scratch/a9_memory.py`, 2026-12-07): ~3 KB a message — 5 MB held open on 2,000
+    messages, ~51 MB at 20,000; the join adds references, not bytes; `closed()` releases it all (the
+    dropped rows have no referrers) and keeps the tail's 0.2 MB. The "54 MB at 777" remembered here was
+    the cold open's one-shot render, not this cache."""
+
+    def __init__(
+        self,
+        *,
+        messages: Callable[[], list[Message]],
+        printer: Callable[[], Any],
+        stopping: Callable[[], bool],
+        closing: Callable[[], tuple[dict[int, str], dict[int, list[str]]]] | None = None,
+    ) -> None:
+        self._messages, self._printer, self._stopping, self._closing = messages, printer, stopping, closing
         self.open = False  # the viewer is up: the warm-up may render past the tail until it closes
-        self.done: dict[int, tuple[Message, list[StyleAndTextTuples]]] = {}
+        self.done: dict[int, tuple[Message, list[StyleAndTextTuples], tuple]] = {}
+        # ^ (message, rows, what their closing rows were drawn with: the usage line, the recap lines)
         self.memo: list[StyleAndTextTuples] = []
         self._key: tuple[Any, ...] | None = None
         self._generation = 0  # bumped when the identity pass drops a row: the key, without every id in it
@@ -96,6 +113,20 @@ class ViewerCache:
             blocks=blocks,
         )
 
+    def _closings(self) -> tuple[dict[int, str], dict[int, list[str]]]:
+        """The usage lines and the recaps by message index, from the callback; none without one (the tests')."""
+        return self._closing() if self._closing is not None else ({}, {})
+
+    def _with_closing(
+        self, index: int, lines: list[StyleAndTextTuples], usage: dict[int, str], recaps: dict[int, list[str]]
+    ) -> list[StyleAndTextTuples]:
+        """A message's rows and what closes its turn under it: the usage line, then the `↳` recap — as the
+        window draws them (`Repl._message_lines`). An open turn has no line yet: the closing lines are the
+        window's builders' to withhold."""
+        closing = [(usage[index], True)] if usage.get(index) else []
+        closing += [(f"  ↳ {line}", True) for line in recaps.get(index) or []]
+        return [*lines, *note_lines(closing)] if closing else lines
+
     def lines(self) -> list[StyleAndTextTuples]:
         """The viewer's lines — thinking included — from the cache, the live turn on top, memoised on
         the key and the cache's size. The end is warmed first; what is not rendered yet is one dim
@@ -110,7 +141,7 @@ class ViewerCache:
         # bumps a generation rather than keying the identities: a tuple of every message's id per
         # frame lost the first frame's race with the warm-up on a long session
         dropped = False
-        for i, (m, _) in list(have.items()):
+        for i, (m, _, _) in list(have.items()):
             if i >= len(messages) or messages[i] is not m:
                 del have[i]
                 dropped = True
@@ -118,7 +149,10 @@ class ViewerCache:
             self._generation += 1
         # the generation sits before the count: the stored key is `(*key[:-1], len(have))` — the count
         # is the slot the fill rewrites, and it must stay the last one (2026-12-06: the other order
-        # turned the count into the generation and the memo never matched again)
+        # turned the count into the generation and the memo never matched again). The recap lines sit
+        # before it too: the fast model's line lands on the answer after the turn, in place, and a key
+        # that did not say them kept the answer's opening (2026-12-07, as the window's did)
+        usage, recaps = self._closings()
         key = (
             len(messages),
             len(printer.live_text),
@@ -126,6 +160,7 @@ class ViewerCache:
             printer.code_theme,
             id(printer.theme),
             self._generation,
+            tuple(recaps.values()),
             len(have),
         )
         if key != self._key:
@@ -137,8 +172,11 @@ class ViewerCache:
             blocks = tool_results(messages)  # … and its result under it
             for i in range(first, len(messages)):
                 entry = have.get(i)
+                drawn_with = (usage.get(i), tuple(recaps.get(i) or ()))  # the closing rows as they stand
+                if entry is not None and entry[2] != drawn_with:
+                    entry = None  # the recap landed, the turn closed: its rows are drawn again
                 if entry is None:
-                    entry = (messages[i], self.render(messages[i], outcomes, blocks))
+                    entry = (messages[i], self._with_closing(i, self.render(messages[i], outcomes, blocks), usage, recaps), drawn_with)
                     if not _running(messages[i], outcomes):
                         have[i] = entry  # final: cached. A call not answered yet is shown as running, and
                         # rendered again next pass until its result lands (2026-12-05: the viewer showed a
@@ -202,18 +240,25 @@ class ViewerCache:
             if index is None:
                 return
             m = messages[index]
-            lines = render_transcript_lines(
-                [m],
-                color=color,
-                code_theme=printer.code_theme,
-                theme=printer.theme,
-                thinking=True,
-                outcomes=outcomes,
-                blocks=blocks,
+            usage, recaps = self._closings()
+            drawn_with = (usage.get(index), tuple(recaps.get(index) or ()))
+            lines = self._with_closing(
+                index,
+                render_transcript_lines(
+                    [m],
+                    color=color,
+                    code_theme=printer.code_theme,
+                    theme=printer.theme,
+                    thinking=True,
+                    outcomes=outcomes,
+                    blocks=blocks,
+                ),
+                usage,
+                recaps,
             )
             now = self._messages()
             if index < len(now) and now[index] is m and self.done.get(index, (None,))[0] is not m:
-                self.done[index] = (m, lines)  # nobody rendered it meanwhile: take it
+                self.done[index] = (m, lines, drawn_with)  # nobody rendered it meanwhile: take it
             time.sleep(0.002)
 
     def closed(self) -> None:
@@ -270,55 +315,6 @@ def _blank(line: str) -> bool:
     return not line.strip()
 
 
-class _View(Protocol):
-    """What the pager needs of the last render: the window's height in screen rows, the rows a
-    document line takes once wrapped, its first visible line and the scroll offset — the first
-    line to show, which the next render clamps so the cursor's line stays whole and visible
-    (prompt_toolkit never scrolls past the end either). `_WindowView` reads a `Window`; the tests
-    hand in a fake."""
-
-    @property
-    def rows(self) -> int: ...
-
-    def rows_of(self, lineno: int) -> int: ...
-
-    @property
-    def first(self) -> int: ...
-
-    @property
-    def scroll(self) -> int: ...
-
-    @scroll.setter
-    def scroll(self, lineno: int) -> None: ...
-
-
-class _WindowView:
-    def __init__(self, window: Window) -> None:
-        self.window = window
-
-    @property
-    def rows(self) -> int:
-        info = self.window.render_info
-        return info.window_height if info else 0
-
-    def rows_of(self, lineno: int) -> int:
-        info = self.window.render_info
-        return info.get_height_for_line(lineno) if info else 1
-
-    @property
-    def first(self) -> int:
-        info = self.window.render_info
-        return info.displayed_lines[0] if info and info.displayed_lines else 0
-
-    @property
-    def scroll(self) -> int:
-        return self.window.vertical_scroll
-
-    @scroll.setter
-    def scroll(self, lineno: int) -> None:
-        self.window.vertical_scroll = lineno
-
-
 class _Pager:
     """Vim's normal-mode motions over the viewer's read-only buffer. Line motions are the
     buffer's; the scrolling ones move the window instead and the cursor keeps its line unless it
@@ -327,7 +323,7 @@ class _Pager:
     render's line heights, so a wrapped line is what it takes on screen. Every method takes the
     count the keys feed it (`event.arg`, 1 when none was typed)."""
 
-    def __init__(self, buffer: Buffer, view: _View) -> None:
+    def __init__(self, buffer: Buffer, view: Reader) -> None:
         self.buffer = buffer
         self.view = view
 
@@ -405,7 +401,7 @@ class _Pager:
     def window_line(self, where: str, count: int = 1) -> None:
         """`H` / `M` / `L`: the window's first line (`count` - 1 down), its middle, or its last
         line shown whole (`count` - 1 up)."""
-        if not self.view.rows:
+        if not self.view.height:
             return
         top = self.view.first
         if where == "top":
@@ -416,18 +412,12 @@ class _Pager:
             row = self._middle(top)
         self.goto(row)
 
-    @property
-    def at_end(self) -> bool:
-        """The window shows the document's last row: nothing to scroll down to. A document that
-        fits is at its end from its first row; before a render (`rows` 0) nothing is."""
-        return bool(self.view.rows) and self.view.first >= self._topmost()
-
     def scroll(self, rows: int) -> None:
         """`Ctrl-D/U/F/B/E/Y`: the window moves `rows` screen rows, down when positive; nothing
         moves when there is nothing to scroll (the document fits, or the end is reached). The
         cursor is placed before the offset is set: the next render clamps the offset to what keeps
         the cursor's line whole and visible, which would otherwise undo the scroll."""
-        if not self.view.rows:
+        if not self.view.height:
             return
         top = self.view.first
         new = min(self._skip(top, rows), self._topmost()) if rows > 0 else self._back(top, -rows)
@@ -436,24 +426,24 @@ class _Pager:
         row = self.doc.cursor_position_row
         row = new if row < new else min(row, self._last_fitting(new))
         self.goto(row)
-        self.view.scroll = new
+        self.view.offset = new
 
     def scroll_cursor(self, where: str) -> None:
         """`zt` / `zz` / `zb`: the cursor line to the top, the middle or the bottom of the window;
         the cursor itself does not move. Near the ends the render clamps the offset, as vim does."""
-        if not self.view.rows:
+        if not self.view.height:
             return
         row = self.doc.cursor_position_row
         if where == "top":
-            self.view.scroll = row
+            self.view.offset = row
         elif where == "bottom":
-            self.view.scroll = 0  # the render raises it until the line is whole and visible
+            self.view.offset = 0  # the render raises it until the line is whole and visible
         else:
             used, y = 0, row - 1
-            while y > 0 and used + self.view.rows_of(y) < self.view.rows // 2:
+            while y > 0 and used + self.view.rows_of(y) < self.view.height // 2:
                 used += self.view.rows_of(y)
                 y -= 1
-            self.view.scroll = max(0, y)
+            self.view.offset = max(0, y)
 
     # -- the window's arithmetic, in screen rows -------------------------------------------------
 
@@ -477,7 +467,7 @@ class _Pager:
         """The last possible first line: the one that still shows the document's end — the
         offset prompt_toolkit clamps to (its `topmost_visible`)."""
         y, used = self.doc.line_count - 1, 0
-        while y >= 0 and used < self.view.rows:
+        while y >= 0 and used < self.view.height:
             used += self.view.rows_of(y)
             y -= 1
         return y + 1
@@ -486,7 +476,7 @@ class _Pager:
         """The last line shown whole when `top` is the first: the cursor may land there without
         the render scrolling to make its line fit."""
         y, used = top, 0
-        while y < self.doc.line_count and used + self.view.rows_of(y) <= self.view.rows:
+        while y < self.doc.line_count and used + self.view.rows_of(y) <= self.view.height:
             used += self.view.rows_of(y)
             y += 1
         return max(top, y - 1)
@@ -494,7 +484,7 @@ class _Pager:
     def _middle(self, top: int) -> int:
         """The line under the window's middle row."""
         y, start = top, 0
-        half = self.view.rows // 2
+        half = self.view.height // 2
         while y < self.doc.line_count - 1 and start + self.view.rows_of(y) <= half:
             start += self.view.rows_of(y)
             y += 1
@@ -507,6 +497,7 @@ async def show_transcript(
     title: str = "transcript",
     theme: Theme | None = None,
     refresh: Callable[[], Sequence[StyleAndTextTuples]] | None = None,
+    leave: Callable[[], bool] | None = None,
 ) -> None:
     """Full-screen, alternate buffer; closes on q / Esc / Ctrl-O / Ctrl-C. Opens at the end; the
     keys are vim's normal mode (no help row — the footer is the title and the quit hint), counts
@@ -524,8 +515,14 @@ async def show_transcript(
     have / search capability(like in vim)").
 
     `refresh`: the lines as they are now, for a turn running behind the viewer — polled while
-    the viewer is open, new rows appearing live; the view follows the end while the cursor is
-    there and nothing was scrolled, and stays where the user moved it otherwise."""
+    the viewer is open, new rows appearing live; the view follows the end while its last row is
+    in view, and stays where the user moved it otherwise.
+
+    `leave`: a question waiting behind the viewer (a permission ask, the `Question` tool's menu). True
+    closes the viewer — the question is the prompt block's to draw, and an ask under the open viewer was
+    invisible in the terminal until 2026-12-07 (the viewer's sweep, A3; the user's choice: leave the
+    viewer). Asked on the refresh's beat, and as the filter of every motion: with a question waiting
+    no motion takes a key, and the one binding that stands exits."""
 
     def end_of(text: str) -> int:
         return len(text) if text.endswith("\n") else len(text.rstrip())  # not after a code block's pad
@@ -552,8 +549,20 @@ async def show_transcript(
     # the theme's ground under the whole screen: a Window with a style gets its whole area written
     # (`class:transcript` carries no rule of its own; the base rule colours the cells)
     window = Window(control, wrap_lines=True, style="class:transcript")
-    pager = _Pager(buffer, _WindowView(window))
-    kb = KeyBindings()  # the motions: off while a pattern is typed
+    pager = _Pager(buffer, WindowReader(window))
+    kb = KeyBindings()  # the motions: off while a pattern is typed — and off while a question waits (`leave`)
+    asking = Condition(lambda: leave is not None and leave())
+
+    # a question waiting: no motion takes a key, and any key closes the viewer (the motions' filters are
+    # read on every key press — `Binding.filter` is a plain attribute). Searched keys stay: `/` then
+    # Enter clears a paint, and a pattern half typed is no reason to hold the question
+    for binding in kb.bindings:
+        binding.filter = binding.filter & ~asking
+    leave_keys = KeyBindings()
+
+    @leave_keys.add(Keys.Any, eager=True, filter=asking)
+    def _leave(event: Any) -> None:
+        event.app.exit()
 
     def typed(event: Any) -> int | None:
         """The count that was typed, None when none — `gg` and `G` read the difference."""
@@ -561,11 +570,11 @@ async def show_transcript(
 
     def half() -> int:
         """Ctrl-D/U without a count: half the window, vim's default 'scroll'."""
-        return max(1, pager.view.rows // 2)
+        return max(1, pager.view.height // 2)
 
     def page() -> int:
         """Ctrl-F/B: a page with two rows of overlap, as vim scrolls."""
-        return max(1, pager.view.rows - 2)
+        return max(1, pager.view.height - 2)
 
     @kb.add("q")
     @kb.add("escape")
@@ -708,7 +717,7 @@ async def show_transcript(
         notch = wheel(event.data)
         if not notch:
             return dispatch(event)
-        if notch < 0 and pager.at_end:
+        if notch < 0 and end_in_view(pager.view.first, pager.doc.line_count, pager.view):
             event.app.exit()
         else:
             pager.scroll(-notch * WHEEL_ROWS)
@@ -761,17 +770,14 @@ async def show_transcript(
         search.stop_search(control)
         buffer.cursor_position = origin
 
+    footer = FormattedTextControl([(_class(USER), title), ("class:transcript.help", QUIT)])
     layout = Layout(
         HSplit(
             [
                 window,
                 # the pattern as it is typed: a row of its own while the search field has the focus
                 ConditionalContainer(Window(search_control, height=1, style="class:transcript"), filter=is_searching),
-                Window(
-                    FormattedTextControl([(_class(USER), title), ("class:transcript.help", QUIT)]),
-                    height=1,
-                    style="class:transcript",
-                ),
+                Window(footer, height=1, style="class:transcript"),
             ]
         )
     )
@@ -779,7 +785,7 @@ async def show_transcript(
         layout=layout,
         # the search keys always stand; the motions go while a pattern is typed, so a letter of it
         # is never a motion — the `q` of `/query` does not close the viewer
-        key_bindings=merge_key_bindings([keys, DynamicKeyBindings(lambda: None if is_searching() else kb)]),
+        key_bindings=merge_key_bindings([leave_keys, keys, DynamicKeyBindings(lambda: None if is_searching() else kb)]),
         full_screen=True,
         mouse_support=True,
         style=Style.from_dict(viewer_style(theme or default_theme())),
@@ -787,26 +793,45 @@ async def show_transcript(
     )
     app.timeoutlen, app.ttimeoutlen = KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT  # `gg`, `zt`: Vim's timers
 
-    if refresh is not None:
+    if refresh is not None or leave is not None:
         scroll = Scroll()  # the viewer's place in the rows: at the end while following, else the top row
+        failed = ""  # the refresh's last fault, said in the footer until the rows move on
 
         async def follow() -> None:
+            nonlocal failed
             while True:
                 await asyncio.sleep(0.4)
-                new = list(refresh())
+                if leave is not None and leave():
+                    app.exit()  # a question waits: the viewer goes, the prompt block draws it
+                    return
+                if refresh is None:
+                    continue
+                try:
+                    new = list(refresh())
+                except Exception as e:
+                    if not failed:
+                        failed = f" ⚠ live view failed: {type(e).__name__} · q closes"
+                        footer.text = [(_class(USER), title), ("class:transcript.help", QUIT), ("class:transcript.error", failed)]
+                        app.invalidate()
+                    continue
+                if failed:  # the rows moved on: the fault is over
+                    failed = ""
+                    footer.text = [(_class(USER), title), ("class:transcript.help", QUIT)]
                 if new == list(lexer.lines):
                     continue
-                old = buffer.document.text
-                following = buffer.cursor_position >= end_of(old) and not window.vertical_scroll
+                old_first = pager.view.first
+                # following: the window showed the document's last row — `Scroll`'s question, exact
+                # where a wrapped line costs a row more. Until 2026-12-07 it was read off the Window's
+                # offset (`not window.vertical_scroll`), which prompt_toolkit sets past zero on any
+                # transcript taller than the screen: the viewer never followed a turn on a real session
+                following = end_in_view(old_first, len(lexer.lines), pager.view)
                 # the row the reader has at the top, from before the swap: the rows above it may have
                 # grown (a turn's usage line, a note), and a raw offset into the new list would show a
                 # later row — the text crept under the reader (the window had the rule, 2026-12-03; the
                 # viewer did not until 2026-12-06)
-                top, old_first = "", 0
-                if not following and window.render_info is not None and window.render_info.displayed_lines:
-                    old_first = window.render_info.displayed_lines[0]
-                    if 0 <= old_first < len(lexer.lines):
-                        top = fragment_list_to_text(lexer.lines[old_first])
+                top = ""
+                if not following and 0 <= old_first < len(lexer.lines):
+                    top = fragment_list_to_text(lexer.lines[old_first])
                 cursor_row = buffer.document.cursor_position_row
                 scroll.following = following
                 scroll.first = old_first
@@ -832,5 +857,5 @@ async def show_transcript(
     try:
         await app.run_async()
     finally:
-        if refresh is not None:
+        if refresh is not None or leave is not None:
             ticker.cancel()

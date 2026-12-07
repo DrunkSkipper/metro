@@ -336,12 +336,13 @@ def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
 
 @pytest.mark.slow
 def test_transcript_viewer_moves_with_vim_keys() -> None:
-    """The real key path, sixteen lines in an eleven-row window (twelve less the one footer row):
-    `gg` the top with the cursor on line 0; Ctrl-D scrolls half a page — the view starts at line 5
-    and the cursor follows to the new top line's first non-blank; `2j` two lines down (the view
-    stays); `zz` centres the cursor's line (the view from line 2, the cursor on row 5); `{` the
-    blank line above (row 2); `G` the end, at its first non-blank; `10G` line ten by count; q
-    leaves."""
+    """The real key path, twenty lines in an eleven-row window (twelve less the one footer row): sixteen
+    of the script and, under the answer, the turn's usage line and its recap (2026-12-07). `gg` the top
+    with the cursor on line 0; Ctrl-D scrolls half a page — the view starts at line 5 and the cursor
+    follows to the new top line's first non-blank; `2j` two lines down (the view stays); `zz` centres the
+    cursor's line (the view from line 2, the cursor on row 5); `{` the blank line above (row 2); `G` the
+    end, at its first non-blank; `10G` line ten by count — `⎿ ok`, the top row of the view that keeps the
+    end in sight; q leaves."""
     shots: dict[str, Any] = _fixture().run_vim_keys(80, 12)
 
     def rows(shot: Any) -> list[str]:
@@ -351,12 +352,12 @@ def test_transcript_viewer_moves_with_vim_keys() -> None:
         return shot.cursor.y, shot.cursor.x
 
     opened = shots["open"]
-    assert rows(opened)[0] == "   • check pytest" and rows(opened)[10] == " x = 1"  # lines 5-15
-    assert cursor(opened) == (10, 6)  # the end of the text
+    assert rows(opened)[0] == "⎿ ok" and rows(opened)[6] == " x = 1" and rows(opened)[10] == "  ↳ All **good**."  # lines 9-19
+    assert cursor(opened) == (10, 17)  # the end of the text
     top = shots["top"]
     assert rows(top)[1] == "> run the command" and rows(top)[9] == "⎿ ok" and cursor(top) == (0, 0)
     half = shots["half"]
-    assert rows(half)[0] == "   • check pytest" and rows(half)[7] == "All good."  # lines 5-15
+    assert rows(half)[0] == "   • check pytest" and rows(half)[7] == "All good." and rows(half)[10] == " x = 1"  # lines 5-15
     assert cursor(half) == (0, 3)  # the cursor followed to the new top line
     assert rows(shots["count"]) == rows(half) and cursor(shots["count"]) == (2, 0)  # cursor only
     center = shots["center"]
@@ -364,8 +365,11 @@ def test_transcript_viewer_moves_with_vim_keys() -> None:
     assert cursor(center) == (5, 0)  # line 7, centred
     assert rows(shots["paragraph"]) == rows(center) and cursor(shots["paragraph"]) == (2, 0)
     end = shots["end"]
-    assert rows(end)[10] == " x = 1" and cursor(end) == (10, 1)  # the first non-blank
-    assert rows(shots["goto"]) == rows(end) and cursor(shots["goto"]) == (4, 0)  # line 10: `⎿ ok`
+    assert rows(end)[6] == " x = 1" and rows(end)[10] == "  ↳ All **good**." and cursor(end) == (10, 2)  # the first non-blank
+    assert rows(shots["goto"]) == rows(end) and cursor(shots["goto"]) == (
+        0,
+        0,
+    )  # line 10, `⎿ ok`: the view's top row, the end still in sight
 
 
 @pytest.mark.slow
@@ -388,7 +392,10 @@ def test_the_viewer_searches_with_slash_as_in_vim() -> None:
         cell = shot.buffer[0][x]  # the row `✻ Plan first.`: the match is at columns 2-5
         return cell.fg, cell.bg, bool(cell.bold), bool(cell.reverse)
 
-    assert rows(shots["open"])[10] == " x = 1" and cursor(shots["open"]) == (10, 6)  # at the end
+    assert rows(shots["open"])[10] == "  ↳ All **good**." and cursor(shots["open"]) == (
+        10,
+        17,
+    )  # at the end: the answer, its usage line, its recap (2026-12-07)
     search = shots["search"]
     assert rows(search)[0] == "✻ Plan first." and "x = 1" not in rows(search)  # the view jumped to the match
     assert rows(search)[10] == "/Plan" and "closes" in rows(search)[11]  # the pattern in its own row, the footer under it
@@ -400,12 +407,18 @@ def test_the_viewer_searches_with_slash_as_in_vim() -> None:
     assert {paint(accepted, x) for x in range(2, 6)} == {on_cursor}
     below = shots["below"]
     assert cursor(below) == (1, 0) and {paint(below, x) for x in range(2, 6)} == {(_hex(MONOKAI.bg), _hex(MONOKAI.accent), False, False)}
-    assert rows(shots["end"])[10] == " x = 1" and cursor(shots["end"]) == (10, 1)  # `G`
+    assert rows(shots["end"])[10] == "  ↳ All **good**." and cursor(shots["end"]) == (
+        10,
+        2,
+    )  # `G`: the end, now the recap's last row under the answer (2026-12-07)
     assert rows(shots["next"]) == rows(below) and cursor(shots["next"]) == (0, 2)  # `n` wrapped round the ends
     miss = shots["miss"]
     assert rows(miss)[:10] == rows(accepted)[:10] and rows(miss)[10] == "/query" and "closes" in rows(miss)[11]
     assert cursor(miss) == (10, 6) and paint(miss, 2) == on_cursor  # the field's cursor; the kept search's paint, the cursor still on it
-    assert rows(shots["aborted"]) == rows(accepted) and cursor(shots["aborted"]) == (0, 2)  # Esc: back where `/` was typed
+    assert rows(shots["aborted"]) == rows(accepted) and cursor(shots["aborted"]) == (
+        0,
+        2,
+    )  # Esc: back where `/` was typed — at the match, after `n`
 
 
 @pytest.mark.slow
@@ -413,8 +426,9 @@ def test_the_wheel_is_the_terminals_and_the_viewers_once_open() -> None:
     """The prompt never asks the terminal for mouse reporting (a notch is the terminal's to scroll its
     own scrollback; text selects without a bypass modifier). Ctrl-O opens the viewer, which asks and
     takes the packets a multiplexer forwards (SGR): a notch up moves the window three rows (lines
-    5-15, then 2-12), a notch down brings the end back and one more, already at the end, closes it
-    (the prompt's hint row is back)."""
+    9-19 at the end, then 6-16, then 3-13 — the turn's usage line and its recap stand under the answer
+    in the viewer now, 2026-12-07), a notch down brings the answer's code back, one more the end, and
+    one more, already at the end, closes it (the prompt's hint row is back)."""
     r: dict[str, Any] = _fixture().run_wheel(80, 12)
     assert r["mouse_asked"]  # the viewer's ask, seen once it opened — the prompt's frames never did
     shots = r["shots"]
@@ -423,53 +437,74 @@ def test_the_wheel_is_the_terminals_and_the_viewers_once_open() -> None:
         return [row.rstrip() for row in shot.display]
 
     opened = shots["open"]
-    assert rows(opened)[0] == "   • check pytest" and rows(opened)[10] == " x = 1"  # lines 5-15: the end
+    assert rows(opened)[0] == "⎿ ok" and rows(opened)[6] == " x = 1" and rows(opened)[10] == "  ↳ All **good**."  # lines 9-19: the end
     assert "closes" in rows(opened)[-1]
+    assert rows(shots["one notch"])[0] == "   • then run" and " x = 1" in rows(
+        shots["one notch"]
+    )  # lines 6-16: three rows, the code still in sight
     scrolled = shots["scrolled"]
-    assert rows(scrolled)[1] == "✻ Plan first." and rows(scrolled)[7] == "⎿ ok"  # lines 2-12: three rows up
+    assert rows(scrolled)[0] == "✻ Plan first." and "x = 1" not in rows(scrolled)  # lines 3-13: six rows up, the code off the screen
     assert "closes" in rows(scrolled)[-1]  # scrolled, not closed
-    assert rows(shots["back"]) == rows(opened)
+    back = shots["back"]
+    assert rows(back)[0] == "   • then run" and " x = 1" in rows(back)  # three rows down: the code back
+    assert (
+        rows(shots["end again"])[0] == "⎿ ok" and rows(shots["end again"])[10] == "  ↳ All **good**."
+    )  # the end again: the view it opened with
     closed = shots["closed"]
     assert "closes" not in rows(closed)[-1] and "Shift+Tab" in rows(closed)[-1]  # the viewer is gone
 
 
+def _rows(shot: Any) -> list[str]:
+    return [row.rstrip() for row in shot.display]
+
+
 @pytest.mark.slow
-def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None:
+def test_under_scroll_metro_the_conversation_is_a_window_and_metro_scrolls_it() -> None:
     """`scroll = metro` over the real path: the prompt asks for mouse reporting, the turn renders in the
     conversation window above the block (the viewer's rows, no thinking) and nothing reaches the
     terminal's scrollback; three notches up bring the banner back with `↑ scrolled · q to follow` in
-    the footer, notches down past the end follow again; Ctrl-O still has the thinking; and `--resume`
-    shows the loaded transcript the same way — nothing replayed, the model never asked."""
+    the footer, notches down past the end follow again; Ctrl-O still has the thinking. One scenario a test:
+    the resume and the restart beside it were this function's too — 18 s under load, and so `make
+    check`'s floor (2026-12-07)."""
     r: dict[str, Any] = _fixture().run_metro(80, 14)  # a 9-row window: three lines of scroll room past a notch, over the recap
     assert r["mouse_asked"] and not any(row.strip() for row in r["scrolled_rows"])
 
-    def rows(shot: Any) -> list[str]:
-        return [row.rstrip() for row in shot.display]
-
-    turn = rows(r["shots"]["turn"])
+    turn = _rows(r["shots"]["turn"])
     assert turn[-1].startswith("  ⏵ yolo mode") and turn[-4] == "›"  # noqa: RUF001 — the prompt glyph; the block at the bottom: rule, input, rule, toolbar, footer
     assert " x = 1" in turn and "in 300" in "\n".join(turn) and "⎿ ok" not in turn  # the end, following
-    scrolled = rows(r["shots"]["scrolled"])
+    scrolled = _rows(r["shots"]["scrolled"])
     assert scrolled[0].startswith("metro 0.1.0") and "↑ scrolled · q to follow" in scrolled[-1]  # three notches up: the banner is back
-    assert "> run the command" in scrolled and "● Bash (echo ok && sleep 3)" in scrolled
-    down = rows(r["shots"]["down"])  # one notch down: three lines down, still scrolled
+    assert "> run the command" in scrolled and any(
+        row.startswith("● Bash (echo ok") for row in scrolled
+    )  # the call line, by its head: its sleep is the fixture's to tune
+    down = _rows(r["shots"]["down"])  # one notch down: three lines down, still scrolled
     assert not any(row.startswith("metro 0.1.0") for row in down) and "> run the command" in down and "↑ scrolled · q to follow" in down[-1]
-    followed = rows(r["shots"]["followed"])
+    followed = _rows(r["shots"]["followed"])
     assert followed[:-1] == turn[:-1] and "scrolled" not in followed[-1]  # the end again, the hint gone
     assert " x = 1" in followed
     assert "Plan first." in "\n".join(r["shots"]["thinking"].display) and "q / Ctrl-O closes" in "\n".join(r["shots"]["viewer"].display)
+
+
+@pytest.mark.slow
+def test_under_scroll_metro_resume_shows_the_loaded_transcript_the_same_way() -> None:
+    """`--resume` under `scroll = metro`: the loaded transcript is the conversation window's — nothing
+    replayed into the terminal's scrollback, the model never asked."""
     resumed: dict[str, Any] = _fixture().run_metro_resume(
         80, 21
     )  # the transcript, its recap (three rows), the resumed line after it, the block
-    rows_ = rows(resumed["shots"]["resumed"])
+    rows_ = _rows(resumed["shots"]["resumed"])
     assert "> run the command" in rows_ and "⎿ ok" in rows_ and " x = 1" in rows_ and "2 api turns" in "\n".join(rows_)
-    # a restart under the default: the successor is a fresh screen whose window has the transcript, the
-    # `restarted` note under it, nothing in the scrollback
+
+
+@pytest.mark.slow
+def test_under_scroll_metro_a_restart_s_successor_shows_the_transcript_and_the_restarted_line() -> None:
+    """A restart under the default: the successor is a fresh screen whose window has the transcript, the
+    `restarted` note under it, nothing in the scrollback."""
     restarted: dict[str, Any] = _fixture().run_metro_restart(
         80, 18
     )  # the echo, the call, its result, the answer, the usage line, the recap's three rows, the line
     assert not any(row.strip() for row in restarted["scrolled_rows"])
-    again = rows(restarted["shots"]["restarted"])
+    again = _rows(restarted["shots"]["restarted"])
     assert "> edit the sources" in again and "● Bash (mkdir" in "\n".join(again)
     assert any(row.startswith("restarted metro 0.1.0 · session ") for row in again) and "the sources changed" not in "\n".join(again)
     # the line is after the resumed transcript — the last row before the prompt block, where the eye
@@ -481,6 +516,33 @@ def test_under_scroll_metro_the_conversation_is_a_window_metro_scrolls() -> None
         and again[at + 1].startswith("─")
         and "1 turns · 4 messages" in again[at]
     )
+
+
+@pytest.mark.slow
+def test_prompts_typed_while_a_restart_is_under_way_run_in_the_successor() -> None:
+    """A restart's exit has no prompt up, and it holds the terminal: prompts typed then wait in its buffer
+    with Enter kept an Enter (`Repl._hold_terminal`), and the successor's first prompt reads them — each
+    a turn of its own. Without the hold, cooked mode turned Enter into a newline and they sat in the
+    successor's line as one unsubmitted draft (`run_restart_typed`; the README item of 12-05)."""
+    r: dict[str, Any] = _fixture().run_restart_typed(80, 40)
+    rows_ = _rows(r["shots"]["carried"])
+    joined = "\n".join(rows_)
+    assert "> first after" in rows_ and "> second after" in rows_
+    assert "first after the restart" in joined and "second after the restart" in joined
+    assert joined.index("restarted metro 0.1.0 · session ") < joined.index("> first after")  # the successor's own turns, under its line
+    assert not any(row.strip() for row in r["scrolled_rows"])
+
+
+@pytest.mark.slow
+def test_under_scroll_metro_the_usage_line_reaches_a_window_redrawn_under_a_stop_hook() -> None:
+    """A Stop hook slower than the 0.25 s ticker — the machine's takes 0.28 s — has the window redrawn
+    while it runs, the turn still open and its closing usage line withheld from that frame. The line
+    still reaches the window when the turn ends (the viewer's sweep, A1: until 2026-12-07 the memo key
+    did not say `running`, and no usage line showed after a turn on the machine)."""
+    r: dict[str, Any] = _fixture().run_metro_stop_hook(80, 14)
+    rows_ = _rows(r["shots"]["settled"])
+    assert any(row.startswith("in ") for row in rows_)  # the usage line, after the hook, the prompt back
+    assert any("⏵ yolo mode" in row for row in rows_)
 
 
 @pytest.mark.slow
@@ -684,6 +746,41 @@ def test_ctrl_o_while_a_turn_runs_shows_it_live_and_keeps_the_repl_clean() -> No
     )  # the answer once, its opening quoted once more by the recap; no viewer remnant
     assert "  ↳ the **late** answer" in closed and closed.count("↳") == 3  # the question, the count, then the answer's own words
     assert "⎿" in closed  # the result the REPL held while the viewer was open
+
+
+@pytest.mark.slow
+def test_ctrl_o_while_a_turn_runs_follows_it_on_a_transcript_taller_than_the_viewer() -> None:
+    """The same, on a transcript already taller than the viewer — every real session: the viewer is at
+    the end with a non-zero offset, and still follows the answer as it lands. Until 2026-12-07 it read
+    "at the end" off that offset and never followed (the viewer's architecture sweep, A10)."""
+    shots = _fixture().run_live_transcript_tall(80, 16)
+    opened = "\n".join(shots["open"].display)
+    assert "sleep 4" in opened and "late" not in opened and "> run the command" not in opened  # scrolled: taller than the viewer
+    live = "\n".join(shots["live"].display)
+    assert "the late answer" in live and "⎿" in live and "closes" in live  # it followed: the result, the answer, the footer
+
+
+@pytest.mark.slow
+def test_ctrl_o_closes_when_the_turn_behind_it_asks_a_question() -> None:
+    """Ctrl-O during a turn, and the turn asks: the viewer closes on its own and the question's menu is in
+    the prompt block; the answer goes on and the turn ends. Until 2026-12-07 the viewer stayed open and
+    the turn waited on a question nobody could see (the viewer's sweep, A3; the user's choice)."""
+    shots = _fixture().run_question_behind_viewer(80, 16)
+    assert "closes" in "\n".join(shots["open"].display)  # the viewer was up on the call in flight
+    asked = [str(row) for row in shots["asked"].display]
+    assert any("Which design?" in row for row in asked) and not any("closes" in row for row in asked)
+    assert any("Unbounded" in row for row in asked)  # the menu, in the prompt block
+    assert "the late answer" in "\n".join(str(row) for row in shots["done"].display)
+
+
+@pytest.mark.slow
+def test_the_window_scrolls_over_wrapped_rows_and_follows_again() -> None:
+    """Rows that wrap cost two and three screen rows: the wheel still lands where it says — six notches
+    up reach the banner, ten down follow again with the usage line in view — `Scroll`'s notch and
+    at-end counted in rows over the last render (until 2026-12-07 in lines)."""
+    shots = _fixture().run_wide_scroll(80, 14)
+    assert any(row.startswith("metro 0.1.0") for row in shots["scrolled"].display)
+    assert "scrolled · q to follow" not in "\n".join(str(row) for row in shots["followed"].display)
 
 
 @pytest.mark.slow

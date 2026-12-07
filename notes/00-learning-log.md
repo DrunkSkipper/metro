@@ -2866,3 +2866,143 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - open: nothing of the feature. The system prompt's line reaches the next session (`prompts.py`).
 - next: commit on the user's word (stages 6-7 are uncommitted); the reply's numbered menu is retired
   now that the tool is everywhere (`choices-are-a-menu-one-per-step`).
+
+## 2026-12-07 — turn economy: the fifth reading
+- did: `turn-stats.py --since` (a cut is judged on the window after it). The reading since 12-06: shell
+  reads 8 % (worked), single-`Update` steps 2 %, checks 61 % of tool time / 17 per 100 steps / 7 % of
+  wall. The wall cut: the pty fixture's settle 0.4 → 0.2 s (measured: 38 ms), the 18-second test split
+  in three, its tool call 1.5 s, the recap hang at 0.3 s — `make check` 30 → 20–22 s. The re-read
+  targets retired: zero single-`Read` steps of an already-read file in two days. Probes kept in
+  `notes/scratch/`: `check_breakdown.py`, `reread_causes.py`, `settle_probe.py`.
+- learned: **a metric can outlive its cost.** "Re-reads" was a target because a read was a step; once
+  reads were batched it counted free reads — 534 of them — and three readings chased a number that no
+  longer measured anything. Before cutting, ask of each target: what does one unit cost *now* — a step,
+  a second, a token. **Read a share against what it is a share of**: 61 % of *tool time* is 7 % of the
+  wall, high only because every other tool is instant. **A settle is a number to measure, not to keep**:
+  the plugin that answered it (`settle_probe.py`: re-implement the wait, watch `EXTRA` longer, record
+  the last change) took three tries — the test module loads the fixture by path under a name of its own,
+  so the class to instrument is the one `_fixture()` hands out (`pytest_collection_finish`). **A long
+  line's wrap drifts between a Read and the copy** — two refusals on a six-line docstring whose line
+  breaks I had moved one word; anchors stay on lines under ~100 characters. **A scenario's deliberate
+  sleep is a test literal's too** (`● Bash (echo ok && sleep 3)`), and `"x" in rows` is an exact row match.
+- broke: five full `make check`s in a row against a failing test without reading why (100 s — the
+  item's own waste, in its own turn); a probe that recursed into itself; a scratch file appended
+  through a heredoc against my own rule; the slow-first ordering tried and reverted (21–23 s: no gain).
+- open: the pty child's boot; the count of checks (73 full runs in two days, each a stage's report —
+  the task's instruction, not a habit to cut unasked).
+- next: the queued input after a restart, then the viewer's sweep.
+
+## 2026-12-07 — the queued input after a restart
+- did: `Repl._hold_terminal` / `_release_terminal`: a restart's exit holds the terminal until the exec
+  (no canonical lines, no echo, Enter kept), and an exit under the hold releases it. A pty scenario with
+  a deterministic window (`run_restart_typed`: the fixture's child holds the exit open on its recap
+  drain and says so); a scripted test through the daemon's real `Router` for the Telegram half. 663
+  green.
+- learned: **the item was three claims, one of them true.** A prompt typed during a turn joins it, and
+  the drain delivers it before the turn task ends; a Telegram message taken under it is the daemon's
+  pending for the successor (the inbox never polls idle while one waits — `busy` includes
+  `_telegram_taken`); the keystroke was the terminal's: **cooked mode's ICRNL turns an Enter into a
+  newline**, and prompt_toolkit reads a newline as a line break — two prompts typed in the exit's
+  second sat in the successor's buffer as one unsubmitted draft. **A scratch experiment can pass for the
+  wrong reason**: the first one typed while the predecessor's prompt was still up (raw mode) and
+  "showed" the item wrong. **A screen cue races a frame drawn in pieces**: "the row is gone" fired on a
+  half-frame twice — the deterministic window is a hook in the fixture's child. **A claim read from the
+  code is a hypothesis**: an inbox hold built on the reading that the kick's idle poll acknowledges a
+  taken message — wrong; the test written against the committed code first is what showed it, and the
+  hold went.
+- broke: two heredoc edits (a scratch append; a test file patched through a script — against the one
+  rule that keeps the audit trail); eight runs at 70 s a failure before I looked at the first; the first
+  carry design (a file, a loop branch) built before the Telegram half was understood. All undone.
+- next: the viewer's sweep — an architecture review, for a fresh context.
+
+## 2026-12-07 — the viewer's second sweep, and the one owner
+- did: the architecture review of the transcript viewer (deep; four read-only sub-agents — every read
+  and write of the scroll state, the Ctrl-O lifecycle, the invalidation rule, 21 row kinds across three
+  surfaces), every lead re-read; ten findings, the report in `notes/scratch/viewer-sweep-2026-12-07.md`.
+  On the user's "go" with the agreed design: `scroll.py` re-authored — `Reader`'s named quantities, one
+  `WindowReader`, `end_in_view` for both surfaces, `Scroll.preset`; the viewer's refresh follows by
+  `end_in_view` (it had never followed a turn on a real session); two pty scenarios
+  (`run_live_transcript_tall`, `run_wide_scroll`) and four tests in `test_scroll.py`. 669 green in 21 s.
+- learned: **the suite's world is smaller than the machine's** — three times in one sweep a live defect
+  hid behind a fixture's convenience: no hooks in the pty child (a Stop hook of 0.28 s draws a frame
+  while `loop.running`), an instant fake fast model (the recap lands before the first frame), and
+  transcripts that fit the screen (the viewer's offset is always 0). **A sub-agent's "not found" is the
+  finding**: the invalidation inventory's `NOT FOUND` for the recap landing was A1. **A probe can pass
+  for the wrong reason, twice more**: the first tall-transcript run fitted the screen after all, and an
+  after-`G` screen was read without pumping the pty — check the probe's mechanics before its verdict.
+  **The old code's oddest line is a decision**: `total - rows` in `scroll_by` became `reader.first` and
+  broke a batch of notches — the docstring had said why ("notches arrive in batches"); read the comment
+  before bettering the line. **An assertion's literal is a run**: `in 300` against `in 150`, 25 s.
+- broke: the batch regression (caught by the suite's own scenario; `end_first` and a test); a 48-line
+  anchor refused twice on a docstring's wrap — split it; two probes measured the wrong thing first.
+- open: A1–A5 and A7–A9 (README, "The viewer sweep's fixes"); nothing committed.
+- next: the fixes on the user's word; the day's work as one commit.
+
+## 2026-12-07 — the sweep's fixes: A1, A2, A3, A5
+- did: A1 — the memo key carries `loop.running` and the recap lines, and `_convo_done` keeps a
+  message's rows only while they were drawn with the usage line and the recap it has now; A2 — the
+  viewer's boundary (a note and the prompt returns; the live refresh says its fault in the footer and
+  keeps polling); A3, the user's choice — `show_transcript(leave=…)`: a waiting ask closes the viewer
+  (on the beat, and as the filter of every motion); A5 — `_Pty(stop_hook=…)`. Each with a test that
+  fails without it. 674 green.
+- learned: **the key alone was not the fix** — the answer's rows were kept in `_convo_done` and reused;
+  the reuse rule needed what each message was drawn with. **A count is not the fact**: `m.recap is not
+  None` counted every message (`recap` defaults to `""`); `tuple(recaps)` gave the dict's keys — the
+  lines themselves are what the rows are drawn from. **A boundary turns a loud error into a silent
+  note**: three test fakes pinned to the old `show_transcript` signature raised `TypeError` inside the
+  viewer, A2's catch made it a dim row, and two tests failed with `IndexError` nowhere near the cause.
+  Fakes take `**kw`; a boundary says the fault's type in its note. **`Binding.filter` is a plain
+  attribute**: forty handlers need no edit — one walk turns every motion off at once. **A wait under a
+  turn never settles at 0.5 s** (the block ticks every 0.25 s): three 60 s timeouts read only after the
+  third, again; the suite's own comment had said 0.1. **A child in `yolo` never asks** — a fourth blind
+  spot; the `Question` tool needs no permission mode, so its call is the scenario.
+- broke: a scratch `test_a1.py` started outside `tests/` (removed before it ran); an anchor's trailing
+  newline joined two lines of the fixture's script list, and the new mode landed inside the old one's
+  list (caught by `ast.parse` and the diff, before any run); `ruff --fix` on a file with an undefined
+  name deleted lines — a syntax error at the test's tail (restored by hand).
+- next: A4 (the server-tool rows), A7, A8, A9 — one menu each; then the day's commit.
+
+## 2026-12-07 — A4, A7, A8: the product calls, taken one at a time
+- did: A4 — `transcript.server_tool_rows`: the endpoint's own `mcp_tool_use` / `mcp_tool_result` as
+  `● name (args)` with its result under it (the window, the viewer, a replay; the printed REPL's live
+  path emits no event for them — named open). A7 — a `!` run's output spliced under its own prompt
+  (`_message_lines(under=…)`, before the usage line, the prompt's closing blank after the pair). A8 —
+  `ViewerCache(closing=…)` and `_with_closing`: a turn's usage line and `↳` recap under its answer in
+  the viewer, the recap lines in its key, a cached message drawn again when its closing rows change.
+  Each chosen by menu; 676 green at ~24 s.
+- learned: **the row map is read, never counted.** A8 moved three rows under every answer, and five pty
+  scenarios pinned to sixteen rows went red. Two wrong hand-counts and one wrong guess at a `10G`
+  later, the rule: run the real scenario and print every snapshot (`vim_keys_map.py`, `search_map.py`,
+  `wheel_map.py`), then assert what is there. **A key's last slot is the count** — the viewer's memo
+  key grew its recap slot after `len(have)` once (the file's own comment names the trap), and a second
+  time inside the `if` with the stored key never matching again: read the comment beside the line
+  before adding to it. **A probe must replay the whole scenario, not its last step**: the window's
+  scroll scenario passes by hand until the injected prompt is typed too — three 60 s timeouts went
+  on a transcript my probe never built. **A batch of timeouts is three times one timeout**: three
+  runs at 60 s, read after the third, four times in one turn — stop at the first. **Two mouse packets
+  in one write scroll as one.** **An oracle builds its facts over the whole list**: `turn_usage_lines`
+  on a slice has its own first turn.
+- broke: a test written with nested same-type quotes (a syntax error), then patched through a shell
+  script against the edit rule (verified from the diff: additions only); a dead `if False else` line
+  left in a test by my hesitation (removed); the wheel scenario's keys sent two to a write and its
+  notch counts wrong twice; `ruff --fix` on an undefined name, again, deleting lines.
+- open: A9 (the open viewer's memory) — measure first; the server-tool rows in the printed REPL's
+  live path.
+- next: A9 on measurement; the day's commit on the user's word.
+
+## 2026-12-07 — A9 measured, the sweep closed
+- did: `a9_memory.py` (tracemalloc over a 2,000-message session: the closed tail, the open cache,
+  the join, the release) and `a9_release.py` (`gc.get_referrers` on the dropped rows). ~3 KB a message
+  open — 5 MB at 2,000, ~51 MB at 20,000; the join adds references; `closed()` frees it all. The
+  docstring's "54 MB at 777" corrected. 676 green.
+- learned: **a remembered number is a lead, not a finding** — A9 was filed off a docstring's figure
+  that measured something else (a cold open's one-shot render), and no one had measured the cache.
+  **`tracemalloc` answers "allocated since", not "held"**: its 4.8 MB after the close was the
+  measurement's own baseline, and a deep `sys.getsizeof` walk said 0.1 MB — two instruments, and
+  the question decides which: "who holds it" is `gc`'s, "what did this cost" is tracemalloc's.
+  **A malformed tool call is not an edit**: one `Update` went out with garbage arguments (truncated,
+  nothing written) — the redo was three plain edits, and the lesson is to send one edit per call when
+  the argument list is long.
+- open: the server-tool rows in the printed REPL's live path (the loop emits no event for them).
+- next: the day's commit on the user's word — turn economy, the restart's terminal hold, the sweep and
+  its fixes.

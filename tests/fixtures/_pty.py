@@ -29,6 +29,7 @@ import codecs
 import copy
 import fcntl
 import importlib.util
+import json
 import os
 import pty
 import select
@@ -114,8 +115,10 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
             c.Say("All **good**.\n\n```python\nx = 1\n```"),
         ]
     if mode == "metro":  # the same turn under `scroll = metro`: the conversation window renders it
+        # the call's 1.5 s is the window the scenario types a prompt into (at 0.5 s; 3 s until 2026-12-07 —
+        # this is the longest scenario, and so `make check`'s floor)
         script = [
-            c.Call("Bash", {"command": "echo ok && sleep 3"}, think="Plan first."),
+            c.Call("Bash", {"command": "echo ok && sleep 1.5"}, think="Plan first."),
             c.Say("All **good**.\n\n```python\nx = 1\n```"),
             c.Say("second answer"),
         ]
@@ -129,6 +132,12 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         # Ctrl-O while the call runs: the viewer must show the answer as it lands, and the rows
         # the REPL writes meanwhile must wait for it
         script = [c.Call("Bash", {"command": "sleep 4"}), c.Say("the **late** answer")]
+    if mode == "live-tall":
+        # Ctrl-O while the call runs, on a transcript already taller than the viewer: the viewer must
+        # follow the answer as it lands. Until 2026-12-07 it did so only while the whole transcript
+        # fitted the screen — its refresh read "at the end" off the Window's offset, which prompt_toolkit
+        # sets past zero once it does not fit
+        script = [c.Call("Bash", {"command": "sleep 4"}, text=WIDE_ANSWER + "\n\n" + WIDE_ANSWER), c.Say("the **late** answer")]
     if mode == "btw":
         # requests in order: the turn's first call (slow), the side question sent beside it, the
         # turn's second call, the turn's answer
@@ -164,18 +173,25 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
             c.Say("side answer"),
             c.Say("answer 5"),
         ]
+    if mode == "question-behind-viewer":
+        # Ctrl-O while the turn runs, then the Question tool asks: the viewer must close and the prompt
+        # block draw the question. Until 2026-12-07 it stayed open on the transcript and the turn waited
+        # unseen (the viewer's sweep, A3)
+        script = [c.Call("Bash", {"command": "sleep 4"}), c.Call("Question", QUESTION), c.Say("the **late** answer")]
     sources = Path(cwd).parent / "src"  # `restart`: a stand-in for metro's package, so the real tree is never touched
-    if mode == "restart":
+    if mode in ("restart", "restart-typed"):
         # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
         # exec'd command being this fixture's `resume` child over the same session, at the same scroll
         script = [c.Call("Bash", {"command": f"mkdir -p {sources} && touch {sources}/new.py"}), c.Say("done")]
     cfg = Config(permission_mode="yolo", no_mcp=True, scroll=scroll)
     work = Path(cwd)
-    if mode == "resume":
+    if mode in ("resume", "resume-answers"):
         # `metro --resume`'s path: the transcript-mode run's session (the same METRO_DIR), loaded into
-        # a fresh screen; the model is never asked — the script says so
+        # a fresh screen; the model is never asked — the script says so (`resume-answers`: the successor
+        # of `restart-typed`, asked for the prompts typed while it started)
         meta = find_session("latest", cwd=work)
-        rt = resume_runtime(cfg, meta, cwd=work, provider=c.FakeProvider([c.Say("never asked")]))
+        answers = ["first after the restart", "second after the restart"] if mode == "resume-answers" else ["never asked"]
+        rt = resume_runtime(cfg, meta, cwd=work, provider=c.FakeProvider([c.Say(a) for a in answers]))
 
         async def resumed() -> int:  # built inside the loop, as `cli._run` builds it: a carried draft is seeded at once
             return await Repl(cfg, work, runtime=rt).run()
@@ -214,17 +230,29 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
                 cwd,
                 metro_dir,
                 xdg_dir,
-                "resume",
+                "resume-answers" if mode == "restart-typed" else "resume",
                 "--scroll",
                 scroll,
             ],
         )
-        if mode == "restart"
+        if mode in ("restart", "restart-typed")
         else {}
     )
 
+    class Held(Repl):
+        """`restart-typed`: the restart's exit, after the prompt returned and the terminal was held, waits
+        a second on its recap drain and says so — the window with no prompt up, for the scenario to type
+        into (a screen cue alone cannot tell it from a frame drawn in pieces)."""
+
+        async def _drain_recap(self) -> None:
+            if not getattr(self, "_held", False):
+                self._held = True
+                self._say_now("⟳ the restart is under way, no prompt up — a second")
+                await asyncio.sleep(1.0)
+            return await super()._drain_recap()
+
     async def run() -> int:  # built inside the loop, as `cli._run` builds it (a draft is seeded at construction)
-        return await Repl(cfg, work, runtime=rt, **restart).run()
+        return await (Held if mode == "restart-typed" else Repl)(cfg, work, runtime=rt, **restart).run()
 
     return asyncio.run(run())
 
@@ -246,12 +274,23 @@ class _Pty:
         tmp: Path | None = None,
         keep: bool = False,
         scroll: str = "metro",
+        stop_hook: str | None = None,
     ) -> None:
         self.mode = mode
         self.scroll = scroll  # `metro`, the default a user gets; `terminal` for the scenarios about the scrollback
         self.tmp = tmp or Path(tempfile.mkdtemp(prefix="metro-pty-"))  # a given one: `--resume` reads the first run's session
         self.keep = keep  # `close` leaves the dirs: the session file for the run that resumes it
         (self.tmp / "work").mkdir(exist_ok=True)
+        if stop_hook:
+            # the child's METRO_DIR, seeded with a Stop hook: the machine's world, where a hook outruns the
+            # 0.25 s ticker (this one's takes 0.28 s) and a frame is drawn while the turn still runs —
+            # until 2026-12-07 the suite's child ran no hook at all, and a memo key that missed the
+            # turn's closing usage line passed here and failed on the machine
+            metro_home = self.tmp / "metro"
+            metro_home.mkdir(exist_ok=True)
+            (metro_home / "settings.json").write_text(
+                json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": stop_hook}]}]}})
+            )
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         self.proc = subprocess.Popen(  # a session of its own: no controlling tty needed
@@ -281,7 +320,11 @@ class _Pty:
         self.record = False  # keep every frame (`frames`): for a scenario that must never show an intermediate state
         self.frames: list[list[str]] = []
         self.mouse_asked = False  # the child wrote the mouse-reporting escape: the wheel is its now
-        self.settle = 0.4  # the silence a wait needs; a scenario that waits under a turn sets 0.1 (the block redraws every 0.25 s)
+        # the silence a wait needs; a scenario that waits under a turn sets 0.1 (the block redraws every 0.25 s).
+        # 0.2, not 0.4 as until 2026-12-07: measured over the suite's 147 waits (notes/scratch/settle_probe.py),
+        # the screen's last change came within 38 ms of the waited-for text — 5x margin, and ~30 s less
+        # waiting a run (147 x 0.2 s), a quarter of the slow suite's time
+        self.settle = 0.2
         self._tail = ""  # the last bytes decoded: an escape may arrive split across two reads
 
     @property
@@ -342,8 +385,9 @@ class _Pty:
         """A control key or sequence, verbatim: b"\\x14" is Ctrl-T, b"\\x1b[C" the right arrow."""
         os.write(self.master, raw)
 
-    def gone(self, label: str, shown: str, *, timeout: float, settle: float = 0.4) -> None:
+    def gone(self, label: str, shown: str, *, timeout: float, settle: float | None = None) -> None:
         """Like `wait`, but for `shown` disappearing from every row (a popup closing)."""
+        settle = self.settle if settle is None else settle
         deadline = time.monotonic() + timeout
         last = time.monotonic()
         while True:
@@ -683,6 +727,85 @@ def run_live_transcript(width: int = 80, height: int = 16, *, timeout: float = 6
         raise
 
 
+def run_live_transcript_tall(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """Ctrl-O while a turn runs, on a transcript already taller than the viewer (`live-tall`): the viewer
+    opens on the call in flight with the prompt scrolled off (`open`) and follows the answer as it lands
+    (`live`: the result, the answer, the last rows). Until 2026-12-07 the refresh decided it was not at
+    the end — from the Window's offset, past zero once the transcript does not fit — and the answer
+    stayed below the view until `G`; the suite's `live` scenario passed because its transcript fits."""
+    t = _Pty(width, height, mode="live-tall")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("run the command")
+        t.wait("call", "sleep 4", timeout=timeout, settle=0.05)  # the ● line at the end of a long transcript
+        t.key(b"\x0f")  # Ctrl-O
+        t.wait("open", "closes", timeout=timeout)
+        assert not any(row.startswith("> run the command") for row in t.screen.display), (
+            "the transcript was meant to be taller than the viewer"
+        )
+        t.wait("live", "the late answer", timeout=timeout, settle=0.5)
+        assert "closes" in "\n".join(t.screen.display)  # still the viewer, refreshed: it followed
+        return _leave_viewer(t, timeout)
+    except BaseException:
+        t.close()
+        raise
+
+
+def run_question_behind_viewer(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """Ctrl-O while a turn runs, and the turn asks a `Question`: the viewer closes on its own (`open`:
+    the call in flight; then the question's menu in the prompt block, the viewer's footer gone), the answer
+    goes on, and the turn's answer follows (`done`). Until 2026-12-07 the viewer stayed open and the
+    turn waited on a question nobody could see (the viewer's sweep, A3; the user's choice: leave the
+    viewer)."""
+    t = _Pty(width, height, mode="question-behind-viewer")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("run the command")
+        t.wait("call", "sleep 4", timeout=timeout, settle=0.05)  # the ● line; the toolbar keeps ticking
+        t.key(b"\x0f")  # Ctrl-O
+        t.wait("open", "closes", timeout=timeout)
+        t.wait("asked", "Which design?", timeout=timeout, settle=0.1)  # under the waiting turn: the block ticks every 0.25 s
+        assert "closes" not in "\n".join(str(row) for row in t.screen.display), "the viewer is still up over the question"
+        assert any("yolo mode" in str(row) for row in t.screen.display)  # the prompt block is back, the menu in it
+        t.key(b"\r")  # Enter on the default: Unbounded
+        t.wait("done", "the late answer", timeout=timeout, settle=0.1)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_wide_scroll(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """The conversation window's wheel over rows that wrap (`wide`: an answer past the terminal's width,
+    so its lines cost two and three rows): six notches up bring the banner back (`scrolled`), notches
+    down follow again (`followed`: the hint gone, the usage line back) — `Scroll.scroll_by` and `at_end`
+    over the last render's row heights, on the real rule (until 2026-12-07 both counted lines)."""
+    t = _Pty(width, height, mode="wide", history=100)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("run the command")
+        t.wait("turn", "api turn", timeout=timeout, settle=0.3)
+        up, down = b"\x1b[<64;10;5M", b"\x1b[<65;10;5M"
+        t.key(up * 6)
+        t.wait("scrolled", "scrolled · q to follow", timeout=timeout)
+        assert any(row.startswith("metro 0.1.0") for row in t.screen.display), "six notches up did not reach the banner"
+        t.key(down * 10)
+        t.gone("followed", "scrolled · q to follow", timeout=timeout)
+        assert any(str(row).startswith("in ") for row in t.screen.display)  # the end again: the usage line
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
 def run_vim_keys(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """The viewer's vim keys over the real prompt_toolkit path, sixteen lines in a ten-row window:
     `gg` the top (`top`), Ctrl-D half a page with the cursor on the new top line (`half`), `2j`
@@ -763,11 +886,17 @@ def run_wheel(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
         t.wait("open", "closes", timeout=timeout)
         assert t.mouse_asked, "the viewer never asked the terminal for mouse reporting"
         assert "x = 1" in "\n".join(t.screen.display)  # opens at the end
+        # one notch at a time, a settle between: two packets in one write scroll as one
         t.key(up)
-        t.gone("scrolled", "x = 1", timeout=timeout)
+        t.wait("one notch", "then run", timeout=timeout, settle=0.1)  # three rows: the recap's now under the answer's last line
+        t.key(up)
+        t.wait("scrolled", "Plan first.", timeout=timeout, settle=0.1)  # a second notch: the answer's code is off the screen
+        assert "x = 1" not in "\n".join(str(row) for row in t.screen.display)
         assert "closes" in "\n".join(t.screen.display)  # scrolled, not closed
         t.key(down)
-        t.wait("back", "x = 1", timeout=timeout)
+        t.wait("back", "x = 1", timeout=timeout, settle=0.1)
+        t.key(down)
+        t.wait("end again", "↳ All **good**.", timeout=timeout, settle=0.1)  # the end: the recap's last row
         t.key(down)
         t.wait("closed", "Shift+Tab", timeout=timeout)
         t.type("/exit")
@@ -815,10 +944,10 @@ def run_metro(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
         t.key(down * 10)
         t.wait("followed", "2 api turns", timeout=timeout)
         t.gone("followed", "scrolled · q to follow", timeout=timeout)
-        t.key(b"\x0f")  # Ctrl-O: the viewer still has the thinking — it opens at the end, a notch up brings it
+        t.key(b"\x0f")  # Ctrl-O: the viewer still has the thinking — it opens at the end, `gg` brings it
         t.wait("viewer", "q / Ctrl-O closes", timeout=timeout)
-        t.key(up * 4)
-        t.wait("thinking", "Plan first.", timeout=timeout)
+        t.raw("gg")  # to the top: closing rows and the injected prompt stand under the answer now (2026-12-07) — no notch count
+        t.wait("thinking", "Plan first.", timeout=timeout, settle=0.1)
         t.key(b"q")
         t.wait("closed", "Shift+Tab", timeout=timeout)
         t.type("second one")  # a second prompt: nothing scrolls into the terminal's scrollback on Enter
@@ -914,6 +1043,33 @@ def run_metro_restart(width: int = 80, height: int = 16, *, timeout: float = 60.
     return {"shots": t.shots, "scrolled_rows": scrolled}
 
 
+def run_restart_typed(width: int = 80, height: int = 40, *, timeout: float = 60.0) -> dict[str, Any]:
+    """Prompts typed while a restart is under way, when no prompt is up — they wait
+    in the terminal's own buffer: the successor's first prompt reads them, and each runs as a turn of its
+    own (`first after the restart`, `second after the restart`). Nothing waits for a keystroke (the item
+    said it did, 2026-12-05; measured 2026-12-07, `notes/scratch/restart_typed.py`). Snapshots: carried."""
+    t = _Pty(width, height, mode="restart-typed", history=100)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("edit the sources")
+        t.wait(
+            "held", "the restart is under way", timeout=timeout, settle=-1
+        )  # its exit, after the prompt returned: no prompt is up for a second
+        t.type("first after")
+        t.type("second after")
+        t.wait("carried", "second after the restart", timeout=timeout)
+        scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
+        assert not any(row.strip() for row in scrolled), "the typed prompts went into the terminal's scrollback"
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the restarted REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "scrolled_rows": scrolled}
+
+
 def run_resume(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> dict[str, Any]:
     """`metro --resume` over the real path: the transcript-mode run (a call, a markdown answer) is
     made to record its session first; the next process resumes it into a fresh screen (`replayed`):
@@ -994,6 +1150,29 @@ def run_thinking(width: int = 80, height: int = 12, *, timeout: float = 60.0) ->
         t.close()
         raise
     return {"shots": t.shots, "code": code}
+
+
+def run_metro_stop_hook(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> dict[str, Any]:
+    """The `run_metro` turn under a Stop hook slower than the ticker (`sleep 0.4`): the window is redrawn
+    while the hook runs and the turn is still open — its closing usage line withheld from that frame —
+    and the line still reaches the window when the turn ends. Until 2026-12-07 it never did (the viewer's
+    sweep, A1): the memo key did not say `running`. The suite's child ran no hook, so nothing showed it."""
+    t = _Pty(width, height, history=100, stop_hook="sleep 0.4")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("run the command")
+        t.wait("turn", "2 api turns", timeout=timeout)
+        t.wait("settled", "⏵ yolo mode", timeout=timeout, settle=0.8)  # the hook has run, the prompt is back
+        scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
+        assert not any(row.strip() for row in scrolled), "the conversation went into the terminal's scrollback"
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return {"shots": t.shots, "scrolled_rows": scrolled}
 
 
 def run_metro_exit(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
