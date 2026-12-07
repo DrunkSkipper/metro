@@ -86,7 +86,7 @@ from metro.render import Printer, always_choice
 from metro.scroll import Scroll, WindowReader
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.sound import ATTENDED_S, PLAY_TIMEOUT_S, muted, play, set_muted
-from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
+from metro.status import StatusModel, compacted_row, human_tokens, render_toolbar, split_activity
 from metro.telegram_api import code_span
 from metro.telegram_ui import MCPBus, TelegramInbox, question_answer, question_done, question_post, question_reply, telegram_daemon_url
 from metro.text import cut, cwidth, display_tool_name, safe_text
@@ -2612,7 +2612,8 @@ class Repl:
 
     async def _answer_to_chat(self, answer: str, failure: str | None) -> None:
         """A Telegram-originated turn's answer to the chat, as the Telegram front-end delivers it at its
-        turn's end (`telegram_ui._turn`): the text the model showed during the turn, then `✗ …` when it
+        turn's end (`telegram_ui._turn`) — and a `/compact` asked from the chat its report (`_compact`,
+        `_report`): the text the model showed during the turn, then `✗ …` when it
         ended in an error or was stopped. Until 2026-12-05 the asks went back and the answer did not: a
         `Status` sent from the chat was answered in the terminal alone (the user). A send that fails is
         said here — the chat's reader is waiting for it."""
@@ -3091,12 +3092,21 @@ class Repl:
     async def _cmd_compact(self, args: str) -> bool:
         compactor = self.rt.loop.compactor
         if compactor is None:
-            self.printer.message("compaction is disabled (context limit 0)")
+            await self._report("compaction is disabled (context limit 0)")
         elif compactor.split_index(self.rt.loop.messages) is None:
-            self.printer.message("nothing to compact yet")
+            await self._report("nothing to compact yet")
         else:
             await self._like_a_turn(lambda: self._compact(compactor, args))
         return False
+
+    async def _report(self, text: str) -> None:
+        """A command's own words to whoever asked: the terminal's row — and, asked from the chat, the
+        chat's message. `/compact` is the first command that reports (2026-12-07: the user, "compacting
+        success report should be duplicated to tg, if request originated there" — the chat saw `typing`,
+        then nothing, and "did /compact run?" was answered from the session record)."""
+        self.printer.message(text)
+        if self.turn_origin == "telegram":
+            await self._answer_to_chat(text, None)
 
     async def _cmd_btw(self, args: str) -> bool:
         if not args:
@@ -3240,7 +3250,12 @@ class Repl:
         self._invalidate()
 
     async def _compact(self, compactor: Compactor, focus: str) -> None:
-        """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task."""
+        """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task. Asked from the
+        chat, its report goes back there as a turn's answer does: the row the terminal keeps
+        (`compacted_row`), `✗ …` on a failure or a cancel (`_report`, `_answer_to_chat`)."""
+        to_chat = self.turn_origin == "telegram"
+        said: str | None = None
+        failure: str | None = None
         self.model.set_activity("compacting")
         self._invalidate()
         ticker = asyncio.create_task(self._ticker())  # the elapsed seconds and the summary's % tick
@@ -3248,18 +3263,23 @@ class Repl:
             async for ev in compactor.compact(self.rt.loop, focus=focus):
                 if isinstance(ev, CompactionFinished):
                     self._compacted(ev)
+                    said = compacted_row(ev.before, ev.after)
                 await self.printer.handle(ev)
                 self.model.observe(ev)  # the % on the row while it streams, the cache gone after it
                 self._invalidate()
         except asyncio.CancelledError:
             self.printer.note("compaction cancelled")
+            failure = "compaction cancelled"
         except Exception as e:
             self.printer.message(f"compaction failed: {e}")
+            failure = f"compaction failed: {e}"
         finally:
             ticker.cancel()
             self.model.ctx_used = self.rt.loop.context_used
             self.model.set_activity(None)
             self._invalidate()
+        if to_chat:
+            await self._answer_to_chat(said or "", failure)
 
     async def _rebuild(self, runtime: Runtime, *, reason: str = "exit") -> None:
         """Swap in a fresh runtime: end the old one with `reason` (the session_end record and the

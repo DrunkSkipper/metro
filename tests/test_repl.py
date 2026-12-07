@@ -576,6 +576,68 @@ async def test_compact_is_cancel_safe_and_refreshes_ctx(tmp_path: Path) -> None:
     assert repl.model.ctx_used == rt.loop.context_used != 1500
 
 
+async def test_a_compaction_asked_from_the_chat_reports_back_there(tmp_path: Path) -> None:
+    """`/compact` taken from Telegram ran in the terminal alone: the chat saw `typing`, then nothing, and
+    "did /compact run?" was answered from the session record (2026-12-07; the user: "compacting success
+    report should be duplicated to tg, if request originated there"). The report is the row the terminal
+    keeps — one builder, `status.compacted_row`. Typed, nothing is sent; a failure goes back as a turn's
+    does (`✗ …`), and so does "nothing to compact yet"."""
+    from metro.types import CompactionStarted, ToolOutput
+
+    class TelegramMCP(FakeMCP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict]] = []
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            self.calls.append((name, args))
+            return ToolOutput("ok")
+
+    class Boom:
+        """A compactor whose summary request fails outright."""
+
+        def split_index(self, messages: list[Message]) -> int:
+            return 2
+
+        async def compact(self, loop: Any, *, focus: str = "") -> Any:
+            yield CompactionStarted()
+            raise RuntimeError("boom")
+
+    async def compact(origin: str, *, filled: bool = True, compactor: Any = None) -> tuple[Any, str, list[dict]]:
+        rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("x")]))
+        mcp = TelegramMCP()
+        rt.mcp = mcp  # type: ignore[assignment]
+        if compactor is not None:
+            rt.loop.compactor = compactor  # type: ignore[assignment]
+        out = io.StringIO()
+        repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+        for i in range(3 if filled else 0):
+            rt.loop.messages.append(user_message(f"q{i}"))
+            rt.loop.messages.append(
+                Message(
+                    role=Role.ASSISTANT,
+                    content=[TextBlock(f"a{i}")],
+                    usage=Usage(input_tokens=500, output_tokens=10),
+                )
+            )
+        rt.loop.context_used = 1500
+        repl.turn_origin = origin
+        await driver(repl).run_input("/compact")
+        await driver(repl).wait_idle()
+        return rt, out.getvalue(), [a for n, a in mcp.calls if n == "send_telegram"]
+
+    rt, said, sent = await compact("telegram")
+    (message,) = sent  # one message: the row the terminal keeps, to this session's chat
+    assert message["session"] == rt.session.id and message["text"] in said
+    assert re.fullmatch(r"⚙ compacted 1\.5k → [\d.kM]+ tokens", message["text"])
+    _, said, sent = await compact("terminal")
+    assert "⚙ compacted" in said and sent == []  # typed: the terminal's row is the report
+    _, said, sent = await compact("telegram", filled=False)
+    assert "nothing to compact yet" in said and [m["text"] for m in sent] == ["nothing to compact yet"]
+    _, said, sent = await compact("telegram", compactor=Boom())
+    assert "compaction failed: boom" in said and [m["text"] for m in sent] == ["✗ compaction failed: boom"]
+
+
 async def test_permission_ask_is_answered_at_the_live_prompt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The prompt stays up during the turn; a pending ask is resolved by the y/n/a keys."""
     from conftest import Call

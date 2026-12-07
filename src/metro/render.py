@@ -26,7 +26,7 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console
 
 from metro.recap import turn_recaps
-from metro.status import human_tokens
+from metro.status import compacted_row, human_tokens
 from metro.text import (
     ANSI,
     CONTROL,
@@ -916,7 +916,7 @@ class Printer:
                 self._keep(
                     self._c(
                         self.theme.dim_code,
-                        f"⚙ compacted {human_tokens(ev.before)} → {human_tokens(ev.after)} tokens",
+                        compacted_row(ev.before, ev.after),
                     ),
                     dim=True,
                 )

@@ -486,7 +486,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   for a kick, **never past one pulse** — unbounded (and `kick` without a caller) it parked for the
   rest of the process, no heartbeat went out, the daemon forgot the session after its TTL and swept
   its tap. **A Telegram-originated turn's answer goes back to the chat** (`Repl._answer_to_chat`:
-  the text the model showed during the turn, then `✗ …` on an error or a cancel). `turn_origin`
+  the text the model showed during the turn, then `✗ …` on an error or a cancel). **A `/compact`
+  asked from the chat reports back there** (`Repl._report`, `_compact`: the row the terminal keeps —
+  `status.compacted_row`; `✗ …` on a failure or a cancel; `nothing to compact yet` too — the chat saw
+  `typing`, then nothing; the user, 2026-12-07). `turn_origin`
   lasts the turn it names: reset at `_turn`'s end, and in the prompt loop after a Telegram
   `/command` that ran no turn. A taken record waits in `_telegram_taken`; its first ends the idle prompt
   with `_InputSignal` (`app.exit`) and runs as the next turn with a `↘ from telegram` row and

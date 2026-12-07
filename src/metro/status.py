@@ -46,6 +46,12 @@ def human_tokens(n: int) -> str:
     return str(n)
 
 
+def compacted_row(before: int, after: int) -> str:
+    """A finished compaction's one line, as every surface shows it: the row the Printer keeps — and, a
+    `/compact` asked from the chat, the message that goes back there (`Repl._compact`)."""
+    return f"⚙ compacted {human_tokens(before)} → {human_tokens(after)} tokens"
+
+
 @dataclass
 class StatusModel:
     cwd: Path

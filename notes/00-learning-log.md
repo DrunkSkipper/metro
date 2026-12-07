@@ -3066,3 +3066,34 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   would not tell an ask from a classifier *allow*, which pushes too (the reverse hole, open by design).
 - open: the scratch delete — a real deny under both prompts; the files stay until a hand `rm`.
 - the user's word after it, "Commit, push": two commits by content — the cleanup first, then this.
+
+## 2026-12-07 — the compaction's report goes back to the chat
+- did: on that word, `69b3f4c` (the cleanup) and `85c9e4a` (the classifier's prompt), each checked as
+  a tree of its own through `verify_index.sh` (676, 679) and pushed, `5c36ef2..85c9e4a`. Then the
+  user's next ask: "compacting success report should be duplicated to tg, if request originated
+  there". `/compact` taken from the chat ran like a turn with `turn_origin = "telegram"`, its row went
+  to the terminal through the Printer, and nothing went back — `_turn` answers the chat, `_compact`
+  never did. `status.compacted_row` is the one builder (the Printer's row and the message);
+  `Repl._report` for the command's own words (`nothing to compact yet`, compaction disabled);
+  `_compact` sends after its `finally` as `_turn` does — a failure or a cancel as `✗ …`. One test,
+  four outcomes.
+- learned: **a command that "runs like a turn" inherits the turn's reader, not its answer.** The
+  origin was already right for it — set before the command, reset by `_run_then_drain`'s finally —
+  only the answer was missing. And a report's text is not retyped: the row was built inline in
+  `render.py`.
+- broke: nothing in the code; `verify_index.sh` would have written its export into `notes/tools/` at
+  its first use, on the cleanup commit — moved to `notes/scratch/` first.
+- open: an auto-compaction inside a Telegram turn still shows its row in the terminal alone (the
+  turn's answer goes back; the row is not duplicated). The headless `metro telegram` front-end
+  (`telegram_ui._command`) has no `/compact` at all — it answers "unknown command" — so nothing
+  changes there.
+- then the user typed `! rm -rf notes/scratch/*` themselves (the classifier's deny on it was real):
+  0 entries left. Twelve decisions-log rows and the older entries here still cite probes by their
+  scratch path — the cleanup's "every live citation" was a search over the sources and the phase-2
+  text, not the logs. A note under the decisions log's heading says where they went;
+  `probe_model_list.py`'s row follows it to `notes/tools/`. Two scripts written after the sweep went
+  with the directory (`classifier_raw.py`, `countercheck.py`); their recipes are in the memory note
+  `measurement-recipes`.
+- learned: **a sweep is checked by searching the whole tree for what it leaves dangling — after it,
+  under the old name.** I searched for the citations I had fixed, not for the paths that would break.
+- next: —
