@@ -105,6 +105,36 @@ def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = inpu
     return ask
 
 
+def make_terminal_question(*, input_fn: Callable[..., str] = input) -> Any:
+    """A one-shot's menu: what was asked is printed — the question and its numbered options, `●` on
+    the default — then on a terminal a digit (or an option's name) picks and anything else typed is
+    the answer itself, an empty line skips; without a terminal nobody could be asked ("") and the
+    loop takes the default, saying so. The REPL's box, without the box; the rows are plain, as
+    `make_terminal_ask`'s prompt is. Scripts never hang on a prompt."""
+
+    async def question(req: QuestionRequest) -> str | None:
+        print(f"  ? {safe_text(req.spec.question)}")
+        for n, option in enumerate(req.spec.options, 1):
+            mark = "● " if option.label == req.spec.default else "  "
+            print(f"  {mark}{n} · {safe_text(option.label)}" + (f" — {safe_text(option.description)}" if option.description else ""))
+        if not sys.stdin.isatty():
+            print("  [no menu here — the default is taken, else not answered]")
+            return ""
+        print("  [a digit or an option's name chooses it · anything typed is the answer · Enter skips]")
+        labels = [o.label for o in req.spec.options]
+        try:
+            answer = (await asyncio.to_thread(input_fn, "  ? ")).strip()
+        except EOFError:
+            answer = ""
+        if not answer:
+            return None
+        if answer.isdigit() and 1 <= int(answer) <= len(labels):
+            return labels[int(answer) - 1]
+        return answer  # an option's name or any other text: itself, verbatim
+
+    return question
+
+
 tty_ask = make_terminal_ask()
 
 

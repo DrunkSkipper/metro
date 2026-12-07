@@ -721,22 +721,27 @@ class TelegramFrontend:
             return
         state.pending[cid] = (tap, msg_id)
         state.menus[cid] = {data.partition(":")[0]: label for label, data in buttons}
+        posted: list[int] = []  # the messages that awaited a typed reply: edited to the choice with the question's
         try:
             decision = await tap
-            answer = await self._typed(state, spec, cid, text, msg_id) if decision == "type" else question_answer(spec, decision)
+            answer = await self._typed(state, spec, cid, text, msg_id, posted) if decision == "type" else question_answer(spec, decision)
         finally:
             state.pending.pop(cid, None)
             state.menus.pop(cid, None)
-        await self._swallow(lambda: self.bus.edit(msg_id, question_done(spec, answer), clear_keyboard=True))
+        done = question_done(spec, answer)
+        await self._swallow(lambda: self.bus.edit(msg_id, done, clear_keyboard=True))
+        for extra in posted:
+            await self._swallow(lambda extra=extra: self.bus.edit(extra, done, clear_keyboard=True))
         if not req.future.done():
             req.future.set_result(answer)
 
-    async def _typed(self, state: ChatState, spec: QuestionSpec, cid: str, text: str, msg_id: int) -> str | None:
+    async def _typed(self, state: ChatState, spec: QuestionSpec, cid: str, text: str, msg_id: int, posted: list[int]) -> str | None:
         """`Type something` was tapped: a message that awaits a typed reply goes out (`force_reply` —
         the phone opens its reply bar), and the reply to it is the answer, verbatim (`_typed_answer`).
         The keyboard stays meanwhile: an option or Skip tapped instead is the answer, and `Type
         something` again posts the reply message anew (the bar was closed). A daemon that cannot post
-        it: the question's own message is the one to reply to."""
+        it: the question's own message is the one to reply to. Every reply message posted goes into
+        `posted`: `_question` edits each to the choice with the question's own — none is left asking."""
         loop = asyncio.get_running_loop()
         while True:
             typed: asyncio.Future[str] = loop.create_future()
@@ -744,6 +749,8 @@ class TelegramFrontend:
             if reply_to is None:
                 reply_to = msg_id
                 await self._swallow(lambda: self.bus.edit(msg_id, f"{text}\n⌨ Type your answer — reply to this message with it."))
+            else:
+                posted.append(reply_to)
             tap: asyncio.Future[str] = loop.create_future()
             state.pending[cid] = (tap, msg_id)
             state.typing[reply_to] = typed

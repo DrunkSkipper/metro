@@ -14,7 +14,7 @@ from pathlib import Path
 from metro import __version__
 from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
 from metro.config import EFFORT_LEVELS, Config, ConfigError, load_config
-from metro.render import Printer, make_terminal_ask
+from metro.render import Printer, make_terminal_ask, make_terminal_question
 from metro.session import SessionError, find_session
 from metro.types import LoopError, TurnFinished
 
@@ -140,6 +140,7 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
     printer = Printer(  # one-shot has no prompt line: thinking prints as grey markdown paragraphs
         context_limit=rt.cfg.active_provider().context_limit,
         ask=make_terminal_ask(rt.loop.permissions),
+        question=make_terminal_question(),
         thinking="expanded",
         code_theme=cfg.code_theme,
         theme=cfg.theme,

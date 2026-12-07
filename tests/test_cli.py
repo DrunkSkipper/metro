@@ -16,6 +16,15 @@ from metro.config import Config
 from metro.provider import ProviderError
 from metro.render import Printer
 
+SPEC = {
+    "question": "Which design?",
+    "options": [
+        {"label": "Unbounded", "description": "waits for the user"},
+        {"label": "Bounded", "description": "300 s, then the default"},
+    ],
+    "default": "Unbounded",
+}
+
 
 def test_version_flag(capsys: pytest.CaptureFixture[str]) -> None:
     with pytest.raises(SystemExit) as exc:
@@ -122,6 +131,57 @@ async def test_one_shot_loop_error_exit_code(tmp_path: Path, capsys: pytest.Capt
 def test_config_error_exit_code(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     assert main(["--config", str(tmp_path / "nope.toml"), "hi"]) == 2
     assert "not found" in capsys.readouterr().err
+
+
+async def test_a_one_shot_on_a_pipe_asks_nobody_and_takes_the_default(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A question in a one-shot with no terminal: what was asked is printed, and nobody could be asked —
+    the default is the result, saying so. Scripts never hang on a prompt."""
+    from conftest import Call
+
+    from metro.types import ToolResultBlock
+
+    fake = FakeProvider([Call("Question", SPEC), Say("done")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    assert await run_oneshot(rt.cfg, "hi", tmp_path, runtime=rt) == 0
+    (block,) = [b for m in rt.loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+    assert block.content.startswith("Unbounded") and "nobody could be asked" in block.content and not block.is_error
+    out = capsys.readouterr().out
+    assert "? Which design?" in out and "no menu here" in out and "done" in out
+
+
+async def test_a_one_shot_on_a_terminal_asks_on_stdin(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A one-shot with a prompt argument runs on a terminal: the menu is read on stdin, by the same
+    `input` the permission ask uses — a digit picks, anything else is the answer itself, an empty
+    line skips (an error result: the model decides and says so)."""
+    from conftest import Call
+
+    from metro.render import make_terminal_question
+    from metro.types import ToolResultBlock
+
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    typed: list[str] = []
+    answers: list[str] = []
+
+    def fake_input(prompt: str = "") -> str:
+        typed.append(prompt)
+        return answers.pop(0)
+
+    # the factory is the injection point: `input` is bound as its default argument at definition time,
+    # so patching the module's name afterwards changes nothing (the `sleep` trap)
+    monkeypatch.setattr("metro.cli.make_terminal_question", lambda: make_terminal_question(input_fn=fake_input))
+    for n, (given, expected) in enumerate((("2", "Bounded"), ("my own words", "my own words"), ("", None))):
+        answers = [given]
+        fake = FakeProvider([Call("Question", SPEC), Say("done")])
+        rt = build_runtime(Config(), tmp_path / f"case{n}", provider=fake)
+        assert await run_oneshot(rt.cfg, "hi", rt.cwd, runtime=rt) == 0
+        (block,) = [b for m in rt.loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+        want = ("the user dismissed the question", True) if expected is None else (expected, False)
+        assert (block.content, block.is_error) == want, given
+    out = capsys.readouterr().out
+    assert "● 1 · Unbounded — waits for the user" in out and "2 · Bounded — 300 s, then the default" in out
+    assert typed == ["  ? "] * 3 and not answers
 
 
 async def test_printer_handles_events(tmp_path: Path) -> None:

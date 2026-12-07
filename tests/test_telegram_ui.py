@@ -372,6 +372,7 @@ async def test_type_something_awaits_a_typed_reply_and_the_keyboard_still_answer
     h.bus.push_callback(f"1:{_cid(h, 2)}")
     await wait_until(lambda: "second answer" in h.bus.texts())
     assert _answers(h)[-1] == ("Bounded", False) and _question_edit(h, 2) == ("❓ Which design?\n→ Bounded", True)
+    assert _question_edit(h, 3) == ("❓ Which design?\n→ Bounded", True)  # the reply bar's message too: none is left asking
     # a daemon from before the flag: the reply message cannot go out — the question's own is replied to
     h.bus.no_force_reply = True
     h.bus.push_message("then")

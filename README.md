@@ -564,7 +564,7 @@ driver. Phase 2 is three things the harness leans on others for:
       what was done and what is open, identifiers copied exactly) — measured ~1.4 s, ~1,140 tokens in,
       ~35 out — kept on the answer (`Message.recap`, a `recap` record), replayed on a resume, fetched
       off the prompt's path, drained on the way out; a `-` or a failure is no line, the opening stands.
-- [ ] **A fork in the work is a menu, not a guess.** The user, 2026-12-06, as `/model` was being
+- [x] **A fork in the work is a menu, not a guess.** The user, 2026-12-06, as `/model` was being
       designed around three open choices: "if there are multiple choices along the way to be made —
       go with interactive menu to choose one each step — like claude does". Claude Code's
       `AskUserQuestion`: when a turn meets a fork the model asks, a few options and one question at
@@ -576,6 +576,16 @@ driver. Phase 2 is three things the harness leans on others for:
       `Question` tool whose result is the answer; a bounded wait with a stated default, as the
       Telegram ask has. Accepted when a pty scenario shows the menu and answers it by key, and the
       transcript says what was asked and chosen.
+      *Done 2026-12-07:* `tools/question.py`, a read-only `Question` tool — the loop asks in a
+      pre-pass before anything else of the step runs (`QuestionRequest`, each front-end resolving it as
+      it does a `PermissionRequest`), the answer the call's result. Three menus: the terminal's box over
+      the input block, the line under it the answer field (↑/↓ or a digit, Enter, Esc, typed text); the
+      Telegram keyboard with `⌨ Type something` and `✕ Skip` — in `metro telegram` and in the REPL with
+      the inbox on, both menus at once and whoever answers first wins; a one-shot's on stdin (the default
+      on a pipe, said). Unbounded, not a bounded wait: the menu holds until answered, skipped or the
+      turn cancelled (the design's choice, 2026-12-07). Accepted as written — the pty scenario
+      (`run_question`, five turns), the options under the call and the answer under them — and live
+      from the phone: a tap, and a typed reply.
 - [x] **Sound is the harness's, with a mute** (2026-12-06). The user: "rework sound capability from
       hook to harness natural feature, together with mute ability". It was two hooks in
       `~/.metro/settings.json` shelling out to `afplay`. Now `sound.py`: the cues ride metro's own events
@@ -789,6 +799,7 @@ The items that outgrew phase 2 (the user, 2026-12-05: "move metro api client to 
 | 2026-12-06 | The recap's summary is the fast model's line: `recap.summarise` (`RECAP_PROMPT`) at the turn's end, off the prompt's path, kept on the answer (`Message.recap`, a `recap` record keyed by its id, replayed), drained on the way out; a `-` or a failure leaves no line, the answer's own opening stands | the user: "does not look correct", then "2". A scan of 21 real turns (`recap_scan.py`): `asked: 1` for a menu answer, the summary the status opener and not the result, raw markdown, and the Telegram marker in `asked:`. Measured on the fast model: ~1.4 s, ~1,140 tokens in, ~35 out. The prompt forbids retyping an identifier — the first runs wrote `api.z.ai` for `api.z.ai`. Three of my own wrong turns on the way, each a test built on a wrong premise: a spent fake is a retry, not an error; a prose-only turn has no recap rows; the dash was being *recorded* as a summary, so a resumed session had no third row |
 | 2026-12-06 | `scroll.py`: one owner for where a scrolled surface is — `Scroll` owns `following` / `first` and answers `cursor()`, `scroll_by()`, `at_end()`, `keep_top()`; the conversation window asks it (its old names are properties over it), and the viewer's refresh asks `keep_top`, which it never had | the viewer's architecture sweep, the user's "go ahead". The plan's first wording — one owner driving both — was wrong: the window scrolls by lines through prompt_toolkit's cursor, the viewer by screen rows owning its offset. The state and the questions are one; the arithmetic is not. `test_scroll.py` caught two flaws in the first `keep_top` (a search that jumped to a far duplicate; a re-read of the top text after the rebuild). **Not proven end to end for the viewer:** a pty scenario written for it passed with the rule disabled — a turn's rebuild grows the transcript at its end — and was removed rather than shipped green-and-empty |
 | 2026-12-07 | The way out drains a cue still sounding: `_drain_cues` (bounded by `PLAY_TIMEOUT_S`) beside `_drain_recap`, on both ways out — the exit's `finally` and a restart's | the user: "no sound was played on turn end". The record: a 36 s turn, unwatched, silent. Every turn that changed a source restarted the REPL at its end (`_restart_if_due`, the turn task's done-callback) and the `execve` came before `afplay` had played its second of Glass — the cue is created in the turn's `finally` and awaited nowhere. A restart lost the turn's summary the same way. The counter-example was run against the right test this time: with the drain line removed the exit test fails on order |
+| 2026-12-07 | The `Question` tool: a fork the user's taste decides is a menu — `tools/question.py` (read-only), asked by the loop in a pre-pass before anything else of the step runs, one at a time in model order, the answer the call's result; the terminal's box over the input block with the line as its answer field; the Telegram keyboard with `Type something` and `Skip`; both at once in the REPL, whoever answers first wins; a busy daemon poll hands a session the replies to its messages that await one and nothing else | the user, 2026-12-06: "if there are multiple choices along the way to be made — go with interactive menu to choose one each step — like claude does". Asked by the capability (`tools.asks_question`), never by name; the question first because a step's siblings may depend on the answer; the line's text is the user's draft only while the prompt is live (a stash of an already-sent prompt concatenated five into one, found by the pty scenario); the daemon's rule narrowed to awaiting messages because "the session's own" took a follow-up quoting the answer under a busy poll. The same day, kept rows follow a compaction's cut (`CompactionFinished.summarized`, `Printer.refile`): "> /compact ⚙ compacting context… every turn" |
 
 ## Home (`~/.metro`)
 

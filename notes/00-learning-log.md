@@ -2843,3 +2843,26 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   carries `ForceReply` is seen only in the live check.
 - next: the live check from the phone; stage 6 (prompts and docs: `SUBAGENT_PROMPT`, the README's phase
   list), stage 7 (the one-shot).
+
+## 2026-12-07 — the Question tool, stages 6-7: prompts, docs, the one-shot — and the live check
+- did: the live check from the phone, both ways — a tap on the keyboard (`Tea`) and a typed reply to
+  `Type something` (`typed something`): the reply bar opens on that second message, and the reply
+  reaches the running turn. Stage 6: one rule in the main prompt (a fork is the `Question` tool), one
+  clause in `SUBAGENT_PROMPT` (the tool is not a sub-agent's; a fork it meets is a finding it hands
+  back), the README's item ticked and its log row, METRO.md's contract line. Stage 7: a one-shot asks
+  on stdin with a terminal (`render.make_terminal_question`: what was asked printed, a digit or the
+  typed text, an empty line skips) and takes the default on a pipe, saying so — it was not broken
+  before (the Printer printed and answered `""`), it asked nobody who was there. And `metro
+  telegram`'s leftover: the reply bar's message is edited to the choice with the question's. 659 green.
+- learned: **`input` bound as a default argument is the `sleep` trap** — patching the module's name
+  changes nothing; the factory is the injection point (`metro.cli.make_terminal_question`). **A
+  wired menu owns its rows**: the Printer printed what was asked only when no `question` was set, so
+  wiring one lost them on a pipe. **`_swallow` takes a factory, not a coroutine**: a bare coroutine is
+  not callable, the `TypeError` is neither `BusError` nor `TelegramError`, and it killed the turn —
+  every other call passes a lambda for a reason. **A stage-7 claim checked against the code before it
+  was built** ("the one-shot is broken") was wrong: read, then say. And of mine, four mis-aimed
+  `Update` calls in a row (the wrong file as path, a mangled import, an inverted anchor) — one call a
+  file, its text read back, before it goes.
+- open: nothing of the feature. The system prompt's line reaches the next session (`prompts.py`).
+- next: commit on the user's word (stages 6-7 are uncommitted); the reply's numbered menu is retired
+  now that the tool is everywhere (`choices-are-a-menu-one-per-step`).

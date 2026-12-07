@@ -293,7 +293,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   by name) — and the answer is the call's result: an option's label or the typed text, an error when the
   user dismissed it or nobody could be asked. Every consumer of `run_turn` resolves a `QuestionRequest`
   as it does a `PermissionRequest` (`Printer.question`, the REPL's `Repl._ask_question`; a sub-agent is
-  never offered the tool; `""` only where nobody could be asked). **In the REPL both menus open at
+  never offered the tool; a one-shot's is stdin (`render.make_terminal_question`: a digit or the typed
+  text, `""` on a pipe — the default taken, and said). **In the REPL both menus open at
   once** when the inbox is on — the terminal's box and the chat's keyboard — a Telegram-origin turn's
   included, whoever answers first wins (`_post_telegram_question`, `_telegram_tap_question`,
   `_telegram_reply`, `_close_telegram_question`). **In the chat** (`metro telegram`:
