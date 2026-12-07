@@ -34,8 +34,9 @@ from metro.types import (
 
 RESULT_CHARS = 500
 PROGRESS_EVERY_S = 0.25  # how often the summary's chars are reported: like the prompt block's ticker
-# The summary's length grows as a power of the input's: measured on the real compactions
-# (notes/scratch/compact_ratio.py, 2026-12-03: 2.5k → 1.3k, 310k → 4.8k, 1.17M → 7.0k chars). A fixed
+# The summary's length grows as a power of the input's: measured on the real compactions (a scan of
+# the `compaction` records in ~/.metro/sessions, 2026-12-03: 2.5k → 1.3k, 310k → 4.8k, 1.17M → 7.0k
+# chars). A fixed
 # ratio was off by 80x — 53% on a tiny transcript, 0.6% on the big one.
 SUMMARY_REF = (310_537, 4770)
 SUMMARY_EXPONENT = 0.29

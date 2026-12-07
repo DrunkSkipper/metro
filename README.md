@@ -478,13 +478,13 @@ driver. Phase 2 is three things the harness leans on others for:
       never the problem: 96 % of the 2,000 shell searches are pipelines or filters, which the
       `Grep` tool cannot express (the rule covered the other 76); and the re-read-after-edit rule
       now says where the next anchor comes from. *Corrected the same afternoon, on a finer cut*
-      (`notes/scratch/prompt_probe.py`): of the 354 reads right after an edit, 29 % were first reads
+      (a scan of the session records): of the 354 reads right after an edit, 29 % were first reads
       of the next region — right behaviour — and of the 251 that re-read a range seen before, more
       than half followed a *failed* edit (70 refusals for a file not `Read` in the session, each
       answered by a token re-read of at most 12 lines; 64 "modified since read"; 68 anchors not
       found, whose "copy the exact text" lines are cut at ~100 characters). The lever is the failed
       edit, not the re-read. *Open:* a raw `ReadTimeout` inside a stream
-      body is not a `ProviderError` and is never retried (`notes/scratch/readtimeout_probe.py`); a
+      body is not a `ProviderError` and is never retried (seen in a live probe); a
       model that keeps findings in its head writes no trail to hand back — the prompt asks, the
       harness cannot make it.
 - [x] **The queued input runs after a restart** (measured 2026-12-07, then fixed). The item said a
@@ -501,7 +501,7 @@ driver. Phase 2 is three things the harness leans on others for:
       (`run_restart_typed`: without the hold the scenario fails every time). The one piece kept of
       "a tool that restarts the REPL" (closed above), 2026-12-05.
 - [x] **A git tool — the frequent operations, vetted, a plain commit included** (2026-12-06).
-      Measured first (`notes/scratch/git_usage_scan.py`, a week of sessions): 9,487 Bash calls held
+      Measured first (a scan of a week of sessions): 9,487 Bash calls held
       git, and `git status --short` alone was 4,346 of them — the most frequent shell command of
       all. One `Git` tool, a fixed operation list (`status diff log show branch add commit checkout
       stash fetch pull push`), each a known argv: the model cannot pass a flag string, an option, or a
@@ -619,14 +619,15 @@ driver. Phase 2 is three things the harness leans on others for:
       kept rows and the resumed line stay the window's. *Cost of the change:* five pty scenarios pinned
       to sixteen rows — the vim keys, the search, the wheel, the window's own scroll — were re-derived
       from the viewer's real screens, not by hand; `gg` in the window's scenario instead of a notch
-      count. *A9, measured (2026-12-07, `notes/scratch/a9_memory.py`):* the open viewer holds ~3 KB a
+      count. *A9, measured (2026-12-07; the recipe is in the memory note `measurement-recipes`):* the
+      open viewer holds ~3 KB a
       message — 5 MB on 2,000 messages, ~51 MB at 20,000; the join adds references, not bytes;
       `closed()` releases it all (the dropped rows have no referrers — checked with `gc`, not inferred)
       and keeps the tail's 0.2 MB. Not a defect at any session a person reads; the "54 MB at 777" the
       docstring carried was the cold open's one-shot render, not the cache — corrected there. **The
       sweep is closed:** A1–A5, A7–A10 fixed or measured; the printed REPL's live path for the
-      endpoint's own tool calls is the one named open. The sweep's report:
-      `notes/scratch/viewer-sweep-2026-12-07.md` (gitignored; its essentials are above).
+      endpoint's own tool calls is the one named open. The sweep's report, whole, with its JSON block:
+      `notes/reviews/viewer-2026-12-07.md`.
 - [x] **Rework the recap message.** The end-of-turn `↳` line (`recap.py`) was a ledger of what the
       turn's tool calls did — `files: a.py (+3 -1)`, `checks: ✓ make check`, `bash: docker ×2` — and
       the day's turns showed its limits: a recap that names no file when a write's summary does not,
@@ -640,7 +641,7 @@ driver. Phase 2 is three things the harness leans on others for:
       open or ready in their first sentences. No second model call. Telegram's receipt carries the
       count alone, its answer being the message above.
       **Rewritten 2026-12-06, the user: "does not look correct", then "2".** A scan of the day's 21
-      turns (`notes/scratch/recap_scan.py`) named it: `asked: 1` for a one-word menu answer; the
+      turns (a scan of the session records) named it: `asked: 1` for a one-word menu answer; the
       summary was the answer's status opener ("make check is green…", "Sent (1/1)…") and not its
       result; raw markdown in a dim row; and a Telegram prompt's `asked:` began with the morning's
       marker. The summary row is the fast model's one line now (`recap.summarise`, `RECAP_PROMPT`:

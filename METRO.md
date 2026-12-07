@@ -553,8 +553,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   provider down or a hang past `RECAP_TIMEOUT_S` leaves no line and no record: the row falls back to
   the answer's own opening, as it was before (`summary_lines`, up to three lines of the first
   paragraph). A Telegram prompt's mark never reaches the `asked:` row. The old opening was the recap
-  until 2026-12-06 — measured on the day's 21 turns, it was the status opener, not the result
-  (`notes/scratch/recap_scan.py`). It **sits on the turn's *answer***
+  until 2026-12-06 — measured on the day's 21 turns (a scan of the session records), it was the status opener, not the result.
+  It **sits on the turn's *answer***
   (the assistant message without a tool use), so an open turn shows none; a turn with no tool calls
   has none — unless its only tools were the endpoint's own (a server-side `web_search`: `RawBlock`s),
   which gets the question and the summary. `turn_recaps` keys it like `turn_usage_lines`; under
@@ -691,5 +691,8 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   `notes/turn-stats.py` measures turn economy over `~/.metro/sessions` (steps, calls by tool,
   re-reads, edits per file, check time) — the numbers behind README "Product phase 2 → Turn
   economy", re-run after a cut lands; read-only, not linted by `make lint`.
+- `notes/tools/` is the kept scripts — a probe that earned a second use moves there from `notes/scratch/`
+  (`verify_index.sh` checks the staged tree before a commit; `stage.py` / `revert_hunks.py` split a shared
+  file between two); `notes/reviews/` keeps a sweep's report whole, with its JSON block.
 - Secrets policy: keys only via `${VAR}` / key files; `~/.metro/config.toml` is
   user-local and never committed.

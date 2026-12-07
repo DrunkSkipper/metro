@@ -116,7 +116,7 @@ class MaxTurnsReached(Exception):
 # A model that comes off the rails loops: "I must stop" line after line, a phrase over and over, then
 # word salad (the user, 2026-12-06 — two minutes of it before Ctrl-C, none of it in the record). One
 # line or phrase three times over back to back is nothing a sane stream does: of 3010 real assistant
-# texts none repeated one even twice (`notes/scratch/repeat_scan.py`). Looked at this often, over this
+# texts none repeated one even twice (a scan of ~/.metro/sessions, 2026-12-06). Looked at this often, over this
 # much of each channel's tail. Off by default: no recorded stream ever looped — the degeneration the
 # user saw (2026-12-06) was random generation, which no repetition rule sees.
 GUARD_EVERY_CHARS = 40

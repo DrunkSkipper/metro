@@ -321,9 +321,9 @@ class _Pty:
         self.frames: list[list[str]] = []
         self.mouse_asked = False  # the child wrote the mouse-reporting escape: the wheel is its now
         # the silence a wait needs; a scenario that waits under a turn sets 0.1 (the block redraws every 0.25 s).
-        # 0.2, not 0.4 as until 2026-12-07: measured over the suite's 147 waits (notes/scratch/settle_probe.py),
-        # the screen's last change came within 38 ms of the waited-for text — 5x margin, and ~30 s less
-        # waiting a run (147 x 0.2 s), a quarter of the slow suite's time
+        # 0.2, not 0.4 as until 2026-12-07: measured over the suite's 147 waits (a probe plugin that watched each
+        # wait 0.7 s longer), the screen's last change came within 38 ms of the waited-for text — 5x margin,
+        # and ~30 s less waiting a run (147 x 0.2 s), a quarter of the slow suite's time
         self.settle = 0.2
         self._tail = ""  # the last bytes decoded: an escape may arrive split across two reads
 
@@ -1047,7 +1047,7 @@ def run_restart_typed(width: int = 80, height: int = 40, *, timeout: float = 60.
     """Prompts typed while a restart is under way, when no prompt is up — they wait
     in the terminal's own buffer: the successor's first prompt reads them, and each runs as a turn of its
     own (`first after the restart`, `second after the restart`). Nothing waits for a keystroke (the item
-    said it did, 2026-12-05; measured 2026-12-07, `notes/scratch/restart_typed.py`). Snapshots: carried."""
+    said it did, 2026-12-05; measured 2026-12-07 in a pty). Snapshots: carried."""
     t = _Pty(width, height, mode="restart-typed", history=100)
     try:
         t.wait("startup", "/help", timeout=timeout)

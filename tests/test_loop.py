@@ -646,7 +646,7 @@ def test_the_guard_tells_a_loop_from_layout() -> None:
     """ "I must stop" line after line, a phrase over and over, a short word six times, a run with no
     spaces to split by (CJK), a phrase in three scripts: a loop. Closing braces, rules, table cells,
     dates, `end`: layout, never a loop — and of 3010 real assistant texts none repeated a line even
-    twice (`notes/scratch/repeat_scan.py`, 2026-12-06)."""
+    twice (a scan of ~/.metro/sessions, 2026-12-06)."""
     assert repeating_unit("Notes.\nI must stop\nI must stop\nI must stop") == "I must stop"
     assert repeating_unit("I must stop I must stop I must stop") == "I must stop"
     assert repeating_unit("the the the the the the") == "the"

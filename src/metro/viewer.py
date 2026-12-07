@@ -72,7 +72,7 @@ class ViewerCache:
     A cold open rendered every thinking block through rich at once — 1.3 s on a 777-message session: the
     first frame joins the warmed tail, the rest renders while the viewer is open (a dim row says how much
     is still coming), and the viewer's poll is a key compare. The open cache's memory is measured, not
-    guessed (`notes/scratch/a9_memory.py`, 2026-12-07): ~3 KB a message — 5 MB held open on 2,000
+    guessed (tracemalloc over a synthetic 2,000-message session, 2026-12-07): ~3 KB a message — 5 MB held open on 2,000
     messages, ~51 MB at 20,000; the join adds references, not bytes; `closed()` releases it all (the
     dropped rows have no referrers) and keeps the tail's 0.2 MB. The "54 MB at 777" remembered here was
     the cold open's one-shot render, not this cache."""
@@ -210,7 +210,7 @@ class ViewerCache:
         rendered one, the loop stored it and sent the next — so a main thread that stalled between
         hops stalled the warm-up with it: a terminal slow to take the viewer's frames blocks it in
         `write`, and the warm-up advanced one message per blocked write (41 s for 163 messages where
-        a continuous reader took 3 s — `notes/scratch/warm_probe.py`)."""
+        a continuous reader took 3 s — measured in a pty, 2026-12-06)."""
         await asyncio.to_thread(self._render_ready, run)
 
     def _render_ready(self, run: object) -> None:

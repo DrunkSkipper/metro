@@ -2918,7 +2918,7 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 ## 2026-12-07 — the viewer's second sweep, and the one owner
 - did: the architecture review of the transcript viewer (deep; four read-only sub-agents — every read
   and write of the scroll state, the Ctrl-O lifecycle, the invalidation rule, 21 row kinds across three
-  surfaces), every lead re-read; ten findings, the report in `notes/scratch/viewer-sweep-2026-12-07.md`.
+  surfaces), every lead re-read; ten findings, the report kept in `notes/reviews/viewer-2026-12-07.md`.
   On the user's "go" with the agreed design: `scroll.py` re-authored — `Reader`'s named quantities, one
   `WindowReader`, `end_in_view` for both surfaces, `Scroll.preset`; the viewer's refresh follows by
   `end_in_view` (it had never followed a turn on a real session); two pty scenarios
