@@ -316,6 +316,21 @@ class ReplDriver:
     async def answer(self, value: str) -> None:
         await self.repl._answer(value)
 
+    def move_question(self, delta: int) -> None:
+        self.repl._question_move(delta)
+
+    def goto_question(self, index: int) -> None:
+        self.repl._question_goto(index)
+
+    def choose_question(self) -> None:
+        self.repl._question_enter()
+
+    def send_question(self) -> None:
+        self.repl._question_send()
+
+    def escape_question(self) -> None:
+        self.repl._question_escape()
+
     async def rebuild(self, runtime: Any) -> None:
         await self.repl._rebuild(runtime)
 
@@ -375,14 +390,17 @@ def make_loop(
     )
 
 
-async def collect(loop: AgentLoop, prompt: str, *, answer: bool = True) -> list[Any]:
-    """Run a turn, auto-answering permission asks; returns the UI events."""
-    from metro.types import PermissionRequest
+async def collect(loop: AgentLoop, prompt: str, *, answer: bool = True, reply: str | None = "") -> list[Any]:
+    """Run a turn, auto-answering permission asks (`answer`) and questions (`reply`: an option's
+    label or the typed text, None = dismissed, "" = nobody could ask); returns the UI events."""
+    from metro.types import PermissionRequest, QuestionRequest
 
     events: list[Any] = []
     async for ev in loop.run_turn(prompt):
         if isinstance(ev, PermissionRequest) and answer is not None:
             ev.future.set_result(answer)
+        elif isinstance(ev, QuestionRequest):
+            ev.future.set_result(reply)
         events.append(ev)
     return events
 

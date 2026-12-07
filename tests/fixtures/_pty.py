@@ -64,6 +64,16 @@ def _conftest() -> Any:
     return mod
 
 
+QUESTION = {
+    "question": "Which design?",
+    "options": [
+        {"label": "Unbounded", "description": "waits for the user"},
+        {"label": "Bounded", "description": "300 s, then the default"},
+    ],
+    "default": "Unbounded",
+}
+
+
 def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = "metro") -> int:
     """The REPL process: one turn of two bash calls (ok, error) and a final message, then /exit —
     or, with `mode=transcript`, a turn whose thinking and answer are markdown, for Ctrl-O; with
@@ -137,6 +147,23 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         # a thinking block streamed over real seconds (the provider below sleeps between deltas), so
         # the screen can be caught mid-thought: the block shows completed text only (2026-12-03)
         script = [c.Say("All **good**.", think="First piece of a thought. Second piece. Third piece. Fourth.")]
+    if mode == "question":
+        # five turns, a question each: the keys try a digit, the typed line, Esc, `Type something`,
+        # and a `/command` on the line (a /btw beside the question, whose answer is the next script step)
+        ask = c.Call("Question", QUESTION)
+        script = [
+            ask,
+            c.Say("answer 1"),
+            ask,
+            c.Say("answer 2"),
+            ask,
+            c.Say("answer 3"),
+            ask,
+            c.Say("answer 4"),
+            ask,
+            c.Say("side answer"),
+            c.Say("answer 5"),
+        ]
     sources = Path(cwd).parent / "src"  # `restart`: a stand-in for metro's package, so the real tree is never touched
     if mode == "restart":
         # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
@@ -254,6 +281,7 @@ class _Pty:
         self.record = False  # keep every frame (`frames`): for a scenario that must never show an intermediate state
         self.frames: list[list[str]] = []
         self.mouse_asked = False  # the child wrote the mouse-reporting escape: the wheel is its now
+        self.settle = 0.4  # the silence a wait needs; a scenario that waits under a turn sets 0.1 (the block redraws every 0.25 s)
         self._tail = ""  # the last bytes decoded: an escape may arrive split across two reads
 
     @property
@@ -280,8 +308,9 @@ class _Pty:
         self.stream.feed(text)
         return True
 
-    def wait(self, label: str, shown: str, *, timeout: float, settle: float = 0.4) -> None:
+    def wait(self, label: str, shown: str, *, timeout: float, settle: float | None = None) -> None:
         """Until every row of the screen together contain `shown` and output has settled."""
+        settle = self.settle if settle is None else settle
         deadline = time.monotonic() + timeout
         last = time.monotonic()
         while True:
@@ -433,6 +462,65 @@ def run_slider(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> d
         t.wait("picked", "●" + "─" * 36, timeout=timeout)
         t.key(b"\r")  # Enter: keep
         t.gone("kept", hint, timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_question(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, Any]:
+    """The Question tool's menu over the real prompt (`child(mode="question")`: five turns, a question
+    each). The box is rows of the block above the input; a digit picks and Enter takes the option, text
+    typed on the line and Enter is the answer, Esc skips, `0` + Enter takes `Type something` and a digit
+    goes to the line, a `/btw` on the line runs as a command beside the question. Snapshots: `asked`,
+    `picked`, `typed`, `line`, `done` (the last answer and every result row)."""
+    t = _Pty(width, height, mode="question")
+    t.settle = 0.1  # every wait here is under a turn: the block redraws every 0.25 s, so no 0.4 s of silence ever comes
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("go")
+        t.wait("asked", "Which design?", timeout=timeout)
+        t.key(b"2")
+        t.wait("picked", "esc skip", timeout=timeout)
+        t.key(b"\r")  # Enter: option 2
+        t.gone("answered", "esc skip", timeout=timeout)
+        t.wait("first", "answer 1", timeout=timeout, settle=0.4)  # the turn over: the next prompt is typed at an idle prompt
+        t.type("again")
+        t.wait("asked again", "Which design?", timeout=timeout)
+        t.raw("my own words")  # letters go to the line, not the menu
+        t.wait("typed", "my own words", timeout=timeout)
+        t.key(b"\r")
+        t.gone("sent", "enter send", timeout=timeout)
+        t.wait("second", "answer 2", timeout=timeout, settle=0.4)
+        t.type("third")
+        t.wait("asked third", "Which design?", timeout=timeout)
+        t.key(b"\x1b")  # Esc with nothing typed: skipped
+        t.gone("skipped", "esc skip", timeout=timeout)
+        t.wait("third", "answer 3", timeout=timeout, settle=0.4)
+        t.type("go")
+        t.wait("asked fourth", "Which design?", timeout=timeout)
+        t.key(b"0")  # `Type something`
+        t.key(b"\r")
+        t.wait("line", "enter send", timeout=timeout)
+        t.raw("42")
+        t.wait("typed digit", "42", timeout=timeout)
+        t.key(b"\r")
+        t.gone("sent digit", "enter send", timeout=timeout)
+        t.wait("fourth", "answer 4", timeout=timeout, settle=0.4)
+        t.type("go")
+        t.wait("asked fifth", "esc skip", timeout=timeout)
+        t.type("/btw side")  # a command on the line is not the answer: the side question runs beside the turn
+        t.wait("side", "side answer", timeout=timeout)
+        t.key(b"\x1b")  # Esc closes the /btw box; the question under it is still open
+        t.wait("question again", "esc skip", timeout=timeout)
+        t.raw("after the side question")
+        t.key(b"\r")
+        t.gone("fifth sent", "enter send", timeout=timeout)
+        t.wait("done", "answer 5", timeout=timeout, settle=0.4)
         t.type("/exit")
         code = t.close()
         if code != 0:

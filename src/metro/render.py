@@ -53,6 +53,7 @@ from metro.types import (
     PermissionDecided,
     PermissionRequest,
     Prices,
+    QuestionRequest,
     RetryScheduled,
     Role,
     StepUsage,
@@ -157,6 +158,7 @@ class Printer:
         *,
         color: bool | None = None,
         ask: Any = tty_ask,
+        question: Any = None,
         context_limit: int = 1_000_000,
         show_thinking: bool = True,
         thinking: str = "collapsed",
@@ -170,12 +172,14 @@ class Printer:
         stream = out or sys.stdout
         self.color = (stream.isatty() if color is None else color) and not _no_color()
         self.ask = ask
+        self.question = question  # the Question tool's menu (`Repl._ask_question`); None: the rows below, and ""
         self.silent = silent  # `scroll = metro`: the conversation window renders; writes go to a sink
         self._sink: TextIO = _Sink()
         # under `silent`: metro's own rows, (text, dim, at[, kind]), in order. `at` is where the conversation
         # window places a row: the message index it precedes, from `at()` when a turn is running (a
         # denial, a hook notice, a `! command`'s output — in the sequence, where it happened), -1
-        # when nothing runs (a head or tail note, as before). Rows kept without `at` are all -1.
+        # when nothing runs (a head or tail note, as before). Rows kept without `at` are all -1; a
+        # compaction cuts the list under them and moves them with the messages (`refile`).
         self.at = at
         self.lines: list[tuple[str, bool, int]] = []  # (text, dim, at[, kind]) — `kind` last: the 3-unpacks hold
         self.context_limit = context_limit
@@ -221,6 +225,25 @@ class Printer:
             self.lines.extend((ANSI.sub("", row).rstrip(), dim, at, kind) for row in text.split("\n") if row.strip())
             return
         self._line(text)
+
+    def refile(self, cut: int, *, head: int) -> None:
+        """The message list was cut under the kept rows — a compaction: its first `cut` messages are one
+        summary now (`compact.py`: `[summary, *kept]`). A row filed among them (`at < cut`, past the
+        `head` rows, which sit above the transcript whatever their index says) goes with the turn it
+        annotated; the others move up by `cut - 1`, still before the same message. An index alone did
+        not survive a cut: `> /compact` and `⚙ compacting context…`, filed at 58 of 58, stood after the
+        newest message while the list was 27 long, and once it grew past 58, 31 messages later than
+        where they happened (the user, 2026-12-07)."""
+        if cut < 1:
+            return
+
+        def moved(n: int, row: tuple[Any, ...]) -> tuple[Any, ...]:
+            at = row[2]
+            if n < head or at < 0:
+                return row
+            return (*row[:2], at - cut + 1, *row[3:])
+
+        self.lines = [moved(n, row) for n, row in enumerate(self.lines) if not (n >= head and 0 <= row[2] < cut)]
 
     def clear_screen(self) -> None:
         """A fresh page, nothing lost: the cursor to the bottom row and one newline per screen
@@ -829,6 +852,18 @@ class Printer:
                 self._keep(self._c(self.theme.warn_code, f"  ⚡ auto-denied: {ev.reason}"), dim=False, kind=WARN)
             elif not ev.allowed:
                 self._keep(self._c(self.theme.dim_code, f"  [denied] {ev.reason}"), dim=True)
+        elif isinstance(ev, QuestionRequest):
+            self._flush_text()
+            answer = ""
+            if self.question is None:  # no menu here (a one-shot, a pipe): what was asked is said, and nobody could be asked
+                self._line(self._c(_BOLD, f"  ? {safe_text(ev.spec.question)}"))
+                for n, option in enumerate(ev.spec.options, 1):
+                    self._line(self._c(self.theme.dim_code, f"  {n} · {safe_text(option.label)} — {safe_text(option.description)}"))
+                self._line(self._c(self.theme.dim_code, "  [no menu here — the default is taken, else not answered]"))
+            else:
+                answer = await self.question(ev)
+            if not ev.future.done():
+                ev.future.set_result(answer)
         elif isinstance(ev, ToolCallFinished):
             self._recolor(ev.id, ev.is_error)
             self._result_rows(ev.preview.split("\n"), ev.is_error, ev.truncated)  # a summary of two lines: two rows

@@ -15,8 +15,18 @@ from conftest import Call, Fail, FakeProvider, FakeTool, Say, retryable
 
 from metro.app import Runtime, build_runtime
 from metro.config import Config
-from metro.telegram_ui import Bus, MCPBus, TelegramFrontend, TelegramInbox, unwrap_quote
-from metro.types import ToolUseBlock
+from metro.telegram_ui import (
+    Bus,
+    BusError,
+    MCPBus,
+    TelegramFrontend,
+    TelegramInbox,
+    question_answer,
+    question_done,
+    question_post,
+    unwrap_quote,
+)
+from metro.types import QuestionOption, QuestionSpec, ToolUseBlock
 
 CHAT = "4242"
 
@@ -29,6 +39,9 @@ class FakeBus(Bus):
         self.edits: list[tuple[int, str]] = []
         self.cleared: list[bool] = []  # per edit: whether the keyboard was to go
         self.asks: list[tuple[str, list[tuple[str, str]]]] = []
+        self.ask_flags: list[tuple[bool, bool]] = []  # per ask: (a button a row, a typed reply awaited)
+        self.ask_ids: list[int] = []  # per ask: the message's id — what a reply to it names
+        self.no_force_reply = False  # a daemon from before the flag: the call is refused
         self.answers: list[tuple[str, str | None]] = []
         self.pulses: list[int] = []
         self.next_id = 100
@@ -59,9 +72,13 @@ class FakeBus(Bus):
         self.cleared.append(clear_keyboard)
         return True
 
-    async def ask(self, text: str, buttons: list[tuple[str, str]]) -> int:
+    async def ask(self, text: str, buttons: list[tuple[str, str]], *, one_a_row: bool = False, force_reply: bool = False) -> int:
+        if force_reply and self.no_force_reply:
+            raise BusError("error: unexpected argument force_reply")
         self.next_id += 1
         self.asks.append((text, buttons))
+        self.ask_flags.append((one_a_row, force_reply))
+        self.ask_ids.append(self.next_id)
         return self.next_id
 
     async def answer(self, callback_id: str, text: str | None = None) -> None:
@@ -70,8 +87,11 @@ class FakeBus(Bus):
     async def pulse(self, seconds: int) -> None:
         self.pulses.append(seconds)
 
-    def push_message(self, text: str, chat: str = CHAT) -> None:
-        self.updates.put_nowait([{"kind": "message", "chat_id": chat, "message_id": 1, "text": text, "date": 0}])
+    def push_message(self, text: str, chat: str = CHAT, reply_to: int | None = None) -> None:
+        rec: dict[str, Any] = {"kind": "message", "chat_id": chat, "message_id": 1, "text": text, "date": 0}
+        if reply_to is not None:
+            rec["reply_to"] = reply_to  # what it replies to: the daemon's record carries it
+        self.updates.put_nowait([rec])
 
     def push_callback(self, data: str, chat: str = CHAT) -> None:
         self.updates.put_nowait(
@@ -261,6 +281,141 @@ async def test_stop_cancels_a_running_turn(tmp_path: Path) -> None:
     assert "cancelling the running turn" in h.bus.texts() and "never" not in h.bus.texts()
     assert h.runtimes[0].loop.messages[-1].tool_results()[0].is_error
     await h.stop()
+
+
+QUESTION = {
+    "question": "Which design?",
+    "options": [
+        {"label": "Unbounded", "description": "waits for the user"},
+        {"label": "Bounded", "description": "300 s, then the default"},
+    ],
+    "default": "Unbounded",
+}
+
+
+def _answers(h: Harness) -> list[tuple[str, bool]]:
+    """Every tool result of the session so far: (content, is_error)."""
+    return [(b.content, b.is_error) for m in h.runtimes[0].loop.messages for b in m.tool_results()]
+
+
+def _cid(h: Harness, ask: int = -1) -> str:
+    """The call id a posted question's buttons name."""
+    return h.bus.asks[ask][1][0][1].split(":", 1)[1]
+
+
+def _question_edit(h: Harness, ask: int = -1) -> tuple[str, bool]:
+    """The last edit of a posted question's message: (text, whether its keyboard was to go). The turn's
+    status receipt is edited after it, so "the last edit" is not it."""
+    msg = h.bus.ask_ids[ask]
+    i = max(i for i, (m, _) in enumerate(h.bus.edits) if m == msg)
+    return h.bus.edits[i][1], h.bus.cleared[i]
+
+
+async def test_a_question_is_a_keyboard_and_a_tap_answers_it(tmp_path: Path) -> None:
+    """The Question tool in the chat: the sentence, the options (`●` the recommended one), and a button
+    an option, `⌨ Type something`, `✕ Skip`. An option's tap is the answer and Skip a dismissal — the
+    tool's results — and the message ends as the record of what was chosen, its keyboard gone."""
+    script = [Call("Question", QUESTION), Say("first answer"), Call("Question", QUESTION), Say("second answer")]
+    h = await Harness(tmp_path, script).start()
+    h.bus.push_message("go")
+    await wait_until(lambda: len(h.bus.asks) == 1)
+    text, buttons = h.bus.asks[0]
+    assert text == "❓ Which design?\n● Unbounded — waits for the user\n○ Bounded — 300 s, then the default"
+    cid = _cid(h)
+    assert buttons == [
+        ("● Unbounded", f"0:{cid}"),
+        ("Bounded", f"1:{cid}"),
+        ("⌨ Type something", f"type:{cid}"),
+        ("✕ Skip", f"skip:{cid}"),
+    ]
+    assert h.bus.ask_flags[0] == (True, False)  # a menu: each button its own row
+    h.bus.push_callback(f"1:{cid}")
+    await wait_until(lambda: "first answer" in h.bus.texts())
+    assert _answers(h) == [("Bounded", False)] and h.bus.answers[-1] == ("cb1", "Bounded")  # the toast: the button's text
+    assert _question_edit(h) == ("❓ Which design?\n→ Bounded", True)
+    h.bus.push_message("next")
+    await wait_until(lambda: len(h.bus.asks) == 2)
+    h.bus.push_callback(f"skip:{_cid(h)}")
+    await wait_until(lambda: "second answer" in h.bus.texts())
+    assert _answers(h) == [("Bounded", False), ("the user dismissed the question", True)]
+    assert _question_edit(h, 1) == ("❓ Which design?\n→ skipped", True)
+    await h.stop()
+
+
+async def test_type_something_awaits_a_typed_reply_and_the_keyboard_still_answers(tmp_path: Path) -> None:
+    """`⌨ Type something`: a second message awaits the reply, and the reply to it is the answer,
+    verbatim — never the next prompt. The keyboard stays meanwhile: an option tapped instead is the
+    answer. A daemon that cannot post the reply message (one from before the flag): the question's own
+    message is the one to reply to."""
+    script = [
+        Call("Question", QUESTION),
+        Say("first answer"),
+        Call("Question", QUESTION),
+        Say("second answer"),
+        Call("Question", QUESTION),
+        Say("third answer"),
+    ]
+    h = await Harness(tmp_path, script).start()
+    h.bus.push_message("go")
+    await wait_until(lambda: len(h.bus.asks) == 1)
+    h.bus.push_callback(f"type:{_cid(h)}")
+    await wait_until(lambda: len(h.bus.asks) == 2)
+    assert h.bus.asks[1] == ("❓ Which design?\n⌨ Type your answer:", []) and h.bus.ask_flags[1] == (False, True)
+    h.bus.push_message("my own words", reply_to=h.bus.ask_ids[1])
+    await wait_until(lambda: "first answer" in h.bus.texts())
+    assert _answers(h) == [("my own words", False)] and _question_edit(h, 0) == ("❓ Which design?\n→ `my own words`", True)
+    # the keyboard outlived `Type something`: an option tapped while the reply is awaited
+    h.bus.push_message("next")
+    await wait_until(lambda: len(h.bus.asks) == 3)
+    h.bus.push_callback(f"type:{_cid(h)}")
+    await wait_until(lambda: len(h.bus.asks) == 4)
+    h.bus.push_callback(f"1:{_cid(h, 2)}")
+    await wait_until(lambda: "second answer" in h.bus.texts())
+    assert _answers(h)[-1] == ("Bounded", False) and _question_edit(h, 2) == ("❓ Which design?\n→ Bounded", True)
+    # a daemon from before the flag: the reply message cannot go out — the question's own is replied to
+    h.bus.no_force_reply = True
+    h.bus.push_message("then")
+    await wait_until(lambda: len(h.bus.asks) == 5)
+    h.bus.push_callback(f"type:{_cid(h, 4)}")
+    await wait_until(lambda: any("reply to this message" in t for _, t in h.bus.edits))
+    h.bus.push_message("42", reply_to=h.bus.ask_ids[4])
+    await wait_until(lambda: "third answer" in h.bus.texts())
+    assert _answers(h)[-1] == ("42", False) and _question_edit(h, 4) == ("❓ Which design?\n→ `42`", True)
+    state = h.frontend.chats[CHAT]
+    assert not state.typing and not state.pending and not state.menus  # nothing left waiting
+    assert not any(t.startswith("✗") for t in h.bus.texts())  # the replies were answers: no turn ran on them
+    await h.stop()
+
+
+async def test_stop_under_an_open_question_cancels_it_and_leaves_nothing_waiting(tmp_path: Path) -> None:
+    """`/stop` cancels the turn the question waits in — typed into the reply bar too, a command is a
+    command, never the answer — and the question's tables are empty after it."""
+    h = await Harness(tmp_path, [Call("Question", QUESTION), Say("never")]).start()
+    h.bus.push_message("go")
+    await wait_until(lambda: len(h.bus.asks) == 1)
+    h.bus.push_callback(f"type:{_cid(h)}")
+    await wait_until(lambda: len(h.bus.asks) == 2)
+    state = h.frontend.chats[CHAT]
+    assert len(state.typing) == 1 and list(state.pending) == [_cid(h, 0)]
+    h.bus.push_message("/stop", reply_to=h.bus.ask_ids[1])
+    await wait_until(lambda: "cancelling the running turn" in h.bus.texts())
+    await wait_until(lambda: not state.pending and not state.typing and not state.menus)
+    assert "never" not in h.bus.texts() and h.runtimes[0].loop.messages[-1].tool_results()[0].is_error
+    await h.stop()
+
+
+def test_the_question_s_chat_text_and_taps() -> None:
+    spec = QuestionSpec.from_args(QUESTION)
+    assert spec is not None
+    assert [label for label, _ in question_post(spec, "c1")[1]] == ["● Unbounded", "Bounded", "⌨ Type something", "✕ Skip"]
+    assert [data for _, data in question_post(spec, "c1")[1]] == ["0:c1", "1:c1", "type:c1", "skip:c1"]
+    assert question_answer(spec, "0") == "Unbounded" and question_answer(spec, "1") == "Bounded"
+    assert question_answer(spec, "skip") is None and question_answer(spec, "7") is None  # a keyboard that outlived its message
+    assert question_done(spec, "Bounded") == "❓ Which design?\n→ Bounded"
+    assert question_done(spec, "two lines\n`second`") == "❓ Which design?\n→ `two lines` …"
+    assert question_done(spec, None) == "❓ Which design?\n→ skipped" and "nobody could be asked" in question_done(spec, "")
+    bare = QuestionSpec("Which?", [QuestionOption("a", ""), QuestionOption("b", "")])
+    assert question_post(bare, "c")[0] == "❓ Which?\n○ a\n○ b"  # no recommended one: no ● anywhere
 
 
 async def test_commands_and_safety(tmp_path: Path) -> None:
@@ -688,9 +843,11 @@ async def test_the_inbox_hands_messages_and_callbacks_to_the_repl_and_takes_noth
 
 
 async def test_the_inbox_hands_a_tap_to_the_repl_while_a_turn_runs() -> None:
-    """A busy heartbeat brings back the turn's own tap — the ask waits on it — and nothing else: a
-    message in that answer is never an input (the turn is not reading it). Until 2026-12-04 the
-    inbox took nothing while busy, so a Telegram turn's ask waited on a tap that could not arrive."""
+    """A busy heartbeat brings back the turn's own tap — the ask waits on it; a message in that answer
+    is the next input: never a prompt under the turn, and never lost. Until 2026-12-04 the inbox took
+    nothing while busy, so a Telegram turn's ask waited on a tap that could not arrive; until 2026-12-07
+    it dropped such a message — the daemon hands a busy session only the reply to a message that awaits
+    one, and has taken it off its queue: what `on_message` leaves is the REPL's next input."""
     mcp = FakeMCP([[{"kind": "message", "text": "later"}, {"kind": "callback", "data": "allow:toolu_1", "callback_id": "cb9"}]])
     inputs: list[str] = []
     callbacks: list[dict[str, Any]] = []
@@ -704,7 +861,8 @@ async def test_the_inbox_hands_a_tap_to_the_repl_while_a_turn_runs() -> None:
     inbox.start()
     try:
         await asyncio.wait_for(tapped.wait(), 5)
-        assert [c["data"] for c in callbacks] == ["allow:toolu_1"] and inputs == []
+        assert [c["data"] for c in callbacks] == ["allow:toolu_1"]
+        assert inputs == ["later"]  # the next input: the REPL runs it once the turn is over
         assert mcp.calls[0] == _poll(inbox, poll_seconds=0.01, busy=True)  # a long poll of one pulse
     finally:
         inbox.stop()
@@ -880,6 +1038,47 @@ async def test_the_inbox_never_waits_behind_a_call_in_flight_on_the_turn_s_clien
     own = await on_own_client()
     assert own < 0.2, own  # its own connection: the tap is taken at once
     assert shared > 0.3, shared  # on the turn's client it waited behind the 0.4 s call — the bug
+
+
+async def test_a_busy_heartbeat_hands_over_taps_and_the_replies_to_a_message_that_awaits_one() -> None:
+    """Under a turn the daemon hands a busy session its taps and the reply to a message that awaits one
+    (the Question tool's `Type something`, 2026-12-07) — and both heartbeat paths dropped every message
+    record, so a typed answer never reached the REPL. A message goes to `on_message`: taken, it is the
+    question's; left (a `/command`, a reply whose question is gone), it is the next input, like any
+    message — never lost."""
+    import json
+
+    from metro.types import ToolOutput
+
+    taps: list[dict[str, Any]] = []
+    inputs: list[str] = []
+
+    class M:
+        def __init__(self) -> None:
+            self.records = [
+                {"kind": "callback", "data": "1:c1", "callback_id": "cb"},
+                {"kind": "message", "text": "my answer", "reply_to": 102},
+                {"kind": "message", "text": "/stop", "reply_to": 102},
+                {"kind": "message", "text": "later"},
+            ]
+
+        async def call(self, server: str, name: str, args: dict[str, Any]) -> Any:
+            out, self.records = self.records, []
+            return ToolOutput(json.dumps(out))
+
+    def the_answer(rec: dict[str, Any]) -> bool:
+        return rec.get("reply_to") == 102 and not rec["text"].startswith("/")
+
+    inbox = TelegramInbox(
+        M(), "S", on_input=inputs.append, on_callback=taps.append, on_message=the_answer, busy=lambda: True, pulse_seconds=0.01
+    )
+    inbox.start()
+    try:
+        await wait_until(lambda: taps and "later" in inputs, limit=5)
+    finally:
+        inbox.stop()
+    assert taps == [{"kind": "callback", "data": "1:c1", "callback_id": "cb"}]
+    assert inputs == ["/stop", "later"]
 
 
 async def test_the_inbox_reopens_a_dead_client_and_polls_again() -> None:

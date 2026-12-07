@@ -14,7 +14,7 @@ from pathlib import Path
 from textwrap import dedent
 from typing import Any, Protocol, runtime_checkable
 
-from metro.types import ToolOutput, ToolSpec
+from metro.types import QuestionSpec, ToolOutput, ToolSpec
 
 _LINE = re.compile(r"[^\n\r]*\S[^\n\r]*")  # a non-blank line
 
@@ -170,6 +170,14 @@ def always_asks(tool: Tool, args: dict[str, Any]) -> bool:
     explicit allow rule (`allow_tools`) may still stand over it: that is the user's own writing."""
     fn = getattr(tool, "always_asks", None)
     return bool(fn(args)) if callable(fn) else False
+
+
+def asks_question(tool: Tool, args: dict[str, Any]) -> QuestionSpec | None:
+    """Does this *call* ask the user a question? A tool declares it with `question(args)`, as `Git`
+    declares its read-only operations (`read_only_call`): the loop asks before the step's other tools
+    begin, and a sub-agent is not offered a tool that has it — never a tool named for it."""
+    fn = getattr(tool, "question", None)
+    return fn(args) if callable(fn) and isinstance(args, dict) else None
 
 
 class ReadOnlyView:

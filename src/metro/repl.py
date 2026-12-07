@@ -87,7 +87,7 @@ from metro.session import SessionError, find_session, format_usage, list_session
 from metro.sound import ATTENDED_S, PLAY_TIMEOUT_S, muted, play, set_muted
 from metro.status import StatusModel, human_tokens, render_toolbar, split_activity
 from metro.telegram_api import code_span
-from metro.telegram_ui import MCPBus, TelegramInbox, telegram_daemon_url
+from metro.telegram_ui import MCPBus, TelegramInbox, question_answer, question_done, question_post, question_reply, telegram_daemon_url
 from metro.text import cut, cwidth, display_tool_name, safe_text
 from metro.theme import BUILT_INS, theme_from_file
 from metro.tools.agent import SubAgent
@@ -105,9 +105,11 @@ from metro.transcript import (
     viewer_style,
 )
 from metro.types import (
+    CompactionFinished,
     LoopError,
     Message,
     PermissionRequest,
+    QuestionRequest,
     RetryScheduled,
     Role,
     TextBlock,
@@ -119,7 +121,18 @@ from metro.types import (
     UserInjected,
 )
 from metro.viewer import ViewerCache, show_transcript
-from metro.widgets import ANSWER_ROWS, agents_menu, answer_box, effort_slider
+from metro.widgets import (
+    ANSWER_ROWS,
+    QUESTION_HINT,
+    QUESTION_ROWS,
+    TYPED_HINT,
+    TYPING_HINT,
+    agents_menu,
+    answer_box,
+    effort_slider,
+    page_window,
+    question_box,
+)
 
 _EXIT = object()
 _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
@@ -362,6 +375,7 @@ class Repl:
         self.printer = Printer(
             out,
             ask=self._ask,
+            question=self._ask_question,
             context_limit=pc.context_limit,
             code_theme=cfg.code_theme,
             theme=cfg.theme,
@@ -374,6 +388,11 @@ class Repl:
         )
         self.printer.tool_names = frozenset(self.rt.loop.tools.names())  # a tool named in prose wears the tool colour
         self.pending: PermissionRequest | None = None
+        self.question: QuestionRequest | None = None  # the Question tool's open menu, one at a time (`_ask_question`)
+        self.question_pick = 0  # its picked row: an index into the options; past the last, `Type something`
+        self.question_typing = False  # Enter chose `Type something`: the line is the answer field, digits included
+        self.question_first = 0  # the first option row shown (↑/↓ past `QUESTION_ROWS`)
+        self._question_draft = ""  # the line's own text while a question is open, back in it after
         self.turn_task: asyncio.Task | None = None
         self.in_shell = False  # a `! command` is running: the turn task is not the loop's yet
         self.btw_tasks: set[asyncio.Task[None]] = set()  # side questions beside a turn
@@ -387,6 +406,9 @@ class Repl:
         self.inbox_bus_factory: Callable[[], MCPBus] = lambda: MCPBus(url=telegram_daemon_url(self.cfg, self.cwd))  # the tests replace it
         self._telegram_ask: PermissionRequest | None = None  # the ask waiting for a tap (one at a time)
         self._telegram_ask_msg = ""  # its message id in the chat, for the decision edit
+        self._telegram_question: QuestionRequest | None = None  # the question whose menu is in the chat (one at a time)
+        self._telegram_question_msg = ""  # its message id, edited to the answer
+        self._telegram_typing_msg = ""  # the message that awaits a typed reply (`Type something`), "" until one is posted
         self._telegram_models_msg = ""  # the chat's model picker, its message id for the `→ <id>` edit
         self._telegram_taken: list[str] = []  # Telegram messages the inbox took and the loop has not run: the next turn each
         self._quit_at = 0.0  # the first quit key on an empty prompt: a warning, not an exit
@@ -752,6 +774,40 @@ class Repl:
             def _answer(event: Any, value: str = value) -> None:
                 self._answer(value)
 
+        # the Question tool's menu (`Repl._ask_question`): rows right above the input, the line under it
+        # the answer field. Picking — nothing typed: ↑/↓ and a digit move the pick (`0` is `Type
+        # something`), Enter takes it, Esc skips. Text typed is the answer and Enter sends it; a line
+        # starting with `/` or `!` is a command, as ever, and is not intercepted
+        question = Condition(lambda: self.question is not None) & plain & ~btw
+        picking = question & Condition(self._question_picking)
+        typed = question & ~Condition(self._question_picking) & ~Condition(self._question_command)
+
+        @kb.add("down", filter=picking)
+        def _question_down(event: Any) -> None:
+            self._question_move(1)
+
+        @kb.add("up", filter=picking)
+        def _question_up(event: Any) -> None:
+            self._question_move(-1)
+
+        for digit in "1234567890":
+
+            @kb.add(digit, filter=picking)
+            def _question_digit(event: Any, digit: str = digit) -> None:
+                self._question_goto(len(self.question.spec.options) if digit == "0" else int(digit) - 1)
+
+        @kb.add("enter", filter=picking)
+        def _question_choose(event: Any) -> None:
+            self._question_enter()
+
+        @kb.add("enter", filter=typed)
+        def _question_typed(event: Any) -> None:
+            self._question_send()
+
+        @kb.add("escape", filter=question & Condition(lambda: not self.pt.default_buffer.text))
+        def _question_skip(event: Any) -> None:
+            self._question_escape()
+
         return kb
 
     # -- plumbing -------------------------------------------------------------------------
@@ -795,6 +851,11 @@ class Repl:
             question = self.printer.theme.warn_style  # a prompt_toolkit style string, not ANSI
             policy = self.rt.loop.permissions
             rows.append((question, f"  Allow? [y]es [n]o {always_choice(policy, self.pending.call)}\n"))
+        if self.question is not None:  # the Question tool's menu: a box of rows above the line, which is its answer field
+            text = self.pt.default_buffer.text
+            hint = TYPED_HINT if text else TYPING_HINT if self.question_typing else QUESTION_HINT
+            box = question_box(self.question.spec, self.question_pick, self.question_first, self.printer.theme.dim, width=width, hint=hint)
+            rows.extend((*box, ("", "\n")))
         if not rows:
             return GLYPH
         return [*rows, ("", GLYPH)]
@@ -1550,6 +1611,131 @@ class Repl:
             self.model.set_activity(None)
         self._invalidate()
 
+    # -- the Question tool's menu ---------------------------------------------------------------------
+
+    def _prompt_live(self) -> bool:
+        """A prompt is up and has not returned: what is on the line is the user's draft. After Enter the
+        accepted text stays in the buffer an instant — a prompt typed mid-turn is on its way into the loop
+        (`_submit_during_turn`), not a draft to put back; `app.future` is the prompt's."""
+        app = getattr(self.pt, "app", None)
+        return app is not None and app.is_running and app.future is not None and not app.future.done()
+
+    async def _ask_question(self, req: QuestionRequest) -> str | None:
+        """The chat gets the menu when the inbox is on (`_post_telegram_question`) and the terminal when
+        there is one (`_ask_question_here`) — a Telegram-origin turn's included: as the asks go both
+        ways ("report to tg"). Whoever answers first wins: the one future resolves, the other side's menu
+        closes with a row saying what answered it, and the chat's message is edited to the choice. `""`
+        only where nobody could be asked."""
+        to_chat = self.telegram is not None and self.rt.mcp is not None
+        posted = asyncio.ensure_future(self._post_telegram_question(req)) if to_chat else None
+        try:
+            return await self._ask_question_here(req)
+        finally:
+            if posted is not None:
+                await posted  # the message is out: edited to the answer below, whatever resolved it
+                await self._close_telegram_question(req)
+
+    async def _ask_question_here(self, req: QuestionRequest) -> str | None:
+        """The terminal's menu: a box right above the input, and the line under it is the answer field
+        (`_prompt_message`, the `question` bindings): the line's own text waits in `_question_draft`
+        and is back when the question is over. The future is the loop's, whichever way the wait ended:
+        an option's label or the typed text; None = skipped; "" = nobody could be asked — no terminal
+        to ask on."""
+        if not sys.stdin.isatty():
+            return ""  # no terminal: nobody could be asked on this side
+        labels = [o.label for o in req.spec.options]
+        self.question, self.question_typing, self.question_first = req, False, 0
+        self.question_pick = labels.index(req.spec.default) if req.spec.default in labels else 0
+        buf = self.pt.default_buffer
+        self._question_draft = ""
+        if self._prompt_live():
+            self._question_draft, buf.text = buf.text, ""  # the line is the answer field: its own text waits
+        self._invalidate()
+        self._cue("ask")
+        try:
+            return await req.future
+        finally:
+            self._question_close()
+
+    def _question_close(self) -> None:
+        """The question is over — answered, skipped, or its turn cancelled: the line's own text is back,
+        in the live prompt or as the draft the next one opens with."""
+        self.question, self.question_typing = None, False
+        text, self._question_draft = self._question_draft, ""
+        if text:
+            # answered from elsewhere under a half-typed line: the line keeps what is on it
+            if self._prompt_live():
+                if not self.pt.default_buffer.text:
+                    self.pt.default_buffer.text = text
+            else:
+                self._draft = text
+        self._invalidate()
+
+    def _question_picking(self) -> bool:
+        """The menu has the keys: nothing on the line, and Enter has not chosen `Type something`."""
+        return not self.question_typing and not self.pt.default_buffer.text
+
+    def _question_command(self) -> bool:
+        """What is on the line is a `/command` or `! shell`, not an answer: Enter dispatches it as ever."""
+        return self.pt.default_buffer.text.lstrip().startswith(("/", "!"))
+
+    def _question_scroll(self) -> None:
+        """The picked row is on the page (`page_window`, as the box pages its rows)."""
+        top, last = page_window(len(self.question.spec.options), self.question_first, QUESTION_ROWS - 1)  # the type row takes the last
+        if self.question_pick < last and not top <= self.question_pick < last:
+            self.question_first = self.question_pick if self.question_pick >= last else max(0, self.question_pick - QUESTION_ROWS + 2)
+
+    def _question_move(self, delta: int) -> None:
+        """↑/↓: the pick moves, off one end onto the other (the last row is `Type something`)."""
+        if self.question is None:
+            return
+        self.question_pick = (self.question_pick + delta) % (len(self.question.spec.options) + 1)
+        self._question_scroll()
+        self._invalidate()
+
+    def _question_goto(self, index: int) -> None:
+        """A digit: option `n` is the row `n - 1`, `0` the `Type something` row; one past the last option
+        does nothing."""
+        if self.question is None or not 0 <= index <= len(self.question.spec.options):
+            return
+        self.question_pick = index
+        self._question_scroll()
+        self._invalidate()
+
+    def _question_enter(self) -> None:
+        """Enter on an option: its label is the answer. On `Type something`: the line under the box is the
+        answer field from now on, so a digit goes to it and not to the pick."""
+        if self.question is None:
+            return
+        if self.question_pick < len(self.question.spec.options):
+            self._question_resolve(self.question.spec.options[self.question_pick].label)
+        else:
+            self.question_typing = True
+            self._invalidate()
+
+    def _question_send(self) -> None:
+        """Enter with an answer on the line: the text is the answer, verbatim — and it leaves the line,
+        which is the prompt's again (the text typed before the question comes back to it)."""
+        buf = self.pt.default_buffer
+        text = buf.text
+        buf.text = ""
+        self._question_resolve(text.strip())
+
+    def _question_escape(self) -> None:
+        """Esc with nothing typed: on the line (`Type something`) it is back to the menu; else the
+        question is skipped — an error result, and the model decides and says so."""
+        if self.question_typing:
+            self.question_typing = False
+            self._invalidate()
+        else:
+            self._question_resolve(None)
+
+    def _question_resolve(self, answer: str | None) -> None:
+        req, self.question = self.question, None
+        if req is not None and not req.future.done():
+            req.future.set_result(answer)
+        self._invalidate()
+
     # -- lifecycle ------------------------------------------------------------------------
 
     async def run(self) -> int:
@@ -1690,6 +1876,7 @@ class Repl:
             busy=self._telegram_busy,
             on_input=self._telegram_input,
             on_callback=self._telegram_callback,
+            on_message=self._telegram_reply,
         )
         self.telegram_bus = bus
         bus.session = self.rt.session.id
@@ -1737,8 +1924,8 @@ class Repl:
 
     def _telegram_callback(self, rec: dict[str, Any]) -> None:
         """A tap on a permission ask's button (`<decision>:<call id>`): the ask's future resolves; a tap
-        on the model picker's (`model:<id>`): the model is set. The daemon is answered either way so
-        the tap shows its toast."""
+        on the model picker's (`model:<id>`): the model is set; on a question's menu: it is answered
+        (`_telegram_tap_question`). The daemon is answered either way so the tap shows its toast."""
         data = str(rec.get("data") or "")
         if data.startswith("model:"):
             task = asyncio.ensure_future(self._telegram_pick_model(rec))
@@ -1746,6 +1933,9 @@ class Repl:
             task.add_done_callback(self._tasks.discard)
             return
         action, _, call_id = data.partition(":")
+        if (question := self.pending_question_for(call_id)) is not None:
+            self._telegram_tap_question(rec, question, action)
+            return
         req = self.pending_ask_for(call_id)
         mcp = self.rt.mcp
         if mcp is not None and rec.get("callback_id"):
@@ -1792,6 +1982,109 @@ class Repl:
     def pending_ask_for(self, call_id: str) -> PermissionRequest | None:
         req = self._telegram_ask
         return req if req is not None and req.call.id == call_id else None
+
+    def pending_question_for(self, call_id: str) -> QuestionRequest | None:
+        """The open question a tap's `<row>:<call id>` names, if it is still waiting."""
+        req = self._telegram_question
+        return req if req is not None and req.call.id == call_id and not req.future.done() else None
+
+    async def _post_telegram_question(self, req: QuestionRequest) -> None:
+        """The question's menu to the chat (`question_post`): a button an option, `Type something`, Skip;
+        the message id is kept for `_close_telegram_question`, a tap names the call
+        (`_telegram_callback`)."""
+        mcp = self.rt.mcp
+        assert mcp is not None
+        text, buttons = question_post(req.spec, req.call.id)
+        self._telegram_question, self._telegram_typing_msg = req, ""
+        if self.turn_origin == "telegram":
+            self.model.set_activity("waiting for an answer — Telegram or here")
+            self._invalidate()
+        out = await mcp.call(
+            "telegram",
+            "ask_permission",
+            {"text": text, "buttons": [list(b) for b in buttons], "session": self.rt.session.id, "one_a_row": True},
+        )
+        self._telegram_question_msg = out.content.strip() if not out.is_error else ""
+
+    def _telegram_tap_question(self, rec: dict[str, Any], req: QuestionRequest, action: str) -> None:
+        """A tap on the chat's menu: an option is the answer, `skip` a dismissal — the terminal's box closes
+        with a row saying what answered it — and `type` posts the message that awaits a typed reply
+        (`_post_telegram_typing`), both menus open meanwhile. The toast is the button's own text."""
+        labels = {str(n): o.label for n, o in enumerate(req.spec.options)} | {"type": "⌨ Type something", "skip": "✕ Skip"}
+        mcp = self.rt.mcp
+        if mcp is not None and rec.get("callback_id"):
+            task = asyncio.ensure_future(
+                mcp.call("telegram", "answer_callback", {"callback_id": rec["callback_id"], "text": labels.get(action, action)})
+            )
+            self._tasks.add(task)  # the toast: fire-and-forget, but kept so it is not garbage-collected mid-flight
+            task.add_done_callback(self._tasks.discard)
+        if action == "type":
+            task = asyncio.ensure_future(self._post_telegram_typing(req))
+            self._tasks.add(task)
+            task.add_done_callback(self._tasks.discard)
+            return
+        answer = question_answer(req.spec, action)  # None: skip, or a row that names no option
+        self._question_answered(req, answer, "  → skipped via Telegram" if answer is None else f"  → {answer} via Telegram")
+
+    def _question_answered(self, req: QuestionRequest, answer: str | None, note: str) -> None:
+        """The chat answered: the future resolves, and the terminal's box closes with it — a kept row says
+        what answered it, as a tap on an ask does."""
+        self.printer.note(note)
+        if self.question is req:
+            self._question_resolve(answer)
+        elif not req.future.done():
+            req.future.set_result(answer)
+
+    async def _post_telegram_typing(self, req: QuestionRequest) -> None:
+        """`Type something` was tapped: a message that awaits a typed reply goes out (`force_reply`), and the
+        reply to it is the answer (`_telegram_reply`). The menus stay open: an option tapped meanwhile
+        answers too, and this message is edited to the choice with the question's."""
+        mcp = self.rt.mcp
+        if mcp is None:
+            return
+        out = await mcp.call(
+            "telegram",
+            "ask_permission",
+            {"text": question_reply(req.spec), "buttons": [], "session": self.rt.session.id, "force_reply": True},
+        )
+        if not out.is_error and req is self._telegram_question:
+            self._telegram_typing_msg = out.content.strip()
+
+    def _telegram_reply(self, rec: dict[str, Any]) -> bool:
+        """A message the inbox brought under a turn, answering a message that awaits one: the typed answer
+        to the open question — True, and the inbox lets it be. Anything else (a `/command` or `! shell`, a
+        reply whose question is gone) is the next input, as any Telegram message under a turn is."""
+        req = self._telegram_question
+        if req is None or req.future.done() or not self._telegram_typing_msg:
+            return False
+        if str(rec.get("reply_to") or "") != self._telegram_typing_msg:
+            return False
+        text = str(rec.get("text") or "").strip()
+        if not text or text.startswith(("/", "!")):
+            return False
+        self._question_answered(req, text, f"  → {text.partition(chr(10))[0][:60]} via Telegram")
+        return True
+
+    async def _close_telegram_question(self, req: QuestionRequest) -> None:
+        """The question is over — answered from either side, skipped, or its turn cancelled: the chat's
+        message, and the one that awaited a typed reply, say what was chosen, their buttons gone."""
+        mcp = self.rt.mcp
+        assert mcp is not None
+        self._telegram_question = None
+        decided = req.future.done() and not req.future.cancelled()
+        text = question_done(req.spec, req.future.result()) if decided else f"❓ {req.spec.question}\n→ cancelled"
+        msgs = (self._telegram_question_msg, self._telegram_typing_msg)
+        self._telegram_question_msg = self._telegram_typing_msg = ""
+        for msg_id in msgs:
+            if msg_id.isdigit():
+                await mcp.call(
+                    "telegram",
+                    "edit_telegram",
+                    {"message_id": int(msg_id), "text": text, "clear_keyboard": True, "session": self.rt.session.id},
+                )
+        if self.turn_origin == "telegram":
+            self.model.set_activity(None)
+        self._invalidate()
 
     async def _prompt(self) -> str:
         if self.effort_pick is not None:
@@ -1862,6 +2155,15 @@ class Repl:
         self._convo_done = []
         self._echoed.clear()  # another list: nothing of this screen's is placed in it
         self._shell_at.clear()
+
+    def _compacted(self, ev: CompactionFinished) -> None:
+        """A compaction just cut the message list under the kept rows and the `!` marks (`_shell_at`) —
+        both name message indices, so both move with the messages (`Printer.refile`). Before the
+        Printer keeps the compaction's own row: that one is filed after the cut and does not move."""
+        cut = ev.summarized
+        self.printer.refile(cut, head=self._convo_head)
+        self._shell_at = {where - cut + 1 for where in self._shell_at if where >= cut}
+        self._convo_key = None
 
     def _anchor_head(self) -> None:
         """A transcript begins — at the start of `run`, behind `/clear`, `/resume` — and everything
@@ -2156,6 +2458,8 @@ class Repl:
         try:
             async for ev in loop.run_turn(text):
                 self.model.observe(ev, chars=loop.streamed_chars)  # the counts every front-end keeps
+                if isinstance(ev, CompactionFinished):
+                    self._compacted(ev)  # before the Printer keeps its row: filed after the cut, it does not move
                 if isinstance(ev, TurnFinished) and ev.cancelled:
                     self.exit_code = 130
                     self.turn_cancelled = True
@@ -2898,6 +3202,8 @@ class Repl:
         ticker = asyncio.create_task(self._ticker())  # the elapsed seconds and the summary's % tick
         try:
             async for ev in compactor.compact(self.rt.loop, focus=focus):
+                if isinstance(ev, CompactionFinished):
+                    self._compacted(ev)
                 await self.printer.handle(ev)
                 self.model.observe(ev)  # the % on the row while it streams, the cache gone after it
                 self._invalidate()

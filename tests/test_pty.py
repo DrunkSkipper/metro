@@ -80,6 +80,54 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
 
 
 @pytest.mark.slow
+def test_the_question_menu_is_rows_above_the_line_and_the_line_its_answer_field() -> None:
+    """The Question tool over the real key path (`child(mode="question")`, five turns): the box is rows
+    of the block right above the input — the sentence, `●` on the default, the pick in reverse video — a
+    digit picks and Enter takes the option; letters typed go to the line and Enter sends them; Esc with
+    nothing typed skips; `0` + Enter takes `Type something` and a digit goes to the line; a `/btw` on
+    the line is a command still. Each result sits under its call, under the options it chose between."""
+    shots: dict[str, Any] = _fixture().run_question(90, 22)
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    def box(shot: Any) -> list[str]:
+        return [r.strip().strip(" │") for r in rows(shot) if r.strip().startswith(("╭─", "│", "╰"))]
+
+    def picked(shot: Any) -> str:
+        """The row with reverse-video cells, stripped of its frame."""
+        return next(
+            "".join(c.data for c in cells.values()).strip(" │") for cells in shot.buffer.values() if any(c.reverse for c in cells.values())
+        )
+
+    asked = box(shots["asked"])
+    assert asked[0].startswith("╭─ ? ") and asked[1] == "Which design?"
+    assert asked[2] == "● 1 · Unbounded — waits for the user" and asked[3] == "2 · Bounded — 300 s, then the default"
+    assert asked[4] == "0 · Type something" and "↑/↓ or 1-9 pick · enter choose · esc skip" in asked[5]
+    assert picked(shots["asked"]) == "● 1 · Unbounded — waits for the user"  # the pick starts on the default
+    assert picked(shots["picked"]) == "2 · Bounded — 300 s, then the default"  # the digit 2 moved it
+    assert "› my own words" in rows(shots["typed"])  # noqa: RUF001 — the prompt glyph; the line under the box is the answer field
+    assert "enter send" in box(shots["line"])[5]  # `Type something` chosen: the hint says the line is the answer
+    assert "› 42" in rows(shots["typed digit"])  # noqa: RUF001 — the prompt glyph; a digit went to the line, not the pick
+    assert "side answer" in "\n".join(rows(shots["side"]))  # a /btw on the line ran beside the question
+    assert "esc skip" in "\n".join(rows(shots["question again"]))  # …which stayed open under the /btw box
+    first = rows(shots["first"])
+    call = first.index("● Question (Which design?)")
+    assert first[call + 1 : call + 4] == [
+        "    ● 1 · Unbounded — waits for the user",
+        "      2 · Bounded — 300 s, then the default",
+        "⎿ Bounded",
+    ]
+    for label, result in (
+        ("second", "⎿ my own words"),
+        ("third", "✗ the user dismissed the question"),
+        ("fourth", "⎿ 42"),
+        ("done", "⎿ after the side question"),
+    ):  # each in its own turn's snapshot: the window holds the last turns alone
+        assert result in "\n".join(rows(shots[label])), (label, result)
+
+
+@pytest.mark.slow
 def test_esc_is_normal_mode_at_once_and_esc_enter_accepts() -> None:
     """Regression: a binding that starts with Escape (`escape, enter` → a newline, meant for
     emacs) made prompt_toolkit hold every Esc back until the next key or its one-second prefix

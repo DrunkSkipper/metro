@@ -1,0 +1,168 @@
+"""The Question tool's contract with the loop: asked first, one at a time, the answer is the result."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from conftest import Call, Calls, FakeProvider, FakeTool, Say, collect, make_loop
+from prompt_toolkit.formatted_text import fragment_list_to_text
+
+from metro.tools import ToolContext, read_only_call
+from metro.tools.question import INVALID, Question
+from metro.types import (
+    DISMISSED,
+    NOT_ANSWERED,
+    Message,
+    QuestionRequest,
+    Role,
+    ToolResultBlock,
+    ToolUseBlock,
+    preview_of,
+    user_message,
+)
+
+SPEC = {
+    "question": "Which design?",
+    "options": [
+        {"label": "Unbounded", "description": "waits for the user"},
+        {"label": "Bounded", "description": "300 s, then the default"},
+    ],
+    "default": "Unbounded",
+}
+
+
+def answers(loop) -> list[ToolResultBlock]:
+    """The turn's tool results in order, as the model got them."""
+    return [b for m in loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+
+
+def test_the_box_keeps_the_sentence_whole_pages_the_options_and_ends_with_type_something() -> None:
+    """`question_box`: the sentence wraps and is never cut; the options page under it, `…` where rows
+    are cut; `0 · Type something` is always the last row, however long the list; `●` on the default, the
+    picked row in reverse video; every row of one width."""
+    from metro.types import QuestionOption, QuestionSpec
+    from metro.widgets import QUESTION_ROWS, question_box
+
+    spec = QuestionSpec(
+        "Which " + "very long question " * 12 + "?", [QuestionOption(f"option {n}", f"what {n} does") for n in range(1, 21)], "option 3"
+    )
+    frags = question_box(spec, 2, 0, "", width=64)
+    lines = fragment_list_to_text(frags).split("\n")
+    rows = [r.strip(" │") for r in lines]
+    assert len({len(r) for r in lines}) == 1 and len(lines[0]) <= 64  # one width, as wide as its widest row
+    first = rows.index("1 · option 1 — what 1 does")
+    assert first > 3 and " ".join(rows[1:first]) == spec.question  # the sentence, whole, over three rows or more
+    assert rows[first + 2] == "● 3 · option 3 — what 3 does" and rows[first + 8] == "9 · option 9 — what 9 does"
+    assert rows[first + QUESTION_ROWS - 2] == "…" and rows[first + QUESTION_ROWS - 1] == "0 · Type something"
+    assert "enter choose" in rows[-1]
+    assert [t for s, t in frags if s == "reverse"] == ["● 3 · option 3 — what 3 does"]  # the pick is the default
+    # the pick on the sixteenth: the page starts there, `…` above for the rows cut
+    rows = [r.strip(" │") for r in fragment_list_to_text(question_box(spec, 15, 15, "", width=64)).split("\n")]
+    assert rows[rows.index("…") + 1] == "16 · option 16 — what 16 does" and rows[-2] == "0 · Type something"
+    # an option longer than the box is cut with an ellipsis, the frame kept
+    long = QuestionSpec("Which?", [QuestionOption("x" * 200, ""), QuestionOption("short", "fits")])
+    text = fragment_list_to_text(question_box(long, 0, 0, "", width=40))
+    assert len({len(r) for r in text.split("\n")}) == 1 and "x" * 29 + "…" in text  # cut, the frame kept
+
+
+def test_the_transcript_lists_what_was_offered_under_the_call_and_the_result_under_it() -> None:
+    from metro.transcript import render_transcript_lines
+
+    msgs = [Message(Role.ASSISTANT, [ToolUseBlock("t1", "Question", SPEC)]), user_message(blocks=[ToolResultBlock("t1", "Bounded")])]
+    rows = [fragment_list_to_text(r) for r in render_transcript_lines(msgs)]
+    call = rows.index("● Question (Which design?)")
+    assert rows[call + 1 : call + 4] == [
+        "    ● 1 · Unbounded — waits for the user",
+        "      2 · Bounded — 300 s, then the default",
+        "⎿ Bounded",
+    ]
+
+
+async def test_a_question_is_asked_before_the_step_s_other_tools_start(tmp_path: Path) -> None:
+    slow = FakeTool("slow", is_read_only=True)
+    script = [Calls(("Question", SPEC), ("slow", {"text": "x"})), Say("done")]
+    loop = make_loop(FakeProvider(script), tmp_path, tools=[Question(), slow])
+    asked: list[QuestionRequest] = []
+    async for ev in loop.run_turn("go"):
+        if isinstance(ev, QuestionRequest):
+            assert slow.calls == []  # asked first: the sibling has not started
+            asked.append(ev)
+            ev.future.set_result("Bounded")
+    assert len(asked) == 1 and asked[0].spec.question == "Which design?" and asked[0].spec.default == "Unbounded"
+    assert [b.content for b in answers(loop)] == ["Bounded", "ok"]  # model order: the answer is the call's result
+    assert slow.calls == [{"text": "x"}]
+
+
+async def test_two_questions_are_asked_one_at_a_time_in_model_order(tmp_path: Path) -> None:
+    script = [Calls(("Question", SPEC), ("Question", {**SPEC, "question": "And the timeout?"})), Say("done")]
+    loop = make_loop(FakeProvider(script), tmp_path, tools=[Question()])
+    pending: list[QuestionRequest] = []
+    asked = 0
+    async for ev in loop.run_turn("go"):
+        if isinstance(ev, QuestionRequest):
+            assert not pending, "the second came before the first was answered"
+            pending.append(ev)
+            asked += 1
+            ev.future.set_result(f"answer {asked}")
+            pending.clear()
+    assert [b.content for b in answers(loop)] == ["answer 1", "answer 2"]
+
+
+async def test_a_typed_answer_that_is_no_option_is_the_result_verbatim(tmp_path: Path) -> None:
+    loop = make_loop(FakeProvider([Call("Question", SPEC), Say("done")]), tmp_path, tools=[Question()])
+    await collect(loop, "go", reply="unbounded, but say so in the footer")
+    (block,) = answers(loop)
+    assert block.content == "unbounded, but say so in the footer" and not block.is_error
+
+
+async def test_nobody_could_ask_takes_the_default_and_says_so(tmp_path: Path) -> None:
+    loop = make_loop(FakeProvider([Call("Question", SPEC), Say("done")]), tmp_path, tools=[Question()])
+    await collect(loop, "go", reply="")
+    (block,) = answers(loop)
+    assert block.content.startswith("Unbounded") and "the default" in block.content and not block.is_error
+
+
+async def test_nobody_could_ask_and_no_default_is_an_error(tmp_path: Path) -> None:
+    loop = make_loop(FakeProvider([Call("Question", {**SPEC, "default": None}), Say("done")]), tmp_path, tools=[Question()])
+    await collect(loop, "go")
+    (block,) = answers(loop)
+    assert block.is_error and block.content == NOT_ANSWERED
+
+
+async def test_a_dismissed_question_is_an_error(tmp_path: Path) -> None:
+    loop = make_loop(FakeProvider([Call("Question", SPEC), Say("done")]), tmp_path, tools=[Question()])
+    await collect(loop, "go", reply=None)
+    (block,) = answers(loop)
+    assert block.is_error and block.content == DISMISSED
+
+
+async def test_arguments_that_make_no_question_are_not_asked_and_say_why(tmp_path: Path) -> None:
+    loop = make_loop(FakeProvider([Call("Question", {**SPEC, "options": SPEC["options"][:1]}), Say("done")]), tmp_path, tools=[Question()])
+    events = await collect(loop, "go")
+    assert not [e for e in events if isinstance(e, QuestionRequest)]
+    (block,) = answers(loop)
+    assert block.is_error and block.content == INVALID
+
+
+async def test_the_tool_run_outside_the_loop_takes_the_default(tmp_path: Path) -> None:
+    out = await Question().run(SPEC, ToolContext(root=tmp_path))
+    assert out.content.startswith("Unbounded") and not out.is_error
+    bad = await Question().run({"question": "q"}, ToolContext(root=tmp_path))
+    assert bad.is_error and bad.content == INVALID
+
+
+def test_a_question_is_read_only_and_previews_as_its_sentence() -> None:
+    assert read_only_call(Question(), SPEC)
+    assert preview_of("Question", SPEC) == "Which design?"
+
+
+async def test_a_sub_agent_is_not_offered_the_tool(tmp_path: Path) -> None:
+    from test_agent import OUTER, ByPrompt, _runtime
+
+    script = [Call("Agent", {"description": "ask", "prompt": "try asking"}), Say("done")]
+    fake = ByPrompt(script, {"try asking": Say("nothing to ask with")})
+    rt = _runtime(tmp_path, fake)
+    assert "Question" in rt.loop.tools.names()
+    await collect(rt.loop, OUTER)
+    offered = [t.name for t in fake.inner_requests[0]["tools"]]
+    assert "Question" not in offered and "Read" in offered

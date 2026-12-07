@@ -159,7 +159,7 @@ class Compactor:
         record = dataclasses.asdict(result)
         record["usage"] = usage.to_dict()
         loop.session.append("compaction", **record)
-        yield CompactionFinished(before, after)
+        yield CompactionFinished(before, after, len(dropped))  # what was cut: the front-ends' filed rows move by it
 
     async def _summarize(self, loop, text: str, on_text: Callable[[str], None]) -> tuple[str, Usage]:
         model = self.fast_model or loop.fast_model

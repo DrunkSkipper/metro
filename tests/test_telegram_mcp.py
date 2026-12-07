@@ -240,6 +240,38 @@ async def test_poll_tools_filter_and_learn(tmp_path: Path, monkeypatch: pytest.M
         assert kb == [[{"text": "Allow", "callback_data": "allow"}, {"text": "Deny", "callback_data": "deny"}]]
         r = await client.call_tool("post_status", {"text": "⏳ glm · **turn 2**"})
         assert not r.is_error and fake.posts[-1][1]["text"] == "⏳ glm · <b>turn 2</b>"  # converted, no header
+        # a menu (`one_a_row`): each button its own row; a typed reply awaited (`force_reply`): no keyboard
+        r = await client.call_tool("ask_permission", {"text": "❓ Which?", "buttons": [["● A", "0:c1"], ["B", "1:c1"]], "one_a_row": True})
+        assert not r.is_error and [[b["text"] for b in row] for row in fake.posts[-1][1]["reply_markup"]["inline_keyboard"]] == [
+            ["● A"],
+            ["B"],
+        ]
+        r = await client.call_tool("ask_permission", {"text": "❓ Which?\n⌨ Type your answer:", "buttons": [], "force_reply": True})
+        assert not r.is_error and fake.posts[-1][1]["reply_markup"] == {"force_reply": True}
+    # a reply to a message of ours carries what it replies to — how a typed answer finds the question
+    fake3 = FakeTelegram(
+        updates=[
+            [
+                {
+                    "update_id": 30,
+                    "message": {
+                        "message_id": 3,
+                        "chat": {"id": 42},
+                        "from": {"id": 7},
+                        "text": "my answer",
+                        "date": 0,
+                        "reply_to_message": {"message_id": 101},
+                    },
+                }
+            ]
+        ]
+    )
+    server3, _ = tm.build_server(api=TelegramAPI("TOK", transport=fake3.transport), poll=True, allowed_chats=("42",))
+    async with Client(server3) as client:
+        r = await client.call_tool("poll_telegram", {"poll_seconds": 5})
+    assert json.loads(r.content[0].text) == [
+        {"kind": "message", "chat_id": "42", "message_id": 3, "text": "my answer", "date": 0, "reply_to": 101}
+    ]
     # explicit allow list: no learning, others dropped
     fake2 = FakeTelegram(updates=[[{"update_id": 1, "message": {"message_id": 1, "chat": {"id": 5}, "text": "x"}}]])
     server2, _ = tm.build_server(

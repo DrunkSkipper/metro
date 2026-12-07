@@ -31,7 +31,7 @@ from metro.prompts import (
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
 from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS, wire_messages
 from metro.session import SessionSink
-from metro.tools import Tool, ToolContext, ToolRegistry, read_only_call, summary_of, validate_args
+from metro.tools import Tool, ToolContext, ToolRegistry, asks_question, read_only_call, summary_of, validate_args
 from metro.types import (
     Allow,
     Ask,
@@ -46,6 +46,7 @@ from metro.types import (
     PermissionDecided,
     PermissionRequest,
     Prices,
+    QuestionRequest,
     RetryScheduled,
     Role,
     StepUsage,
@@ -692,6 +693,22 @@ class AgentLoop:
         (the permission classifier, a sub-agent): those requests never pass through `_stream`, so
         their usage is added here."""
         tools = [self.tools.get(c.name) for c in calls]
+        # questions first (`tools.asks_question`), one at a time in model order: nothing of the step
+        # that depends on an answer starts before it is given, and two are never on screen together
+        answered: dict[int, tuple[ToolOutput, float]] = {}
+        for i, (call, tool) in enumerate(zip(calls, tools, strict=True)):
+            spec = asks_question(tool, call.input) if tool is not None else None
+            if spec is None:
+                continue
+            fut: asyncio.Future[str | None] = asyncio.get_running_loop().create_future()
+            self._activity(f"waiting for an answer: {spec.question[:60]}")
+            start = time.monotonic()
+            try:
+                yield QuestionRequest(call, spec, fut)
+                answer = await fut
+            finally:
+                self._activity(None)
+            answered[i] = (spec.result(answer), (time.monotonic() - start) * 1000)
         # permissions first, in model order: prompts appear in order and one `n` blocks nothing else
         decisions: list[Decision] = []
         for call, tool in zip(calls, tools, strict=True):
@@ -730,7 +747,9 @@ class AgentLoop:
         results: list[ToolResultBlock | None] = [None] * len(calls)
         run: list[int] = []
         for i, (call, tool, d) in enumerate(zip(calls, tools, decisions, strict=True)):
-            if isinstance(d, Deny):
+            if i in answered:  # asked and answered above: its result is the answer
+                pass
+            elif isinstance(d, Deny):
                 results[i] = ToolResultBlock(call.id, f"Permission denied: {d.reason}", True)
             elif tool is None:
                 results[i] = ToolResultBlock(call.id, f"unknown tool: {call.name}", True)
@@ -762,9 +781,9 @@ class AgentLoop:
                 calls[i].input,
                 preview_of(calls[i].name, calls[i].input),
             )
-        for i in blocked:
+        for i in sorted([*blocked, *answered]):  # model order, as the ones that run are announced
             yield ToolCallStarted(calls[i].id, calls[i].name, calls[i].input, preview_of(calls[i].name, calls[i].input))
-        finished: dict[int, tuple[ToolOutput, float]] = {}
+        finished: dict[int, tuple[ToolOutput, float]] = dict(answered)
         post_notes: list[HookNotice] = []
 
         async def one(i: int) -> None:
@@ -792,7 +811,7 @@ class AgentLoop:
             await one(i)
         for notice in post_notes:
             yield notice
-        for i in sorted([*run, *blocked]):  # model order, the blocked ones answered like the rest
+        for i in sorted([*run, *blocked, *answered]):  # model order, the blocked ones answered like the rest
             out, ms = finished[i]
             if out.usage is not None:  # a sub-agent's spend, on this loop's model
                 st.extra_usage = st.extra_usage + out.usage

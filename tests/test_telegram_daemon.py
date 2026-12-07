@@ -577,6 +577,38 @@ async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_only
 
 
 @pytest.mark.asyncio
+async def test_a_menu_is_a_button_a_row_and_a_busy_heartbeat_takes_the_reply_to_a_message_that_awaits_one(tmp_path: Path) -> None:
+    """The Question tool's menu in the chat (2026-12-07): `one_a_row` lays each button on its own row; a
+    `force_reply` message has no keyboard — it awaits a typed reply, which routes by the message it
+    answers (`sent`). A busy heartbeat hands that reply over: the turn is not reading, the question waits
+    on it — and only that: a reply to any other message of the session's (a follow-up quoting the turn's
+    answer) stays queued, the next prompt, as ever."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    d.daemon.shape(wire(1, user=1, chat=1))  # the whitelisted user's chat: where the daemon answers
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1", busy=True)
+    ask = {"text": "❓ Which design?", "buttons": [["● Unbounded", "0:c1"], ["Bounded", "1:c1"]], "session": "A"}
+    await _tool(d, "ask_permission", {**ask, "one_a_row": True})
+    assert api.calls[-1][0] == "send"
+    assert api.calls[-1][1]["markup"] == {
+        "inline_keyboard": [[{"text": "● Unbounded", "callback_data": "0:c1"}], [{"text": "Bounded", "callback_data": "1:c1"}]]
+    }
+    bar = await _tool(
+        d, "ask_permission", {"text": "❓ Which design?\n⌨ Type your answer:", "buttons": [], "session": "A", "force_reply": True}
+    )
+    assert api.calls[-1][1]["markup"] == {"force_reply": True}
+    assert d.router.sent[int(bar)] == "A"  # recorded like any send: the reply to it routes by it
+    assert d.router.route({"kind": "message", "reply_to": int(bar)}, "1") == "A"
+    d.router.record_send(500, "A")  # one of the session's answers: a follow-up may quote it under the turn
+    d.router.push({"kind": "message", "reply_to": 500, "text": "follow-up"}, "1")
+    d.router.push({"kind": "message", "reply_to": int(bar), "text": "my own words"}, "1")
+    d.router.push({"kind": "message", "text": "later"}, "1")  # answers nothing of A's: the next prompt, when the turn reads
+    out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True}))
+    assert [(u["kind"], u.get("text")) for u in out] == [("message", "my own words")]  # the typed answer, under the running turn
+    assert [u["text"] for u in d.router.queue] == ["follow-up", "later"]
+
+
+@pytest.mark.asyncio
 async def test_a_busy_heartbeat_waits_for_a_tap_and_returns_the_moment_one_is_queued(tmp_path: Path) -> None:
     """Until 2026-12-05 a heartbeat returned at once and the inbox slept a pulse (30 s) between them: a
     tap on the turn's own ask waited up to 30 s. `poll_seconds` bounds a wait for the tap now, woken by

@@ -58,10 +58,24 @@ POLL_DESCRIPTION = (
 )
 POST_STATUS_DESCRIPTION = "Post a plain status line (Markdown, no header stamp); returns its message id."
 ASK_DESCRIPTION = (
-    "Post a permission question with inline buttons ([[label, callback_data], ...] — a list of rows); "
+    "Post a question with inline buttons ([[label, callback_data], ...] — a list of rows); "
     "returns its message id. Markdown in. The tap arrives on poll_telegram as a callback record with "
-    "that data — while busy too."
+    "that data — while busy too. `one_a_row`: a menu, each button its own row. `force_reply`: no "
+    "buttons, the message awaits a typed reply (the client opens its reply bar), and a reply to it "
+    "arrives on poll_telegram as a message record with `reply_to` — while busy too."
 )
+
+
+def reply_keyboard(buttons: list[list[str]], *, one_a_row: bool = False, force_reply: bool = False) -> dict[str, Any]:
+    """The `reply_markup` of an ask. Buttons are `[label, data]` pairs — one row's columns (Allow | Deny),
+    or a menu's (`one_a_row`), each its own row. A flat list of buttons is a 400 from Telegram
+    ("expected an Array of InlineKeyboardButton") — the shape every fake accepted and the live daemon
+    never got right until 2026-12-03. `force_reply`: a reply the client types over this message, its bar
+    opened at once (and kept open once the user starts typing)."""
+    if force_reply:
+        return {"force_reply": True}
+    row = [{"text": str(b[0]), "callback_data": str(b[1])} for b in buttons]
+    return {"inline_keyboard": [[button] for button in row] if one_a_row else [row]}
 
 
 def combined_header(user_header: str | None) -> str | None:
@@ -179,15 +193,16 @@ class TelegramState:
             chat = str(msg["chat"]["id"])
             if not self._allow(chat):
                 return []
-            return [
-                {
-                    "kind": "message",
-                    "chat_id": chat,
-                    "message_id": msg["message_id"],
-                    "text": msg.get("text") or "",
-                    "date": msg.get("date"),
-                }
-            ]
+            rec = {
+                "kind": "message",
+                "chat_id": chat,
+                "message_id": msg["message_id"],
+                "text": msg.get("text") or "",
+                "date": msg.get("date"),
+            }
+            if (reply := msg.get("reply_to_message")) is not None:
+                rec["reply_to"] = reply.get("message_id")  # a reply to a message of ours: how a typed answer finds the question
+            return [rec]
         if cb:
             chat = str((cb.get("message") or {}).get("chat", {}).get("id", ""))
             if chat and not self._allow(chat):
@@ -213,16 +228,14 @@ class TelegramState:
             raise ToolError(f"error: {e}") from e
         return str(msg.get("message_id"))
 
-    async def ask(self, text: str, buttons: list[list[str]]) -> str:
+    async def ask(self, text: str, buttons: list[list[str]], *, one_a_row: bool = False, force_reply: bool = False) -> str:
         chat_id = self.current_chat_id()
         if not chat_id:
             raise ToolError("error: no Telegram chat known yet")
-        # a list of ROWS, each a list of buttons: the [label, data] pairs are one row's columns (Allow | Deny).
-        # A flat list of buttons is a 400 from Telegram ("expected an Array of InlineKeyboardButton")
-        # — the shape every fake accepted and the live daemon never got right until 2026-12-03.
-        keyboard = {"inline_keyboard": [[{"text": str(b[0]), "callback_data": str(b[1])} for b in buttons]]}
         try:
-            msg = await self.api.send_message(chat_id, markdown_to_html(text), reply_markup=keyboard)
+            msg = await self.api.send_message(
+                chat_id, markdown_to_html(text), reply_markup=reply_keyboard(buttons, one_a_row=one_a_row, force_reply=force_reply)
+            )
         except TelegramError as e:
             raise ToolError(f"error: {e}") from e
         return str(msg.get("message_id"))
@@ -276,8 +289,8 @@ def build_server(
             return await state.post_status(text)
 
         @mcp.tool(name="ask_permission", description=ASK_DESCRIPTION)
-        async def ask_permission(text: str, buttons: list[list[str]]) -> str:
-            return await state.ask(text, buttons)
+        async def ask_permission(text: str, buttons: list[list[str]], one_a_row: bool = False, force_reply: bool = False) -> str:
+            return await state.ask(text, buttons, one_a_row=one_a_row, force_reply=force_reply)
 
         @mcp.tool(
             name="answer_callback",

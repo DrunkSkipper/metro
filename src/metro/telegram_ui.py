@@ -34,6 +34,8 @@ from metro.types import (
     HookNotice,
     LoopError,
     PermissionRequest,
+    QuestionRequest,
+    QuestionSpec,
     RetryScheduled,
     TextDelta,
     TurnFinished,
@@ -78,7 +80,10 @@ class Bus:
     async def edit(self, message_id: int, text: str, *, clear_keyboard: bool = False) -> bool:
         raise NotImplementedError
 
-    async def ask(self, text: str, buttons: list[tuple[str, str]]) -> int:
+    async def ask(self, text: str, buttons: list[tuple[str, str]], *, one_a_row: bool = False, force_reply: bool = False) -> int:
+        """A message with an inline keyboard — the buttons one row's columns, or (`one_a_row`) a menu,
+        each its own row — and its id. `force_reply`: no keyboard; the message awaits a typed reply
+        (Telegram opens the reply bar over it), and the id is the one a reply to it names."""
         raise NotImplementedError
 
     async def answer(self, callback_id: str, text: str | None = None) -> None:
@@ -165,8 +170,13 @@ class MCPBus(Bus):
             args["clear_keyboard"] = True  # a decided permission ask: its buttons go with the answer
         return (await self._call("edit_telegram", args)) != "unchanged"
 
-    async def ask(self, text: str, buttons: list[tuple[str, str]]) -> int:
-        return int(await self._call("ask_permission", {"text": text, "buttons": [list(b) for b in buttons]}))
+    async def ask(self, text: str, buttons: list[tuple[str, str]], *, one_a_row: bool = False, force_reply: bool = False) -> int:
+        args: dict[str, Any] = {"text": text, "buttons": [list(b) for b in buttons]}
+        if one_a_row:
+            args["one_a_row"] = True
+        if force_reply:
+            args["force_reply"] = True  # a daemon from before the flag drops it: a plain message then, replied to by hand
+        return int(await self._call("ask_permission", args))
 
     async def answer(self, callback_id: str, text: str | None = None) -> None:
         args: dict[str, Any] = {"callback_id": callback_id}
@@ -189,6 +199,8 @@ class ChatState:
     runtime: Runtime | None = None
     model: StatusModel | None = None
     pending: dict[str, tuple[asyncio.Future[str], int]] = field(default_factory=dict)  # call id -> (future, msg)
+    menus: dict[str, dict[str, str]] = field(default_factory=dict)  # a question's keyboard: call id -> a tap's row -> its button's text
+    typing: dict[int, asyncio.Future[str]] = field(default_factory=dict)  # the message awaiting a typed answer -> the answer's future
     session_id: str | None = None
 
 
@@ -207,6 +219,46 @@ def unwrap_quote(text: str) -> str:
     if nonempty and all(ln.startswith(">") for ln in nonempty):
         return "\n".join(ln[1:].lstrip() for ln in lines).strip()
     return text
+
+
+def question_post(spec: QuestionSpec, call_id: str) -> tuple[str, list[tuple[str, str]]]:
+    """The Question tool's menu in the chat (`TelegramFrontend._question`, the REPL's inbox): the
+    sentence, the options under it (`●` the recommended one), and the keyboard — a button an option,
+    then `⌨ Type something` and `✕ Skip`. A tap's data is `<row>:<call id>`, the permission ask's
+    convention, so `_callback` finds the question by the same table."""
+    body = "\n".join(
+        f"{'●' if o.label == spec.default else '○'} {o.label}" + (f" — {o.description}" if o.description else "") for o in spec.options
+    )
+    buttons = [("● " + o.label if o.label == spec.default else o.label, f"{n}:{call_id}") for n, o in enumerate(spec.options)]
+    return f"❓ {spec.question}\n{body}", [*buttons, ("⌨ Type something", f"type:{call_id}"), ("✕ Skip", f"skip:{call_id}")]
+
+
+def question_answer(spec: QuestionSpec, decision: str) -> str | None:
+    """What a tap's data means: an option's label by its row; `skip` — or a row that names no option (a
+    keyboard that outlived its message) — a dismissal."""
+    return {str(n): o.label for n, o in enumerate(spec.options)}.get(decision)
+
+
+def question_reply(spec: QuestionSpec) -> str:
+    """The message that awaits a typed answer (`force_reply`): the sentence again — the phone shows it
+    quoted above the reply bar."""
+    return f"❓ {spec.question}\n⌨ Type your answer:"
+
+
+def question_done(spec: QuestionSpec, answer: str | None) -> str:
+    """The question's message once it is answered: the sentence, then what was chosen — an option's
+    label, or the typed text, its first line verbatim in a code span (arbitrary text, Markdown and
+    all); `skipped`, or that nobody could be asked."""
+    if answer is None:
+        chosen = "skipped"
+    elif answer == "":
+        chosen = "not answered — nobody could be asked"
+    elif answer in {o.label for o in spec.options}:
+        chosen = answer
+    else:
+        first, _, more = answer.partition("\n")
+        chosen = code_span(first) + (" …" if more else "")
+    return f"❓ {spec.question}\n→ {chosen}"
 
 
 class TelegramFrontend:
@@ -366,10 +418,13 @@ class TelegramFrontend:
         text = str(upd.get("text") or "").strip()
         if not text:
             return
+        state = self._state(chat_id)
         if text.startswith("/"):
-            self._spawn(self._command(self._state(chat_id), text))
+            self._spawn(self._command(state, text))  # in reply to a question too: `/stop` is /stop
             return
-        self._enqueue(self._state(chat_id), unwrap_quote(text))
+        if self._typed_answer(state, upd, text):
+            return  # the answer to a question's `Type something`: never a prompt
+        self._enqueue(state, unwrap_quote(text))
 
     def _enqueue(self, state: ChatState, text: str) -> None:
         if state.worker is None or state.worker.done():
@@ -524,6 +579,8 @@ class TelegramFrontend:
                     pieces.append(ev.text)
                 elif isinstance(ev, PermissionRequest):
                     await self._permission(state, ev)
+                elif isinstance(ev, QuestionRequest):
+                    await self._question(state, ev)
                 elif isinstance(ev, LoopError):
                     error = ev.message
                 elif isinstance(ev, RetryScheduled):
@@ -574,6 +631,8 @@ class TelegramFrontend:
             for rec in await self._swallow(lambda: self.bus.pulse(0)) or []:
                 if rec.get("kind") == "callback":  # won from the worker's poll: the ask is waiting on it
                     self._callback(rec)
+                elif rec.get("kind") == "message":
+                    self._dispatch(rec)  # a reply the heartbeat brought: a typed answer, else it queues like any message
             await _real_sleep(PULSE_EVERY_S)
 
     async def _oneshot(self, state: ChatState, rt: Runtime, question: str) -> None:
@@ -648,6 +707,65 @@ class TelegramFrontend:
         if not req.future.done():
             req.future.set_result(allowed)
 
+    async def _question(self, state: ChatState, req: QuestionRequest) -> None:
+        """The Question tool's menu in the chat (`question_post`): a tap answers it (`_callback`, the
+        permission ask's table); `⌨ Type something` goes on to `_typed`. No timeout, as the terminal's
+        menu: `/stop` cancels the turn, and the question with it. The message ends as the record of
+        what was asked and chosen, its keyboard gone."""
+        spec, cid = req.spec, req.call.id
+        tap: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        text, buttons = question_post(spec, cid)
+        msg_id = await self._swallow(lambda: self.bus.ask(text, buttons, one_a_row=True))
+        if msg_id is None:
+            req.future.set_result("")  # no chat we can reach: nobody could be asked
+            return
+        state.pending[cid] = (tap, msg_id)
+        state.menus[cid] = {data.partition(":")[0]: label for label, data in buttons}
+        try:
+            decision = await tap
+            answer = await self._typed(state, spec, cid, text, msg_id) if decision == "type" else question_answer(spec, decision)
+        finally:
+            state.pending.pop(cid, None)
+            state.menus.pop(cid, None)
+        await self._swallow(lambda: self.bus.edit(msg_id, question_done(spec, answer), clear_keyboard=True))
+        if not req.future.done():
+            req.future.set_result(answer)
+
+    async def _typed(self, state: ChatState, spec: QuestionSpec, cid: str, text: str, msg_id: int) -> str | None:
+        """`Type something` was tapped: a message that awaits a typed reply goes out (`force_reply` —
+        the phone opens its reply bar), and the reply to it is the answer, verbatim (`_typed_answer`).
+        The keyboard stays meanwhile: an option or Skip tapped instead is the answer, and `Type
+        something` again posts the reply message anew (the bar was closed). A daemon that cannot post
+        it: the question's own message is the one to reply to."""
+        loop = asyncio.get_running_loop()
+        while True:
+            typed: asyncio.Future[str] = loop.create_future()
+            reply_to = await self._swallow(lambda: self.bus.ask(question_reply(spec), [], force_reply=True))
+            if reply_to is None:
+                reply_to = msg_id
+                await self._swallow(lambda: self.bus.edit(msg_id, f"{text}\n⌨ Type your answer — reply to this message with it."))
+            tap: asyncio.Future[str] = loop.create_future()
+            state.pending[cid] = (tap, msg_id)
+            state.typing[reply_to] = typed
+            try:
+                done, _ = await asyncio.wait({typed, tap}, return_when=asyncio.FIRST_COMPLETED)
+            finally:
+                state.typing.pop(reply_to, None)
+            if typed in done:
+                return typed.result()
+            decision = tap.result()
+            if decision != "type":
+                return question_answer(spec, decision)
+
+    def _typed_answer(self, state: ChatState, upd: dict[str, Any], text: str) -> bool:
+        """A message replying to one that awaits a typed answer (`_typed`): it is the answer — never a
+        prompt — through whichever poll it came (`run`'s, the busy heartbeat's)."""
+        fut = state.typing.get(upd.get("reply_to"))
+        if fut is None or fut.done():
+            return False
+        fut.set_result(unwrap_quote(text))
+        return True
+
     def _callback(self, upd: dict[str, Any]) -> None:
         data = str(upd.get("data") or "")
         action, _, call_id = data.partition(":")
@@ -662,7 +780,8 @@ class TelegramFrontend:
             self._spawn(self._swallow(lambda: self.bus.answer(str(upd["callback_id"]), "expired")))
             return
         fut, _ = entry
-        self._spawn(self._swallow(lambda: self.bus.answer(str(upd["callback_id"]), action.title())))
+        shown = state.menus.get(call_id, {}).get(action, action.title())  # a question's tap: the button's own text
+        self._spawn(self._swallow(lambda: self.bus.answer(str(upd["callback_id"]), shown)))
         if not fut.done():
             fut.set_result(action)
 
@@ -751,7 +870,9 @@ class TelegramInbox:
     ask. While a turn runs only the `busy` heartbeat goes out: the daemon keeps the messages (and
     holds the session in `/sessions`) and the inbox takes them when the prompt is idle again — so a
     message sent during a turn is the *next* turn, as a queued command is — and it brings back a
-    tap on the turn's own ask, which resolves it (the ask waits on that tap). Over the REPL's own MCP
+    tap on the turn's own ask, which resolves it (the ask waits on that tap), and the reply to a message
+    that awaits one (a question's `Type something`): `on_message` takes it, or it is the next input.
+    Over the REPL's own MCP
     client (`rt.mcp`): the daemon is already connected for `send_telegram`; this adds no connection.
     """
 
@@ -762,6 +883,7 @@ class TelegramInbox:
         *,
         on_input: Callable[[str], None],
         on_callback: Callable[[dict[str, Any]], None],
+        on_message: Callable[[dict[str, Any]], bool] | None = None,
         busy: Callable[[], bool] = lambda: False,
         pulse_seconds: int = 30,
     ) -> None:
@@ -769,6 +891,7 @@ class TelegramInbox:
         self.session = session
         self.on_input = on_input
         self.on_callback = on_callback
+        self.on_message = on_message  # a message under a turn: the question's typed answer when it returns True, else the next input
         self.busy = busy  # a turn runs under the REPL, or a taken message is not run yet: the inbox must not take what nothing is reading
         self.pulse_seconds = pulse_seconds  # the busy heartbeat's period: a quarter of the daemon's TTL
         self.poll_seconds = 40
@@ -854,6 +977,18 @@ class TelegramInbox:
                 with contextlib.suppress(asyncio.TimeoutError):
                     await asyncio.wait_for(self._wake.wait(), self.pulse_seconds)
 
+    def _hand(self, rec: dict[str, Any]) -> None:
+        """A record a busy heartbeat brought: a tap goes to the REPL; a message is what the daemon hands a
+        busy session only as the reply to a message that awaits one — `on_message` takes it (the open
+        question's typed answer), and what it leaves is the next input, as any Telegram message is (a
+        `/command`, a reply whose question is gone)."""
+        if rec.get("kind") == "callback":
+            self.on_callback(rec)
+        elif rec.get("kind") == "message" and not (self.on_message is not None and self.on_message(rec)):
+            text = (rec.get("text") or "").strip()
+            if text:
+                self.on_input(text)
+
     async def _heartbeat(self) -> None:
         """One busy heartbeat: a long poll for a tap on the turn's own ask — the call keeps the session in
         `/sessions` and the typing indicator going — raced against `kick`: a turn that ends under it sends
@@ -886,8 +1021,7 @@ class TelegramInbox:
             raise RuntimeError(out.content)
         taps = json.loads(out.content)
         for rec in taps:
-            if rec.get("kind") == "callback":  # never a message: the turn is not reading it
-                self.on_callback(rec)
+            self._hand(rec)  # a tap, or the reply a question awaits: both heartbeat paths dropped messages until 2026-12-07
         if not taps and asyncio.get_running_loop().time() - started < 0.5:
             await asyncio.sleep(0.25)  # a daemon that answers a heartbeat at once (one from before 2026-12-05): no hot loop
 
@@ -902,8 +1036,7 @@ class TelegramInbox:
             return
         taps = json.loads(out.content) if not out.is_error else []
         for rec in taps:
-            if rec.get("kind") == "callback":
-                self.on_callback(rec)
+            self._hand(rec)
 
 
 def telegram_daemon_url(cfg: Config, cwd: Path) -> str:

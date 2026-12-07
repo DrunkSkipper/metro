@@ -28,6 +28,7 @@ from metro.tools import ReadOnlyView, ToolContext, ToolOutput, ToolRegistry, sch
 from metro.types import (
     LoopError,
     PermissionRequest,
+    QuestionRequest,
     Role,
     TextBlock,
     TurnFinished,
@@ -229,6 +230,8 @@ class Agent:
         async for ev in loop.run_turn(prompt):
             if isinstance(ev, PermissionRequest):
                 ev.future.set_result(False)  # a sub-agent cannot ask: what is not allowed is denied
+            elif isinstance(ev, QuestionRequest):
+                ev.future.set_result("")  # …nor be answered: the default, else an error
             elif isinstance(ev, LoopError):
                 error, kind = ev.message, ev.kind
             elif isinstance(ev, TurnFinished):
@@ -264,7 +267,9 @@ class Agent:
                     tools=ToolRegistry(
                         ReadOnlyView(t) if callable(getattr(t, "is_read_only_call", None)) and not t.is_read_only else t
                         for t in parent.tools
-                        if (t.is_read_only or callable(getattr(t, "is_read_only_call", None))) and t.name != self.name
+                        if (t.is_read_only or callable(getattr(t, "is_read_only_call", None)))
+                        and t.name != self.name
+                        and not callable(getattr(t, "question", None))  # a sub-agent cannot ask the user
                     ),
                     permissions=policy,
                     context=dataclasses.replace(ctx, read_files={}, read_texts={}),  # its reads are not the parent's:

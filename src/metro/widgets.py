@@ -15,6 +15,8 @@ rest), so `[status.styles]` overrides reach the popup too.
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from textwrap import wrap
+from typing import Any
 
 from prompt_toolkit.application import get_app
 from prompt_toolkit.formatted_text import StyleAndTextTuples
@@ -22,12 +24,18 @@ from prompt_toolkit.layout.containers import AnyContainer, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 
 from metro.status import StatusTheme
+from metro.types import QuestionSpec
 
 TRACK = 37  # track cells: the first and the last stop sit at its ends, 9 apart for five levels
 WIDTH = TRACK + 4  # the box: track, one cell of padding and a border on each side
 ROWS = 4  # the input block without its upper rule (and all of it under --no-status)
 HINT = "←/→ move · enter set · esc cancel"
 ANSWER_ROWS = 12  # a /btw answer's box: as tall as its rows, at most this — the rest scrolls with j/k
+QUESTION_ROWS = 12  # a question's box: the sentence, then at most this many option rows — the rest scrolls with ↑/↓
+QUESTION_HINT = " ↑/↓ or 1-9 pick · enter choose · esc skip "
+TYPING_HINT = " type on the line below · enter send · esc back "
+TYPED_HINT = " enter send "
+TYPE_ROW = "Type something"
 
 
 def knob_columns(count: int, width: int = TRACK) -> list[int]:
@@ -162,20 +170,56 @@ def agents_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> A
 ANSWER_HINT = " j/k scroll · esc close "
 
 
+def page_window(count: int, first: int, limit: int) -> tuple[int, int]:
+    """The rows `[top, last)` of `count` that a box `limit` rows tall shows from `first` on: the `…`
+    rows standing for the cut ones take a row each (`paged`)."""
+    top = max(0, min(first, count - 1)) if count else 0
+    last = top + limit - (1 if top > 0 else 0)  # the `…` above, once scrolled
+    return top, last - 1 if last < count else last  # the `…` below takes the last row
+
+
+def paged(rows: Sequence[StyleAndTextTuples], first: int, limit: int) -> list[list[Any]]:
+    """At most `limit` of `rows` from `first` on, a row of `…` standing for the ones cut above (once
+    scrolled) and below: what a box too short for its rows shows."""
+    top, last = page_window(len(rows), first, limit)
+    shown = [list(r) for r in rows[top:last]]
+    if top > 0:
+        shown.insert(0, [("", "…")])
+    if last < len(rows):
+        shown.append([("", "…")])
+    return shown
+
+
 def answer_text(rows: Sequence[StyleAndTextTuples], first: int, dim: str, *, cancelled: bool = False) -> StyleAndTextTuples:
-    """The `/btw` box for the rows from `first` on: at most `ANSWER_ROWS` rows, `…` standing for
-    the rows cut above (once scrolled) and below, `⏹ btw` the title of an answer Ctrl-C cut.
-    Pure, like `slider_text`: the geometry is tested without a terminal."""
-    first = max(0, min(first, len(rows) - 1)) if rows else 0
-    room = ANSWER_ROWS - (1 if first > 0 else 0)  # the `…` above, once scrolled
-    shown = [list(r) for r in rows[first : first + room]]
-    if first + room < len(rows):
-        shown, room = shown[:-1], room - 1  # the `…` below takes the last row
-    if first > 0:
-        shown = [[("", "…")], *shown]
-    if first + room < len(rows):
-        shown = [*shown, [("", "…")]]
-    return menu_box("⏹ btw" if cancelled else "btw", shown, ANSWER_HINT, dim)
+    """The `/btw` box for the rows from `first` on: at most `ANSWER_ROWS` rows (`paged`), `⏹ btw` the
+    title of an answer Ctrl-C cut. Pure, like `slider_text`: the geometry is tested without a terminal."""
+    return menu_box("⏹ btw" if cancelled else "btw", paged(rows, first, ANSWER_ROWS), ANSWER_HINT, dim)
+
+
+def question_box(spec: QuestionSpec, pick: int, first: int, dim: str, *, width: int, hint: str = QUESTION_HINT) -> StyleAndTextTuples:
+    """The Question tool's menu (`Repl._prompt_message`), no row past `width` cells: the sentence, wrapped
+    and always whole; then one row an option from `first` on — `n · label — description`, `●` on the default
+    — and, always last and always shown, `0 · Type something`; at most `QUESTION_ROWS - 1` option rows
+    (`paged`), `…` where rows are cut. The picked row is in reverse video, the sub-agent menu's pick.
+    `hint` is the bottom border's — the Repl knows the line under the box. Pure, like `answer_text`."""
+    inner = max(20, width) - 4
+
+    def cut(line: str) -> str:
+        return line if len(line) <= inner else line[: inner - 1] + "…"
+
+    rows: list[StyleAndTextTuples] = [[("bold", cut(line))] for line in (*wrap(spec.question, inner),)]
+    options = [
+        (f"{n} · {o.label}" + (f" — {o.description}" if o.description else ""), o.label == spec.default)
+        for n, o in enumerate(spec.options, 1)
+    ]
+
+    def row(i: int) -> StyleAndTextTuples:
+        text, default = (f"0 · {TYPE_ROW}", False) if i == len(options) else options[i]
+        return [("reverse" if i == pick else "", cut(f"{'● ' if default else '  '}{text}"))]
+
+    page = paged([[("", str(i))] for i in range(len(options))], first, QUESTION_ROWS - 1)  # the type row takes the last
+    shown = [r if r[0][1] == "…" else row(int(r[0][1])) for r in page]
+    return menu_box("?", [*rows, *shown, row(len(options))], hint, dim)
 
 
 def answer_box(

@@ -290,6 +290,21 @@ def tool_results(messages: Sequence[Message]) -> dict[str, ToolResultBlock]:
     return {b.tool_use_id: b for m in messages if m.role is Role.USER for b in m.content if isinstance(b, ToolResultBlock)}
 
 
+def _question_rows(b: ToolUseBlock) -> list[StyleAndTextTuples]:
+    """A `Question` call's options, an indented row each under its call line — `n · label — description`,
+    `●` on the default: the result under them then says what it chose between, as the menu did."""
+    options = b.input.get("options")
+    if b.name != "Question" or not isinstance(options, list):
+        return []
+    default = b.input.get("default")
+    rows: list[StyleAndTextTuples] = []
+    for n, o in enumerate(options, 1):
+        if isinstance(o, dict) and isinstance(o.get("label"), str):
+            line = f"{n} · {o['label']}" + (f" — {o['description']}" if o.get("description") else "")
+            rows.append([("", f"    {'● ' if o['label'] == default else '  '}{line}")])
+    return rows
+
+
 def _result_rows(r: ToolResultBlock, *, paths: dict[str, str], code_theme: str = "ansi_dark") -> list[StyleAndTextTuples]:
     """A result's rows under its call: a write tool's diff whole in its box, else the summary and its
     lines (cut at MAX_RESULT_LINES); an error's under its `✗`."""
@@ -408,6 +423,7 @@ def render_transcript_lines(
                         ("", " (" + preview_of(b.name, b.input) + ")"),  # a space, then the arguments plain, as the printed call line
                     ]
                 )
+                out += _question_rows(b)  # what was offered, under the line that asked
                 # its result directly under it (the user, 2026-12-05: "the result should be rendered
                 # directly below its tool"): the pairing is the position, no label needed — a diff's box
                 # reads under its own Update, never under the Bash call that followed it

@@ -204,6 +204,7 @@ class Router:
         self.persist: Callable[[dict[int, str]], None] | None = None  # the daemon's: `sent.json` after every send
         self.pending: dict[str, list[dict[str, Any]]] = {}  # session -> what it took and has not acknowledged
         self.taken_by: dict[str, str] = {}  # session -> the client (a connection's id) that took it
+        self.awaiting: dict[int, str] = {}  # the messages that await a typed reply (`force_reply`): id -> session
 
     def record_send(self, message_id: int, session: str) -> None:
         self.sent[message_id] = session
@@ -212,6 +213,14 @@ class Router:
                 del self.sent[key]
         if self.persist is not None:
             self.persist(self.sent)
+
+    def await_reply(self, message_id: int, session: str) -> None:
+        """A message was sent that awaits a typed reply (the Question tool's `Type something`): the reply
+        to it is the session's under a running turn too (`take_callbacks`). Memory only: after a restart
+        no question waits, and a late reply to such a message routes as any message and is the next prompt."""
+        self.awaiting[message_id] = session
+        for key in list(self.awaiting)[: max(0, len(self.awaiting) - SENT_MAX)]:
+            del self.awaiting[key]
 
     def register(self, session: str, chat_id: str) -> None:
         """A live session of a chat is its default when the chat has none — or has one whose instance
@@ -311,9 +320,15 @@ class Router:
         return mine
 
     def take_callbacks(self, session: str) -> list[dict[str, Any]]:
-        """The taps routed to a *busy* session: its ask waits on them, so a heartbeat takes them and
-        leaves the messages (the turn is not reading). Never an unclaimed one."""
-        mine = [u for u in self.queue if u.get("session") == session and u["kind"] == "callback"]
+        """The taps routed to a *busy* session, and the replies to its messages that await one (a question's
+        `Type something`, 2026-12-07): its ask waits on them, so a heartbeat takes them and leaves the
+        rest (the turn is not reading). Never an unclaimed one. Only those: a reply to any other message
+        of the session's — a follow-up quoting the turn's answer — stays queued, the next prompt."""
+
+        def takes(u: dict[str, Any]) -> bool:
+            return u["kind"] == "callback" or (u["kind"] == "message" and self.awaiting.get(u.get("reply_to")) == session)
+
+        mine = [u for u in self.queue if u.get("session") == session and takes(u)]
         self.queue = [u for u in self.queue if u not in mine]
         return mine
 
@@ -716,7 +731,9 @@ class TelegramDaemon:
                 # is taken now (the ask waits on it; until 2026-12-04 nothing came back before the turn
                 # ended, so an instance could not allow its own ask from the chat while its turn ran).
                 # A long one: it waits for the tap, up to `poll_seconds` — until 2026-12-05 it returned
-                # at once and the inbox slept a pulse (30 s) between heartbeats, so a tap waited that long
+                # at once and the inbox slept a pulse (30 s) between heartbeats, so a tap waited that long.
+                # A reply to a message that awaits one is taken the same way (`Router.take_callbacks`):
+                # the Question tool's typed answer arrives under a running turn, whose messages stay queued
                 taps = await self.wait_callbacks(session, max(0, min(int(poll_seconds), 50))) if session else []
                 return json.dumps(taps, ensure_ascii=False)
             if session:
@@ -733,16 +750,20 @@ class TelegramDaemon:
             return await daemon.post_status(text)
 
         @self.mcp.tool(name="ask_permission", description=ASK_DESCRIPTION)
-        async def ask_permission(text: str, buttons: list[list[str]], session: str = "") -> str:
+        async def ask_permission(
+            text: str, buttons: list[list[str]], session: str = "", one_a_row: bool = False, force_reply: bool = False
+        ) -> str:
             chat = daemon.current_chat_id()
             if not chat:
                 raise ToolError("error: no whitelisted chat known yet")
-            msg_id = await daemon.ask(text, buttons)
+            msg_id = await daemon.ask(text, buttons, one_a_row=one_a_row, force_reply=force_reply)
             # the data stays the caller's: the tap's reader parses `<decision>:<call id>`. The message
             # is what routes the tap (`Router.route` reads `sent`) — read as a session, the data sent
             # every tap to one called `allow` (2026-12-04)
             if session and msg_id.isdigit():
-                router.record_send(int(msg_id), session)
+                router.record_send(int(msg_id), session)  # a typed reply to a `force_reply` message routes by it too
+                if force_reply:
+                    router.await_reply(int(msg_id), session)  # …and a busy poll hands that reply over
             return msg_id
 
         @self.mcp.tool(name="answer_callback", description="Acknowledge an inline-keyboard press; optional text.")

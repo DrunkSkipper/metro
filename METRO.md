@@ -62,7 +62,9 @@ the whole user-level setup — at a tmp dir, strips the key env vars, and makes 
 - `fresh_rich_styles` (autouse) clears rich's style caches (`Style.parse`, `Style._add`,
   `text.rich_theme`) around every test: rich memoises a style's ANSI codes at its first render
   and shares `Style` objects by value, so one test's colour system would fix the next test's.
-  The pty fixture runs its child with `COLORTERM=truecolor`: the theme's hexes come out whole.
+  The pty fixture runs its child with `COLORTERM=truecolor`: the theme's hexes come out whole. Under a
+  turn the block redraws every 0.25 s (`Repl._ticker`): a scenario's wait there needs `_Pty.settle = 0.1`,
+  never the default 0.4 s of silence.
 - Provider wire tests replay recorded SSE through `httpx2.MockTransport`; MCP tests spawn
   `tests/fixtures/echo_mcp_server.py`.
 - `asyncio_mode = auto`: async test functions need no marker.
@@ -278,14 +280,35 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   co-change), kept by the orchestrator; sub-agents get one finite question each with a step budget
   (`~/.metro/skills/architecture-review`). Every rule's number is `notes/turn-stats.py`'s and lives in
   the README's log, not here. The tools are `Read`, `Write`, `Update`, `list_dir`,
-  `glob`, `Grep`, `Bash`, `Git`, `Skill`, `Agent` (Claude Code's casing, so its hook matchers apply; the
+  `glob`, `Grep`, `Bash`, `Git`, `Skill`, `Agent`, `Question` (Claude Code's casing, so its hook matchers apply; the
   permission lists use the same names). **A tool's risk is per call** (`is_read_only_call(args)`,
   `always_asks(args)`; `tools.read_only_call` / `tools.always_asks` are the one answer the policy, the
   loop's grouping and a sub-agent's `ReadOnlyView` share — never three readings of `is_read_only`
   drifting apart, 2026-12-06): `Git` (`tools/git.py`) is a fixed operation list, each a vetted argv
   (no flag string, no option, no shell from the model; `commit`'s message a parameter) — its reads are
   free and parallel-safe, its writes ask, and `push` asks in every mode but read-only and under any
-  session grant. Bash and `rg` are subprocesses (own process group,
+  session grant. **A fork the user's taste decides is `Question`** (`tools/question.py`, 2026-12-07): a
+  read-only tool whose call the loop answers before anything else of the step runs — one at a time, in
+  model order, by the capability the tool declares (`tools.asks_question`, as `is_read_only_call`; never
+  by name) — and the answer is the call's result: an option's label or the typed text, an error when the
+  user dismissed it or nobody could be asked. Every consumer of `run_turn` resolves a `QuestionRequest`
+  as it does a `PermissionRequest` (`Printer.question`, the REPL's `Repl._ask_question`; a sub-agent is
+  never offered the tool; `""` only where nobody could be asked). **In the REPL both menus open at
+  once** when the inbox is on — the terminal's box and the chat's keyboard — a Telegram-origin turn's
+  included, whoever answers first wins (`_post_telegram_question`, `_telegram_tap_question`,
+  `_telegram_reply`, `_close_telegram_question`). **In the chat** (`metro telegram`:
+  `TelegramFrontend._question`; the text is `question_post`, shared with the REPL): the sentence, the options (`●` the recommended one), and a button an option
+  (`ask(one_a_row=True)`), then `⌨ Type something` and `✕ Skip`; a tap's data is `<row>:<call id>` — the
+  permission ask's table. **A typed reply is the answer, by `reply_to`** (`ChatState.typing`): `Type
+  something` posts a message that awaits one (`ask(force_reply=True)`), the keyboard stays meanwhile
+  (an option or Skip tapped instead answers too), and a `/command` is a command even as that reply. No
+  timeout, as the terminal's menu. In the REPL the menu is a box of the block's rows right above the input and **the line under
+  it is the answer field**: nothing typed — ↑/↓ or a digit picks (`0` is `Type something`), Enter takes
+  it, Esc skips; text typed is the answer and Enter sends it, leaving the line; a `/command` or `!
+  shell` on the line is never an answer. **The line's text is the user's draft only while the prompt is
+  live** (`Repl._prompt_live`): after Enter the accepted prompt stays in the buffer an instant, and a
+  question opening in it took it for a draft and put it back — five prompts concatenated into one (the
+  pty scenario). Bash and `rg` are subprocesses (own process group,
   cancellable); file tools do their I/O through `asyncio.to_thread` so the status line never
   stalls. `Write`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`) and
   the hunks' line ranges — the model wrote the text; the hunks (`_changed`, cut at
@@ -387,7 +410,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `[telegram] url` nor the env var names it — never a stdio poller beside the daemon.
   Around the tools: a taken message gets a 🫡 reaction (`Daemon.react`); a busy session — its
   front-end's `pulse` during a turn, `poll_telegram` with `busy`, which takes only the session's own
-  taps (an ask waits on them) and none of its messages — gets `typing` in its chat every 4 s (its
+  taps and the replies to its messages that await one (`Router.awaiting` — a question's `Type something`;
+  an ask and a question wait on them) and none of its other messages — a reply to any other message of
+  the session's stays queued, the next prompt — gets `typing` in its chat every 4 s (its
   own `_typer` task: the poller sits in a 25 s long poll) and outlives the TTL; a message nobody
   takes is answered, not lost (`Router.orphaned`: its session left the TTL; `expired`: unclaimed for
   120 s — a sweep between polls). **A busy session outlives the idle TTL** (`Sessions.live`: a row
@@ -413,7 +438,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   turns awaited first); the front-end's `pulse` sleeps through `_real_sleep` (bound before a test's
   `fast_sleep` can make it a hot loop); `⟳ retry` / `⚠ hook` notices go to the chat as messages.
   **The inline keyboard is a list of rows** (`[[button, button]]` — the `[label, data]` pairs are
-  one row's columns; a flat list is Telegram's 400), a decided ask's edit passes `clear_keyboard`,
+  one row's columns; a flat list is Telegram's 400) — or, with `one_a_row`, a menu, each pair its own
+  row (`reply_keyboard`, the one layout for both servers); `force_reply` sends no keyboard and awaits a
+  typed reply, whose record carries `reply_to` in both servers — a decided ask's edit passes `clear_keyboard`,
   and the chat is `chats.json` on the volume. The daemon logs every update it sees and every drop
   with its reason (`INFO`). The front-end's `_worker` re-raises a cancel meant for *it*
   (`cancelling()`) — swallowing it leaves a zombie the shutdown's `gather` waits on forever;
@@ -450,6 +477,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `_post_telegram_ask`) **and is the terminal's question too** — whichever resolves the future first
   wins; a tap's answer is a kept row in the terminal (`→ Write: allow via Telegram`), a terminal
   answer edits the chat's message to the decision (`_close_telegram_ask`, its buttons cleared).
+  **Questions follow it both ways** (2026-12-07): a tap's answer is a kept row (`→ Bounded via
+  Telegram`); a reply to the `Type something` message is the answer (`_telegram_reply`: the inbox's busy
+  heartbeat brings it home through `TelegramInbox.on_message` — what that leaves is the next input,
+  never a dropped record); the chat's message, the reply bar's with it, is edited to the choice.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
   the mode, the effort — Ctrl-T's slider or `/effort [level]` — and a 🔇 when sound is muted); the
@@ -467,7 +498,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`transcript._typed_prompt` — a newline inside a row is drawn `^J` by prompt_toolkit). A kept row
   (`Printer.lines`: `(text, dim, at)`) stands where it happened: `at = len(loop.messages)` at the
   time, `-1` when idle — filed at the message count like a mid-turn one (`Printer.at`), never a tail
-  note under every later turn. No ANSI cursor save/restore of our own. Ctrl-C cancels a running turn,
+  note under every later turn. **A compaction moves them** (`Repl._compacted` on `CompactionFinished`,
+  which carries `summarized`; `Printer.refile`): the list is cut to `[summary, *kept]`, a row filed among
+  the summarised messages goes with them, the rest move up by `cut - 1`, the `!` marks (`_shell_at`) with
+  them — an index into the old list was clamped after the newest message, and later `cut - 1` messages
+  late (2026-12-07). No ANSI cursor save/restore of our own. Ctrl-C cancels a running turn,
   clears a non-empty buffer, and on an empty prompt arms the quit guard (`_quit`, `_QUIT_AGAIN_S`).
   Esc never denies a permission ask; y/n/a answer; Shift+Tab cycles `auto → ask → yolo` — `read-only`
   (`-p`, the Telegram `/mode read-only`: only read-only tools run, the rest is denied without an

@@ -33,6 +33,7 @@ from metro.tools.agent import Agent, AgentRegistry
 from metro.tools.bash import Bash
 from metro.tools.files import builtin_tools, seed_read_files
 from metro.tools.git import Git
+from metro.tools.question import Question
 from metro.tools.search import search_tools
 from metro.tools.skill import SkillTool
 from metro.types import Message, Usage
@@ -172,7 +173,7 @@ def build_tools(
 ) -> ToolRegistry:
     ctx.skills = skills
     agent = Agent(cfg.max_agents, registry=agents, max_turns_cap=cfg.max_agent_turns) if cfg.max_agents > 0 else None  # 0 = none at all
-    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), Git(), SkillTool(skills), *([agent] if agent else [])])
+    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), Git(), Question(), SkillTool(skills), *([agent] if agent else [])])
 
 
 def attach_agent(tools: ToolRegistry, loop: AgentLoop) -> None:

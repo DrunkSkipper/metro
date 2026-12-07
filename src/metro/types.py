@@ -450,6 +450,66 @@ class PermissionDecided:
     reason: str = ""
 
 
+DISMISSED = "the user dismissed the question"
+NOT_ANSWERED = "not answered: the user could not be asked"
+
+
+@dataclass(slots=True)
+class QuestionOption:
+    label: str
+    description: str = ""
+
+
+@dataclass(slots=True)
+class QuestionSpec:
+    """What a `Question` call asks: the sentence, the options (a label and one line each) and the
+    recommended one's label, if any (`QuestionSpec.from_args`)."""
+
+    question: str
+    options: list[QuestionOption]
+    default: str = ""
+
+    @classmethod
+    def from_args(cls, args: dict[str, Any]) -> QuestionSpec | None:
+        """The spec a call's arguments make, or None when they make no question (no question, fewer
+        than two options, a default that is not one of them): the loop asks nothing, and the call's
+        `run` answers with the error."""
+        question, raw = args.get("question"), args.get("options")
+        if not isinstance(question, str) or not question.strip() or not isinstance(raw, list) or len(raw) < 2:
+            return None
+        options: list[QuestionOption] = []
+        for item in raw:
+            if not isinstance(item, dict) or not isinstance(item.get("label"), str) or not item["label"].strip():
+                return None
+            options.append(QuestionOption(item["label"], str(item.get("description") or "")))
+        default = args.get("default")
+        if default is not None and (not isinstance(default, str) or default not in {o.label for o in options}):
+            return None
+        return cls(question.strip(), options, default or "")
+
+    def result(self, answer: str | None) -> ToolOutput:
+        """The call's result for an answer: an option's label or the text the user typed, verbatim —
+        the loop never parses it. None: the user dismissed the question. "": nobody could ask (a
+        one-shot without a TTY) — the default when the call named one, and it says so. Otherwise
+        both are errors: the model decides itself and says so."""
+        if answer:
+            return ToolOutput(answer, summary=f"→ {answer}")
+        if answer == "" and self.default:  # only "": None is a dismissal, whatever there is
+            return ToolOutput(f"{self.default}\n\n(the default: nobody could be asked)", summary=f"→ {self.default} · the default")
+        why = DISMISSED if answer is None else NOT_ANSWERED
+        return ToolOutput(why, True, summary=why)
+
+
+@dataclass(slots=True)
+class QuestionRequest:
+    """The loop awaits `future` (an option's label or the typed text; None = dismissed, "" = nobody
+    could ask); the frontend resolves it, as it does a `PermissionRequest`."""
+
+    call: ToolCall
+    spec: QuestionSpec
+    future: asyncio.Future[str | None]
+
+
 @dataclass(slots=True)
 class ToolCallFinished:
     id: str
@@ -484,8 +544,13 @@ class CompactionProgress:
 
 @dataclass(slots=True)
 class CompactionFinished:
+    """The compaction is done: the context went from `before` to `after` tokens and the list was cut —
+    its first `summarized` messages are one summary now (0 = not said: nothing moves). A front-end with
+    rows filed by message index moves them by it (`Repl._compacted`)."""
+
     before: int
     after: int
+    summarized: int = 0
 
 
 @dataclass(slots=True)
@@ -526,6 +591,7 @@ UIEvent = (
     | ToolCallStarted
     | PermissionRequest
     | PermissionDecided
+    | QuestionRequest
     | ToolCallFinished
     | RetryScheduled
     | CompactionStarted
@@ -543,6 +609,8 @@ def preview_of(name: str, args: dict[str, Any]) -> str:
         s = str(args.get("command", ""))
     elif name == "Agent":  # its few words of description, never the whole prompt
         s = str(args.get("description", ""))
+    elif name == "Question":  # the sentence asked, never the options' JSON
+        s = str(args.get("question", ""))
     elif "path" in args:
         s = str(args.get("path", ""))
         extra = {k: v for k, v in args.items() if k != "path" and isinstance(v, (str, int, float, bool)) and len(repr(v)) <= 40}

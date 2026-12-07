@@ -2715,3 +2715,131 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   is the one that fails, and did. **A `Read` without a path, twice in a row** — a slip, nothing more.
 - broke: nothing shipped; a test with a stray `contextlib` and a no-op `setattr` of its own.
 - next: the commit, on the user's word; the sound pty scenario; phase 2's last three.
+
+## 2026-12-07 — the Question tool, stage 1: the loop's contract
+- did: phase 2 item 3, stage 1 of 7 — `QuestionRequest`/`QuestionSpec` (`types.py`), the pre-pass
+  in `AgentLoop._run_tools` (questions first, one at a time in model order, by the tool's
+  `question(args)` capability — `tools.asks_question`), `tools/question.py` (read-only, registered in
+  `build_tools`), a sub-agent never offered the tool, `collect(reply=…)`, a `Printer` and a
+  `TelegramFrontend` that answer `""` until their menus (stages 2, 3). Tests in `tests/test_question.py`.
+- learned: **a report of "every turn" is read off the record before it is believed** — "compacting
+  context… every turn": one compaction record in 200, the trigger at 800k against a 146k context.
+  The rows are real: kept at index 58 just before the compaction cut the list to 27, and
+  `Repl._conversation` clamps a row filed past the end to the last index — after the newest message,
+  every frame. **A `Write` can come out garbled** (duplicated definitions, broken lines — the
+  runaway's family, in a tool call): read what a long write produced before building on it.
+  **`not answer` is true for `None` too**: a dismissal took the default.
+- broke: a sync `run` on an async protocol (the loop's `await` turned it into a TypeError result);
+  `Calls((name, input))` is tuples, not `Call` objects; a test's counter read after its reset.
+- next: the stale-kept-row fix (on the user's word), then stage 2 — the terminal menu.
+
+## 2026-12-07 — the Question tool, stage 2: the terminal menu
+- did: the menu as rows of the prompt block right above the input, the line under it the answer field
+  (`Repl._ask_question`, `_prompt_message`, the `question` bindings; `widgets.question_box` over
+  `menu_box`, `paged`/`page_window` factored out of `answer_text`): ↑/↓ or a digit picks (`0` is
+  `Type something`), Enter takes it, Esc skips, text typed is the answer, a `/command` on the line is
+  still a command; the options under the call in the transcript. A pty scenario of five turns
+  (`run_question`), seven scripted tests, the box's geometry. 646 green.
+- learned: **a wait under a turn gets no 0.4 s of silence** — the ticker redraws every 0.25 s
+  (`Repl._ticker`); the fixture's inject scenario said so in a comment and a `settle=0.1`; now a
+  per-instance `_Pty.settle`. **The line's text is a draft only while the prompt is live**: after Enter
+  the accepted prompt stays in the buffer an instant, and a question opening in it — a mid-turn prompt,
+  the next turn asking — stashed it as a draft and put it back: five prompts concatenated into one
+  (`gogothirdagaingo`), found by dumping the screen at the fixture's give-up, not by reasoning (a hand
+  replay that typed keys before the box opened proved nothing). **A typed answer must leave the line**:
+  `/exit` was appended to it. **`make format` between a Read and its Update refuses the edit** (four at
+  once): format once, after every edit of the round.
+- broke: digit `0` went to option 1; `Type something` scrolled off a long list (pinned last now); a
+  sync probe of mine; five expected strings of mine (the box is as wide as its widest row, the activity
+  row sits above the box, six spaces of indent, one result a turn on a 22-row screen).
+- next: stage 3 — `metro telegram`'s front-end. The stale kept rows after a compaction are still there:
+  deferred to a stage that did not touch the window.
+
+## 2026-12-07 — kept rows after a compaction
+- did: `Printer.refile` and `Repl._compacted` (on `CompactionFinished`, which now carries
+  `summarized`): a row filed among the summarised messages goes with them, the rest and the `!` marks
+  move up by `cut - 1`. Two tests in `tests/test_repl.py` — a typed `/compact` and the loop's own.
+- learned: **an index into a list that gets cut is not a position.** The compactor rebuilds
+  `loop.messages` as `[summary, *kept]`; a kept row's `at` named the old list. One bug, three faces:
+  past the end — clamped after the newest message, every frame (the user's "> /compact ⚙ compacting
+  context… every turn"); once the list grew past it — `cut - 1` messages later than where it happened
+  (the test, written first: `assert 24 < 22`, the row after the next prompt); unreported — a note kept in
+  a summarised turn drawn above the summary. **A loaded machine turns `make check` red on timing rows**
+  (seven: `0.1s` against `0.0s` for an `echo`, a pty child not out in 10 s; 90 s against 32 s): each
+  green alone, the rerun green — read the failures (all durations), isolate, rerun; never "fix" one.
+- broke: nothing shipped; a stray `noqa` for a rule not in the set.
+- next: stage 3 of the Question tool.
+
+## 2026-12-07 — the Question tool, stage 3: the chat's menu
+- did: `TelegramFrontend._question` — the question and its options in the chat, a button an option
+  (`Bus.ask(one_a_row=True)`), `⌨ Type something`, `✕ Skip`; a tap answers through the permission ask's
+  own table; `_typed` + `_typed_answer`: the reply to a message that awaits one is the answer, by
+  `reply_to` (`ChatState.typing`), and never a prompt; `_dispatch` diverts it, `/command` first. The
+  text lives in four pure functions (`question_post`, `question_answer`, `question_reply`,
+  `question_done`) for the REPL's inbox to share. Four tests. 652 green.
+- learned: **the front-end's `run` keeps polling while its turn runs** — in `metro telegram` a reply
+  arrives through its own idle poll, so the typed answer needs no heartbeat rule here (the REPL's
+  inbox does: it polls nothing while busy). **A typed reply was the next prompt**: without the
+  diversion the question would wait forever on the message queued behind its own turn. **`edit`'s
+  "last edit" is the turn's receipt** (the status edit lands after the question's) — a test reads an
+  edit by message id; and "the last ask" after `Type something` is the reply message, not the
+  question (the probe `question_tg_edits.py` showed the product right and the helper wrong). **The
+  daemon lays every ask out as one row** (`TelegramState.ask`: the `[label, data]` pairs are its
+  columns) — a menu needs a flag the front-end passes now and the daemon honours in stage 4.
+- open until stage 4: `force_reply` and `one_a_row` are passed, not yet honoured — an old daemon drops
+  the first and the reply message is a plain one (replied to by hand), refuses it and the question's
+  own message is replied to; **the stdio server's record carries no `reply_to`**, so there a typed
+  answer is a prompt still and the question waits for `/stop`.
+- next: stage 4 — the daemon: `ask`'s two flags, the heartbeat's reply-messages, the stdio `reply_to`,
+  one live ForceReply check from the phone.
+
+## 2026-12-07 — the Question tool, stage 4: the daemon's side
+- did: `ask_permission`'s two flags in both servers (`TelegramState.ask`, the daemon's tool) over one
+  layout helper (`reply_keyboard`: one row's columns, a menu a button a row, or a `ForceReply` with no
+  keyboard); the stdio server's message record carries `reply_to`, as the daemon's always did;
+  `Router.take_callbacks` hands a busy session the replies to its own sent messages too — the typed
+  answer arrives under a running turn, whose messages stay queued — and every ask's send is recorded
+  (`sent`), so the reply routes by the message it answers. Three tests. 653 green.
+- learned: **a slip of mine surfaced only after a restart**: the stdio shaping named `rec` before it
+  existed, the test showed a bare poll error, lint named it (`F821`) — after a restart, lint and the
+  narrow test first, before another edit. **The chat a daemon answers in is the whitelisted user's**
+  (`Daemon.chats`, taught by `shape`): a test that registers a session and asks learns "no whitelisted
+  chat known yet". **`build_server(chat_id=…)` is where to send**; the poll's filter is `allowed_chats`.
+  **`Type something` posts a second message**, the question's keeps the keyboard — whether
+  `editMessageText` takes a `ForceReply` is not needed and was not verified (a lookup found nothing
+  conclusive; the phone check will show the reply bar or not). **Left as is:** the "⌨ Type your answer:"
+  message stays in the chat when an option is tapped instead — the bus has no delete, and a reply
+  quotes it.
+- open: the daemon is not rebuilt (the container predates the flags); the live check from the phone
+  comes after stage 5, when a turn that came from Telegram asks in the REPL.
+- next: stage 5 — the REPL's inbox: a Telegram-originated turn's questions to the chat, a typed turn's
+  to both.
+
+## 2026-12-07 — the Question tool, stage 5: the REPL's inbox
+- did: in the REPL both menus at once — `_ask_question` posts to the chat when the inbox is on and
+  opens the terminal's box when there is a terminal, a Telegram-origin turn's included (as the asks go
+  both ways); `_telegram_tap_question` (an option, `✕ Skip`, `⌨ Type something` → `_post_telegram_typing`),
+  `_telegram_reply` (the typed answer, by `reply_to`), `_close_telegram_question` (both messages edited
+  to the choice). `TelegramInbox.on_message`: a message a busy heartbeat brought is the question's answer
+  or the next input. The daemon's busy rule narrowed to the replies to messages that await one
+  (`Router.awaiting`). Five tests. 657 green.
+- learned: **a rule widened for a feature is walked against the old traffic**: stage 4's "replies to the
+  session's own messages" would have taken a follow-up quoting the turn's answer under a busy poll — and
+  the inbox dropped every message record on both heartbeat paths, so it would have vanished. A new
+  record kind is traced to every consumer before the daemon hands it over. **A scripted `Prompt` that
+  waits for `_telegram_taken` races the inbox**: the loop may run the taken message at its top before
+  the prompt is ever called (the run's opening `to_thread` is the window); a stub waits on the turn's
+  result, or on a poll count, as the older test did. **Read a traceback by its line numbers, not its
+  shape** — one timeout was attributed to three different lines; and **a probe piped through `tail`
+  shows nothing until it ends**. What found the line in one run: a pytest plugin (`-p`, kept as
+  `notes/scratch/qprobe_plugin.py`) printing from a timer thread every task's awaited-coroutine chain
+  (`cr_await`, each frame's line) beside the live objects' state.
+- broke: nothing shipped; of mine — a `+` before a closing parenthesis, a mis-indented loop, a mutable
+  class attribute, a kept row looked for in the window's lines (the older test reads the REPL's output),
+  and the harness race above. One older test pinned the inbox *dropping* a message a busy heartbeat
+  brought: its contract now reads "the next input, never lost".
+- open: `metro telegram`'s front-end still leaves its "⌨ Type your answer:" message standing when an
+  option is tapped instead (the REPL edits both); whether Telegram accepts the edit of a message that
+  carries `ForceReply` is seen only in the live check.
+- next: the live check from the phone; stage 6 (prompts and docs: `SUBAGENT_PROMPT`, the README's phase
+  list), stage 7 (the one-shot).

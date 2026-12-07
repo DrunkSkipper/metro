@@ -39,12 +39,14 @@ from metro.types import (
     ModelInfo,
     Prices,
     ProviderEvent,
+    QuestionRequest,
     Role,
     StopReason,
     TextBlock,
     TextDelta,
     ThinkingDelta,
     ToolInputDelta,
+    ToolResultBlock,
     ToolUseBlock,
     ToolUseStart,
     UIEvent,
@@ -3682,3 +3684,422 @@ async def test_the_exit_s_finally_drains_the_cue_before_closing(tmp_path: Path, 
     except BaseException as e:
         order.append(type(e).__name__)
     assert order[:2] == ["recap", "cues"]  # and both before the session closed
+
+
+# -- the Question tool's menu -------------------------------------------------------------------------
+
+SPEC = {
+    "question": "Which design?",
+    "options": [
+        {"label": "Unbounded", "description": "waits for the user"},
+        {"label": "Bounded", "description": "300 s, then the default"},
+    ],
+    "default": "Unbounded",
+}
+
+
+def _asking(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tty: bool = True) -> tuple[ScriptedRepl, Any]:
+    """A REPL whose next turn asks `SPEC` (and the one after it too), on a terminal or not; its driver."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: tty)
+    rt = build_runtime(
+        Config(), tmp_path, provider=FakeProvider([Call("Question", SPEC), Say("done"), Call("Question", SPEC), Say("again")])
+    )
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    return repl, driver(repl)
+
+
+async def _asked(repl: ScriptedRepl) -> QuestionRequest:
+    async with asyncio.timeout(5):
+        while repl.question is None:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    return repl.question  # type: ignore[return-value]
+
+
+def _box(repl: ScriptedRepl) -> list[str]:
+    """The menu's rows as plain text, its frame stripped: the sentence, the options, `Type something`,
+    the hint — the turn's activity rows above it are not its."""
+    lines = fragment_list_to_text(repl._prompt_message()).split("\n")
+    top = next(i for i, r in enumerate(lines) if r.startswith("╭─ ? "))
+    end = next(i for i, r in enumerate(lines) if r.startswith("╰"))
+    return [r.strip(" │") for r in lines[top : end + 1]]
+
+
+def _results(repl: ScriptedRepl) -> list[ToolResultBlock]:
+    return [b for m in repl.rt.loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+
+
+async def test_a_question_is_a_box_above_the_line_and_the_line_is_its_answer_field(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """While a question is open the block carries its box right above the input — the sentence, `●` on
+    the default, the pick in reverse video starting there — and the line's own text waits: it is the
+    answer field. Enter takes the pick; the result is its label; the line's text is back."""
+    repl, d = _asking(tmp_path, monkeypatch)
+    monkeypatch.setattr(repl, "_prompt_live", lambda: True)  # a prompt is up: the line is the user's
+    repl.pt.default_buffer.text = "typed before it asked"  # a prompt on its way into the turn
+    try:
+        repl._start_turn("go")
+        req = await _asked(repl)
+        rows = _box(repl)
+        assert rows[0].startswith("╭─ ? ") and rows[1] == "Which design?"
+        assert rows[2] == "● 1 · Unbounded — waits for the user" and rows[3] == "2 · Bounded — 300 s, then the default"
+        assert rows[4] == "0 · Type something" and "enter choose" in rows[5]
+        assert repl._prompt_message()[-1] == ("", GLYPH)  # the box ends where the input begins
+        assert [t for s, t in repl._prompt_message() if s == "reverse"] == ["● 1 · Unbounded — waits for the user"]
+        assert repl.pt.default_buffer.text == "" and repl._question_draft == "typed before it asked"
+        assert "Which design?" not in repl.out.getvalue()  # a box of the block, never a printed line
+        d.choose_question()  # Enter
+        assert req.future.result() == "Unbounded" and repl.question is None
+        await d.wait_idle()
+        assert repl.pt.default_buffer.text == "typed before it asked" and repl._prompt_message() == GLYPH
+        assert [b.content for b in _results(repl)] == ["Unbounded"]
+    finally:
+        await repl.rt.aclose()
+
+
+async def test_arrows_and_digits_move_the_pick_and_type_something_takes_the_line(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repl, d = _asking(tmp_path, monkeypatch)
+    try:
+        repl._start_turn("go")
+        req = await _asked(repl)
+        d.move_question(-1)
+        assert repl.question_pick == 2  # off the top, onto the last row: `Type something`
+        d.move_question(1)
+        assert repl.question_pick == 0
+        d.goto_question(1)  # the digit 2
+        assert [t for s, t in repl._prompt_message() if s == "reverse"] == ["  2 · Bounded — 300 s, then the default"]
+        d.goto_question(5)  # no fifth option: nothing moves
+        assert repl.question_pick == 1
+        d.goto_question(2)  # the digit 0
+        d.choose_question()  # Enter on `Type something`: the line is the answer field from now on
+        assert repl.question_typing and not req.future.done() and "esc back" in _box(repl)[-1]
+        assert not repl._question_picking()  # so a digit is text now, not a pick
+        d.escape_question()  # Esc with the line still empty: back to the menu, the question kept
+        assert not repl.question_typing and repl.question is not None
+        d.choose_question()  # the pick is still on `Type something`
+        repl.pt.default_buffer.text = "42"
+        assert "enter send" in _box(repl)[-1]
+        d.send_question()
+        assert req.future.result() == "42"
+        await d.wait_idle()
+        assert [b.content for b in _results(repl)] == ["42"]
+    finally:
+        await repl.rt.aclose()
+
+
+async def test_text_on_the_line_is_the_answer_and_a_command_on_it_is_still_a_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    repl, d = _asking(tmp_path, monkeypatch)
+    monkeypatch.setattr(repl, "_prompt_live", lambda: True)  # a prompt is up: the line is the user's
+    repl.pt.default_buffer.text = "typed before it asked"
+    try:
+        repl._start_turn("go")
+        req = await _asked(repl)
+        repl.pt.default_buffer.text = "my own words"
+        assert not repl._question_picking() and not repl._question_command() and "enter send" in _box(repl)[-1]
+        repl.pt.default_buffer.text = "/btw what is a monad"
+        assert repl._question_command()  # Enter is the prompt's own again: the command runs, the question stays open
+        repl.pt.default_buffer.text = "  my own words  "
+        d.send_question()
+        assert req.future.result() == "my own words" and repl.pt.default_buffer.text == ""  # the answer left the line
+        await d.wait_idle()
+        assert repl.pt.default_buffer.text == "typed before it asked"  # and the prompt typed before the question is back on it
+    finally:
+        await repl.rt.aclose()
+
+
+async def test_esc_with_nothing_typed_skips_the_question(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A skipped question is an error result in the model's words, never a guess: it decides and says so."""
+    repl, d = _asking(tmp_path, monkeypatch)
+    try:
+        repl._start_turn("go")
+        req = await _asked(repl)
+        d.escape_question()
+        assert req.future.result() is None and repl.question is None
+        await d.wait_idle()
+        assert [(b.content, b.is_error) for b in _results(repl)] == [("the user dismissed the question", True)]
+    finally:
+        await repl.rt.aclose()
+
+
+async def test_nobody_is_asked_without_a_terminal_or_a_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """No terminal and no chat: the menu has nowhere to open, and the loop takes the default, saying so. A
+    prompt that came from the chat is asked in the terminal too, as its asks are ("report to tg", both
+    ways): the menu opens, and Enter is an answer like any."""
+    repl, d = _asking(tmp_path, monkeypatch, tty=False)
+    try:
+        repl._start_turn("go")
+        await d.wait_idle()
+        assert repl.question is None
+        assert [b.content for b in _results(repl)] == ["Unbounded\n\n(the default: nobody could be asked)"]
+        monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+        repl.turn_origin = "telegram"
+        repl._start_turn("again")
+        await _asked(repl)
+        d.choose_question()
+        await d.wait_idle()
+        assert [b.content for b in _results(repl)][1:] == ["Unbounded"]  # the default's label, chosen: an answer
+    finally:
+        await repl.rt.aclose()
+
+
+async def test_the_line_s_text_is_a_draft_only_while_a_prompt_is_up(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After Enter the accepted prompt stays in the buffer an instant (`_submit_during_turn`); a question
+    opening then, with no prompt up, must not take it for a draft and put it back later — the prompts of
+    the pty scenario were concatenated into one that way (2026-12-07)."""
+    from metro.types import QuestionSpec, ToolCall
+
+    repl, d = _asking(tmp_path, monkeypatch)
+    try:
+        req = QuestionRequest(ToolCall("t1", "Question", SPEC), QuestionSpec.from_args(SPEC), asyncio.get_running_loop().create_future())
+        repl.pt.default_buffer.text = "third"  # a prompt on its way into the turn, its Enter just pressed
+        asking = asyncio.ensure_future(repl._ask_question(req))
+        await asyncio.sleep(0)
+        assert repl.question is req and repl._question_draft == "" and repl.pt.default_buffer.text == "third"
+        d.choose_question()
+        assert await asking == "Unbounded" and repl.pt.default_buffer.text == "third"  # never cleared, never put back
+    finally:
+        await repl.rt.aclose()
+
+
+async def test_ctrl_c_under_a_question_ends_it_and_the_line_s_text_is_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repl, d = _asking(tmp_path, monkeypatch)
+    monkeypatch.setattr(repl, "_prompt_live", lambda: True)  # a prompt is up: the line is the user's
+    repl.pt.default_buffer.text = "a draft"
+    try:
+        repl._start_turn("go")
+        await _asked(repl)
+        d.cancel()
+        await d.wait_idle()
+        assert repl.question is None and repl.turn_cancelled and repl.pt.default_buffer.text == "a draft"
+        closed = _results(repl)
+        assert len(closed) == 1 and closed[0].is_error  # the loop's own answer to the call it closed
+        assert closed[0].content.startswith("Interrupted")
+    finally:
+        await repl.rt.aclose()
+
+
+async def test_under_scroll_metro_kept_rows_move_with_a_compaction_s_cut(tmp_path: Path) -> None:
+    """A compaction cuts the message list (`[summary, *kept]`) under the kept rows and the `!` marks, which
+    name message indices: both move with the messages. `> /compact` and `⚙ compacting context…`, filed at
+    the end of the old list, stand after the last kept turn and before the next prompt — never at their
+    old index, which was after the newest message while the list was shorter, and 31 messages late once it
+    was longer (the user, 2026-12-07: "> /compact ⚙ compacting context… every turn"). The `!` output of a
+    summarised turn goes with that turn; the one of a kept turn stays before its own prompt, its dim copy
+    still left out."""
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
+    fake = FakeProvider([Say("first answer"), Say("second answer"), Say("third answer"), Say("fourth answer")])
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    repl = ScriptedRepl(
+        cfg,
+        tmp_path,
+        script=["! echo gone", "two", "! echo kept", "/compact", "after", "/exit"],
+        scroll="metro",
+        runtime=rt,
+        out=io.StringIO(),
+        history=None,
+    )
+    await repl.run()
+    rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
+    at = {row: i for i, row in enumerate(rows)}
+    summary = at["⚙ compacted — the summary the context carries:"]
+    compact = at["> /compact"]
+    assert summary < at["second answer"] < at["third answer"] < compact < at["> after"] < at["fourth answer"]
+    assert rows[compact + 1] == "⚙ compacting context…" and rows[compact + 2].startswith("⚙ compacted")
+    assert not any("echo gone" in r for r in rows)  # the summarised turn's output and prompt went with it
+    assert summary < at["  ⎿ kept"] < at["> ! echo kept"] < at["third answer"]  # the kept turn's, before its own prompt
+    assert rows.count("  ⎿ kept") == 1 and rows.count("> ! echo kept") == 1  # once each: its dim copy still left out
+    assert repl._shell_at == {3}  # the kept turn's prompt, where it is now
+
+
+async def test_an_auto_compaction_moves_the_kept_rows_the_same_way(tmp_path: Path) -> None:
+    """The loop's own compaction (the context over `compact_at`, cut at a step's end) reaches the window as
+    the same `CompactionFinished`: the `!` output kept before the cut stands before its own prompt still,
+    the `!` mark with it — the typed `/compact` is not the only way a list is cut."""
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo", compact_at=0.0)
+    fake = FakeProvider([Say("first answer"), Say("second answer"), Say("third answer")])
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    repl = ScriptedRepl(
+        cfg,
+        tmp_path,
+        script=["one", "! echo kept", "three", "/exit"],
+        scroll="metro",
+        runtime=rt,
+        out=io.StringIO(),
+        history=None,
+    )
+    await repl.run()
+    rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
+    at = {row: i for i, row in enumerate(rows)}
+    assert repl.rt.loop.messages[0].text.startswith("<summary>")  # it compacted by itself, in the third turn
+    assert at["⚙ compacted — the summary the context carries:"] < at["  ⎿ kept"] < at["> ! echo kept"] < at["second answer"]
+    assert rows.count("  ⎿ kept") == 1 and rows.count("> ! echo kept") == 1
+    assert repl._shell_at == {1}
+
+
+# -- the Question tool in the chat: the REPL's inbox ----------------------------------------------------------------
+
+
+class _ChatMCP(FakeMCP):
+    """The REPL's client to the daemon, as a fake: an ask answers the next message id; everything is recorded."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[str, dict]] = []
+        self.ids = 100
+
+    async def call(self, server: str, name: str, args: dict) -> Any:
+        from metro.types import ToolOutput
+
+        self.calls.append((name, args))
+        if name == "ask_permission":
+            self.ids += 1
+            return ToolOutput(str(self.ids))
+        return ToolOutput("[]")
+
+
+class _InboxMCP:
+    """The inbox's own manager, as a fake: every poll hands over what is queued for it, at once."""
+
+    def __init__(self, *first: dict) -> None:
+        self.records: list[dict] = list(first)
+
+    async def call(self, server: str, name: str, args: dict) -> Any:
+        import json
+
+        from metro.types import ToolOutput
+
+        out, self.records = self.records, []
+        return ToolOutput(json.dumps(out))
+
+
+def _phone_repl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mcp: _ChatMCP, inbox: _InboxMCP) -> tuple[ScriptedRepl, list[Any]]:
+    """A REPL on a terminal with the inbox on, whose first prompt comes from the phone (`go`, through the
+    inbox: the turn is Telegram's) and whose turn asks `SPEC`. The return's list is the actor's notes."""
+    import metro.repl as repl_mod
+
+    class Prompt(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts > 1:
+                raise repl_mod._ExitSignal
+            # the loop runs the phone's message when no turn runs — after this prompt returns (the inbox
+            # took it meanwhile), or before the prompt was ever called (the inbox was quicker than the
+            # run's first `to_thread`): the turn's result says the question was answered either way
+            async with asyncio.timeout(5):
+                while not self._telegram_taken and not _answered(self):  # noqa: ASYNC110 — nothing to await but the loop's record
+                    await asyncio.sleep(0.01)
+            return None  # the loop runs the taken message as the next turn, if one still waits
+
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    repl = Prompt(
+        cfg,
+        tmp_path,
+        script=[],
+        runtime=build_runtime(cfg, tmp_path, provider=FakeProvider([Call("Question", SPEC), Say("done")])),
+        out=io.StringIO(),
+        history=None,
+    )
+    repl.rt.mcp = mcp  # type: ignore[assignment]
+    monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=inbox, start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+    return repl, []
+
+
+def _asks(mcp: _ChatMCP) -> list[dict]:
+    return [a for n, a in mcp.calls if n == "ask_permission"]
+
+
+def _answered(repl: ScriptedRepl) -> bool:
+    """The turn's question has its result: the tool's answer is in the message list."""
+    return any(isinstance(b, ToolResultBlock) for m in repl.rt.loop.messages for b in m.content)
+
+
+def _edits(mcp: _ChatMCP) -> list[tuple[int, str, bool]]:
+    return [(a["message_id"], a["text"], a["clear_keyboard"]) for n, a in mcp.calls if n == "edit_telegram"]
+
+
+async def test_a_phone_turn_s_question_is_the_chat_s_keyboard_and_a_tap_there_answers_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The inbox on: a Telegram-origin turn's question is the chat's keyboard and the terminal's box at once
+    (the asks' "report to tg", both ways). The tap comes back on the inbox's busy heartbeat: it answers —
+    the tool's result is the option — the terminal's box closes with a kept row saying what answered it,
+    and the chat's message is edited to the choice, its buttons gone."""
+    mcp, inbox = _ChatMCP(), _InboxMCP({"kind": "message", "text": "go"})
+    repl, _ = _phone_repl(tmp_path, monkeypatch, mcp, inbox)
+
+    async def tap() -> None:
+        async with asyncio.timeout(5):
+            while not _asks(mcp) or repl.question is None:  # noqa: ASYNC110 — the turn is waiting on the menu
+                await asyncio.sleep(0.01)
+        inbox.records.append({"kind": "callback", "data": _asks(mcp)[0]["buttons"][1][1], "callback_id": "cb7", "message_id": 101})
+
+    tapping = asyncio.ensure_future(tap())
+    await repl.run()
+    await tapping
+    messages = repl.rt.loop.messages
+    assert [m.text for m in messages if m.text] == ["[from telegram] go", "done"]
+    assert [b.content for m in messages for b in m.content if isinstance(b, ToolResultBlock)] == ["Bounded"]
+    assert _edits(mcp) == [(101, "❓ Which design?\n→ Bounded", True)]
+    assert [a["text"] for n, a in mcp.calls if n == "answer_callback"] == ["Bounded"]  # the toast: the button's own text
+    assert "Bounded via Telegram" in repl.out.getvalue()  # the terminal says what answered its question, as a tap on an ask does
+    assert repl.question is None and repl._telegram_question is None
+
+
+async def test_type_something_in_the_chat_awaits_a_reply_and_the_inbox_brings_it_under_the_turn(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`⌨ Type something`: a message that awaits a typed reply is posted; the phone's reply to it comes
+    home on the inbox's busy heartbeat (the daemon hands a busy session the reply to a message that awaits
+    one) and is the answer, verbatim — never the next prompt. Both menus stayed open meanwhile; both
+    messages end as the record of the choice, their buttons gone."""
+    mcp, inbox = _ChatMCP(), _InboxMCP({"kind": "message", "text": "go"})
+    repl, notes = _phone_repl(tmp_path, monkeypatch, mcp, inbox)
+
+    async def actor() -> None:
+        async with asyncio.timeout(5):
+            while not _asks(mcp) or repl.question is None:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        cid = _asks(mcp)[0]["buttons"][0][1].split(":", 1)[1]
+        inbox.records.append({"kind": "callback", "data": f"type:{cid}", "callback_id": "cb7", "message_id": 101})
+        while len(_asks(mcp)) < 2:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+        notes.append(repl.question is not None)  # the terminal's box stayed open under it
+        inbox.records.append({"kind": "message", "text": "my own words", "reply_to": 102})
+
+    acting = asyncio.ensure_future(actor())
+    await repl.run()
+    await acting
+    messages = repl.rt.loop.messages
+    assert [m.text for m in messages if m.text] == ["[from telegram] go", "done"]  # the reply was the answer, not a prompt
+    assert [b.content for m in messages for b in m.content if isinstance(b, ToolResultBlock)] == ["my own words"]
+    second = _asks(mcp)[1]
+    assert second["force_reply"] is True and second["buttons"] == [] and second["text"] == "❓ Which design?\n⌨ Type your answer:"
+    done = "❓ Which design?\n→ `my own words`"
+    assert _edits(mcp) == [(101, done, True), (102, done, True)]
+    assert [a["text"] for n, a in mcp.calls if n == "answer_callback"] == ["⌨ Type something"]
+    assert notes == [True] and repl.question is None and repl._telegram_question is None
+
+
+async def test_the_terminal_s_answer_closes_the_chat_s_menu(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A typed turn with the inbox on: the chat's keyboard is posted and the terminal's box is open. Enter
+    in the terminal answers: the chat's message is edited to the choice with its buttons gone."""
+    from metro.telegram_ui import TelegramInbox
+
+    repl, d = _asking(tmp_path, monkeypatch)
+    repl.rt.mcp = mcp = _ChatMCP()  # type: ignore[assignment]
+    repl.telegram = TelegramInbox(object(), "S", on_input=lambda t: None, on_callback=lambda r: None, on_message=lambda r: False)  # type: ignore[assignment]  # not started: its presence is the chat's
+    try:
+        repl._start_turn("go")
+        req = await _asked(repl)
+        (ask,) = _asks(mcp)
+        assert ask["one_a_row"] is True and ask["session"] == repl.rt.session.id
+        assert ask["buttons"][0] == ["● Unbounded", f"0:{req.call.id}"] and ask["buttons"][-1] == ["✕ Skip", f"skip:{req.call.id}"]
+        d.choose_question()  # Enter on the default, in the terminal
+        await d.wait_idle()
+        assert [b.content for b in _results(repl)] == ["Unbounded"]
+        assert _edits(mcp) == [(101, "❓ Which design?\n→ Unbounded", True)]
+        assert repl._telegram_question is None and repl.question is None
+    finally:
+        await repl.rt.aclose()
