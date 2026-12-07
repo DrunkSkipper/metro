@@ -232,7 +232,14 @@ class PermissionPolicy:
 
     async def decide_async(self, call: ToolCall, tool: Tool, ctx: ToolContext, request: str = "") -> Decision:
         """Static rules first; in auto mode the remaining "ask" goes to the classifier — whose own
-        "ask" (unsure, or the classifier unreachable) carries its reason to the user."""
+        "ask" (unsure, or the classifier unreachable) carries its reason to the user. Its verdict
+        passes as it is: an allow runs, a deny ends the call, an ask asks.
+
+        **A deny is a deny, whatever its reason says.** A first cut read a deny whose reason deferred
+        to the user as an ask; live, the fast model kept writing deny with "user's call" for a
+        force-push, and the rule would have turned that refusal into a question (2026-12-07). The
+        model's label is fixed in its prompt (`CLASSIFIER_PROMPT`: deny means "must not run", never
+        "the user should decide"), not re-read from its prose."""
         d = self.decide(call, tool, ctx)
         if isinstance(d, Ask) and self.mode == "auto" and self.auto is not None:
             verdict = await self.auto.classify(call, tool, ctx, request)

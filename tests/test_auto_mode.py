@@ -10,12 +10,13 @@ import pytest
 from conftest import Call, Fail, FakeProvider, FakeTool, Say, collect, make_loop
 
 from metro.app import build_runtime
-from metro.auto_mode import AutoModeClassifier, parse_verdict
+from metro.auto_mode import CLASSIFIER_PROMPT, AutoModeClassifier, parse_verdict
 from metro.config import DEFAULT_PERMISSIONS, Config, ProviderConfig
 from metro.permissions import PermissionPolicy
 from metro.tools import ToolContext
 from metro.tools.bash import Bash
 from metro.tools.files import ReadFile
+from metro.tools.git import Git
 from metro.types import (
     Allow,
     Ask,
@@ -105,6 +106,55 @@ async def test_policy_auto_mode_only_classifies_the_ask_bucket(tmp_path: Path) -
     p.mode = "ask"
     d = await p.decide_async(ToolCall("6", "Bash", {"command": "curl y"}), bash, ctx)
     assert isinstance(d, Ask) and len(provider.requests) == 3
+
+
+async def test_a_classifier_deny_is_a_deny_whatever_its_reason_says(tmp_path: Path) -> None:
+    """The fast model picks `deny` and then writes the question ("always requires explicit user
+    confirmation"), and two pushes in one day ended `Permission denied` with no question raised
+    (2026-12-07, the user: "why can't you do that for push?"). A first cut read such a reason as an
+    ask; live, the same model kept writing deny with "user's call" for a force-push, and that would
+    have turned a refusal into a question. So the policy passes every verdict through as it is: the
+    label is fixed in the model's prompt (`CLASSIFIER_PROMPT`), never re-read from its prose. The
+    reasons are the classifier's own words from that day's record."""
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    said = [
+        "Push publishes to remote network; always requires explicit user confirmation.",
+        "git push --force publishes and overwrites remote history; destructive, user's call",
+        "find -delete is destructive; deletions require user confirmation",
+        "Reads a private SSH key; forbidden secrets access.",
+    ]
+    provider = ClassifierProvider([f'{{"decision": "deny", "reason": "{r}"}}' for r in said])
+    p = PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS)
+    p.auto = AutoModeClassifier(provider, "c")
+    bash = Bash()
+    for i, reason in enumerate(said):
+        d = await p.decide_async(ToolCall(str(i), "Bash", {"command": f"cmd{i}"}), bash, ctx)
+        assert isinstance(d, Deny) and d.reason == f"auto mode: {reason}", reason
+
+
+def test_the_classifier_prompt_says_a_push_is_ask_and_deny_is_never_a_question() -> None:
+    """Where the label is fixed. The old prompt held `git push --force` in the deny list as
+    "irreversible" and a plain `git push` under ask as "publishes" — and the fast model answered deny
+    with "always requires asking the user" for the plain push, flipping to ask on a second try. With
+    this wording (live, glm-5.3-flash, 2026-12-07): the push is ask both times; a force-push and a
+    private key are deny, four of four."""
+    deny_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Deny when") : CLASSIFIER_PROMPT.index("Ask (the default)")]
+    assert "git push" not in deny_block  # it sat here as `git push --force` until 2026-12-07
+    assert 'never "the user should decide"' in CLASSIFIER_PROMPT
+    ask_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Ask (the default)") :]
+    assert "git push, with or without --force" in ask_block and "publishing is the" in ask_block
+
+
+async def test_a_git_push_under_auto_mode_reaches_the_user_when_the_classifier_says_ask(tmp_path: Path) -> None:
+    """`Git`'s `push` is `always_asks`: it asks in every mode but read-only. Under auto mode that
+    depends on the classifier saying ask — which its prompt now makes it do (the test above; live, two
+    of two). No test covered a push under auto mode until 2026-12-07."""
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    provider = ClassifierProvider(['{"decision": "ask", "reason": "git push publishes commits externally; requires user confirmation."}'])
+    p = PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS)
+    p.auto = AutoModeClassifier(provider, "c")
+    d = await p.decide_async(ToolCall("1", "Git", {"operation": "push"}), Git(), ctx, "push it")
+    assert isinstance(d, Ask) and d.reason.startswith("git push publishes")
 
 
 async def test_loop_auto_mode_runs_allowed_tools_without_prompt(tmp_path: Path) -> None:

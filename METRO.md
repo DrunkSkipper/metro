@@ -177,7 +177,16 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `uv add`) as a session prefix; any other tool is granted by name. In `auto` mode only the
   "ask" bucket goes to the classifier (`auto_mode.py`, the provider's `fast_model` unless
   `auto_mode_model` names one); its own "ask" carries its reason to the question (`Ask.reason`,
-  a dim `auto-check: …` line); static rules always win. Write roots (`app.project_roots`: cwd,
+  a dim `auto-check: …` line); **its verdict passes as it is — a deny is a deny, whatever its reason
+  says** (2026-12-07: the fast model picked `deny` and wrote the question — "Push publishes to remote
+  network; always requires explicit user confirmation" — and two pushes in one day ended `Permission
+  denied` with no question raised; a first cut re-read such a reason as an ask, and live the same model
+  kept writing deny with "user's call" for a force-push, which would have turned a refusal into a
+  question). The label is fixed in the model's prompt, not re-read from its prose: `CLASSIFIER_PROMPT`
+  says deny means "must not run", never "the user should decide", and `git push` with or without
+  `--force` is ask (live, glm-5.3-flash: the push asks two of two; a force-push and a key are deny,
+  four of four). Static
+  rules always win. Write roots (`app.project_roots`: cwd,
   the memory dir, `/tmp`, `[tools] write_roots`, metro's config entries under its home
   (`config.METRO_CONFIG`) and its checkout) confine the write tools; `allow_paths`
   (`config.default_permissions`: the memory dir, those entries, the checkout's `OWN_SOURCE` —
