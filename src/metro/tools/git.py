@@ -28,8 +28,11 @@ from metro.tools import ToolContext, ToolOutput, schema, summary_of, truncate
 from metro.tools.bash import MAX_CAPTURE, _read_capped, _settle, kill_and_drain
 
 MAX_OUTPUT_CHARS = 10_000
+PAGE_ROOM = 80  # a paged diff's footer and its elapsed line, left free under the cap
 _REF = re.compile(r"^(?!-)[A-Za-z0-9._/^@~:\-]{1,160}$")  # a revision, a branch, a path: no option-injection
 _NAME = re.compile(r"^(?!-)[A-Za-z0-9._\-]{1,80}$")  # a remote's name
+# a diff the model reads is git's own: an external driver or a textconv filter is the user's, for their eyes
+_OWN_DIFF = ("--no-ext-diff", "--no-textconv")
 
 READ = frozenset({"status", "diff", "log", "show", "branch"})
 WRITE = frozenset({"add", "commit", "checkout", "stash", "fetch", "pull"})
@@ -52,6 +55,27 @@ def _paths(value: Any) -> list[str]:
     if not isinstance(value, list):
         raise ValueError("Git: `paths` must be a list of strings")
     return [_ref(p, "path") for p in value]  # type: ignore[misc]
+
+
+def _page(text: str, first: int) -> str:
+    """A diff's window from line `first`: as many lines as fit one result, then the footer naming the
+    next one. The cut it replaces (head 80 % + tail 20 %) dropped the middle with no way back to it —
+    and the middle of a diff is the review (2026-12-07: ten recorded reviewers could not see the diff
+    they reviewed — no shell, and a cut with no way to its middle)."""
+    lines = text.split("\n")
+    window: list[str] = []
+    size = 0
+    for i in range(first - 1, len(lines)):
+        if window and size + len(lines[i]) + 1 > MAX_OUTPUT_CHARS - PAGE_ROOM:
+            break
+        window.append(lines[i])
+        size += len(lines[i]) + 1
+    if not window:
+        return f"[Git: the diff has {len(lines)} lines; offset {first} is past its end]"
+    last = first - 1 + len(window)
+    if last < len(lines):
+        window.append(f"[Git: diff lines {first}-{last} of {len(lines)}; continue with offset={last + 1}]")
+    return "\n".join(window)
 
 
 class Git:
@@ -79,6 +103,10 @@ class Git:
             "branch": {"type": "string", "description": "branch (create), checkout, push, pull: the branch"},
             "rev": {"type": "string", "description": "show, diff, log: a commit, a tag or a branch"},
             "limit": {"type": "integer", "description": "log: how many commits (default 30, max 1000)"},
+            "offset": {
+                "type": "integer",
+                "description": "diff: the first line to show — a diff too long for one result ends with the next offset",
+            },
             "args": {
                 "type": "object",
                 "description": (
@@ -108,7 +136,7 @@ class Git:
             return ToolOutput(str(e), True, summary=str(e))
         if argv is None:
             return ToolOutput(f"Git: unknown operation {args.get('operation')!r}", True)
-        return await self._git(argv, line, ctx)
+        return await self._git(argv, line, ctx, offset=args.get("offset") if argv[0] == "diff" else None)
 
     def build(self, op: str, args: dict[str, Any]) -> tuple[list[str] | None, str]:
         """The operation as argv, and the line the frontends' rows show. A ValueError is the model's
@@ -134,15 +162,18 @@ class Git:
         limit = args.get("limit")
         if limit is not None and (isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000):
             raise ValueError("Git: `limit` must be an integer from 1 to 1000")
+        offset = args.get("offset")
+        if offset is not None and (isinstance(offset, bool) or not isinstance(offset, int) or offset < 1):
+            raise ValueError("Git: `offset` must be an integer from 1 up")
         if op == "status":
             return ["status", "--porcelain=v1", "-b"], "git status"
         if op == "diff":
-            return ["diff", *(["--staged"] if extra.get("staged") else []), *([rev] if rev else []), *paths], "git diff"
+            return ["diff", *_OWN_DIFF, *(["--staged"] if extra.get("staged") else []), *([rev] if rev else []), *paths], "git diff"
         if op == "log":
             form = ["--stat"] if extra.get("stat") else ["--format=%h %s"]
             return ["log", f"-{limit or 30}", *form, *([rev] if rev else [])], "git log"
         if op == "show":
-            return ["show", "--stat", "--format=fuller", rev or "HEAD"], "git show"
+            return ["show", *_OWN_DIFF, "--stat", "--format=fuller", rev or "HEAD"], "git show"
         if op == "branch":
             return (["branch", branch], "git branch <name>") if branch else (["branch", "--list", "-vv"], "git branch")
         if op == "add":
@@ -175,7 +206,7 @@ class Git:
             return ["push", remote, *([branch] if branch else []), *flags], "git push"
         return None, op
 
-    async def _git(self, argv: list[str], line: str, ctx: ToolContext) -> ToolOutput:
+    async def _git(self, argv: list[str], line: str, ctx: ToolContext, offset: int | None = None) -> ToolOutput:
         start = time.monotonic()
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -216,10 +247,12 @@ class Git:
         if dropped_out + dropped_err:
             text += f"\n[{dropped_out + dropped_err:,} bytes of output not captured]"
         text = text.rstrip("\n") + ("\n[timeout after 60s]" if timed_out else f"\n[exit {proc.returncode}]" if proc.returncode else "")
+        if argv[0] == "diff" and (offset is not None or len(text) > MAX_OUTPUT_CHARS - PAGE_ROOM):
+            text = _page(text, offset or 1)
         text += f"\n[{time.monotonic() - start:.1f}s]"
         content, truncated = truncate(text, MAX_OUTPUT_CHARS)
         if truncated:
-            content += "\n[Git: output truncated at 10k chars — `limit` on `log`, or `Bash` for a wider `git log --stat`]"
+            content += "\n[Git: output truncated at 10k chars — `limit` on `log`, or `Bash` for a narrower command]"
         return ToolOutput(
             content,
             is_error=bool(timed_out or proc.returncode),

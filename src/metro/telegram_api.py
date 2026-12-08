@@ -16,6 +16,7 @@ import httpx2
 from metro.text import is_question
 
 API = "https://api.telegram.org/bot{token}/{method}"
+FILE_API = "https://api.telegram.org/file/bot{token}/{path}"  # a file's bytes: the URL carries the token too
 MAX_PART = 3800
 
 
@@ -229,6 +230,21 @@ class TelegramAPI:
 
     async def get_me(self) -> dict[str, Any]:
         return await self._call("getMe")
+
+    async def get_file(self, file_id: str) -> str | None:
+        """A file's path on Telegram's file server (`getFile`); None when the Bot API has none."""
+        result = await self._call("getFile", {"file_id": file_id})
+        return result.get("file_path") if isinstance(result, dict) else None
+
+    async def download(self, file_path: str) -> bytes:
+        """The file's bytes (a photo sent to the chat, 2026-12-08). An error names the method and the type only."""
+        try:
+            r = await self._client.get(FILE_API.format(token=self._token, path=file_path))
+        except httpx2.HTTPError as e:
+            raise TelegramError(f"file: {type(e).__name__}") from None
+        if r.status_code != 200:
+            raise TelegramError(f"file: HTTP {r.status_code}")
+        return r.content
 
     async def get_updates(self, offset: int | None, long_poll: int) -> list[dict[str, Any]]:
         return await self._call(

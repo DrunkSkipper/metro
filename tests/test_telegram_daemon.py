@@ -53,6 +53,14 @@ class FakeAPI:
         self.calls.append(("typing", {"chat": chat_id}))
         return True
 
+    async def get_file(self, file_id):
+        self.calls.append(("getFile", {"file_id": file_id}))
+        return {"file_path": f"photos/{file_id}.jpg"}
+
+    async def download(self, path):
+        self.calls.append(("download", {"path": path}))
+        return b"\xff\xd8jpeg-bytes"
+
     async def set_my_commands(self, commands):
         self.calls.append(("menu", {"commands": commands}))
         return True
@@ -574,6 +582,62 @@ async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_only
     assert d.sessions.table["A"]["busy"] is True
     await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A"})
     assert d.sessions.table["A"]["busy"] is False and not d.router.queue
+
+
+@pytest.mark.asyncio
+async def test_a_photo_is_fetched_and_rides_its_record(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A photo in the chat (2026-12-08): fetched from the Bot API's file server with the daemon's own token, the
+    largest size Telegram kept, and carried on the record as base64 — the client's prompt holds it as a picture. One
+    too large is named in the words; a photo without a caption gets words of its own."""
+    import base64
+
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    sizes = [{"file_id": "small", "width": 10}, {"file_id": "big", "width": 1280}]
+
+    async def shaped(caption: str) -> dict:
+        upd = {
+            "update_id": len(api.calls),
+            "message": {"message_id": 7, "chat": {"id": 1}, "from": {"id": 1}, "date": 0, "photo": sizes, "caption": caption},
+        }
+        (rec,) = d.daemon.shape(upd)
+        await d._photo(rec, upd)
+        return rec
+
+    with_caption = await shaped("look at this")
+    assert with_caption["image"] == {"media_type": "image/jpeg", "data": base64.b64encode(b"\xff\xd8jpeg-bytes").decode()}
+    assert with_caption["text"] == "look at this" and api.calls[-2][0] == "getFile" and api.calls[-2][1] == {"file_id": "big"}
+    bare = await shaped("")
+    assert bare["text"] == "(a photo)" and "image" in bare
+    monkeypatch.setattr(tg, "MAX_IMAGE_B64", 4)
+    (large,) = d.daemon.shape(
+        {"update_id": 9, "message": {"message_id": 8, "chat": {"id": 1}, "from": {"id": 1}, "date": 0, "photo": sizes}}
+    )
+    await d._photo(large, {"message": {"photo": sizes}})
+    assert "image" not in large and large["text"] == "(📷 a photo too large to attach)"
+
+
+@pytest.mark.asyncio
+async def test_a_closed_question_awaits_nothing_and_a_reply_to_it_is_said_never_routed(tmp_path: Path) -> None:
+    """The loser's answer of a both-sides menu (2026-12-08: the question was answered at the terminal, and the
+    chat's typed reply came back as the next prompt): a message edited with its buttons cleared awaits nothing —
+    a later reply to it is answered in the chat once, never queued; a command is a command still."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    d.daemon.shape(wire(1, user=1, chat=1))
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1", busy=True)
+    bar = await _tool(
+        d, "ask_permission", {"text": "❓ Which design?\n⌨ Type your answer:", "buttons": [], "session": "A", "force_reply": True}
+    )
+    reply = {"kind": "message", "chat_id": "1", "reply_to": int(bar), "text": "too late"}
+    assert int(bar) in d.router.awaiting and not await d._closed_reply(reply)  # open: the reply is the answer's
+    await _tool(d, "edit_telegram", {"message_id": int(bar), "text": "❓ Which design?\n→ Bounded", "clear_keyboard": True})
+    assert int(bar) not in d.router.awaiting and d.router.is_closed(int(bar))
+    sends = [c for c in api.calls if c[0] == "send"]
+    assert await d._closed_reply(reply)
+    assert "already closed" in api.calls[-1][1]["text"] and len([c for c in api.calls if c[0] == "send"]) == len(sends) + 1
+    assert not await d._closed_reply({**reply, "text": "/stop"})  # a command is a command
+    assert not await d._closed_reply({**reply, "reply_to": 999})  # a reply to any other message: the next prompt, as ever
 
 
 @pytest.mark.asyncio

@@ -25,6 +25,7 @@ from metro.types import (
     Message,
     RawBlock,
     Role,
+    StopReason,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
@@ -553,6 +554,23 @@ def test_the_answer_stands_apart_from_the_call_it_leads_into() -> None:
     m = Message(role=Role.ASSISTANT, content=[TextBlock("Looking at it now."), ToolUseBlock("t1", "Bash", {"command": "ls"})])
     texts = [fragment_list_to_text(line) for line in render_transcript_lines([m], thinking=False)]
     assert texts == ["Looking at it now.", "", "● Bash (ls)"]
+
+
+def test_a_burst_that_was_cut_is_one_row() -> None:
+    """A response that burst into calls and was cut at max_tokens (2026-12-05: 4,648 in one step — drawn
+    one by one it is 9,296 rows): one row says how many and that none ran; its text is drawn as any."""
+    burst = Message(
+        role=Role.ASSISTANT,
+        content=[TextBlock("Bursting."), *[ToolUseBlock(f"c{i}", "Bash", {"command": f"echo {i}"}) for i in range(17)]],
+        stop_reason=StopReason.MAX_TOKENS,
+    )
+    back = Message(
+        role=Role.USER,
+        content=[ToolResultBlock(f"c{i}", "tool input truncated at max_tokens; re-issue with smaller args", True) for i in range(17)],
+    )
+    texts = _texts(render_transcript_lines([user_message("go"), burst, back]))
+    assert "Bursting." in texts and "✂ 17 tool calls cut at max_tokens — none ran" in texts
+    assert not any(t.startswith("● ") for t in texts) and not any("truncated" in t for t in texts)
 
 
 def test_the_endpoint_s_own_tool_calls_wear_call_and_result_rows() -> None:

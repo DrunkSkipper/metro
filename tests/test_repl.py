@@ -518,19 +518,93 @@ async def test_resume_resets_model_and_closes_old_runtime(tmp_path: Path) -> Non
     assert repl.model.tokens_out == 0 and repl.model.cost_usd == 0.0 and repl.last_prompt is None
 
 
-async def test_trust_loads_the_project_s_hooks_in_a_new_session(tmp_path: Path) -> None:
-    """Untrusted, the project's settings hooks are not loaded and a note says so; `/trust` writes the
-    marker under metro's home and swaps in a session that loads them."""
+async def test_a_keyboard_is_posted_under_the_session_the_inbox_polls_with(tmp_path: Path, monkeypatch) -> None:
+    """A `/clear`, `/new` or `/resume` swaps the runtime under the inbox (`_swap`) — and the inbox goes on
+    polling under the id it was built with. So a keyboard is posted under that id: under the new session's,
+    the daemon routes the taps to a session nothing polls and sweeps each at once ("No metro instance took a
+    button press", 2026-12-08: dead buttons from a `/clear` until a restart, while plain messages — the
+    chat's default, the old id — kept arriving)."""
+    from conftest import driver
+
+    class MCP(FakeMCP):
+        """A manager with a telegram server: every call recorded, a poll answered with nothing."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict]] = []
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            from metro.types import ToolOutput
+
+            self.calls.append((name, args))
+            return ToolOutput("[]")
+
+    first = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    first.mcp = MCP()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=first, out=io.StringIO(), history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=MCP(), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+    monkeypatch.setattr("metro.repl.telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    repl.exiting = True  # the inbox is built, its loop never started: nothing polls a daemon that is not there
+    repl._start_inbox()
+    polled = repl.telegram.session
+    assert polled == first.session.id
+    second = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    second.mcp = MCP()
+    await driver(repl).rebuild(second)  # as /clear does
+    assert repl.rt.session.id != polled and repl.telegram.session == polled  # the inbox kept its key
+    await repl._answer_to_chat("done", None)
+    send = next(a for n, a in second.mcp.calls if n == "send_telegram")
+    assert send["session"] == polled  # the daemon's key: what a reply — and a tap — is routed by
+
+
+async def test_trust_loads_the_project_s_config_into_the_same_session(tmp_path: Path) -> None:
+    """Untrusted, the project's settings hooks and its declared check are not loaded and a note says so.
+    `/trust` writes the marker under metro's home and loads them into the running session — the same
+    runtime, transcript and context (it swapped in a new session until 2026-12-08, and the conversation
+    left the screen; the user: "trust command should not clear the session"): the hooks live on the loop,
+    the note gone, the prompt and the Bash tool name the check; a second `/trust` has nothing to do."""
     from metro.config import cwd_trusted
+    from metro.tools.bash import Bash
 
     (tmp_path / ".metro").mkdir()
-    (tmp_path / ".metro" / "settings.json").write_text('{"hooks": {"Stop": [{"hooks": [{"command": "true"}]}]}}')
+    (tmp_path / ".metro" / "settings.json").write_text('{"check": "make fast", "hooks": {"Stop": [{"hooks": [{"command": "true"}]}]}}')
+    rt = build_runtime(Config(no_mcp=True), tmp_path, provider=FakeProvider([Say("kept in the transcript")]))
     out = io.StringIO()
-    repl = ScriptedRepl(Config(no_mcp=True), tmp_path, script=["/trust", ""], out=out, history=None)
-    assert not repl.rt.hooks.has("Stop") and any("not trusted" in n for n in repl.rt.hook_notes)
+    repl = ScriptedRepl(Config(no_mcp=True), tmp_path, script=["hello", "/trust", "/trust", ""], runtime=rt, out=out, history=None)
+    session_id = rt.session.id
+    assert not rt.hooks.has("Stop") and any("not trusted" in n for n in rt.hook_notes)
+    assert "- Check:" not in rt.loop.system
     await repl.run()
-    assert cwd_trusted(tmp_path) and repl.rt.hooks.has("Stop") and repl.rt.hook_notes == []
-    assert "trusted" in out.getvalue()
+    text = out.getvalue()
+    assert cwd_trusted(tmp_path) and repl.rt is rt and repl.rt.trusted and repl.rt.session.id == session_id
+    assert rt.hooks.has("Stop") and rt.loop.hooks is rt.hooks and rt.hook_notes == []
+    bash = rt.loop.tools.get("Bash")
+    assert "- Check: this project's check is `make fast`" in rt.loop.system
+    assert isinstance(bash, Bash) and bash.check == "make fast"
+    said = [m.content[0].text if isinstance(m.content[0], TextBlock) else "" for m in rt.loop.messages]
+    assert [(m.role, t) for m, t in zip(rt.loop.messages, said, strict=True)] == [
+        (Role.USER, "hello"),
+        (Role.ASSISTANT, "kept in the transcript"),
+    ]  # the transcript as the turn left it: no new session, nothing filed under another
+    assert text.count("live in this session") == 1 and "hooks: loaded" in text and "check: make fast" in text
+    assert text.count("already trusted") == 1
+    ends = [r["reason"] for r in read_records(rt.session.path) if r["type"] == "session_end"]
+    assert ends == ["exit"]  # no session was ended to load the config
+
+
+@pytest.mark.slow
+async def test_trust_connects_the_project_s_mcp_servers_into_the_same_session(tmp_path: Path) -> None:
+    """The servers of `<cwd>/.mcp.json` are trust's to start: untrusted they are skipped with a note, and
+    `/trust` connects them in the running session — every server reconnected as `/mcp reload` does, the
+    tools registered on the same runtime."""
+    fixture = Path(__file__).parent / "fixtures" / "echo_mcp_server.py"
+    (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"echo": {"command": sys.executable, "args": [str(fixture)]}}}))
+    repl = ScriptedRepl(Config(), tmp_path, script=["/trust", ""], out=io.StringIO(), history=None)
+    rt = repl.rt
+    assert rt.loop.tools.get("mcp__echo__echo") is None and any("not trusted" in n for n in rt.mcp_notes)
+    await repl.run()
+    assert repl.rt is rt and rt.trusted and rt.loop.tools.get("mcp__echo__echo") is not None
+    assert not any("not trusted" in n for n in rt.mcp_notes)
 
 
 def test_popups_exclude_each_other(tmp_path: Path) -> None:
@@ -1013,6 +1087,213 @@ async def test_a_fault_in_the_viewer_s_live_refresh_is_said_in_its_footer_and_th
     assert calls == 3  # the poll went on
 
 
+async def test_a_rebuilt_repl_keeps_nothing_of_the_old_session_but_the_inbox_s_key(tmp_path: Path, monkeypatch) -> None:
+    """The class of the dead buttons (2026-12-08: after a `/clear` a keyboard went out under the new session's
+    id while the inbox kept polling under the old one's): whatever a `/clear`, `/new` or `/resume` swaps in,
+    nothing that hangs off the Repl names the old session afterwards — but the inbox's routing key, which is
+    the process's, held by the inbox and its own connection and nothing else. Read off the object itself: a
+    holder added tomorrow is caught (this found the bus on its first run)."""
+    from conftest import driver
+
+    class MCP(FakeMCP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = []
+
+        async def call(self, server: str, name: str, args: dict) -> object:
+            from metro.types import ToolOutput
+
+            self.calls.append((name, args))
+            return ToolOutput("[]")
+
+    first = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=first, out=io.StringIO(), history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=MCP(), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+    monkeypatch.setattr("metro.repl.telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    repl.exiting = True  # the inbox is built, its loop never started
+    repl._start_inbox()
+    old = repl.rt.session.id
+    second = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    await driver(repl).rebuild(second)
+    try:
+        new = repl.rt.session.id
+
+        def names_old(value: object) -> bool:
+            return value == old or getattr(value, "session", None) == old or getattr(value, "session_id", None) == old
+
+        assert new != old and repl.model.session_id == new and repl.telegram.session == old  # the daemon's key: the process's
+        assert [name for name, value in vars(repl).items() if name not in ("telegram", "telegram_bus") and names_old(value)] == []
+    finally:
+        await second.aclose("exit")
+
+
+async def test_a_summary_in_flight_is_filed_under_the_session_the_turn_ran_in(tmp_path: Path) -> None:
+    """A `/clear` right after an answer: the recap's request is still out. Its record belongs to the session
+    ending — written before `session_end`, never under the next one (2026-12-08: the task wrote through
+    `self.rt`, which the swap had already replaced)."""
+    gate = asyncio.Event()
+
+    class SlowRecap(FakeProvider):
+        async def complete(self, *, model: str, system: str, messages: list, max_tokens: int, on_text: object = None) -> Message:
+            if not system.lstrip().startswith("# The recap"):
+                return await super().complete(model=model, system=system, messages=messages, max_tokens=max_tokens)
+            self.complete_requests.append({"model": model, "system": system, "messages": list(messages)})
+            await gate.wait()
+            return Message(role=Role.ASSISTANT, content=[TextBlock("Filed: the line.")], stop_reason=StopReason.END_TURN, usage=Usage())
+
+    fake = SlowRecap([Say("done")])
+    cfg = replace(Config(), no_hooks=True)
+    first = build_runtime(cfg, tmp_path, provider=fake)
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=first, out=io.StringIO(), history=None)
+    repl._start_turn("do it")
+    await repl._wait_idle()
+    assert repl._recap_task is not None and not repl._recap_task.done()  # out: the answer is on screen, its line is not
+    second = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    swapping = asyncio.ensure_future(repl._rebuild(second))  # as a queued /clear does
+    await asyncio.sleep(0.05)
+    assert not swapping.done()  # the swap waits for the line: the session's last record before it ends
+    gate.set()
+    await swapping
+    try:
+        kinds = [r["type"] for r in read_records(first.session.path)]
+        assert kinds.index("recap") < kinds.index("session_end")
+        assert not (second.session.path.exists() and [r for r in read_records(second.session.path) if r["type"] == "recap"])
+    finally:
+        await second.aclose("exit")
+
+
+async def test_the_turn_s_kind_rides_the_recap_s_reply_into_a_record(tmp_path: Path) -> None:
+    """What the turn was asked to be — the fast model's second line on the recap's reply, one request carrying
+    both — is a `turn_kind` record: the kind, the size, where the prompt came from (2026-12-08: until then a
+    turn's kind was nowhere in the record, and "the median steps of a small change" had no turn to count)."""
+    fake = FakeProvider([Call("nope", {"text": "x"}), Say("Done.")])
+    fake.complete_line = 'Bullet green.\n{"kind": "change", "size": "small"}'
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("nope"))
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+    repl._start_turn("[from telegram] make the bullet green")
+    await repl._wait_idle()
+    await asyncio.wait_for(repl._recap_task, 5)
+    (kinds,) = [r for r in read_records(rt.session.path) if r["type"] == "turn_kind"]
+    assert (kinds["turn"], kinds["kind"], kinds["size"], kinds["origin"]) == (1, "change", "small", "telegram")
+    (recap,) = [r for r in read_records(rt.session.path) if r["type"] == "recap"]
+    assert recap["recap"] == "Bullet green." and len(fake.complete_requests) == 1  # one request carried both
+
+
+async def test_the_plan_is_a_row_of_the_block_and_a_status_line_in_the_chat(tmp_path: Path, monkeypatch) -> None:
+    """While the turn runs the prompt block carries the plan as one dim row under the activity; with the inbox on,
+    the chat gets one status line, posted once and edited in place as the plan moves (2026-12-08: a reader away
+    from the terminal saw `typing` and nothing else — a 24-minute turn ended with the user asking for `status`)."""
+    from types import SimpleNamespace
+
+    from metro.types import Plan, ProgressUpdate, ToolOutput
+
+    class MCP(FakeMCP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls = []
+
+        async def call(self, server: str, name: str, args: dict) -> ToolOutput:
+            self.calls.append((name, args))
+            return ToolOutput("77" if name == "post_status" else "ok")
+
+    fake = FakeProvider(
+        [
+            Call("Progress", {"steps": ["Read the router", "Fix the bug", "Check"], "done": 0, "note": "reading"}),
+            Call("Progress", {"done": 1, "note": "fixing\u001b[31m the bug"}),
+            Say("done"),
+        ]
+    )
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    first = build_runtime(cfg, tmp_path, provider=fake)
+    first.mcp = MCP()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=first, out=io.StringIO(), history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=MCP(), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+    monkeypatch.setattr("metro.repl.telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    repl.exiting = True  # the inbox is built, its loop never started
+    repl._start_inbox()
+    repl._start_turn("fix the router bug")
+    await repl._wait_idle()
+    await asyncio.gather(*list(repl._tasks))
+    repl.model.set_activity("thinking…")  # idle now: the row is the turn's, shown here as while it ran
+    repl.model.observe(ProgressUpdate(Plan(("Read the router", "Fix the bug", "Check"), 1, "fixing[31m the bug")))
+    text = fragment_list_to_text(repl._prompt_message())
+    assert "▸ 1/3 fixing[31m the bug" in text and text.index("▸") > text.index("thinking")  # under the activity
+    calls = first.mcp.calls
+    assert [name for name, _ in calls] == ["post_status", "edit_telegram"]  # one line, edited in place
+    assert calls[0][1]["text"].endswith("`0/3 reading`") and calls[1][1]["message_id"] == 77
+    repl.model.end_turn()
+    assert repl.model.plan == "" and "▸" not in fragment_list_to_text(repl._prompt_message())
+
+
+async def test_a_photo_a_telegram_message_carried_is_its_turn_s_prompt_picture(tmp_path: Path) -> None:
+    """The inbox keeps a taken message's photo with its words (`TelegramInbox.photos`); the turn it starts sends the
+    picture on the prompt's message, once — a retried prompt does not resend it — and the window shows its line
+    under the words (2026-12-08)."""
+    import base64
+
+    from metro.transcript import render_transcript_lines
+    from metro.types import ImageBlock
+
+    fake = FakeProvider([Say("a red disc")])
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
+    repl._turn_images = [ImageBlock("image/jpeg", base64.b64encode(b"\xff\xd8jpeg-bytes").decode())]
+    repl._start_turn("[from telegram] what is this?")
+    await repl._wait_idle()
+    (first,) = [m for m in rt.loop.messages if m.role is Role.USER]
+    assert [type(b).__name__ for b in first.content] == ["TextBlock", "ImageBlock"] and repl._turn_images == []
+    rows = render_transcript_lines(rt.loop.messages)
+    shown = fragment_list_to_text([frag for row in rows for frag in row])
+    assert "> what is this?" in shown and "[image jpeg," in shown and "jpeg-bytes" not in shown
+
+
+async def test_worktree_moves_the_session_into_a_worktree_of_its_own_and_asks_before_leaving(tmp_path: Path) -> None:
+    """`/worktree` (2026-12-08, the user's choice: ask at exit): a fresh runtime in the worktree — the session's
+    directory is it, the status line's too; `end keep` says what it holds; `end merge` brings the session back to the
+    main tree; `/exit` asks first, and with no terminal to ask on the worktree is kept and said."""
+    import subprocess
+
+    from metro.worktree import linked
+
+    repo = tmp_path / "repo"  # a directory of its own: metro's home in the tests is tmp_path/metro
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x", *args], capture_output=True, check=True)
+
+    git("init", "-q")
+    (repo / "a.txt").write_text("one\n")
+    git("add", "a.txt")
+    git("commit", "-q", "-m", "one")
+    cfg = replace(Config(), no_hooks=True, no_mcp=True)
+    first = build_runtime(cfg, repo, provider=FakeProvider([Say("hello")]))
+    repl = ScriptedRepl(cfg, repo, script=[], runtime=first, out=io.StringIO(), history=None)
+    try:
+        repl._start_turn("hi")  # a record: the session before is on disk, and named on the way into the worktree
+        await repl._wait_idle()
+        assert await repl._cmd_worktree("feat") is False and repl.worktree is not None and linked(repl.cwd)
+        assert repl.rt is not first and repl.rt.cwd.samefile(repl.cwd) and repl.model.cwd == repl.cwd
+        said = repl.out.getvalue()
+        assert "worktree metro/feat at" in said and f"the session before: /resume {first.session.id}" in said
+        second = repl.rt
+        assert await repl._cmd_worktree("end keep") is False and repl.rt is second and "worktree kept:" in repl.out.getvalue()
+        assert (
+            await repl._cmd_worktree("end merge") is False
+            and repl.worktree is None
+            and repl.cwd == repo
+            and "fast-forward" in repl.out.getvalue()
+        )
+        assert await repl._cmd_worktree("again") is False and linked(repl.cwd)
+        assert await repl._cmd_exit("") is False and not repl.exiting  # the menu is up: the prompt stays
+        await asyncio.gather(*list(repl._tasks))
+        assert repl.exiting and repl.out.getvalue().count("worktree kept:") == 2  # nobody to ask: kept, and said
+    finally:
+        await repl.rt.aclose("exit")
+
+
 async def test_the_running_turn_s_row_sits_above_the_thinking_line(tmp_path: Path) -> None:
     """While a turn runs, the prompt block's first row is what the turn is doing with the step's
     tokens: `… thinking…` as soon as the API takes the request — its uncached input counted, the
@@ -1021,22 +1302,24 @@ async def test_the_running_turn_s_row_sits_above_the_thinking_line(tmp_path: Pat
     nothing — and the toolbar carries neither the activity nor the totals."""
     streaming, running = asyncio.Event(), asyncio.Event()
     args = '{"text": "x"}'  # the tool input as the API streams it: 14 chars, counted like text
-    streamed = len("let me think " * 10) + len("hello " * 40) + len(args)  # 394: 98 tokens at four a token
+    # 140 and 240 chars, nothing repeating: the degenerate guard is on by default, and a word six times over is a loop
+    thought, said = "".join(f"t{i:06d} " for i in range(20)), "".join(f"h{i:04d} " for i in range(40))
+    streamed = len(thought) + len(said) + len(args)  # 394: 98 tokens at four a token
 
     class SlowSay(FakeProvider):
         async def stream(self, **kw: Any) -> AsyncIterator[ProviderEvent]:
             if not self.requests:  # the first response streams, then waits
                 self.requests.append(kw)
                 yield MessageStart(Usage(input_tokens=10))
-                yield ThinkingDelta("let me think " * 10)
-                yield TextDelta("hello " * 40)
+                yield ThinkingDelta(thought)
+                yield TextDelta(said)
                 yield ToolUseStart("t1", "slow")
                 yield ToolInputDelta("t1", args)
                 await streaming.wait()
                 yield MessageDone(
                     Message(
                         role=Role.ASSISTANT,
-                        content=[TextBlock("hello " * 40), ToolUseBlock("t1", "slow", {"text": "x"})],
+                        content=[TextBlock(said), ToolUseBlock("t1", "slow", {"text": "x"})],
                         stop_reason=StopReason.TOOL_USE,
                         usage=Usage(input_tokens=100, output_tokens=50, cache_read_input_tokens=50),
                     )
@@ -3881,10 +4164,11 @@ async def test_a_question_is_a_box_above_the_line_and_the_line_is_its_answer_fie
         req = await _asked(repl)
         rows = _box(repl)
         assert rows[0].startswith("╭─ ? ") and rows[1] == "Which design?"
-        assert rows[2] == "● 1 · Unbounded — waits for the user" and rows[3] == "2 · Bounded — 300 s, then the default"
-        assert rows[4] == "0 · Type something" and "enter choose" in rows[5]
+        assert rows[2] == "● 1 · Unbounded" and rows[3] == "waits for the user"  # a label, then its explanation under it
+        assert rows[4] == "2 · Bounded" and rows[5] == "300 s, then the default"
+        assert rows[6] == "0 · Type something" and "enter choose" in rows[7]
         assert repl._prompt_message()[-1] == ("", GLYPH)  # the box ends where the input begins
-        assert [t for s, t in repl._prompt_message() if s == "reverse"] == ["● 1 · Unbounded — waits for the user"]
+        assert [t for s, t in repl._prompt_message() if s == "reverse"] == ["● 1 · Unbounded", "      waits for the user"]
         assert repl.pt.default_buffer.text == "" and repl._question_draft == "typed before it asked"
         assert "Which design?" not in repl.out.getvalue()  # a box of the block, never a printed line
         d.choose_question()  # Enter
@@ -3906,7 +4190,7 @@ async def test_arrows_and_digits_move_the_pick_and_type_something_takes_the_line
         d.move_question(1)
         assert repl.question_pick == 0
         d.goto_question(1)  # the digit 2
-        assert [t for s, t in repl._prompt_message() if s == "reverse"] == ["  2 · Bounded — 300 s, then the default"]
+        assert [t for s, t in repl._prompt_message() if s == "reverse"] == ["  2 · Bounded", "      300 s, then the default"]
         d.goto_question(5)  # no fifth option: nothing moves
         assert repl.question_pick == 1
         d.goto_question(2)  # the digit 0
@@ -4235,7 +4519,8 @@ async def test_the_terminal_s_answer_closes_the_chat_s_menu(tmp_path: Path, monk
         repl._start_turn("go")
         req = await _asked(repl)
         (ask,) = _asks(mcp)
-        assert ask["one_a_row"] is True and ask["session"] == repl.rt.session.id
+        # the key the inbox polls under (`Repl._tg_session`) — a tap routes to it; `rt.session.id` is another id here
+        assert ask["one_a_row"] is True and ask["session"] == "S" and "S" != repl.rt.session.id
         assert ask["buttons"][0] == ["● Unbounded", f"0:{req.call.id}"] and ask["buttons"][-1] == ["✕ Skip", f"skip:{req.call.id}"]
         d.choose_question()  # Enter on the default, in the terminal
         await d.wait_idle()

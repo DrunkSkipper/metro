@@ -13,12 +13,16 @@ from pathlib import Path
 
 from metro import __version__
 from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
-from metro.config import EFFORT_LEVELS, Config, ConfigError, load_config
+from metro.config import EFFORT_LEVELS, Config, ConfigError, load_config, repo_home
 from metro.render import Printer, make_terminal_ask, make_terminal_question
 from metro.session import SessionError, find_session
 from metro.types import LoopError, TurnFinished
+from metro.worktree import Worktree, WorktreeError
+from metro.worktree import create as create_worktree
+from metro.worktree import linked as worktree_linked
+from metro.worktree import status as worktree_status
 
-VERBS = ("doctor", "sessions", "telegram", "mcp")
+VERBS = ("doctor", "sessions", "stats", "telegram", "mcp")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -46,6 +50,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="reasoning effort (output_config.effort; Ctrl-T opens its slider in the REPL)",
     )
     p.add_argument("--cwd", type=Path, default=Path.cwd(), help="working directory (default: current)")
+    p.add_argument(
+        "--worktree",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="NAME",
+        help="the rest of the session in a git worktree of its own (metro/NAME, from HEAD); /exit asks what to do with it",
+    )
     p.add_argument("--max-turns", type=int, help="stop after N API turns per user turn (default: no cap)")
     p.add_argument(
         "--keep-thinking-turns",
@@ -59,13 +71,14 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument("--max-agents", type=int, help="sub-agents running at a time (default: 4); more wait")
     p.add_argument("--max-agent-turns", type=int, help="steps a sub-agent may take at most (default: 60)")
+    p.add_argument("--max-tool-calls", type=int, help="stop the turn on a response with more tool calls (default 32; 0 = off)")
     p.add_argument(
         "-p",
         "--permission-mode",
-        choices=("auto", "ask", "yolo", "read-only"),
+        choices=("auto", "ask", "yolo", "read-only", "plan"),
         help=(
             "auto: a classifier model approves safe calls (default); ask: always prompt; yolo: never ask; "
-            "read-only: only read-only tools run"
+            "read-only: only read-only tools run; plan: nothing changes until the model's plan is approved"
         ),
     )
     p.add_argument(
@@ -115,6 +128,7 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         max_tokens=args.max_tokens or cfg.max_tokens,
         effort=args.effort or cfg.effort,
         max_turns=args.max_turns or cfg.max_turns,
+        max_tool_calls=args.max_tool_calls if args.max_tool_calls is not None else cfg.max_tool_calls,
         keep_thinking_turns=args.keep_thinking_turns if args.keep_thinking_turns is not None else cfg.keep_thinking_turns,
         keep_results_turns=args.keep_results_turns if args.keep_results_turns is not None else cfg.keep_results_turns,
         max_agents=args.max_agents if args.max_agents is not None else cfg.max_agents,
@@ -216,20 +230,39 @@ def main(argv: list[str] | None = None) -> int:
 
 
 async def _run(cfg: Config, args: argparse.Namespace, prompt: str | None) -> int:
-    """One-shot with a prompt, REPL without one (TTY); --resume [ID] continues a transcript."""
+    """One-shot with a prompt, REPL without one (TTY); --resume [ID] continues a transcript; --worktree[=NAME]
+    runs the session in a git worktree of its own (`metro.worktree`)."""
     runtime = None
+    worktree = None
     if args.resume:
         # no id, or `latest` by name: the newest session of this directory, resumed where it ran;
         # an id resumes it here (`--cwd`), whatever directory it was started in
         latest = args.resume == "latest"
         meta = find_session(args.resume, cwd=args.cwd if latest else None)
-        runtime = resume_runtime(cfg, meta, cwd=None if latest else args.cwd)
+        home = Path(meta.cwd)
+        if worktree_linked(home):  # it ran in a worktree of its own: back into it, whatever --cwd and --worktree say
+            worktree = Worktree(home, repo_home(home))
+        elif args.worktree is not None:
+            print("metro: a resumed session keeps its directory; /worktree starts a worktree here", file=sys.stderr)
+            return 2
+        runtime = resume_runtime(cfg, meta, cwd=None if latest or worktree else args.cwd)
+    elif args.worktree is not None:
+        try:
+            worktree = create_worktree(args.cwd, args.worktree or None)
+        except WorktreeError as e:
+            print(f"metro: --worktree: {e}", file=sys.stderr)
+            return 2
+        print(f"worktree {worktree.branch} at {worktree.path} · from HEAD: the main tree's uncommitted work stays there")
+    cwd = runtime.cwd if runtime else (worktree.path if worktree else args.cwd)
     if prompt is None:
         from metro.repl import Repl
 
-        return await Repl(cfg, runtime.cwd if runtime else args.cwd, runtime=runtime).run()
+        return await Repl(cfg, cwd, runtime=runtime, worktree=worktree).run()
     assert prompt is not None
-    return await run_oneshot(cfg, prompt, runtime.cwd if runtime else args.cwd, runtime=runtime)
+    code = await run_oneshot(cfg, prompt, cwd, runtime=runtime)
+    if worktree is not None:
+        print(f"worktree kept: {worktree.branch} at {worktree.path} · {worktree_status(worktree)}")
+    return code
 
 
 def _verb(argv: list[str]) -> int:
@@ -248,6 +281,12 @@ def _verb(argv: list[str]) -> int:
         return asyncio.run(doctor.run(cfg, verbose=getattr(ns, "verbose", False), cwd=ns.cwd))
     if verb == "sessions":
         return _sessions(rest)
+    if verb == "stats":
+        from metro.stats import summary
+
+        since = rest[rest.index("--since") + 1] if "--since" in rest and rest.index("--since") + 1 < len(rest) else ""
+        print(summary(since, verbose="--verbose" in rest), end="")
+        return 0
     if verb == "mcp":
         if rest and rest[0] == "telegram":
             from metro.telegram_mcp import main as telegram_main

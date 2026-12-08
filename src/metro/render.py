@@ -50,9 +50,11 @@ from metro.types import (
     HookNotice,
     LoopError,
     Message,
+    ModeChanged,
     PermissionDecided,
     PermissionRequest,
     Prices,
+    ProgressUpdate,
     QuestionRequest,
     RetryScheduled,
     Role,
@@ -837,7 +839,9 @@ class Printer:
             v = getattr(ev, f.name)
             if type(v) is str:  # not StopReason & co., which subclass str
                 setattr(ev, f.name, safe_text(v, tabs=rows))
-        if isinstance(ev, StepUsage):  # the status models' (the REPL's row, Telegram's text); nothing to draw
+        if isinstance(
+            ev, (StepUsage, ProgressUpdate, ModeChanged)
+        ):  # the status models' (the REPL's row, Telegram's text); nothing to draw here
             return
         if isinstance(ev, ThinkingDelta):
             if self.show_thinking:

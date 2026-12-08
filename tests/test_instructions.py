@@ -155,6 +155,18 @@ def test_environment_block_names_ripgrep_when_installed(monkeypatch: pytest.Monk
     assert "no ripgrep installed" in environment_block(Path("/tmp/proj"), now=datetime(2026, 11, 29))
 
 
+def test_environment_block_names_the_project_s_check_when_one_is_declared() -> None:
+    """The environment says what "a check" is here (2026-12-08: until then the Working rule stayed generic and the
+    count of checks was read off command patterns): one line, only when a project declares one."""
+    from datetime import datetime
+
+    from metro.prompts import environment_block
+
+    block = environment_block(Path("/tmp/proj"), now=datetime(2026, 11, 29), check="make fast")
+    assert "- Check: this project's check is `make fast`" in block
+    assert "Check:" not in environment_block(Path("/tmp/proj"), now=datetime(2026, 11, 29))
+
+
 def test_own_source_block_names_the_running_checkout() -> None:
     import metro
     from metro.prompts import own_source_block

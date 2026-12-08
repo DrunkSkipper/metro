@@ -29,10 +29,13 @@ from metro.recap import count_line
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.status import StatusModel, human_tokens, render_telegram
 from metro.telegram_api import TelegramError, code_span, read_chat_id, resolve_token
+from metro.telegram_mcp import CLOSED_NOTE
 from metro.text import display_tool_name
 from metro.types import (
     HookNotice,
+    ImageBlock,
     LoopError,
+    ModeChanged,
     PermissionRequest,
     QuestionRequest,
     QuestionSpec,
@@ -41,7 +44,7 @@ from metro.types import (
     TurnFinished,
 )
 
-PERMISSION_MODES = ("auto", "ask", "yolo", "read-only")
+PERMISSION_MODES = ("auto", "ask", "yolo", "read-only", "plan")
 
 HELP = (
     "commands: /start (bind this chat to a session) · /new · /cd <dir> · /mode [auto|ask|yolo|read-only] · "
@@ -188,6 +191,13 @@ class MCPBus(Bus):
             pass  # the spinner may already have timed out client-side
 
 
+def _picture(upd: dict[str, Any]) -> ImageBlock | None:
+    """The photo a record carries (`Daemon._photo`: base64 from the Bot API's file server) as a prompt's picture."""
+    image = upd.get("image")
+    data = str(image.get("data") or "") if isinstance(image, dict) else ""
+    return ImageBlock(str(image.get("media_type") or "image/jpeg"), data, bytes=len(data) * 3 // 4) if data else None
+
+
 @dataclass
 class ChatState:
     chat_id: str
@@ -201,6 +211,12 @@ class ChatState:
     pending: dict[str, tuple[asyncio.Future[str], int]] = field(default_factory=dict)  # call id -> (future, msg)
     menus: dict[str, dict[str, str]] = field(default_factory=dict)  # a question's keyboard: call id -> a tap's row -> its button's text
     typing: dict[int, asyncio.Future[str]] = field(default_factory=dict)  # the message awaiting a typed answer -> the answer's future
+    photos: dict[str, list[ImageBlock]] = field(
+        default_factory=dict
+    )  # a queued prompt's pictures, by its words: a photo from the chat, carried into its turn (2026-12-08)
+    closed: dict[int, None] = field(
+        default_factory=dict
+    )  # the `Type something` messages whose question is over: a reply to one is said, never a prompt
     session_id: str | None = None
 
 
@@ -209,6 +225,7 @@ MODE_LABELS = (
     ("ask", "ask — every risky call asks"),
     ("yolo", "yolo — nothing asks"),
     ("read-only", "read-only — only read-only tools run"),
+    ("plan", "plan — read and think; the plan is approved before anything changes"),
 )
 
 
@@ -416,15 +433,26 @@ class TelegramFrontend:
             self._callback(upd)
             return
         text = str(upd.get("text") or "").strip()
-        if not text:
+        photo = _picture(upd)  # a photo from the chat: carried into its turn as a picture (2026-12-08)
+        if not text and not photo:
             return
+        text = text or "(a photo)"  # words for the prompt: the picture rides beside them
         state = self._state(chat_id)
+        if photo:
+            state.photos.setdefault(text, []).append(photo)
         if text.startswith("/"):
             self._spawn(self._command(state, text))  # in reply to a question too: `/stop` is /stop
+            return
+        if upd.get("reply_to") in state.closed:
+            self._spawn(self._closed_answer())  # the loser's answer of a both-sides menu: said, never a prompt (2026-12-08)
             return
         if self._typed_answer(state, upd, text):
             return  # the answer to a question's `Type something`: never a prompt
         self._enqueue(state, unwrap_quote(text))
+
+    async def _closed_answer(self) -> None:
+        """A typed reply to a question that is already answered (from the other side): said once, nothing run."""
+        await self._swallow(lambda: self.bus.post_status(CLOSED_NOTE))
 
     def _enqueue(self, state: ChatState, text: str) -> None:
         if state.worker is None or state.worker.done():
@@ -434,7 +462,7 @@ class TelegramFrontend:
     async def _worker(self, state: ChatState) -> None:
         while True:
             text = await state.queue.get()
-            state.turn_task = asyncio.create_task(self._turn(state, text))
+            state.turn_task = asyncio.create_task(self._turn(state, text, state.photos.pop(text, [])))
             try:
                 await state.turn_task
             except asyncio.CancelledError:
@@ -550,7 +578,7 @@ class TelegramFrontend:
 
     # -- a turn ------------------------------------------------------------------------------
 
-    async def _turn(self, state: ChatState, text: str) -> None:
+    async def _turn(self, state: ChatState, text: str, images: list[ImageBlock] | None = None) -> None:
         try:
             rt = await self._ensure_runtime(state)
         except Exception as e:
@@ -571,7 +599,7 @@ class TelegramFrontend:
         pieces: list[str] = []
         error: str | None = None
         try:
-            async for ev in loop.run_turn(text):
+            async for ev in loop.run_turn(text, images=images or []):
                 model.observe(ev, chars=loop.streamed_chars)  # the counts every front-end keeps
                 if isinstance(ev, TurnFinished) and ev.cancelled:
                     error = "cancelled"
@@ -581,6 +609,8 @@ class TelegramFrontend:
                     await self._permission(state, ev)
                 elif isinstance(ev, QuestionRequest):
                     await self._question(state, ev)
+                elif isinstance(ev, ModeChanged):
+                    state.mode = ev.mode  # a plan approved: the mode it was entered from is back
                 elif isinstance(ev, LoopError):
                     error = ev.message
                 elif isinstance(ev, RetryScheduled):
@@ -758,6 +788,9 @@ class TelegramFrontend:
                 done, _ = await asyncio.wait({typed, tap}, return_when=asyncio.FIRST_COMPLETED)
             finally:
                 state.typing.pop(reply_to, None)
+                state.closed[reply_to] = None  # the question is over: a reply to this message from now on is said, never a prompt
+                for old in list(state.closed)[:-200]:
+                    state.closed.pop(old, None)
             if typed in done:
                 return typed.result()
             decision = tap.result()
@@ -897,6 +930,7 @@ class TelegramInbox:
         self.mcp = mcp  # the REPL's MCPManager
         self.session = session
         self.on_input = on_input
+        self.photos: dict[str, list[ImageBlock]] = {}  # a taken message's picture, by its words: the turn it starts carries it (2026-12-08)
         self.on_callback = on_callback
         self.on_message = on_message  # a message under a turn: the question's typed answer when it returns True, else the next input
         self.busy = busy  # a turn runs under the REPL, or a taken message is not run yet: the inbox must not take what nothing is reading
@@ -974,6 +1008,7 @@ class TelegramInbox:
                 elif rec.get("kind") == "message":
                     text = (rec.get("text") or "").strip()
                     if text:
+                        self._photo_of(rec, text)
                         self.on_input(text)
             if not records and not self.busy():
                 # nothing came: wait for a kick (the prompt went idle) — never past the moment a turn
@@ -994,7 +1029,13 @@ class TelegramInbox:
         elif rec.get("kind") == "message" and not (self.on_message is not None and self.on_message(rec)):
             text = (rec.get("text") or "").strip()
             if text:
+                self._photo_of(rec, text)
                 self.on_input(text)
+
+    def _photo_of(self, rec: dict[str, Any], text: str) -> None:
+        """A photo the record carries waits with its words for the turn they start (`Repl` takes it at the pop)."""
+        if (photo := _picture(rec)) is not None:
+            self.photos.setdefault(text, []).append(photo)
 
     async def _heartbeat(self) -> None:
         """One busy heartbeat: a long poll for a tap on the turn's own ask — the call keeps the session in

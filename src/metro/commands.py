@@ -28,6 +28,7 @@ COMMANDS = (
     "usage",
     "skills",
     "permissions",
+    "plan",
     "model",
     "reload",
     "retry",
@@ -44,6 +45,7 @@ COMMANDS = (
     "save",
     "hooks",
     "trust",
+    "worktree",
 )
 
 
@@ -59,6 +61,7 @@ ARG_HINTS = {
     "sound": " [on|off]",
     "keys": " [vi|emacs]",
     "theme": " [name]",
+    "worktree": " [name|end keep|merge|drop]",
     "btw": " <question>",
 }
 
@@ -74,6 +77,7 @@ COMMAND_HELP = {
     "usage": "tokens, cost and context so far",
     "skills": "list the loaded skills",
     "permissions": "the permission mode and the session grants",
+    "plan": "plan mode: nothing changes until the model's plan is approved (/plan again leaves it)",
     "model": "list the endpoint's models; <id> sets the model, refresh asks the endpoint again",
     "reload": "reload instructions, memory index and skills",
     "retry": "run the last prompt again",
@@ -89,7 +93,8 @@ COMMAND_HELP = {
     "btw": "ask a side question outside the session, nothing kept",
     "save": "save the context here under a name (/resume <name> goes back to it)",
     "hooks": "the lifecycle hooks configured, per event",
-    "trust": "trust this directory: its .mcp.json servers and project hooks load from now on",
+    "trust": "trust this directory: its .mcp.json servers, project hooks and check load into this session",
+    "worktree": "the rest of the session in a git worktree of its own (end keep|merge|drop finishes it; /exit asks)",
 }
 
 

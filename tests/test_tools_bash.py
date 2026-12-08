@@ -30,6 +30,19 @@ def ctx(tmp_path: Path) -> ToolContext:
     return ToolContext(root=tmp_path, write_roots=[tmp_path])
 
 
+def test_what_a_check_is() -> None:
+    """A check is the project's own command (`Bash(check=…)`, from its settings), with or without arguments,
+    or — where none is declared — a test or lint runner at the head of the first shell segment, its
+    redirections off; never another target, an argument, or a segment with a substitution in it."""
+    from metro.tools.bash import is_check
+
+    assert is_check("make fast", "make fast") and is_check("make fast 2>&1 | tail -5", "make fast")
+    assert is_check("ninja -C build test", "ninja -C build test") and is_check("ninja -C build test && echo ok", "ninja -C build test")
+    assert is_check("uv run python -m pytest tests/test_git.py -q -n 0") and is_check("ruff check src") and is_check("make test")
+    assert not is_check("make fast-check", "make fast") and not is_check("echo make fast")
+    assert not is_check("cat pytest.txt") and not is_check("$(make fast)", "make fast") and not is_check("ls")
+
+
 async def test_output_format_and_exit_code(ctx: ToolContext) -> None:
     out = await Bash().run({"command": "echo out; echo err >&2; exit 3"}, ctx)
     assert out.content.startswith("out\n[stderr]\nerr\n[exit 3]\n[")

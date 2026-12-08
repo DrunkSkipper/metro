@@ -314,7 +314,7 @@ driver. Phase 2 is three things the harness leans on others for:
       own) — quitting leaves the conversation selectable as the `terminal` mode's did. Done
       2026-12-03: the acceptance above is met (19 pty scenarios on the window, the scrollback four
       on `terminal`).
-- [ ] **Turn economy — what the phase-1 transcripts show, and the cuts.** `notes/turn-stats.py` over the 40
+- [x] **Turn economy — what the phase-1 transcripts show, and the cuts.** `notes/turn-stats.py` over the 40
       sessions of phase 1 (95 user turns, ~3.1k API steps, ~3.7k tool calls, 23 h wall): a turn costs its
       steps, not its output — every step re-sends the whole context (median 144k tokens, p90 432k; ~780M
       cached against 10M uncached and 2.2M output), and the 37 turns of ≥ 20 steps hold ~94 % of the steps
@@ -404,6 +404,15 @@ driver. Phase 2 is three things the harness leans on others for:
       slow tests first under xdist changes nothing (21–23 s). Open: the pty child's boot (25 × 1.2 s of
       CPU, about a second on the wall) — and the count of checks, which is the prompt's and the task's,
       not the suite's.
+      *Closed 2026-12-07, on the user's word — one target unmet.* The sixth reading (`--since 20261206`:
+      21 sessions, 99 turns, 1.9k steps): single-`Update` steps 1.5 % (28 of 1,907; phase 1: 26 %) — met;
+      shell reads 10 % of the file reads (50 %); re-reads and reads-after-edit retired above; the "small UI
+      change" median was not taken after the first reading (the script ranks turns by size, not by kind).
+      **Checks: 52 % of tool time against the 25 % target** — 348 runs, 18 per 100 steps (17 at the fifth
+      reading), 35 % errored; 10 % of the wall and 78 % of the shell's own running time, "tool time"
+      holding the waits on `Question` and the sub-agents too. The suite's share is at its floor
+      (`make check` 20 s); how many checks a turn runs is flat since the prompt's prices landed, and the
+      item leaves it to the model and the task. Open with it: the pty child's boot.
 - [x] **The Telegram front-end's runtime lifecycle.** `telegram_ui.py` closes runtimes with a bare
       `aclose()` and writes the `session_end` record by hand on `/new` and `/cd` — not on `/resume`,
       not at shutdown — so the SessionEnd hooks never fire from a chat and the fire-and-forget hooks
@@ -699,6 +708,30 @@ The items that outgrew phase 2 (the user, 2026-12-05: "move metro api client to 
       `provider/` module on the same client. Accepted when `metro doctor` reports the same findings
       against zai and anthropic with the SDK uninstalled.
 
+### Added on the record's word (2026-12-08)
+
+Thirteen needs read off the sessions and the source ("what else would a harness need?"), built in one day —
+each with its test, its decisions-log row below and its line in `METRO.md`:
+
+- [x] **A cut step off the wire.** One stand-in pair for a response the endpoint cut at `max_tokens`; its
+      partial inputs never come back (on 2026-12-05 one such step cost about 100M tokens of context).
+- [x] **A burst cap.** `max_tool_calls` (32): a response with more calls ends the turn as degenerate, none run.
+- [x] **The degenerate guard, on by default.** `degenerate_guard`: off | text | both — the phrase rules and a
+      vocabulary rule for the text, measured over the record first.
+- [x] **The check, first-class.** `"check"` in a project's `.metro/settings.json`; a run is a `check` record;
+      the environment names it.
+- [x] **A turn's kind.** A `turn_kind` record: what the turn was asked to be, the size, the origin.
+- [x] **A swap invariant.** A test that nothing but the inbox's key names the old session after a `/clear`.
+- [x] **A path rule for `rm`/`mv`.** A file read this session, inside the allowed paths, is deleted unasked.
+- [x] **The classifier's own words.** Every verdict an `auto_verdict` record.
+- [x] **A progress surface.** `Progress`: the plan and the note; a row in the block, a status line in the chat.
+- [x] **The loser's answer.** A reply to a question already closed is said once, never run.
+- [x] **Images.** `ImageBlock`: an MCP result's, `Read` of a picture, a photo from the chat; files beside the session.
+- [x] **A programmatic surface.** `metro.records` and `metro stats`.
+- [x] **Worktrees.** `--worktree[=NAME]`, `/worktree`; `/exit` asks keep / merge / drop.
+- [x] **Plan mode.** `/plan`, `-p plan`; `ExitPlanMode` presents the plan.
+- [x] **The question box, readable** (the user, mid-day): a label on a line of its own, its explanation under it.
+
 ## Decisions log
 
 A row that cites a probe under `notes/scratch/` names a one-shot script, gone with that directory's clearing on 2026-12-07; what it measured is in the row. The probes that earned a second use are in `notes/tools/`.
@@ -891,6 +924,27 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-07 | `scroll.py` re-authored: `Reader`'s named quantities, one `WindowReader`, `end_in_view` for both surfaces, `Scroll.preset` | the viewer's second sweep (README "The transcript viewer"): two adapters answered the same `rows` with lines in one and screen rows in the other, and the viewer's refresh read "at the end" off the Window's offset — false on any transcript taller than the screen, so Ctrl-O never followed a turn on a real session (the suite's transcript fitted). The user chose the design first, then "Go with the design": nine points, two pty scenarios, 669 green |
 | 2026-12-07 | The classifier's verdict passes as it is: a deny is a deny, whatever its reason says; the label is fixed in `CLASSIFIER_PROMPT` — deny means "must not run", never "the user should decide"; `git push`, with or without `--force`, is ask | in auto mode a push came back `Permission denied: auto mode: Push publishes to remote network; always requires explicit user confirmation` — no question raised. Asked for its raw reply (the committed prompt against the new one, two tries each, glm-5.3-flash), the model had chosen `deny` and written the question as its reason: the old prompt held `git push --force` under deny as "irreversible" beside a plain push under ask, and it flipped between the two labels for one call. A first cut re-read such a reason as an ask; live the same model wrote deny with "user's call" for a force-push, which would have turned a refusal into a question — dropped on the user's choice ("Keep the prompt, drop the fallback"). With the new prompt the push is ask two of two, a force-push and a private key deny four of four; live, the next `Git push` over Telegram is `permission: asked` in the record and goes out on the user's Allow |
 | 2026-12-07 | A `/compact` asked from the chat reports back there (`Repl._report`, `_compact`; one builder for the row and the message, `status.compacted_row`): the row the terminal keeps, `✗ …` on a failure or a cancel, and `nothing to compact yet` too | the user, 2026-12-07: "compacting success report should be duplicated to tg, if request originated there" — `/compact` taken from Telegram ran like a turn, its row landed in the terminal, and the chat saw `typing`, then nothing; "did /compact run?" had been answered that afternoon from the session record (`notes/tools/session_tail.py`) |
+| 2026-12-08 | The `code-review` skill's hand-offs are written down: the Reviewer brief is a template with named inputs (target, the diff's way in, files, the claim, the budget, the instruction files) and its final message is the whole report; the diff is sized first and read per file or from one file by ranges; a stopped reviewer is a partial review; the report carries `Worth checking`, a dropped count and "could not check"; the JSON block carries `target`, `stats`, `worth_checking` and states its merge key. **Bundled:** the repo's `.metro/skills/` is its source, and `make bootstrap` (`make skills`) installs every skill there into `~/.metro/skills/` | the skill's architecture sweep (`notes/reviews/code-review-skill-2026-12-07.md`): 0 of 11 recorded reviewer briefs ran verbatim, and 10 of 10 completed reviewers opened with "no shell tool, so I could not run `git diff`" — they reviewed the files as they stand, where a deleted line cannot be seen; 4 of 14 stopped at 25 steps with nothing; bundled on the user's word (2026-12-08: "this skill should be part of the metro setup bundle - so keep in repo, but setup should copy it to the ~/.metro/skills/code-review path") — under metro it resolved in this repo alone |
+| 2026-12-08 | `Git`'s `diff` too long for one result is paged by lines (`offset`, the footer naming the next one) — never head + tail; `diff` and `show` run with `--no-ext-diff --no-textconv`; the sub-agent prompt and the `Agent` description say a sub-agent has `Git`'s read operations (they said "no git") | the same sweep: a sub-agent has no shell, and the cut dropped a diff's middle with no way back to it — the middle is the review; a user's `diff.external` or textconv is for their eyes, not a model's; the description was untrue since the `Git` tool (12-06) |
+| 2026-12-08 | A Telegram keyboard is posted under the session the inbox polls with (`Repl._tg_session`), never under `rt.session.id`: the routing key is the process's — a `/clear`, `/new` or `/resume` swaps the runtime under the inbox, which goes on polling under the id it was built with | the user, 2026-12-08, over Telegram: a tap on a question's `Type something` was answered "⚠ No metro instance took a button press" 2 ms after it arrived. The record: the previous session had ended at 21:33 the evening before with `reason: clear`, in the same process; `_swap` rebound the model's session id and not the inbox, so the keyboard (`sent.json`, message 872) was recorded under the new id and its tap routed to a session nothing polled — every button dead from a `/clear` until a restart, while plain messages (the chat's default, the old id) kept arriving |
+
+| 2026-12-08 | A step the endpoint cut at `max_tokens` is one stand-in pair on the wire (`prune._collapse_cut_steps`), whatever the keeps; one row in the transcript | 2026-12-05, session `6676dbe3`: one response of 4,648 calls, and the ~128k tokens of their errors rode on each of the session's next 815 steps — about 100M tokens for one bad response |
+| 2026-12-08 | `max_tool_calls` (32, `--max-tool-calls`): a response with more tool calls ends the turn as degenerate (`ToolBurst`), its text kept, none run | of 10,162 recorded responses the largest holds 12; the breaker that was there counted cut *responses*, and the burst recovered in one step |
+| 2026-12-08 | The degenerate guard is on by default, both channels (`degenerate_guard`: off \| text \| both — a config key it never had); a vocabulary rule beside the phrase rules: the text's last 200 lines under 40 distinct | measured over the record first: the rule fires on the 2026-12-07 runaway alone (4,261 texts), the phrase rules on one real text loop and on seven thoughts of the session that quoted fixtures; the user's choice |
+| 2026-12-08 | The check is first-class: `"check"` in a project's `.metro/settings.json` (a trusted directory), a run of it a `check` record (`ToolOutput.kind`, the tool's word), the environment names it; `metro stats` counts the records | the count was read off command patterns and the Working rule stayed generic; 18 checks per 100 steps was phase 2's one unmet number |
+| 2026-12-08 | A turn's kind rides the recap's reply (`turn_kind`: kind, size, origin) | "the median steps of a small change" had no turn to count; a second request a turn would put a third call on an endpoint that tolerates two |
+| 2026-12-08 | After a `/clear`, `/new` or `/resume` nothing that hangs off the Repl names the old session but the inbox's key — a test reads it off the object; a recap in flight is filed under the session it ran in (`_swap` drains it) | the dead buttons' class (`_tg_session`, above); the recap task wrote through `self.rt`, which the swap had replaced |
+| 2026-12-08 | A plain `rm`/`mv` of a file read this session, inside `allow_paths`, runs unasked (`plain_write_targets`): no recursion, no glob, no compound; a deny rule still wins | Bash had no path rule, so every deletion of a scratch file went to the classifier — and was denied |
+| 2026-12-08 | Every classifier verdict is an `auto_verdict` record with the model's reply as it came | the record kept only what metro made of it; two wrong explanations of a refusal were argued from that |
+| 2026-12-08 | `Progress`: the model publishes the plan (`steps`, `done`, `note`); one dim row in the block, one status line in the chat edited in place, a `progress` record | "report at checkpoints" was a prompt rule; a 24-minute turn ended with the user asking for `status` |
+| 2026-12-08 | A reply to a question that is already closed is said once and never run (`Router.close` on an edit with its keyboard cleared; `CLOSED_NOTE`) | the loser's answer of a both-sides menu came back as the next prompt |
+| 2026-12-08 | Images are carried (`ImageBlock`): an MCP result's, `Read` of a picture file, a photo from the chat — on the wire in the endpoint's shape, in the record a file beside the session (`<id>.images/`), off the wire after the next turn | dropped since phase 1 ("images arrive in a later phase"); the endpoint describes a picture in a prompt and in a tool result alike (a probe; `metro doctor` has the row) |
+| 2026-12-08 | `metro.records` (sessions → turns → calls) and `metro stats`: the turn-economy report in the package; `notes/turn-stats.py` a wrapper | every scan re-implemented the join; the script's "Bash by category" could only count calls with a `tool_result` record — 4,637 cut calls were invisible in it |
+| 2026-12-08 | A session's own git worktree (`--worktree[=NAME]`, `/worktree`): on `metro/<name>` under metro's home; trust and memory follow the repository (`repo_home`); `/exit` asks keep / merge / drop | the user's choice: ask at exit; a session option, not a per-turn mechanism — everything is keyed on the working directory |
+| 2026-12-08 | Plan mode (`-p plan`, `/plan`, `/mode plan`): read-only with a way out — `ExitPlanMode` asks, `Go ahead` ends it and returns to the mode it was entered from (`ModeChanged`) | the user's pick; the mode is set through one property that remembers where plan was entered from |
+| 2026-12-08 | The question box: a label on a line of its own, its explanation under it, both carried on over as many lines as they take; the page is counted in rows | the user: "long lines in question mode can't be read, variants should be able to span multiple lines, explanation of the options should be present" — both were one row, cut at the width |
+| 2026-12-08 | `/trust` loads the project's config in place (`Runtime.load_project_config`): a `.mcp.json`'s servers reconnected as `/mcp reload` does, the hooks loaded again, the prompt composed again with the declared `check` (`Runtime.recompose_prompt`, `/reload`'s too) | it swapped in a new session, and the conversation left the screen (the user: "trust command should not clear the session"); `/reload` composed without the `check` — the day the check was born — and so dropped it |
+| 2026-12-08 | A scratch tree is unasked ground (`scratch_paths`, the default the checkout's `notes/scratch`): an `rm`/`mv` whose every path resolves inside one runs unasked, `-rf`, a directory and a glob included (`scratch_write_targets`) | the plain-write rule covers a single file read this session; auto mode refused the `rm` of a scratch script as destructive in three sessions running, and the user cleared the directory by hand (the user: "add explicit permission to modify notes/scratch w/o user permission") |
 
 ## Home (`~/.metro`)
 
@@ -902,7 +956,7 @@ so the two tools can be tuned apart:
   CLAUDE.md                   the global instructions
   settings.json               Claude Code's format: `hooks`, `enabledPlugins`, `env` (the API key's last resort)
   mcp.json                    user-scope `mcpServers` + `projects/<cwd>.mcpServers` (the shape .claude.json has)
-  skills/<name>/SKILL.md      user skills
+  skills/<name>/SKILL.md      user skills (metro's repo installs its bundled ones here: `make skills`)
   plugins/installed_plugins.json + plugins/cache/   the enabled plugins' skills (`installPath` into the cache)
   projects/<slug>/memory/     the per-project memory (slug: the absolute path with / and . as -)
   telegram_chat_id            the chat `send_telegram` posts to
@@ -915,8 +969,9 @@ metro's own sources under its checkout (`config.OWN_SOURCE`: `src/`, `tests/`, `
 docs and build files) — with the file tools without the ask: they are write roots and in the default
 `allow_paths` (`config.METRO_CONFIG`, `default_permissions`), a static allow the auto-mode classifier
 never sees. The `sessions/`, `history` and `logs/` under the same home are not roots (the transcript is
-the audit log), nor are `.git/`, `.venv/`, `uv.lock` in the checkout; Bash has no path rules, so a
-deletion there still asks. Nothing of another tool's is read — not `~/.claude`, not a `CLAUDE.md`,
+the audit log), nor are `.git/`, `.venv/`, `uv.lock` in the checkout; Bash asks before a deletion there — but not for a plain `rm`/`mv` of a file the
+session read inside `allow_paths`, nor for any `rm`/`mv` whole inside a scratch tree (`scratch_paths`: the
+checkout's `notes/scratch`). Nothing of another tool's is read — not `~/.claude`, not a `CLAUDE.md`,
 not its session registry (2026-12-05, the user: metro does not concern itself with Claude Code's
 files). In a project `config.project_dirs` is `[<cwd>/.metro]`: metro's own dir, and only it — a
 later source wins a skills clash, hooks concatenate in that order, each ancestor's instructions
@@ -929,9 +984,10 @@ A project directory's own executable config — the servers of `<cwd>/.mcp.json`
 the `<cwd>/.metro/` settings files — loads only once the directory is **trusted**:
 a cloned repo can carry either, and both are processes metro would start before any permission check.
 The default is untrusted: the files are read and skipped with a note at the start (`… skipped, the
-directory is not trusted (/trust)`). `/trust` in the REPL writes the marker and starts a session that
-loads them (the one before stays on disk: `/resume <id>`); `already trusted` otherwise. The marker is
-`projects/<slug>/trusted` under `~/.metro` (the memory dir's slug), never in the directory itself and
+directory is not trusted (/trust)`). `/trust` in the REPL writes the marker and loads them into the
+running session — the servers reconnected, the hooks loaded, a declared `check` named in a prompt composed
+again — and the transcript stays (it started a new session until 2026-12-08); `already trusted` otherwise.
+The marker is `projects/<slug>/trusted` under `~/.metro` (the memory dir's slug), never in the directory itself and
 outside `allow_paths` — the model cannot grant it. A one-shot has no way to ask, so it stays untrusted
 there; the Telegram front-end's trust is a phase-2 item. The user's own files (`~/.metro/mcp.json`,
 `~/.metro/settings.json`) always load.

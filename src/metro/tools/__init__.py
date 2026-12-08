@@ -180,6 +180,12 @@ def asks_question(tool: Tool, args: dict[str, Any]) -> QuestionSpec | None:
     return fn(args) if callable(fn) and isinstance(args, dict) else None
 
 
+def exits_plan(tool: Tool) -> bool:
+    """Does this tool end plan mode when its question is approved? Declared with `exits_plan`, as `question`
+    declares the asking: the loop reads the capability, never a name — and a sub-agent is not offered it."""
+    return bool(getattr(tool, "exits_plan", False))
+
+
 class ReadOnlyView:
     """A mixed tool as a sub-agent sees it: its read-only operations run, every other one is refused
     before it reaches the tool — a sub-agent gets read-only tools only (`Agent`), and `git push` is not

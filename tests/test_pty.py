@@ -102,12 +102,15 @@ def test_the_question_menu_is_rows_above_the_line_and_the_line_its_answer_field(
 
     asked = box(shots["asked"])
     assert asked[0].startswith("╭─ ? ") and asked[1] == "Which design?"
-    assert asked[2] == "● 1 · Unbounded — waits for the user" and asked[3] == "2 · Bounded — 300 s, then the default"
-    assert asked[4] == "0 · Type something" and "↑/↓ or 1-9 pick · enter choose · esc skip" in asked[5]
-    assert picked(shots["asked"]) == "● 1 · Unbounded — waits for the user"  # the pick starts on the default
-    assert picked(shots["picked"]) == "2 · Bounded — 300 s, then the default"  # the digit 2 moved it
+    # a label on a line of its own, its explanation under it (2026-12-08: the user — "long lines in question mode
+    # can't be read, variants should be able to span multiple lines, explanation of the options should be present")
+    assert asked[2] == "● 1 · Unbounded" and asked[3] == "waits for the user"
+    assert asked[4] == "2 · Bounded" and asked[5] == "300 s, then the default"
+    assert asked[6] == "0 · Type something" and "↑/↓ or 1-9 pick · enter choose · esc skip" in asked[7]
+    assert picked(shots["asked"]) == "● 1 · Unbounded"  # the pick starts on the default
+    assert picked(shots["picked"]) == "2 · Bounded"  # the digit 2 moved it
     assert "› my own words" in rows(shots["typed"])  # noqa: RUF001 — the prompt glyph; the line under the box is the answer field
-    assert "enter send" in box(shots["line"])[5]  # `Type something` chosen: the hint says the line is the answer
+    assert "enter send" in box(shots["line"])[7]  # `Type something` chosen: the hint says the line is the answer
     assert "› 42" in rows(shots["typed digit"])  # noqa: RUF001 — the prompt glyph; a digit went to the line, not the pick
     assert "side answer" in "\n".join(rows(shots["side"]))  # a /btw on the line ran beside the question
     assert "esc skip" in "\n".join(rows(shots["question again"]))  # …which stayed open under the /btw box
@@ -483,6 +486,27 @@ def test_under_scroll_metro_the_conversation_is_a_window_and_metro_scrolls_it() 
     assert followed[:-1] == turn[:-1] and "scrolled" not in followed[-1]  # the end again, the hint gone
     assert " x = 1" in followed
     assert "Plan first." in "\n".join(r["shots"]["thinking"].display) and "q / Ctrl-O closes" in "\n".join(r["shots"]["viewer"].display)
+
+
+@pytest.mark.slow
+def test_trust_loads_the_project_s_config_and_keeps_the_turn_on_screen() -> None:
+    """`/trust` over the real path: the turn before is still in the window after it, whole — the command
+    loads the project's config into the running session; until 2026-12-08 it swapped in a new one, and the
+    conversation left the screen (the user: "trust command should not clear the session"). Its own rows
+    stand under the turn: the echoed command, what was loaded (the settings file's hooks, the check); the
+    startup's "not trusted" note is gone, and a second `/trust` says `already trusted`."""
+    shots = _fixture().run_metro_trust(80, 18)
+    turn, trusted, again = (_rows(shots[name]) for name in ("turn", "trusted", "again"))
+
+    def block(rows: list[str]) -> list[str]:
+        return rows[rows.index("> run the two commands") :][:4]
+
+    assert block(turn)[1:3] == ["", "kept on screen"] and "1 api turn" in block(turn)[3]
+    assert block(trusted) == block(turn) == block(again)  # the prompt, the answer, the usage line: where they were
+    said = " ".join(" ".join(trusted[trusted.index("> /trust") + 1 :]).split())
+    assert said.startswith("trusted ") and " · the project's config is live in this session" in said
+    assert "hooks: loaded " in said and "/.metro/settings.json" in said and "check: true" in said
+    assert "not trusted" not in " ".join(again) and "already trusted: " in " ".join(again)
 
 
 @pytest.mark.slow

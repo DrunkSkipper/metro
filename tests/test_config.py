@@ -190,6 +190,9 @@ def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytes
     assert all(p.parent == other for p in metro_config_paths())  # the roots follow METRO_DIR too
     cfg = apply_toml(cfg, {"permissions": {"allow_paths": ["/x/*"]}})
     assert cfg.permissions["allow_paths"] == ["/x/*"]
+    assert cfg.permissions["scratch_paths"] == [f"{own}/notes/scratch"]  # an `rm`/`mv` whole inside never asks
+    cfg = apply_toml(cfg, {"permissions": {"scratch_paths": ["/var/tmp/mine"]}})
+    assert cfg.permissions["scratch_paths"] == ["/var/tmp/mine"]
 
 
 def test_metro_dir_expands_and_the_telegram_default_follows_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -411,6 +414,54 @@ def test_wire_pruning_turns_parse_and_validate() -> None:
             apply_toml(Config(), {"keep_thinking_turns": bad})
     with pytest.raises(ConfigError, match="keep_results_turns must be an integer"):
         apply_toml(Config(), {"keep_results_turns": -2})
+
+
+def test_the_degenerate_guard_is_a_level_and_the_burst_cap_a_number() -> None:
+    """`degenerate_guard`: "off" | "text" | "both", on by default (the user's choice, 2026-12-08), a bool
+    read as its nearest — until 2026-12-08 it was a field no config file could set (missing from the
+    table's keys). `max_tool_calls`: 0 is off, a negative or non-integer value an error."""
+    assert Config().degenerate_guard == "both" and Config().max_tool_calls == 32
+    assert apply_toml(Config(), {"degenerate_guard": "text"}).degenerate_guard == "text"
+    assert apply_toml(Config(), {"degenerate_guard": False}).degenerate_guard == "off"
+    assert apply_toml(Config(), {"max_tool_calls": 0}).max_tool_calls == 0
+    with pytest.raises(ConfigError, match="degenerate_guard must be one of off, text, both"):
+        apply_toml(Config(), {"degenerate_guard": "maybe"})
+    with pytest.raises(ConfigError, match="max_tool_calls must be an integer"):
+        apply_toml(Config(), {"max_tool_calls": -1})
+
+
+async def test_the_project_s_check_is_declared_in_its_settings_and_only_where_trusted(tmp_path: Path) -> None:
+    """`check` — what "a check" is in a project: its own `.metro/settings.json` (then the local one — the hooks'
+    files), else the config's. Read only in a trusted directory, as the hooks are (the user's choice,
+    2026-12-08): a cloned repo can carry the file, and the name goes into the system prompt."""
+    from conftest import FakeProvider
+
+    from metro.app import build_runtime
+    from metro.config import project_check
+
+    (tmp_path / ".metro").mkdir()
+    (tmp_path / ".metro" / "settings.json").write_text('{"check": "make   fast"}')
+    assert project_check(Config(), tmp_path, trusted=False) is None  # not trusted: skipped, as a project's hooks are
+    assert project_check(Config(), tmp_path, trusted=True) == "make fast"
+    (tmp_path / ".metro" / "settings.local.json").write_text('{"check": "make check"}')
+    assert project_check(Config(), tmp_path, trusted=True) == "make check"  # the local one wins
+    cfg = apply_toml(Config(), {"check": "ninja test"})
+    assert (
+        project_check(cfg, tmp_path, trusted=True) == "make check"
+        and project_check(cfg, tmp_path / "elsewhere", trusted=True) == "ninja test"
+    )
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]), trusted=True)
+    try:
+        assert rt.loop.tools.get("Bash").check == "make check"  # type: ignore[union-attr]
+        assert "- Check: this project's check is `make check`" in rt.loop.system
+    finally:
+        await rt.aclose("exit")
+    untrusted = build_runtime(cfg, tmp_path, provider=FakeProvider([]), trusted=False)
+    try:
+        assert untrusted.loop.tools.get("Bash").check == "ninja test"  # type: ignore[union-attr]
+        assert "- Check: this project's check is `ninja test`" in untrusted.loop.system
+    finally:
+        await untrusted.aclose("exit")
 
 
 def test_classifier_model_top_level_per_provider_and_the_fast_fallback() -> None:

@@ -36,9 +36,11 @@ from metro.text import diff_box, display_tool_name, highlight_diff, model_markdo
 from metro.theme import Theme, default_theme, truecolor
 from metro.types import (
     SUMMARY_OPEN,
+    ImageBlock,
     Message,
     RawBlock,
     Role,
+    StopReason,
     TextBlock,
     ThinkingBlock,
     ToolResultBlock,
@@ -48,6 +50,7 @@ from metro.types import (
 )
 
 MAX_RESULT_LINES = 12
+CUT_ROWS = 16  # a step cut at max_tokens with more calls than this is one row; the record keeps every one
 QUIT = " q / Ctrl-O closes · / search "  # the footer's one row: the title, then this; the keys are not listed
 USER, THINK, TOOL, RESULT, ERROR, NOTE, HOOK = "user", "thinking", "tool", "result", "error", "note", "hook"
 WARN = "warn"  # a kept row the Printer coloured as a warning (⟳ retry, ⚠ hook, ⚡ auto-denied): yellow in Monokai
@@ -306,17 +309,30 @@ def _question_rows(b: ToolUseBlock) -> list[StyleAndTextTuples]:
     return rows
 
 
+def image_line(i: ImageBlock) -> str:
+    """A picture's one line, on every surface — never its bytes: the type, the size; said when its file is gone."""
+    size = i.bytes or len(i.data) * 3 // 4
+    gone = " — file missing" if not i.data and i.path is not None and not i.load() else ""
+    return f"[image {i.media_type.removeprefix('image/')}, {size / 1024:.1f} kB{gone}]"
+
+
+def _image_rows(m: Message) -> list[StyleAndTextTuples]:
+    lines = [image_line(b) for b in m.content if isinstance(b, ImageBlock)]
+    return _marked(_plain(lines, USER), "  ", USER) if lines else []
+
+
 def _result_rows(r: ToolResultBlock, *, paths: dict[str, str], code_theme: str = "ansi_dark") -> list[StyleAndTextTuples]:
     """A result's rows under its call: a write tool's diff whole in its box, else the summary and its
-    lines (cut at MAX_RESULT_LINES); an error's under its `✗`."""
-    if not r.is_error and r.diff:  # the tool said so; no sniffing of its output
-        return _diff_block(r, path=paths.get(r.tool_use_id, ""), code_theme=code_theme)
-    lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]
+    lines (cut at MAX_RESULT_LINES); an error's under its `✗`. A picture it carries is a line first."""
     cls = ERROR if r.is_error else RESULT
+    head = _marked(_plain([image_line(i) for i in r.images], RESULT), "⎿ ", RESULT)
+    if not r.is_error and r.diff:  # the tool said so; no sniffing of its output
+        return [*head, *_diff_block(r, path=paths.get(r.tool_use_id, ""), code_theme=code_theme)]
+    lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]
     out = _marked(_plain(lines[:MAX_RESULT_LINES], cls), "✗ " if r.is_error else "⎿ ", cls)
     if len(lines) > MAX_RESULT_LINES:
         out.append([(_class(cls), f"  … ({len(lines) - MAX_RESULT_LINES} more lines)")])
-    return out
+    return [*head, *out]
 
 
 def server_tool_rows(b: RawBlock, result: ToolResultBlock | None) -> list[StyleAndTextTuples]:
@@ -423,7 +439,10 @@ def render_transcript_lines(
                     for note in hooks:
                         out += _marked(_plain([note], HOOK), "⚙ ", HOOK)
                 out.append([("", "")])
+            out += _image_rows(m)  # a picture the prompt carries (a photo from the chat): its line under the words
             continue
+        cut = m.tool_uses() if m.stop_reason is StopReason.MAX_TOKENS else []
+        burst = cut[0] if len(cut) > CUT_ROWS else None  # a response that burst into calls and was cut: one row for the lot
         for b in m.content:
             if thinking and isinstance(b, ThinkingBlock) and b.thinking.strip():
                 out += _marked(
@@ -434,6 +453,12 @@ def render_transcript_lines(
                 out += md(b.text, color=color, code_theme=code_theme, questions=True, theme=theme, tool_names=names)
                 if any(isinstance(x, ToolUseBlock) for x in m.content[m.content.index(b) + 1 :]):
                     out.append([("", "")])  # the answer stands apart from the call it leads into
+            elif isinstance(b, ToolUseBlock) and burst is not None:
+                # drawn one by one, the burst of 2026-12-05 (4,648 calls in one step) is 9,296 rows; the
+                # record keeps every one
+                if b is burst:
+                    out.append([(_class(ERROR), f"✂ {len(cut)} tool calls cut at max_tokens — none ran")])
+                    out.append([("", "")])
             elif isinstance(b, ToolUseBlock):
                 # the bullet carries the outcome — green when the call succeeded, red when it failed, the
                 # tool colour while it runs — as the printed REPL recolours it in place (`Printer._recolor`);

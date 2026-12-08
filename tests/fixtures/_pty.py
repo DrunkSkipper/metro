@@ -12,6 +12,7 @@
     uv run python tests/fixtures/_pty.py --inject [WIDTH HEIGHT]  # a prompt during a turn (80x14)
     uv run python tests/fixtures/_pty.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
     uv run python tests/fixtures/_pty.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
+    uv run python tests/fixtures/_pty.py --trust [WIDTH HEIGHT]  # `/trust` keeps the transcript on screen (80x18)
 
 `tests/test_pty.py` imports the `run_*` functions. The child (`--child`) builds a real `Repl` around
 conftest's FakeProvider (yolo, no MCP, isolated METRO_DIR) so the prompt_toolkit + `patch_stdout`
@@ -178,6 +179,10 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         # block draw the question. Until 2026-12-07 it stayed open on the transcript and the turn waited
         # unseen (the viewer's sweep, A3)
         script = [c.Call("Bash", {"command": "sleep 4"}), c.Call("Question", QUESTION), c.Say("the **late** answer")]
+    if mode == "trust":
+        # `/trust` after a turn: the work dir's own `.metro/settings.json` (the parent's: a Stop hook and a
+        # `check`) loads into the running session, and the turn before stays in the window
+        script = [c.Say("kept **on screen**")]
     sources = Path(cwd).parent / "src"  # `restart`: a stand-in for metro's package, so the real tree is never touched
     if mode in ("restart", "restart-typed"):
         # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
@@ -275,6 +280,7 @@ class _Pty:
         keep: bool = False,
         scroll: str = "metro",
         stop_hook: str | None = None,
+        project_settings: str | None = None,
     ) -> None:
         self.mode = mode
         self.scroll = scroll  # `metro`, the default a user gets; `terminal` for the scenarios about the scrollback
@@ -291,6 +297,10 @@ class _Pty:
             (metro_home / "settings.json").write_text(
                 json.dumps({"hooks": {"Stop": [{"hooks": [{"type": "command", "command": stop_hook}]}]}})
             )
+        if project_settings:
+            # the work dir's own `.metro/settings.json`: a project's executable config, held back until `/trust`
+            (self.tmp / "work" / ".metro").mkdir(exist_ok=True)
+            (self.tmp / "work" / ".metro" / "settings.json").write_text(project_settings)
         self.master, slave = pty.openpty()
         fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", height, width, 0, 0))
         self.proc = subprocess.Popen(  # a session of its own: no controlling tty needed
@@ -1175,6 +1185,31 @@ def run_metro_stop_hook(width: int = 80, height: int = 14, *, timeout: float = 6
     return {"shots": t.shots, "scrolled_rows": scrolled}
 
 
+def run_metro_trust(width: int = 80, height: int = 18, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """`/trust` over the real path (`child(mode="trust")`; the work dir's `.metro/settings.json`, the
+    parent's, carries a Stop hook and a `check`): the turn before is still in the window after it — under
+    `scroll = metro` a swap showed the new session's empty transcript — with the rows that say what was
+    loaded under the turn; a second `/trust` says `already trusted`. Snapshots: startup, turn, trusted, again."""
+    settings = {"check": "true", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}
+    t = _Pty(width, height, mode="trust", project_settings=json.dumps(settings))
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("turn", "api turn", timeout=timeout)
+        t.type("/trust")
+        t.wait("trusted", "live in this session", timeout=timeout)
+        t.type("/trust")
+        t.wait("again", "already trusted", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
 def run_metro_exit(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
     """The exit under `scroll = metro`: the conversation goes into the terminal's scrollback as the
     `terminal` mode's did — the window's own rows printed (`Printer.to_scrollback`: the whole
@@ -1402,6 +1437,12 @@ def main(argv: list[str]) -> int:
         r = run_wheel(width, height)
         print(f"=== mouse reporting asked: {r['mouse_asked']} ===")
         for label, screen in r["shots"].items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] == ["--trust"]:
+        width = int(argv[1]) if len(argv) > 1 else 80
+        height = int(argv[2]) if len(argv) > 2 else 18
+        for label, screen in run_metro_trust(width, height).items():
             print(dump(screen, label))
         return 0
     if argv[:1] == ["--resume"]:

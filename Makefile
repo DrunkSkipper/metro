@@ -1,10 +1,17 @@
 PY := uv run python
 PREFIX ?= $(HOME)/.local
+METRO_DIR ?= $(HOME)/.metro
 
-.PHONY: bootstrap run repl telegram doctor test fast lint format check clean build install
+.PHONY: bootstrap skills run repl telegram doctor test fast lint format check clean build install
 
-bootstrap:
+# the setup: the bundled skills installed into metro's home, then the environment. A skill under
+# `.metro/skills/` loads in this repo alone; the copy under `~/.metro/skills/` is what every other
+# project resolves — the repo is its source, `make skills` refreshes the copy
+bootstrap: skills
 	uv sync
+
+skills:
+	@for d in .metro/skills/*/; do n=$${d%/}; n=$${n##*/}; install -d $(METRO_DIR)/skills/$$n && install -m644 $$d/SKILL.md $(METRO_DIR)/skills/$$n/SKILL.md; done
 
 # one-shot: make run P="explain this repo"
 run:

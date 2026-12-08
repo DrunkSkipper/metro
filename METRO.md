@@ -21,7 +21,9 @@ Python 3.12 + uv. The code uses PEP 695 generics (`def f[T]`), which macOS syste
 (3.9) cannot parse — always go through `uv run` or `.venv/bin/python`.
 
 ```
-make bootstrap                                  # uv sync
+make bootstrap                                  # uv sync; first the bundled skills → ~/.metro/skills (`make skills`)
+metro stats [--since YYYYMMDD] [--verbose]      # turn economy over the recorded sessions (`metro.stats`, over `metro.records`)
+metro --worktree[=NAME]                         # the session in a git worktree of its own; /exit asks keep / merge / drop
 make test                                       # uv run python -m pytest -q  (~18 s under xdist, no network)
 make fast                                       # lint + the non-slow suite (~7 s) — the edit loop's check
 uv run pytest tests/test_loop.py -k pairing     # one file / one test by keyword (`-n 0` to debug: addopts runs workers)
@@ -140,10 +142,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   error, denial or Ctrl-C (`_close_open_tool_uses` in `finally`); a stream cut by Ctrl-C leaves its
   text as a message whose stop reason is `interrupted` — never its thinking, never a half-written call
   (`_keep_cut_text`); a `max_tokens` tool call is answered with errors and never executed. The
-  repetition guard (`degenerate_guard`, off by default) ends a stream still repeating a line or phrase
-  at its next look as `degenerate output`, the text before the loop kept (`StopReason.DEGENERATE`).
+  degenerate guard (`degenerate_guard`, **on by default**: `off` | `text` | `both`) ends a stream still
+  repeating a line or phrase — or whose text's last 200 lines draw on fewer than 40 distinct ones
+  (`thin_vocabulary`, the 2026-12-07 runaway) — at its next look as `degenerate output`, the sound text
+  before the loop kept (`StopReason.DEGENERATE`). A response with more tool calls than `max_tool_calls`
+  (32; of 10,162 recorded responses the largest holds 12) ends the turn the same way, none run (`ToolBurst`).
   No turn cap
-  by default (`max_turns=None`; `--max-turns` opts in). Tool step: permissions decided first in
+  by default (`max_turns=None`; `--max-turns` opts in). A step that asks a question (`Question`,
+  `ExitPlanMode`) carries nothing else. Tool step: permissions decided first in
   model order (so asks appear in order), then `is_read_only` tools run concurrently, everything
   else sequentially in model order.
 - **The wire is a view of the transcript** (`prune.py`, `AgentLoop.wire()`): every request sends
@@ -154,7 +160,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   half of it old thinking — which Z.ai bills as input when resent (measured). The pruned set
   changes only where a prompt starts (a user message without tool results), so the cached prefix
   holds between prompts. `keep_thinking_turns` / `keep_results_turns` (0 = everything); `doctor`'s
-  "pruned wire" row is the check that the endpoint takes the shape.
+  "pruned wire" row is the check that the endpoint takes the shape. A step cut at `max_tokens` is one
+  stand-in pair on the wire, whatever the keeps (`_collapse_cut_steps`); a result's pictures (`ImageBlock`)
+  leave the wire with its third-old turn.
 - **metro owns retries** (`max_retries=0` on the SDK client): `ProviderError.retryable` +
   `backoff_delay`, up to 6 attempts, `RetryScheduled` is a UI event. `wrap_stream_error` turns a
   failure *after* visible deltas into non-retryable `StreamInterrupted` — text already on screen
@@ -185,7 +193,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   question). The label is fixed in the model's prompt, not re-read from its prose: `CLASSIFIER_PROMPT`
   says deny means "must not run", never "the user should decide", and `git push` with or without
   `--force` is ask (live, glm-5.3-flash: the push asks two of two; a force-push and a key are deny,
-  four of four). Static
+  four of four; every verdict is an `auto_verdict` record with the model's reply as it came). Static
   rules always win. Write roots (`app.project_roots`: cwd,
   the memory dir, `/tmp`, `[tools] write_roots`, metro's config entries under its home
   (`config.METRO_CONFIG`) and its checkout) confine the write tools; `allow_paths`
@@ -194,8 +202,16 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   build files — and `allow_bash`'s `docker compose` for the daemon's rebuild, a grant the user made,
   with docker's read-only queries `ps` / `logs` / `images` / `inspect` beside it, 2026-12-05),
   `/tmp/*`) lets a write through without the ask — a static allow the classifier never sees; a
-  pattern's literal prefix is resolved (`/tmp/*` is `/private/tmp/*` on macOS). Bash has no path
-  rules, so a deletion under `~/.metro` still asks. The loop takes a `PermissionPolicy` as it is
+  pattern's literal prefix is resolved (`/tmp/*` is `/private/tmp/*` on macOS). A plain `rm`/`mv` of a
+  file read this session, inside `allow_paths`, runs unasked (`plain_write_targets`: no recursion, no glob,
+no compound with anything else); any other deletion asks — under `~/.metro` too. **A scratch tree is unasked
+  ground** (`scratch_paths`; the default names metro's own `notes/scratch`): an `rm`/`mv` whose every path
+  resolves inside one runs without a question — a directory, `-rf`, a glob included (`scratch_write_targets`);
+  resolved first, so `..`, a symlink leading out, `$VAR`, a brace or one path outside asks. **Plan mode** (`-p plan`,
+  `/plan`, `/mode plan`) is read-only with a way out: reads run, every change is refused with the way out
+  named (`PLAN_NOTE`), and `ExitPlanMode` — asked as `Question` is — ends it on `Go ahead`, back in the
+  mode it was entered from (`PermissionPolicy.mode`'s setter remembers it; `ModeChanged` to the
+  frontends); a sub-agent is never offered it. The loop takes a `PermissionPolicy` as it is
   (`decide_async`, `.auto`); the classifier's spend rides the turn's `extra_usage`.
 - **Cache-prefix stability is a design constraint.** The system prompt is composed once per
   session (no timestamps) and tools are sorted by name everywhere (`ToolRegistry.specs`,
@@ -205,7 +221,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **Sessions** are append-only JSONL under `$METRO_DIR/sessions/`: records `session_start`,
   `turn_start`, `message`, `tool_result`, `model` (`/model <id>`: what the session ended on and a resume comes back on), `turn_end`, `turn_error` (every `LoopError`: the audit
   log says why a turn ended), `hook_error`, `compaction`, `checkpoint`/`restore`, `session_resume`,
-  `session_end`. `replay()` rebuilds the message list (compaction and restore records applied);
+  `session_end`; since 2026-12-08 `check` (a run of the project's check), `progress` (a published plan),
+  `turn_kind` (what the turn was asked to be) and `auto_verdict`. A picture's bytes are a file beside the
+  transcript (`<id>.images/`), the record naming it. `metro.records` reads a transcript into its turns
+  (`sessions`, `turns`, `read_turns`); `metro stats` is the turn-economy report over them.
+  `replay()` rebuilds the message list (compaction and restore records applied);
   the transcript is the audit log (`metro sessions <id> --dump`). A result block records
   `duration_ms`, `truncated`, `summary` and `diff` with the message — the frontends' rows, never
   on the wire. Records are additive: a new `type` is fine, an existing record's shape never
@@ -230,7 +250,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `[mcp.servers.*]` wins by name over `~/.metro/mcp.json` and `<cwd>/.mcp.json` — the project file
   only in a trusted directory (`config.cwd_trusted`; `/trust` writes the marker
   `projects/<slug>/trusted` under `~/.metro`, outside `allow_paths`; untrusted: read, skipped, a
-  note at start). **`/mcp reload`** (`Runtime.reload_mcp`): the specs re-read from the files as they
+  note at start). **`/trust` loads it in place** (`Runtime.load_project_config`: with a `.mcp.json` every
+  server reconnected as `/mcp reload` does, the hooks loaded again with the project's files, the prompt
+  composed again to name the declared `check` — `Runtime.recompose_prompt`, `/reload`'s too, so the cache
+  prefix breaks once): the transcript, the context and the session id stay; a resume still comes back on
+  the header's prompt, as after a `/reload`. **`/mcp reload`** (`Runtime.reload_mcp`): the specs re-read from the files as they
   are now — every server reconnected with its new spec (the stack is one anyio scope: a single
   server cannot be closed alone; unchanged ones reconnect silently), the old `mcp__*` wrappers
   discarded, the tools re-registered, the trust re-seeded; what changed is said by name. Between
@@ -288,7 +312,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   shuts the gate, `resume` opens it, `cancel` cancels that task and the call answers
   `[sub-agent cancelled by the user]` with its findings so far; Ctrl-C the tool re-raises.
   `rec.loop.messages` is its history.
-- **Prompts** (`prompts.py`): the environment block says which search the shell has; the Harness
+- **Prompts** (`prompts.py`): the environment block says which search the shell has, and names the
+  project's check when its settings declare one (`config.project_check`); the Harness
   sends a plain search to the `Grep` tool over shell `rg` (read-only: no permission decision, runs
   beside its siblings) and says a pipeline is the shell's; **a range is `Read`'s** (`offset`, `limit`:
   its line numbers are the next edit's anchors), **a match is not a read** (before the first `Update`
@@ -301,9 +326,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   and a long turn says where it stands, one line between calls when evidence changes the plan. The
   architecture map is a script, `notes/archmap.py` (inventory, fan-in/out, cycles, hotspots,
   co-change), kept by the orchestrator; sub-agents get one finite question each with a step budget
-  (`~/.metro/skills/architecture-review`). Every rule's number is `notes/turn-stats.py`'s and lives in
-  the README's log, not here. The tools are `Read`, `Write`, `Update`, `list_dir`,
-  `glob`, `Grep`, `Bash`, `Git`, `Skill`, `Agent`, `Question` (Claude Code's casing, so its hook matchers apply; the
+  (`~/.metro/skills/architecture-review`). Every rule's number is `metro stats`' (`notes/turn-stats.py`
+  wraps it) and lives in the README's log, not here. The tools are `Read`, `Write`, `Update`, `list_dir`,
+  `glob`, `Grep`, `Bash`, `Git`, `Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode` (Claude Code's casing, so its hook matchers apply; the
   permission lists use the same names). **A tool's risk is per call** (`is_read_only_call(args)`,
   `always_asks(args)`; `tools.read_only_call` / `tools.always_asks` are the one answer the policy, the
   loop's grouping and a sub-agent's `ReadOnlyView` share — never three readings of `is_read_only`
@@ -327,7 +352,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   something` posts a message that awaits one (`ask(force_reply=True)`), the keyboard stays meanwhile
   (an option or Skip tapped instead answers too), and a `/command` is a command even as that reply. No
   timeout, as the terminal's menu. In the REPL the menu is a box of the block's rows right above the input and **the line under
-  it is the answer field**: nothing typed — ↑/↓ or a digit picks (`0` is `Type something`), Enter takes
+  it is the answer field** — each option a label on a line of its own and its explanation under it, both
+  wrapped over as many rows as they take, the page counted in rows (`widgets.option_rows`, `question_first`;
+  the user, 2026-12-08): nothing typed — ↑/↓ or a digit picks (`0` is `Type something`), Enter takes
   it, Esc skips; text typed is the answer and Enter sends it, leaving the line; a `/command` or `!
   shell` on the line is never an answer. **The line's text is the user's draft only while the prompt is
   live** (`Repl._prompt_live`): after Enter the accepted prompt stays in the buffer an instant, and a
@@ -397,8 +424,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   sent as `output_config.effort` per streamed request, read per request so the REPL can change it
   live (Ctrl-T), while `complete()` (classifier, compaction summaries) is pinned to
   `utility_effort=low`. `keep_thinking_turns` / `keep_results_turns` are the wire view's (above);
-  `compact_at` / `keep_turns` the compactor's; `degenerate_guard` (off) the loop's repetition guard
-  (above). The classifier's model is `auto_mode_model` —
+  `compact_at` / `keep_turns` the compactor's; `degenerate_guard` (`both`) the degenerate guard's level and
+  `max_tool_calls` (32) the burst cap (above); `check` a project's check command where its
+  `.metro/settings.json` (trusted) names none. The classifier's model is `auto_mode_model` —
   top-level (also `--auto-mode-model`), then the provider's, then its `fast_model`, then the main
   model (`Config.active_provider` resolves it; `/model` and `/permissions` show it).
   **`/model`** lists the endpoint's models and sets one: `Provider.list_models` — the Models API,
@@ -476,7 +504,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   fresh receiver.
   **The REPL receives too** (`TelegramInbox`): with a daemon configured (`telegram_daemon_url`:
   `[telegram] url`, the env var, or `mcp.json`'s `http` server) and no `--no-telegram`, `Repl.run`
-  starts an inbox over the REPL's own MCP client (`rt.mcp`) — `poll_telegram(session, 40)` while the
+  starts an inbox over the REPL's own MCP client (`rt.mcp`) — **routed by the key the inbox polls under, the
+  process's and not the runtime's** (`Repl._tg_session`; a `/clear` swaps the session under the inbox, and a
+  keyboard posted under the new id sent its taps to a session nothing polled, 2026-12-08) — `poll_telegram(session, 40)` while the
   prompt is idle, the `busy` heartbeat while a turn runs (its messages stay queued: the turn is not
   reading; a tap on the turn's own ask comes back with it and resolves the ask). The heartbeat is a
   **long poll**: the daemon's `wait_callbacks` holds it up to `poll_seconds` (a pulse, 30) for a
@@ -507,7 +537,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   **Questions follow it both ways** (2026-12-07): a tap's answer is a kept row (`→ Bounded via
   Telegram`); a reply to the `Type something` message is the answer (`_telegram_reply`: the inbox's busy
   heartbeat brings it home through `TelegramInbox.on_message` — what that leaves is the next input,
-  never a dropped record); the chat's message, the reply bar's with it, is edited to the choice.
+  never a dropped record); the chat's message, the reply bar's with it, is edited to the choice. A reply
+  to a question already closed is said once and never routed (`Router.close` on the edit that clears its
+  buttons, `CLOSED_NOTE`). A photo sent to the chat is fetched by the daemon (`_photo`: the Bot API's file
+  server) and rides its record — the prompt carries it as a picture, its caption as the words. The turn's
+  plan (`Progress`) is one status line in the chat, edited in place (`_telegram_progress`).
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
   the bottom toolbar *is* the status line (`StatusModel`: turn progress, the context %, the cost,
   the mode, the effort — Ctrl-T's slider or `/effort [level]` — and a 🔇 when sound is muted); the
@@ -536,7 +570,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   clears a non-empty buffer, and on an empty prompt arms the quit guard (`_quit`, `_QUIT_AGAIN_S`).
   Esc never denies a permission ask; y/n/a answer; Shift+Tab cycles `auto → ask → yolo` — `read-only`
   (`-p`, the Telegram `/mode read-only`: only read-only tools run, the rest is denied without an
-  ask) is never on the cycle.
+  ask) is never on the cycle. `/plan` is plan mode (above); from it Shift+Tab goes back to the mode it
+  was entered from. `/worktree [name]` puts the rest of the session in a git worktree of its own
+  (`metro.worktree`: on `metro/<name>` under metro's home, from HEAD; trust and memory follow the
+  repository, `config.repo_home`), `/worktree end keep|merge|drop` finishes it, and `/exit` in one asks
+  first (`_worktree_menu`).
   The run opens with a *soft* clear into the scrollback (`Printer.clear_screen`, `--no-clear`) — never
   the alternate screen — and its last line names the way back (`metro --resume [id]`, `metro sessions`;
   `--sessions [all]` lists before the config is read; the parser is `allow_abbrev=False`).

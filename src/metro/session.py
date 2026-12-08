@@ -8,6 +8,7 @@ is never saved.
 
 from __future__ import annotations
 
+import base64
 import datetime as dt
 import json
 import secrets
@@ -17,7 +18,7 @@ from typing import Any, Protocol, TextIO
 
 from metro import __version__
 from metro.config import metro_dir
-from metro.types import Message, Role, ToolResultBlock, summary_message, user_message
+from metro.types import ImageBlock, Message, Role, ToolResultBlock, _image_ext, summary_message, user_message
 
 
 def sessions_dir(root: Path | None = None) -> Path:
@@ -121,7 +122,25 @@ class SessionStore:
         return record
 
     def append_message(self, message: Message) -> None:
+        self._keep_images(message)
         self.append("message", **message.to_dict())
+
+    def _keep_images(self, message: Message) -> None:
+        """A picture's bytes go to a file beside the transcript and the record names it: base64 in a JSONL line
+        would be megabytes a picture, read back whole at every resume (the user's choice, 2026-12-08). Numbered
+        on from what the directory holds, so a resumed session never overwrites."""
+        pictures: list[ImageBlock] = [b for b in message.content if isinstance(b, ImageBlock)]
+        pictures += [i for r in message.content if isinstance(r, ToolResultBlock) for i in r.images]
+        fresh = [b for b in pictures if b.data and not b.file]
+        if not fresh:
+            return
+        folder = images_dir(self.path)
+        folder.mkdir(parents=True, exist_ok=True)
+        n = max((int(p.name.partition(".")[0]) for p in folder.iterdir() if p.name.partition(".")[0].isdigit()), default=0)
+        for b in fresh:
+            n += 1
+            b.file, b.path = f"{n:04d}{_image_ext(b.media_type)}", folder
+            (folder / b.file).write_bytes(base64.b64decode(b.data))
 
     def close(self) -> None:
         if self._fh is not None and not self._fh.closed:
@@ -252,11 +271,18 @@ class SessionError(Exception):
     pass
 
 
-def replay(records: list[dict[str, Any]], saved: dict[str, list[Message]] | None = None) -> list[Message]:
+def images_dir(path: Path) -> Path:
+    """Where a session's pictures live: beside its transcript, `<id>.images/` — a directory there is no `*.jsonl`
+    to a listing."""
+    return path.with_suffix(".images")
+
+
+def replay(records: list[dict[str, Any]], saved: dict[str, list[Message]] | None = None, images: Path | None = None) -> list[Message]:
     """Rebuild the message list: messages in order, compaction records applied, a `restore` record
     going back to its `checkpoint` — the list as it was when saved, whatever came between (a
     compaction included, since the checkpoint was taken before it). `saved`, when given, receives
-    the checkpoint lists by name, for `/resume <name>` on the live loop."""
+    the checkpoint lists by name, for `/resume <name>` on the live loop.`images` is where the
+    session's pictures live (`images_dir`): a replayed one learns it, and reads its bytes on demand."""
     messages: list[Message] = []
     saved = {} if saved is None else saved
     for rec in records:
@@ -278,6 +304,12 @@ def replay(records: list[dict[str, Any]], saved: dict[str, list[Message]] | None
             saved[str(rec.get("name", ""))] = list(messages)
         elif kind == "restore":
             messages = list(saved.get(str(rec.get("name", "")), messages))
+    if images is not None and images.is_dir():
+        for m in messages:
+            for b in m.content:
+                for picture in [b, *(b.images if isinstance(b, ToolResultBlock) else [])]:
+                    if isinstance(picture, ImageBlock):
+                        picture.path = images
     return messages
 
 
@@ -334,7 +366,7 @@ def repair_pairing(messages: list[Message], reason: str = INTERRUPTED) -> list[M
 
 
 def load_session(meta: SessionMeta, saved: dict[str, list[Message]] | None = None) -> list[Message]:
-    return repair_pairing(replay(read_records(meta.path), saved))
+    return repair_pairing(replay(read_records(meta.path), saved, images=images_dir(meta.path)))
 
 
 def format_usage(tokens_in: int, tokens_out: int, cache_read: int, cost_usd: float) -> str:
@@ -373,6 +405,14 @@ def dump(records: list[dict[str, Any]]) -> str:
                 )
                 + (" · cancelled" if rec.get("cancelled") else "")
             )
+        elif kind == "turn_kind":  # what the turn was asked to be, from its prompt (`recap.kind_of`), and where it came from
+            lines.append(f"--- turn {rec.get('turn')} · {rec.get('kind')} · {rec.get('size')} · from {rec.get('origin')}")
+        elif kind == "progress":  # the turn's plan, as the model published it (`Progress`)
+            lines.append(f"--- turn {rec.get('turn')} · progress {rec.get('done')}/{len(rec.get('steps') or [])} · {rec.get('note')}")
+        elif kind == "auto_verdict":  # the auto-mode classifier's own words on a call: what it decided and why, as written
+            lines.append(f"--- turn {rec.get('turn')} · auto mode {rec.get('decision')} · {rec.get('reason')}")
+        elif kind == "check":  # the project's check, run: a tool's word (`ToolOutput.kind`), the loop's record
+            lines.append(f"--- turn {rec.get('turn')} · check {'passed' if rec.get('ok') else 'FAILED'} · {rec.get('duration_ms')} ms")
         elif kind == "turn_error":  # why a turn ended: the terminal's line, kept (loop._error)
             lines.append(f"--- turn {rec.get('turn')} · error · {rec.get('message')}")
         elif kind == "hook_error":

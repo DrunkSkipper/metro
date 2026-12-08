@@ -24,7 +24,7 @@ from metro.loop import MAX_TURNS_REACHED, AgentLoop
 from metro.prompts import BUDGET_NOTE, SUBAGENT_PROMPT
 from metro.provider import ProviderError
 from metro.session import NullSession
-from metro.tools import ReadOnlyView, ToolContext, ToolOutput, ToolRegistry, schema, summary_of, truncate
+from metro.tools import ReadOnlyView, ToolContext, ToolOutput, ToolRegistry, exits_plan, schema, summary_of, truncate
 from metro.types import (
     LoopError,
     PermissionRequest,
@@ -177,7 +177,7 @@ class Agent:
         self._registry = registry  # where the control menu finds the sub-agents; None = none kept
         self.description = (
             "Run a sub-agent on one question: a fresh conversation with the read-only tools "
-            "(Read, list_dir, glob, Grep, Skill — no shell, no git) under the same instructions, for "
+            "(Read, list_dir, glob, Grep, Skill, `Git`'s read operations — no shell) under the same instructions, for "
             "at most `max_turns` steps; its final message is this call's result. Use it for a "
             "finite answer that would flood this conversation — every place a rule lives, a flow "
             "traced end to end. It sees only its brief: put in the facts it may rely on, where to "
@@ -270,6 +270,8 @@ class Agent:
                         if (t.is_read_only or callable(getattr(t, "is_read_only_call", None)))
                         and t.name != self.name
                         and not callable(getattr(t, "question", None))  # a sub-agent cannot ask the user
+                        and not getattr(t, "shows_progress", False)  # …nor publish the turn's plan: it is not this turn
+                        and not exits_plan(t)  # …nor end plan mode: that is the user's turn's
                     ),
                     permissions=policy,
                     context=dataclasses.replace(ctx, read_files={}, read_texts={}),  # its reads are not the parent's:
@@ -281,6 +283,7 @@ class Agent:
                     resume_gate=rec.gate if rec is not None else None,
                     keep_thinking_turns=parent.keep_thinking_turns,  # the same wire view, a second turn ever
                     keep_results_turns=parent.keep_results_turns,
+                    max_tool_calls=parent.max_tool_calls,
                 )
                 if rec is not None:
                     rec.loop, rec.state = loop, "running"

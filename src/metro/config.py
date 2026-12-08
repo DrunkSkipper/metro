@@ -7,9 +7,11 @@ read before the file's own `[themes.*]` tables.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import re
+import subprocess
 import tomllib
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -45,9 +47,35 @@ def project_dirs(cwd: Path) -> list[Path]:
     return [cwd / ".metro"]
 
 
+@functools.lru_cache(maxsize=64)
+def repo_home(cwd: Path) -> Path:
+    """The working tree a directory belongs to as a repository's home: `cwd` itself — unless it is a linked git
+    worktree (2026-12-08, `--worktree`), whose `.git` is a file pointing at the main tree's: then that tree.
+    Trust, memory and the project's slug are the repository's, not the checkout's. No git, not a repository, a
+    bare one, a directory below either: `cwd`."""
+    cwd = Path(cwd).expanduser().resolve()
+    if not (cwd / ".git").is_file():
+        return cwd
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute", "--git-common-dir"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return cwd
+    common = Path(out.stdout.strip()) if out.returncode == 0 and out.stdout.strip() else None
+    if common is None or common.name != ".git" or common.parent == cwd:
+        return cwd
+    return common.parent if (common.parent / ".git").is_dir() else cwd
+
+
 def project_slug(path: Path) -> str:
-    """The project-directory slug (Claude Code's): the absolute path with / and . replaced by '-'."""
-    return str(Path(path).expanduser().resolve()).replace("/", "-").replace(".", "-")
+    """The project-directory slug (Claude Code's): the absolute path with / and . replaced by '-' — of the
+    repository's main tree when the path is a linked worktree (`repo_home`)."""
+    return str(repo_home(Path(path))).replace("/", "-").replace(".", "-")
 
 
 def session_label(cwd: Path, session_id: str) -> str:
@@ -160,6 +188,7 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
 
 SCRATCH = Path("/tmp")  # the system's scratch dir: a write root, allowed without asking
 DEFAULT_MAX_TURNS = 60  # steps a sub-agent (the Agent tool) may take before it must answer: `max_agent_turns`' default
+DEFAULT_MAX_TOOL_CALLS = 32  # `max_tool_calls`' default: `loop.DEFAULT_MAX_TOOL_CALLS` is the same number, a layer apart
 
 # metro's own setup under its home: what a session may change without the ask — write roots
 # (`app.project_roots`) and `allow_paths` (`default_permissions`). The instructions file, the
@@ -208,7 +237,8 @@ def _allow_patterns(base: Path, entries: tuple[tuple[str, bool], ...]) -> list[s
 
 def default_permissions() -> dict[str, list[str]]:
     """The default rule lists. `allow_paths`: the memory dir (under `METRO_DIR`, read per Config),
-    metro's own config and its own sources (above), and `/tmp` — a write there never asks."""
+    metro's own config and its own sources (above), and `/tmp` — a write there never asks. `scratch_paths`:
+    the checkout's `notes/scratch`, where an `rm`/`mv` never asks either (`permissions.scratch_write_targets`)."""
     from metro.prompts import own_checkout  # lazy: the self-modification block's helper
 
     perms = {k: list(v) for k, v in DEFAULT_PERMISSIONS.items()}
@@ -220,6 +250,8 @@ def default_permissions() -> dict[str, list[str]]:
         *(_allow_patterns(own, OWN_SOURCE) if own is not None else []),
         *perms["allow_paths"],
     ]
+    if own is not None:
+        perms["scratch_paths"] = [str(own / "notes" / "scratch"), *perms["scratch_paths"]]
     return perms
 
 
@@ -230,6 +262,9 @@ DEFAULT_PERMISSIONS: dict[str, list[str]] = {
     # the memory dir and /tmp never ask: notes and scratch files (both write roots, `app.project_roots`);
     # the memory dir's pattern depends on `METRO_DIR`, so `default_permissions` adds it per Config
     "allow_paths": [f"{SCRATCH}/*"],
+    # trees the session may empty without the ask — an `rm`/`mv` whole inside one (`permissions.scratch_write_targets`);
+    # the checkout's `notes/scratch` joins per Config (`default_permissions`): the throwaway scripts' ground
+    "scratch_paths": [],
     "allow_bash": [
         "git status",
         "git diff",
@@ -295,12 +330,19 @@ class Config:
     base_url: str | None = None  # overrides the provider's base_url
     max_tokens: int | None = None
     effort: str | None = None  # overrides the provider's effort
-    permission_mode: str = "auto"  # auto | ask | yolo
+    permission_mode: str = "auto"  # auto | ask | yolo | read-only | plan (read-only with a way out: `ExitPlanMode`)
     max_turns: int | None = None  # None = no cap on API turns per user turn (Ctrl-C is the brake)
-    # Off by default. On, a stream repeating a line or phrase back to back ends the turn (`degenerate
-    # output`) with the text before the loop kept — but no recorded stream ever looped (2026-12-06:
-    # the degeneration the user saw was random generation, which no repetition rule sees).
-    degenerate_guard: bool = False
+    # On, both channels (the user's choice, 2026-12-08): a stream repeating a line or phrase back to back, or
+    # whose text's last 200 lines draw on fewer than 40 distinct ones, ends the turn (`degenerate output`)
+    # with the sound text before the loop kept. "text": the answer text alone; "off". Measured over the
+    # record first (`guard_level`): the vocabulary rule fires on the 2026-12-07 runaway alone; the phrase
+    # rule on one real text loop and on seven thoughts, all one session quoting fixtures.
+    degenerate_guard: str = "both"
+    # A response with more tool calls than this ends the turn as degenerate output, none of them run: nothing
+    # a parallel batch does (of 10,162 recorded responses the largest holds 12) and what the one burst did
+    # (4,648 calls, 2026-12-05 — answered one by one, their errors on the session's next 815 steps). 0 = off.
+    max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
+    check: str | None = None  # a project's check command where its own settings name none (`project_check`)
     max_agents: int = 4  # sub-agents (the Agent tool) running at a time; more wait their turn
     max_agent_turns: int = DEFAULT_MAX_TURNS  # steps a sub-agent may take at most: the ceiling on its `max_turns`
     no_mcp: bool = False
@@ -374,6 +416,40 @@ def _merge_provider(pc: ProviderConfig, data: dict[str, Any]) -> ProviderConfig:
     return replace(pc, **kwargs)
 
 
+def project_check(cfg: Config, cwd: Path, *, trusted: bool) -> str | None:
+    """What "a check" is in this project: the last `check` among its settings files (`<dir>/.metro/settings.json`,
+    then `settings.local.json` — the hooks' files, in the hooks' order), else `cfg.check`. Read only in a trusted
+    directory, as the hooks are: the name goes into the system prompt, and a cloned repo can carry the file
+    (the user's choice, 2026-12-08)."""
+    project = project_dirs(cwd)
+    files = [*(d / "settings.json" for d in project), *(d / "settings.local.json" for d in project)]
+    declared = None
+    if trusted:
+        for path in files:
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            named = data.get("check") if isinstance(data, dict) else None
+            if isinstance(named, str) and named.strip():
+                declared = " ".join(named.split())  # the last one wins: a local file over the shared one
+    return declared or (" ".join(cfg.check.split()) if cfg.check and cfg.check.strip() else None)
+
+
+GUARD_LEVELS = ("off", "text", "both")
+
+
+def guard_level(value: Any) -> str:
+    """`degenerate_guard` as written — "off", "text" or "both"; a bool reads as its nearest (`true`: both)."""
+    if value is True:
+        return "both"
+    if value is False:
+        return "off"
+    if value in GUARD_LEVELS:
+        return str(value)
+    raise ConfigError(f"degenerate_guard must be one of {', '.join(GUARD_LEVELS)}")
+
+
 def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
     data = expand_vars(data)
     scalars: dict[str, Any] = {}
@@ -386,8 +462,11 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "effort",
         "permission_mode",
         "max_turns",
+        "degenerate_guard",
         "max_agents",
         "max_agent_turns",
+        "max_tool_calls",
+        "check",
         "no_mcp",
         "no_hooks",
         "no_telegram",
@@ -403,9 +482,11 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
     if scalars:
         if scalars.get("effort") is not None and scalars["effort"] not in EFFORT_LEVELS:
             raise ConfigError(f"effort must be one of {', '.join(EFFORT_LEVELS)}")
-        for key in ("keep_thinking_turns", "keep_results_turns"):
+        if "degenerate_guard" in scalars:
+            scalars["degenerate_guard"] = guard_level(scalars["degenerate_guard"])
+        for key in ("keep_thinking_turns", "keep_results_turns", "max_tool_calls"):
             if key in scalars and (isinstance(scalars[key], bool) or not isinstance(scalars[key], int) or scalars[key] < 0):
-                raise ConfigError(f"{key} must be an integer >= 0 (0 keeps everything)")
+                raise ConfigError(f"{key} must be an integer >= 0 (0 = off)")
         cfg = replace(cfg, **scalars)
     providers = dict(cfg.providers)
     for name, pdata in (data.get("providers") or {}).items():

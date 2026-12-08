@@ -3,7 +3,8 @@
 Invariants: every tool_use gets exactly one tool_result in the immediately following user message
 (success, error, denial or interruption); a stream cut by Ctrl-C leaves its text as a message whose stop
 reason is `interrupted` — never its thinking, never a half-written call (`_keep_cut_text`); a stream that
-repeats itself ends the turn (`DegenerateOutput`), the text before the loop kept; the pairing is
+repeats itself ends the turn (`DegenerateOutput`), the text before the loop kept; a response that bursts
+into tool calls ends it the same way, none run (`ToolBurst`); the pairing is
 asserted before every API call.
 """
 
@@ -31,7 +32,7 @@ from metro.prompts import (
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
 from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS, wire_messages
 from metro.session import SessionSink
-from metro.tools import Tool, ToolContext, ToolRegistry, asks_question, read_only_call, summary_of, validate_args
+from metro.tools import Tool, ToolContext, ToolRegistry, asks_question, exits_plan, read_only_call, summary_of, validate_args
 from metro.types import (
     Allow,
     Ask,
@@ -39,13 +40,16 @@ from metro.types import (
     Decision,
     Deny,
     HookNotice,
+    ImageBlock,
     LoopError,
     Message,
     MessageDone,
     MessageStart,
+    ModeChanged,
     PermissionDecided,
     PermissionRequest,
     Prices,
+    ProgressUpdate,
     QuestionRequest,
     RetryScheduled,
     Role,
@@ -117,10 +121,18 @@ class MaxTurnsReached(Exception):
 # word salad (the user, 2026-12-06 — two minutes of it before Ctrl-C, none of it in the record). One
 # line or phrase three times over back to back is nothing a sane stream does: of 3010 real assistant
 # texts none repeated one even twice (a scan of ~/.metro/sessions, 2026-12-06). Looked at this often, over this
-# much of each channel's tail. Off by default: no recorded stream ever looped — the degeneration the
-# user saw (2026-12-06) was random generation, which no repetition rule sees.
+# much of each channel's tail. On by default (the user's choice, 2026-12-08): over the record the rules fire on the
+# two runaways, on one real text loop and on seven thoughts of the one session that quoted fixtures.
+# The other loop is a vocabulary that thins out (2026-12-07, session 62f66774): 240k chars of the answer
+# text rotating a dozen short lines — `Go.`, `Final.`, `End.` — and never one line twice in a row, so the
+# phrase rules see nothing. The text's last `VOCAB_LINES` lines drawing on fewer than `VOCAB_DISTINCT`
+# distinct ones is that: the runaway had 14 where the eleven recorded texts as long have 106-153. Text
+# alone — the sample's channel.
 GUARD_EVERY_CHARS = 40
 GUARD_WINDOW = 600
+VOCAB_LINES = 200
+VOCAB_DISTINCT = 40
+DEFAULT_MAX_TOOL_CALLS = 32  # `Config.max_tool_calls`'s default: a response with more tool calls than this ends the turn
 
 
 def _has_word(s: str) -> bool:
@@ -195,14 +207,58 @@ def before_loop(text: str, unit: str) -> str:
     return text[: runs[-1].start()] + unit if runs else text
 
 
+def thin_vocabulary(lines: list[tuple[int, str]]) -> int:
+    """Where a text stopped saying anything new: the offset of the first line of the loop, or -1. `lines` is
+    the text so far, a non-blank line an entry — `(offset, text)`. The last `VOCAB_LINES` entries drawing
+    on fewer than `VOCAB_DISTINCT` distinct ones is the loop; its own lines are the deeper tail's (half the
+    window — its head may still be the sound text before the loop); the sound lines at the window's head are
+    skipped and the start walked back over every line before it that belongs to them. What came before that
+    offset is kept."""
+    if len(lines) < VOCAB_LINES:
+        return -1
+    window = lines[-VOCAB_LINES:]
+    if len({text for _, text in window}) >= VOCAB_DISTINCT:
+        return -1
+    loop = {text for _, text in lines[-(VOCAB_LINES // 2) :]}
+    first = len(lines) - VOCAB_LINES
+    while first < len(lines) and lines[first][1] not in loop:  # the window's head: still the sound text before the loop
+        first += 1
+    while first > 0 and lines[first - 1][1] in loop:
+        first -= 1
+    return lines[first][0]
+
+
 class DegenerateOutput(Exception):
     """The stream is repeating itself (`repeating_unit`): the turn ends with what came before the loop
     kept (`AgentLoop._keep_before_loop`) and nothing of it sent back."""
 
-    def __init__(self, unit: str, channel: str) -> None:
+    def __init__(self, unit: str, channel: str, keep_upto: int | None = None) -> None:
         super().__init__(f"degenerate output: the model repeats {unit[:60]!r} in its {channel} — stopped")
         self.unit = unit
         self.channel = channel
+        self.keep_upto = keep_upto  # a thin vocabulary: what came before this offset is kept, `before_loop` aside
+
+    @classmethod
+    def thin(cls, lines: list[tuple[int, str]]) -> DegenerateOutput:
+        """The text's vocabulary thinned out (`thin_vocabulary` on `lines`, which hit): the turn ends the
+        same way, the text up to where the loop began kept."""
+        distinct = len({text for _, text in lines[-(VOCAB_LINES // 2) :]})  # the loop's own lines, as `thin_vocabulary` reads them
+        err = cls("", "text", thin_vocabulary(lines))
+        err.args = (f"degenerate output: the last {VOCAB_LINES} lines of its text draw on {distinct} distinct ones — stopped",)
+        return err
+
+
+class ToolBurst(Exception):
+    """One response with more tool calls than `max_tool_calls`: nothing a parallel batch does (of 10,162
+    recorded responses the largest holds 12) and what a model off the rails does (4,648 calls in one
+    response, 2026-12-05 — answered one by one, and their errors rode on the session's next 815 steps).
+    The turn ends as a degenerate stream's does: the response's text kept, none of its calls run or kept."""
+
+    def __init__(self, count: int, cap: int, response: Message) -> None:
+        super().__init__(f"degenerate output: {count} tool calls in one response (more than {cap}) — stopped, none run")
+        self.count = count
+        self.cap = cap
+        self.response = response
 
 
 @dataclass
@@ -215,6 +271,11 @@ class _TurnState:
     text: list[str] = field(default_factory=list)  # the current step's text: what a cancelled stream leaves (`_keep_cut_text`)
     text_tail: str = ""  # the guard's window on each channel (`_guard`): the last `GUARD_WINDOW` characters
     thought_tail: str = ""
+    text_lines: list[tuple[int, str]] = field(
+        default_factory=list
+    )  # the text so far, a non-blank line an entry — `(offset, text)`: the vocabulary look (`_guard`)
+    text_line: str = ""  # the line still streaming
+    text_offset: int = 0  # where it starts in the step's text
     unchecked: int = 0  # characters since the guard last looked
     extra_usage: Usage = field(default_factory=Usage)  # not this loop's own requests:
     # compaction summaries, sub-agents (the Agent tool's `ToolOutput.usage`)
@@ -252,7 +313,9 @@ class AgentLoop:
         compactor: Compactor | None = None,
         context: ToolContext | None = None,
         max_turns: int | None = None,  # None = no cap (the default): Ctrl-C is the brake
-        degenerate_guard: bool = False,  # on: a stream repeating itself ends the turn; the config's, off by default
+        degenerate_guard: bool
+        | str = True,  # "off" | "text" | "both" (`config.guard_level`), a bare True both: a stream repeating itself ends the turn
+        max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,  # a response with more calls ends the turn; 0 = no cap
         max_tokens: int = 64_000,
         prices: dict[str, Prices] | None = None,
         fast_model: str | None = None,
@@ -276,6 +339,7 @@ class AgentLoop:
         self.checkpoints = dict(checkpoints or {})  # name -> the message list when saved
         self.max_turns = max_turns or None
         self.degenerate_guard = degenerate_guard
+        self.max_tool_calls = max_tool_calls or None  # 0: no cap
         self.max_tokens = max_tokens
         self.prices = prices or {}
         self.messages: list[Message] = list(messages or [])
@@ -406,7 +470,7 @@ class AgentLoop:
 
     # -- the turn -------------------------------------------------------------------
 
-    async def run_turn(self, user_text: str) -> AsyncIterator[UIEvent]:
+    async def run_turn(self, user_text: str, images: Sequence[ImageBlock] = ()) -> AsyncIterator[UIEvent]:
         if self.running:
             # one turn at a time: a second turn's prompt lands between this turn's tool_use message and
             # its results, and the transcript fails `assert_pairing` from there on (2026-12-06: a Telegram
@@ -437,7 +501,7 @@ class AgentLoop:
                 if self.hook_context:  # SessionStart's hooks: context for the first turn only
                     user_text = _with_hook_context(user_text, self.hook_context, "SessionStart")
                     self.hook_context = ""
-                self._append(user_message(user_text))
+                self._append(user_message(user_text) if not images else user_message(blocks=[TextBlock(user_text), *images]))
                 if self.compactor is not None and self.compactor.should_compact(self):
                     async for ev in self._compact(st):
                         yield ev
@@ -466,6 +530,10 @@ class AgentLoop:
             st.stop = StopReason.UNKNOWN
             self._keep_before_loop(st, e)
             yield self._error(str(e), kind=DegenerateOutput)
+        except ToolBurst as e:
+            st.stop = StopReason.UNKNOWN
+            self._keep_burst(st, e)
+            yield self._error(str(e), kind=ToolBurst)
         except ProviderError as e:
             st.stop = StopReason.UNKNOWN
             yield self._error(str(e), kind=type(e))
@@ -561,6 +629,15 @@ class AgentLoop:
             msg = st.final
             assert msg is not None
             msg.api_turn = api_turn
+            calls = [ToolCall(b.id, b.name, b.input) for b in msg.tool_uses()]
+            if self.max_tool_calls and len(calls) > self.max_tool_calls:
+                # a burst: nothing a parallel batch does. Answered call by call it is a transcript that never
+                # gets smaller (2026-12-05) — none of it runs, none of it is appended but the text
+                st.usage = st.usage + (msg.usage or Usage())
+                if msg.usage is not None:
+                    self.context_used = msg.usage.next_context
+                st.text.clear()
+                raise ToolBurst(len(calls), self.max_tool_calls, msg)
             self._append(msg)
             st.text.clear()  # in the list now: a later cancel has nothing of this step to keep
             st.usage = st.usage + (msg.usage or Usage())
@@ -637,6 +714,9 @@ class AgentLoop:
         st.chars = 0  # counted per step; a retry restarts a stream that showed no text
         st.text.clear()
         st.text_tail = st.thought_tail = ""  # the guard's windows start empty too
+        st.text_lines.clear()  # and the text's lines, with the one still streaming
+        st.text_line = ""
+        st.text_offset = 0
         st.unchecked = 0
         while True:
             shown = False
@@ -709,6 +789,17 @@ class AgentLoop:
             finally:
                 self._activity(None)
             answered[i] = (spec.result(answer), (time.monotonic() - start) * 1000)
+            if (
+                answer == spec.default
+                and bool(spec.default)
+                and exits_plan(tool)
+                and self.permissions is not None
+                and self.permissions.mode == "plan"
+            ):
+                # the plan is approved — the recommended option taken: plan mode ends here, and what the model does next is
+                # decided under the mode it was entered from (a step that asks carries nothing else) (2026-12-08)
+                self.permissions.mode = self.permissions.plan_from or "ask"
+                yield ModeChanged(self.permissions.mode)
         # permissions first, in model order: prompts appear in order and one `n` blocks nothing else
         decisions: list[Decision] = []
         for call, tool in zip(calls, tools, strict=True):
@@ -817,7 +908,9 @@ class AgentLoop:
                 st.extra_usage = st.extra_usage + out.usage
                 st.extra_cost += out.usage.cost_usd(self.prices_for(self.model))
             st.extra_api_turns += out.api_turns
-            results[i] = ToolResultBlock(calls[i].id, out.content, out.is_error, out.summary, out.diff, ms, out.truncated)
+            results[i] = ToolResultBlock(
+                calls[i].id, out.content, out.is_error, out.summary, out.diff, ms, out.truncated, images=tuple(out.images)
+            )
             d = decisions[i]
             self.session.append(
                 "tool_result",
@@ -828,6 +921,11 @@ class AgentLoop:
                 duration_ms=round(ms),
                 permission="hook" if i in blocked else d.source if isinstance(d, Allow) else "rule",
             )
+            if out.kind == "check":  # the project's check, run (the tool says so): passed or failed, how long — a record of its own
+                self.session.append("check", turn=self.turn, tool_use_id=calls[i].id, ok=not out.is_error, duration_ms=round(ms))
+            if out.plan is not None:  # the model published the turn's plan: a record, and the frontends' row
+                self.session.append("progress", turn=self.turn, steps=list(out.plan.steps), done=out.plan.done, note=out.plan.note)
+                yield ProgressUpdate(out.plan)
             yield ToolCallFinished(
                 calls[i].id,
                 calls[i].name,
@@ -853,11 +951,21 @@ class AgentLoop:
         self._active_tools += 1
         self._activity(f"auto-check: {tool.name}")
         try:
-            return await self.permissions.decide_async(call, tool, self.ctx, request)
+            d = await self.permissions.decide_async(call, tool, self.ctx, request)
         finally:
             self._active_tools -= 1
             if self._active_tools == 0:
                 self._activity(None)
+        if getattr(d, "raw", ""):  # the classifier's own words, kept whole: a verdict read back is one explained
+            self.session.append(
+                "auto_verdict",
+                turn=self.turn,
+                tool_use_id=call.id,
+                decision="allow" if isinstance(d, Allow) else "deny" if isinstance(d, Deny) else "ask",
+                reason=d.reason.removeprefix("auto mode: "),  # the classifier's words as it wrote them: the prefix is the row's
+                raw=d.raw,
+            )
+        return d
 
     def _account_auto(self, st: _TurnState) -> None:
         """Classifier calls are billed on their own model; kept with the turn's other outside
@@ -909,7 +1017,9 @@ class AgentLoop:
         repeating, when the loop was in the text — with the stop reason `degenerate`; the loop itself is
         never sent back to the model. A loop in the thinking alone keeps the text as it was written."""
         text = "".join(st.text)
-        if err.channel == "text":
+        if err.keep_upto is not None:
+            text = text[: err.keep_upto]  # a thin vocabulary: up to where the loop began
+        elif err.channel == "text":
             text = before_loop(text, err.unit)
         if text.strip():
             self._append(
@@ -922,15 +1032,40 @@ class AgentLoop:
                 )
             )
 
+    def _keep_burst(self, st: _TurnState, err: ToolBurst) -> None:
+        """A burst's response: its text stays in the transcript with the stop reason `degenerate` and its
+        own usage (the tokens were spent); none of its calls, so no results — nothing ran."""
+        msg = err.response
+        if msg.text.strip():
+            self._append(
+                Message(
+                    role=Role.ASSISTANT,
+                    content=[TextBlock(msg.text)],
+                    stop_reason=StopReason.DEGENERATE,
+                    usage=msg.usage,
+                    api_turn=st.api_turns,
+                )
+            )
+
     def _guard(self, st: _TurnState, ev: TextDelta | ThinkingDelta) -> None:
         """The degenerate-stream guard: every `GUARD_EVERY_CHARS` of a channel, is its tail repeating
-        itself? `degenerate_guard` off: never."""
-        if not self.degenerate_guard:
+        itself — and the text's, has its vocabulary thinned out? `degenerate_guard`: "off" never;
+        "text" the answer text alone; "both" (a bare `True`) the thinking too."""
+        level = self.degenerate_guard
+        if not level or level == "off":
             return
         in_text = isinstance(ev, TextDelta)
+        if not in_text and level is not True and level != "both":
+            return
         tail = ((st.text_tail if in_text else st.thought_tail) + ev.text)[-GUARD_WINDOW:]
         if in_text:
             st.text_tail = tail
+            st.text_line += ev.text  # a landed line is an entry for the vocabulary look: where it starts, stripped
+            while "\n" in st.text_line:
+                line, st.text_line = st.text_line.split("\n", 1)
+                if line.strip():
+                    st.text_lines.append((st.text_offset, line.strip()))
+                st.text_offset += len(line) + 1
         else:
             st.thought_tail = tail
         st.unchecked += len(ev.text)
@@ -940,6 +1075,8 @@ class AgentLoop:
         unit = repeating_unit(tail)
         if unit:
             raise DegenerateOutput(unit, "text" if in_text else "thinking")
+        if in_text and len(st.text_lines) >= VOCAB_LINES and thin_vocabulary(st.text_lines) >= 0:
+            raise DegenerateOutput.thin(st.text_lines)
 
     def _close_open_tool_uses(self, reason: str) -> None:
         """Guarantee the transcript never ends in unanswered tool_use blocks (resume safety)."""

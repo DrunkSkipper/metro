@@ -10,6 +10,7 @@ lets a resumed session edit what its transcript shows it read.
 from __future__ import annotations
 
 import asyncio
+import base64
 import difflib
 import hashlib
 import os
@@ -21,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from metro.tools import Probe, ToolContext, ToolOutput, probe, schema, truncate
-from metro.types import Message, ToolResultBlock, ToolUseBlock
+from metro.types import IMAGE_TYPES, MAX_IMAGE_B64, ImageBlock, Message, ToolResultBlock, ToolUseBlock
 
 MAX_READ_CHARS = 50_000
 MAX_READ_LINES = 2000
@@ -91,7 +92,7 @@ class ReadFile:
         "where whitespace or an encoding is the question. Read-only, so it runs beside its siblings "
         "— several `Read`s and `Grep`s go in one step — and asks nothing: a shell command that "
         "prints a file (`sed -n`, `head`, `cat -A`, `md5`) does neither. Reads outside the working "
-        "directory are allowed."
+        "directory are allowed. A picture file (png, jpg, gif, webp) comes back as an image you can see, not as text."
     )
     input_schema = schema(
         {
@@ -138,6 +139,20 @@ class ReadFile:
             return ToolOutput(f"{path} is a directory (use list_dir)", True)
         if not info.is_file:
             return ToolOutput(f"{path} is not a regular file", True)
+        media = IMAGE_TYPES.get(path.suffix.lower())
+        if media and not args.get("bytes"):
+            # a picture is sent as one — the model sees it (the endpoint describes a picture in a tool result,
+            # probed 2026-12-08); too large a one is named. Before the size cap: a screenshot is no text file
+            data = await asyncio.to_thread(path.read_bytes)
+            encoded = base64.b64encode(data).decode()
+            size = f"{len(data):,} bytes"
+            if len(encoded) > MAX_IMAGE_B64:
+                return ToolOutput(f"{path.name}: an image ({media}, {size}) too large to look at — over 3.7 MB", True)
+            return ToolOutput(
+                f"{path.name}: an image ({media}, {size}) — attached to this result: you see it",
+                summary=f"{path.name}: image {media.removeprefix('image/')}, {size}",
+                images=[ImageBlock(media, encoded, bytes=len(data))],
+            )
         if info.size > MAX_FILE_BYTES:
             return ToolOutput(
                 f"File is too large ({info.size} bytes > {MAX_FILE_BYTES}); read a part with a shell command",

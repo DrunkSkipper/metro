@@ -39,6 +39,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import json
 import logging
@@ -52,7 +53,8 @@ from mcp.server.mcpserver.exceptions import ToolError
 
 from metro import __version__
 from metro.telegram_api import TelegramAPI, TelegramError, code_span, markdown_to_html, redact, resolve_proxy, resolve_token, split_parts
-from metro.telegram_mcp import ASK_DESCRIPTION, POST_STATUS_DESCRIPTION, TelegramState
+from metro.telegram_mcp import ASK_DESCRIPTION, CLOSED_NOTE, POST_STATUS_DESCRIPTION, TelegramState
+from metro.types import MAX_IMAGE_B64
 
 log = logging.getLogger("metro.telegram")
 
@@ -205,6 +207,7 @@ class Router:
         self.pending: dict[str, list[dict[str, Any]]] = {}  # session -> what it took and has not acknowledged
         self.taken_by: dict[str, str] = {}  # session -> the client (a connection's id) that took it
         self.awaiting: dict[int, str] = {}  # the messages that await a typed reply (`force_reply`): id -> session
+        self.closed: dict[int, None] = {}  # the question messages edited with their buttons cleared: a reply to one is said, never routed
 
     def record_send(self, message_id: int, session: str) -> None:
         self.sent[message_id] = session
@@ -221,6 +224,18 @@ class Router:
         self.awaiting[message_id] = session
         for key in list(self.awaiting)[: max(0, len(self.awaiting) - SENT_MAX)]:
             del self.awaiting[key]
+
+    def close(self, message_id: int) -> None:
+        """A question's message was edited with its buttons cleared: it awaits nothing from now on, and a reply
+        to it is answered in the chat, never routed (2026-12-08: the other side's answer of a both-sides menu
+        came back as the next prompt). The last `SENT_MAX` only, as the routing table."""
+        self.awaiting.pop(message_id, None)
+        self.closed[message_id] = None
+        for key in list(self.closed)[: max(0, len(self.closed) - SENT_MAX)]:
+            del self.closed[key]
+
+    def is_closed(self, message_id: int | None) -> bool:
+        return message_id is not None and message_id in self.closed
 
     def register(self, session: str, chat_id: str) -> None:
         """A live session of a chat is its default when the chat has none — or has one whose instance
@@ -595,7 +610,9 @@ class TelegramDaemon:
             for upd in updates:
                 self.daemon.offset = int(upd["update_id"]) + 1
                 for rec in self.daemon.shape(upd):
-                    await self._command_or_queue(rec)
+                    await self._photo(rec, upd)
+                    if not await self._closed_reply(rec):
+                        await self._command_or_queue(rec)
             self.wake.set()
 
     async def _typer(self) -> None:
@@ -634,6 +651,40 @@ class TelegramDaemon:
                 )
         except TelegramError as e:
             log.warning("sweep: %s", redact(str(e)))
+
+    async def _photo(self, rec: dict[str, Any], upd: dict[str, Any]) -> None:
+        """A photo in the chat is fetched — the Bot API's file server, the daemon's own token, the largest size
+        Telegram kept — and rides the record as base64: the client's prompt carries it as a picture (2026-12-08).
+        One past `MAX_IMAGE_B64` is named in the words, not carried; a photo without a caption gets words of its
+        own — a prompt is words, the picture rides beside them."""
+        msg = upd.get("message") or {}
+        photo = msg.get("photo")
+        if rec.get("kind") != "message" or not photo:
+            return
+        rec["text"] = " ".join((rec.get("text") or msg.get("caption") or "").split())  # a photo's words are its caption
+        raw = b""
+        try:
+            path = await self.daemon.api.get_file(photo[-1]["file_id"])
+            raw = await self.daemon.api.download(path) if path else b""
+        except TelegramError as e:
+            log.warning("photo: %s", redact(str(e)))
+        data = base64.b64encode(raw).decode()
+        if data and len(data) <= MAX_IMAGE_B64:
+            rec["image"] = {"media_type": "image/jpeg", "data": data}
+        elif raw:
+            rec["text"] = f"{rec.get('text') or ''} (📷 a photo too large to attach)".strip()
+        if not rec.get("text"):
+            rec["text"] = "(a photo)" if raw else "(📷 a photo that could not be fetched)"
+
+    async def _closed_reply(self, rec: dict[str, Any]) -> bool:
+        """A typed reply to a question that is already closed (its message edited with its buttons cleared —
+        answered from the other side): said once in the chat, never routed (2026-12-08: the loser's answer of a
+        both-sides menu came back as the next prompt). A command is a command still."""
+        if rec["kind"] != "message" or not self.router.is_closed(rec.get("reply_to")) or (rec.get("text") or "").startswith("/"):
+            return False
+        log.info("reply to a closed question, answered in the chat: %r", " ".join(rec.get("text") or "").split()[:80])
+        await self.daemon.say(rec["chat_id"], CLOSED_NOTE)
+        return True
 
     async def _command_or_queue(self, rec: dict[str, Any]) -> None:
         text = rec.get("text", "")
@@ -716,7 +767,10 @@ class TelegramDaemon:
 
         @self.mcp.tool(name="edit_telegram", description="Edit a sent message in place (one part); `clear_keyboard` drops its buttons.")
         async def edit_telegram(message_id: int, text: str, header: str | None = None, clear_keyboard: bool = False) -> str:
-            return await daemon.edit(message_id, text, header, clear_keyboard=clear_keyboard)
+            out = await daemon.edit(message_id, text, header, clear_keyboard=clear_keyboard)
+            if clear_keyboard:
+                router.close(message_id)  # a decided ask, a closed question: nothing awaits a reply to it any more
+            return out
 
         @self.mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
         async def poll_telegram(poll_seconds: int = 50, session: str = "", busy: bool = False, client: str = "") -> str:

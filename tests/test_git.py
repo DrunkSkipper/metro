@@ -4,6 +4,7 @@ and nothing the model writes reaches git as an option."""
 from __future__ import annotations
 
 import asyncio
+import re
 import subprocess
 from pathlib import Path
 from typing import Any
@@ -81,6 +82,40 @@ def test_the_operations_on_a_real_repository(tmp_path: Path) -> None:
     assert "second" in out.content
 
 
+def test_a_diff_too_long_for_one_result_is_paged_never_cut(tmp_path: Path) -> None:
+    """A diff over the 10k cap is shown by windows, each ending in the next offset — never head + tail
+    with the middle dropped, which is what a review reads (2026-12-07: ten recorded reviewers, and a
+    sub-agent's `Git` had no way back to a cut diff's middle)."""
+    git, ctx = repo(tmp_path)
+    assert "continue with" not in run(git, ctx, operation="diff").content  # a small one is whole, as before
+    (tmp_path / "a.txt").write_text("".join(f"line {i:03d} {'x' * 56}\n" for i in range(400)))
+    pages, offset = [], None
+    while True:
+        out = run(git, ctx, operation="diff", **({"offset": offset} if offset else {}))
+        assert not out.is_error and "chars truncated" not in out.content and len(out.content) <= 10_000, out.content
+        pages.append(out.content)
+        nxt = re.search(r"continue with offset=(\d+)", out.content)
+        if not nxt:
+            break
+        assert int(nxt.group(1)) > (offset or 1), out.content
+        offset = int(nxt.group(1))
+    assert len(pages) >= 3
+    whole = "\n".join(pages)
+    assert all(f"+line {i:03d}" in whole for i in range(400)) and "-one" in whole
+    out = run(git, ctx, operation="diff", offset=10_000)
+    assert "past its end" in out.content
+
+
+def test_the_diff_is_git_s_own_whatever_the_config_maps(tmp_path: Path) -> None:
+    """`diff.external` and textconv drivers are the user's mapping, for their eyes: a diff the model
+    reads is git's own — `--no-ext-diff --no-textconv` on `diff` and `show`."""
+    git, ctx = repo(tmp_path)
+    subprocess.run(["git", "config", "diff.external", "/bin/echo"], cwd=tmp_path, check=True)
+    out = run(git, ctx, operation="diff")
+    assert out.content.lstrip().startswith("diff --git") and "+two" in out.content, out.content
+    assert git.build("show", {})[0][:3] == ["show", "--no-ext-diff", "--no-textconv"]
+
+
 def test_nothing_the_model_writes_reaches_git_as_an_option(tmp_path: Path) -> None:
     """No shell, and no argument that starts a new option: `-`-leading paths, branches, revisions,
     remotes and unknown extras are refused before git runs (a ValueError, never a git error)."""
@@ -91,6 +126,7 @@ def test_nothing_the_model_writes_reaches_git_as_an_option(tmp_path: Path) -> No
         {"operation": "show", "rev": "--output=x"},
         {"operation": "push", "args": {"remote": "--exec=sh"}},
         {"operation": "log", "limit": 0},
+        {"operation": "diff", "offset": 0},
         {"operation": "status", "args": {"unexpected": 1}},
         {"operation": "commit", "message": "   "},
         {"operation": "checkout"},

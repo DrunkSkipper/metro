@@ -1,0 +1,79 @@
+"""The recorded sessions as data (`metro.records`) and the reading over them (`metro stats`): a transcript's records
+into its turns — the prompt, where it came from, each call with its outcome, the usage, the end — and the report as
+one text (2026-12-08: until then every scan re-implemented the join)."""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from typing import Any, ClassVar
+
+import pytest
+from conftest import Calls, FakeProvider, FakeTool, Say, collect, make_loop
+
+from metro.cli import main
+from metro.records import Call, Step, read_turns, sessions, turns
+from metro.session import read_records
+from metro.stats import cmd_category, norm, step_kind, summary
+from metro.tools import ToolContext, ToolOutput
+
+
+@pytest.fixture
+def recorded(tmp_path: Path) -> Path:
+    """A session of two turns, recorded: the first from the chat, two calls in one step — a read and the project's
+    check — then an answer; the second a bare answer."""
+
+    class Check:
+        name, description = "bash", "the project's check"  # a name from before the renames: `norm` puts it right
+        is_read_only = False
+        input_schema: ClassVar[dict[str, Any]] = {"type": "object", "properties": {"command": {"type": "string"}}, "required": ["command"]}
+
+        async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
+            return ToolOutput("ok", kind="check")  # the tool's word, as `Bash` gives it
+
+    fake = FakeProvider([Calls(("Read", {"path": "a.py"}), ("bash", {"command": "make fast"})), Say("done"), Say("again")])
+    loop = make_loop(fake, tmp_path, tools=[FakeTool("Read"), Check()])
+    asyncio.run(_record(loop))
+    return loop.session.path
+
+
+async def _record(loop) -> None:
+    await collect(loop, "[from telegram] do it")
+    await collect(loop, "again")
+
+
+def test_a_transcript_reads_into_its_turns(recorded: Path) -> None:
+    (path,) = sessions()
+    assert path == recorded and sessions("99990101") == []  # from a date on: a session's id starts with its date
+    t1, t2 = turns(read_records(recorded))
+    assert (t1.number, t1.origin, t1.prompt) == (1, "telegram", "do it") and (t2.number, t2.origin, t2.prompt) == (2, "terminal", "again")
+    assert len(t1.steps) == 2 and t1.steps[0].text == 0 and t1.steps[1].text == 4 and isinstance(t1.steps[0], Step)
+    assert [c.tool for c in t1.calls] == ["Read", "bash"] and t1.calls[1].is_check and not t1.calls[0].is_check  # the `check` record's word
+    assert isinstance(t1.calls[1], Call) and t1.calls[1].result == "ok" and t1.calls[1].chars == 2 and t1.calls[1].duration_ms >= 0
+    assert t1.stop == "end_turn" and t1.seconds >= 0 and t1.tokens_out == 10 and t1.kind == ""  # no `turn_kind` record: the recap said none
+    assert len(t2.steps) == 1 and t2.calls == [] and read_turns(recorded) == [t1, t2]
+    assert (
+        turns(
+            [
+                {"type": "turn_start", "turn": 3, "ts": "2026-12-08T10:00:00"},
+                {"type": "turn_kind", "kind": "fix", "size": "small", "origin": "terminal"},
+            ]
+        )[0].kind
+        == "fix"
+    )
+
+
+def test_the_reading_over_those_turns(recorded: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    text = summary()
+    assert text.startswith("sessions 1 · user turns 2 · api steps 3 · tool calls 2\n")
+    assert "  Read                                " in text and "  Bash                               " in text  # names across the renames
+    assert "checks: 1 runs" in text and "turns kinded" not in text and "again" in summary(verbose=True)
+    assert main(["stats", "--since", "99990101"]) == 0 and capsys.readouterr().out.startswith("sessions 0 · user turns 0")
+    assert (
+        norm("read_file") == "Read" and cmd_category("git status --short") == "git-status" and cmd_category("uv run pytest -q") == "check"
+    )
+    assert (
+        step_kind(Step([Call("Bash", {"command": "make test"})])) == "check"
+        and step_kind(Step([], text=300)) == "answer"
+        and step_kind(Step([], text=10)) == "think-only"
+    )

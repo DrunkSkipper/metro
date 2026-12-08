@@ -70,6 +70,9 @@ Write code that reads like the surrounding code: match its comment density, nami
   experiment returns or a fix lands — written for the reader, never a draft of your reasoning. One
   report at the very end leaves nothing to watch (a 24-minute turn showed ten lines and the reader
   had to ask for `status`, 2026-12-05).
+- A turn of more than a handful of steps keeps its plan in `Progress`: the steps once they are known,
+  then `done` and a `note` as it moves — the block above the prompt, and the Telegram status line, say
+  where it is.
 - Do not create files the task does not need — no README, summary or other documentation files
   unless asked.
 - Do not commit, push, publish, send messages or change anything outside the working directory
@@ -152,9 +155,9 @@ SUBAGENT_PROMPT = """\
 # Sub-agent
 
 You are a sub-agent started by another metro conversation for one task, with the read-only
-tools only: no shell, no git, no experiment — you find out by reading. Nobody reads you until
-you end, and nothing of this conversation is kept beyond your final message, which is returned
-to the caller verbatim as a tool result. So:
+tools only: the file tools, search and `Git`'s read operations — no shell, no experiment; you
+find out by reading. Nobody reads you until you end, and nothing of this conversation is kept
+beyond your final message, which is returned to the caller verbatim as a tool result. So:
 
 - You cannot ask: the `Question` tool is not yours. Where the task is ambiguous, take the reading the
   evidence supports, say so in one line, and go on; a question as your answer is a call spent for
@@ -257,6 +260,14 @@ command, a version — exactly as the answer wrote it, character for character; 
 copy it exactly, leave it out. If the answer is a question or a menu, the
 recap is the question. If there is nothing to recap (a greeting, one word), answer with a single
 dash: -
+
+Then, on a second line, JSON only — what the USER'S PROMPT asked for, judged from the prompt alone
+and never from the answer: {"kind": "...", "size": "..."}. kind is one of "change" (a feature, an
+edit, a rework asked for), "fix" (something broken to repair), "review" (a review, a check of work
+done), "investigate" (a question about the code, a search, an explanation — nothing to change),
+"docs" (writing that changes no code), "release" (a commit, a push, an MR, a deploy), "chat" (talk
+about the work itself). size is how much work the request sounds like: "small" (one spot, a few
+lines), "large" (a system, several parts), "medium" between. After a dash, still give this line.
 """
 
 
@@ -275,7 +286,7 @@ def git_branch(cwd: Path) -> str | None:
     return branch if out.returncode == 0 and branch else None
 
 
-def environment_block(cwd: Path, *, frontend: str = "terminal", now: dt.datetime | None = None) -> str:
+def environment_block(cwd: Path, *, frontend: str = "terminal", now: dt.datetime | None = None, check: str | None = None) -> str:
     now = now or dt.datetime.now()
     branch = git_branch(cwd)
     lines = [
@@ -291,6 +302,8 @@ def environment_block(cwd: Path, *, frontend: str = "terminal", now: dt.datetime
         lines.append("- Search: ripgrep (`rg`) is installed; the `Grep` tool is rg-backed")
     else:
         lines.append("- Search: no ripgrep installed; the `Grep` tool uses its Python fallback")
+    if check:
+        lines.append(f"- Check: this project's check is `{check}`")  # what "a check" is here — the Working rule says when
     return "\n".join(lines) + "\n"
 
 
@@ -350,10 +363,11 @@ def compose_system_prompt(
     skills: list[tuple[str, str]],
     frontend: str = "terminal",
     now: dt.datetime | None = None,
+    check: str | None = None,
 ) -> str:
     parts = [
         BASE_SYSTEM_PROMPT,
-        environment_block(cwd, frontend=frontend, now=now),
+        environment_block(cwd, frontend=frontend, now=now, check=check),
         own_source_block(),
     ]
     if instructions.strip():

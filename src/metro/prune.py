@@ -10,6 +10,9 @@ thinking (resent thinking is billed as input: a thinking-dominated step's contex
 output) and old tool results, which the model fetched again anyway when it needed them. The pruned
 set changes only where a prompt starts — a user message carrying no tool results — so the cached
 prefix holds between prompts; a new prompt pays one uncached prefill of what precedes it.
+
+A step the endpoint cut at `max_tokens` is one stand-in pair on the wire, whatever the keeps
+(`_collapse_cut_steps`).
 """
 
 from __future__ import annotations
@@ -17,7 +20,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 
-from metro.types import Block, Message, Role, ThinkingBlock, ToolResultBlock
+from metro.types import Block, Message, Role, StopReason, ThinkingBlock, ToolResultBlock, ToolUseBlock
 
 PRUNE_MIN_CHARS = 500  # below this a result costs less to keep than to describe
 PRUNE_HEAD_LINES = 3
@@ -26,6 +29,35 @@ DEFAULT_KEEP_THINKING_TURNS = 1  # the current turn's thinking stays: the API wa
 DEFAULT_KEEP_RESULTS_TURNS = 2  # the current and the previous turn's results stay whole
 
 OMITTED = "… [{n} chars from an earlier turn omitted; call the tool again if you need them]"
+CUT_NOTE = "[{n} tool call{s} cut at max_tokens — none ran; re-issue with smaller args]"
+
+
+def _collapse_cut_steps(messages: Sequence[Message]) -> list[Message]:
+    """A step the endpoint cut at `max_tokens`, its calls answered as cut: on the wire one stand-in pair stands
+    for the lot — the first call's id and name, an empty input, one result saying how many were cut. The
+    partial inputs are never worth reading back, and a degenerate response is not worth carrying
+    (2026-12-05: 4,648 calls in one response, and their errors ~128k tokens on each of the session's next 815
+    steps). The transcript keeps every call. Found by the ids, not the error text: a pair the cancel or a
+    repair closed is a cut step too. The list given is not touched."""
+    out = list(messages)
+    for i, m in enumerate(messages):
+        calls = m.tool_uses() if m.role is Role.ASSISTANT and m.stop_reason is StopReason.MAX_TOKENS else []
+        if not calls or i + 1 >= len(out):
+            continue
+        after = out[i + 1]
+        results = after.tool_results()
+        if len(results) != len(calls) or {r.tool_use_id for r in results} != {c.id for c in calls}:
+            continue
+        blocks: list[Block] = []
+        for b in m.content:
+            if b is calls[0]:
+                blocks.append(replace(b, input={}))
+            elif not isinstance(b, ToolUseBlock):
+                blocks.append(b)
+        out[i] = replace(m, content=blocks)
+        note = ToolResultBlock(calls[0].id, CUT_NOTE.format(n=len(calls), s="" if len(calls) == 1 else "s"), True)
+        out[i + 1] = replace(after, content=[note, *[b for b in after.content if not isinstance(b, ToolResultBlock)]])
+    return out
 
 
 def turn_numbers(messages: Sequence[Message]) -> list[int]:
@@ -43,7 +75,7 @@ def turn_numbers(messages: Sequence[Message]) -> list[int]:
     return turns
 
 
-def _stub(content: str) -> str:
+def _stub(content: str, images: int = 0) -> str:
     head: list[str] = []
     size = 0
     for line in content.split("\n", PRUNE_HEAD_LINES)[:PRUNE_HEAD_LINES]:  # a big result is not split whole, per request
@@ -54,7 +86,10 @@ def _stub(content: str) -> str:
         head.append(line)
         size += len(line) + 1
     kept = "\n".join(head)
-    return f"{kept}\n{OMITTED.format(n=len(content) - len(kept))}" if kept else OMITTED.format(n=len(content))
+    note = OMITTED.format(n=len(content) - len(kept) if kept else len(content))
+    if images:  # a picture omitted is said beside the chars
+        note = note.replace(" chars from", f" chars and {images} image{'s' if images != 1 else ''} from")
+    return f"{kept}\n{note}" if kept else note
 
 
 def wire_messages(
@@ -66,9 +101,11 @@ def wire_messages(
     """The transcript as this request sends it: the last `keep_thinking_turns` turns keep their thinking
     blocks, the last `keep_results_turns` turns their tool results in full; 0 keeps everything of
     that kind (off). Only content changes — ids, roles, pairing and order are the transcript's, and
-    the list given is not touched."""
+    the list given is not touched. A cut step is collapsed first, keeps off included: a partial
+    input is not what the keeps are about."""
+    messages = _collapse_cut_steps(messages)
     if keep_thinking_turns <= 0 and keep_results_turns <= 0:
-        return list(messages)
+        return messages
     turns = turn_numbers(messages)
     current = turns[-1] if turns else 0
     first_kept_thinking = current - keep_thinking_turns + 1
@@ -81,8 +118,14 @@ def wire_messages(
             if isinstance(b, ThinkingBlock) and keep_thinking_turns > 0 and t < first_kept_thinking:
                 changed = True
                 continue
-            if isinstance(b, ToolResultBlock) and keep_results_turns > 0 and t < first_kept_results and len(b.content) > PRUNE_MIN_CHARS:
-                b = replace(b, content=_stub(b.content), summary="", diff="", truncated=False)
+            if (
+                isinstance(b, ToolResultBlock)
+                and keep_results_turns > 0
+                and t < first_kept_results
+                and (len(b.content) > PRUNE_MIN_CHARS or b.images)
+            ):
+                # its pictures too: they were paid for once, in the turn that read them (2026-12-08)
+                b = replace(b, content=_stub(b.content, images=len(b.images)), summary="", diff="", truncated=False, images=())
                 changed = True
             blocks.append(b)
         # a message left with nothing (thinking and no text or call) goes as it was: an empty

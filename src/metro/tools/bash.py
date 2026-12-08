@@ -9,6 +9,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
+import re
 import signal
 import time
 from collections import deque
@@ -21,6 +22,22 @@ MAX_TIMEOUT = 600
 MAX_CAPTURE = 2 * 1024 * 1024  # per stream, kept: the head whole, the tail at half — the middle is dropped
 MAX_OUTPUT_CHARS = 10_000  # the p90 Bash result was 3.4k chars; the 30k cap only ever met file dumps (2026-11-28..12-03)
 GRACE = 2.0
+
+# what a check looks like where a project declares none: a test or lint runner, at the head of a shell segment
+CHECK_RE = re.compile(r"^(?:make\s+(?:check|test|lint|fast)|(?:uv run )?(?:python\s+-m\s+)?(?:pytest|ruff|py\.test))(?:\s|$)")
+
+
+def is_check(command: str, check: str | None = None) -> bool:
+    """Is this command a check — the project's own (`check`, with or without arguments; `Bash(check=…)` gets it
+    from the project's settings), or where none is declared, a test or lint runner? Judged on the first shell
+    segment, its redirections off; a segment with a substitution in it is not one — what runs is not on the
+    line. The tool says so through `ToolOutput.kind`, never by its name (the loop records a `check`)."""
+    first = re.split(r"&&|\|\||[;|\n]", command, maxsplit=1)[0]
+    if "$" in first or "`" in first:
+        return False
+    first = re.sub(r"\d?>>?\s*\S+", "", first).strip()
+    return bool(check and (first == check or first.startswith(check + " "))) or bool(CHECK_RE.search(first))
+
 
 _ESCALATIONS: set[asyncio.Task] = set()  # keep SIGTERM->SIGKILL timers alive
 
@@ -124,7 +141,8 @@ class Bash:
         "independent (no persistent cwd or state): chain with && or `cd x && ...`. `timeout` is "
         "in seconds (max 600); the whole process group is killed on timeout or cancellation. For "
         "searching use the `Grep` tool, or `rg` (ripgrep) in the shell when it is installed — not "
-        "`grep`."
+        "`grep`. A plain `rm` or `mv` of files you have read or written this session, inside the "
+        "project's allowed paths, runs unasked; anything else about a deletion asks."
     )
     input_schema = schema(
         {
@@ -136,6 +154,9 @@ class Bash:
         },
         ["command"],
     )
+
+    def __init__(self, check: str | None = None) -> None:
+        self.check = check  # the project's check command (`config.project_check`): a run of it is recorded as one
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         command = str(args["command"])
@@ -198,4 +219,5 @@ class Bash:
             is_error=bool(timed_out or proc.returncode),
             truncated=truncated or dropped > 0 or not died,
             summary=summary,
+            kind="check" if is_check(command, self.check) else "",
         )

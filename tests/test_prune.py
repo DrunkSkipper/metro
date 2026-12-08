@@ -4,7 +4,17 @@ from __future__ import annotations
 
 from metro.loop import assert_pairing
 from metro.prune import OMITTED, turn_numbers, wire_messages
-from metro.types import Message, Role, TextBlock, ThinkingBlock, ToolResultBlock, ToolUseBlock, summary_message, user_message
+from metro.types import (
+    Message,
+    Role,
+    StopReason,
+    TextBlock,
+    ThinkingBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+    summary_message,
+    user_message,
+)
 
 
 def assistant(*blocks: object, **kw: object) -> Message:
@@ -63,6 +73,44 @@ def test_the_keep_counts_say_how_many_recent_turns_stay_whole_and_zero_keeps_all
     assert wire[2].tool_results()[0].content == "x" * 2000 and wire[1].content[0] == TextBlock("a")
     everything = wire_messages(full, keep_thinking_turns=0, keep_results_turns=0)
     assert everything == full and [m is f for m, f in zip(everything, full, strict=True)] == [True] * len(full)
+
+
+def test_a_cut_step_is_one_stand_in_pair_on_the_wire_whatever_the_keeps() -> None:
+    """A response cut at max_tokens, its calls answered as cut (2026-12-05: 4,648 calls in one step, and
+    the errors rode on the session's next 815 steps): the wire carries one pair — the first call's id and
+    name, an empty input, a result saying how many were cut — in the current turn too and with both keeps
+    off. The transcript keeps every call; a prompt riding on the results stays."""
+
+    def cut(n: int, **extra: object) -> list[Message]:
+        calls = [ToolUseBlock(f"c{i}", "Bash", {"command": "x" * 50}) for i in range(n)]
+        return [
+            user_message("q"),
+            assistant(ThinkingBlock("half a thought"), TextBlock("Cut short."), *calls, stop_reason=StopReason.MAX_TOKENS),
+            user_message(
+                blocks=[ToolResultBlock(f"c{i}", "tool input truncated at max_tokens; re-issue with smaller args", True) for i in range(n)]
+                + list(extra.get("blocks", []))  # type: ignore[arg-type]
+            ),
+            assistant(TextBlock("re-issued")),
+        ]
+
+    full = cut(40)
+    wire = wire_messages(full)
+    assert_pairing(wire)
+    assert wire[1].content == [ThinkingBlock("half a thought"), TextBlock("Cut short."), ToolUseBlock("c0", "Bash", {})]
+    (r,) = wire[2].tool_results()
+    assert r.tool_use_id == "c0" and r.is_error and r.content == "[40 tool calls cut at max_tokens — none ran; re-issue with smaller args]"
+    assert wire_messages(full, keep_thinking_turns=0, keep_results_turns=0)[1:3] == wire[1:3]
+    assert len(full[1].tool_uses()) == 40 and len(full[2].tool_results()) == 40  # the transcript's own
+    (one,) = wire_messages(cut(1))[2].tool_results()
+    assert one.content == "[1 tool call cut at max_tokens — none ran; re-issue with smaller args]"
+    prompt = TextBlock("The user sent this while you were working: more")
+    assert wire_messages(cut(2, blocks=[prompt]))[2].content == [
+        ToolResultBlock("c0", "[2 tool calls cut at max_tokens — none ran; re-issue with smaller args]", True),
+        prompt,
+    ]
+    # a step that stopped ordinarily keeps its calls, cut-sized or not
+    plain = transcript()
+    assert wire_messages(plain)[1].tool_uses() == plain[1].tool_uses()
 
 
 def test_a_stub_keeps_whole_head_lines_and_never_empties_a_message() -> None:

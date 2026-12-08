@@ -9,7 +9,10 @@ Never raises on provider failures — every check becomes a row.
 from __future__ import annotations
 
 import asyncio
+import base64
+import struct
 import time
+import zlib
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -26,6 +29,28 @@ from metro.provider.anthropic_provider import describe
 from metro.types import Message, Role, StopReason, ToolResultBlock, ToolSpec, ToolUseBlock, Usage, block_to_dict, user_message
 
 FILLER = "The quick brown fox jumps over the lazy dog. " * 400  # ~3k tokens, cacheable prefix
+
+
+def disc_png(size: int = 64) -> str:
+    """A generated picture — a red disc on white, drawn by hand (no image library) — as base64: the probe of
+    whether the model can see (2026-12-08: it can, in a prompt and in a tool result alike)."""
+    rows = bytearray()
+    for y in range(size):
+        rows.append(0)  # each scanline's filter byte
+        for x in range(size):
+            inside = (x - size / 2) ** 2 + (y - size / 2) ** 2 < (size / 3) ** 2
+            rows += b"\xe0\x20\x20" if inside else b"\xff\xff\xff"
+
+    def chunk(kind: bytes, body: bytes) -> bytes:
+        return struct.pack(">I", len(body)) + kind + body + struct.pack(">I", zlib.crc32(kind + body) & 0xFFFFFFFF)
+
+    png = (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", size, size, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(bytes(rows), 9))
+        + chunk(b"IEND", b"")
+    )
+    return base64.b64encode(png).decode()
 
 
 @dataclass
@@ -138,6 +163,22 @@ async def probe_tool_use(provider: AnthropicProvider, client: anthropic.AsyncAnt
         reply = await client.messages.create(model=model, max_tokens=64, tools=tools, messages=messages)
         text = "".join(getattr(b, "text", "") for b in reply.content)
         rows.append(Row("tool_result accepted", "ok", f"reply: {text[:80]!r}"))
+        try:  # a picture the model can see (2026-12-08): a generated red disc on white
+            picture = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": disc_png()}}
+            seen = await client.messages.create(
+                model=model,
+                max_tokens=64,
+                messages=[
+                    {
+                        "role": "user",
+                        "content": [picture, {"type": "text", "text": "One short line: what shape and colour is in this picture?"}],
+                    }
+                ],
+            )
+            said = "".join(getattr(b, "text", "") for b in seen.content)
+            rows.append(Row("image in the prompt", "ok" if "red" in said.lower() else "warn", f"reply: {said[:80]!r}"))
+        except Exception as e:
+            rows.append(Row("image in the prompt", "warn", _err(e)))  # not carried: the endpoint names no picture
     except Exception as e:
         rows.append(Row("tool_use", "fail", _err(e)))
     # the same round trip through metro's own provider (conversion + pairing)

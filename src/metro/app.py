@@ -13,7 +13,7 @@ from metro import __version__
 from metro.auto_mode import AutoModeClassifier
 from metro.catalog import ModelCatalog
 from metro.compact import Compactor
-from metro.config import SCRATCH, Config, ProviderConfig, cwd_trusted, metro_config_paths, metro_dir
+from metro.config import SCRATCH, Config, ProviderConfig, cwd_trusted, metro_config_paths, metro_dir, project_check
 from metro.hooks import Hooks
 from metro.instructions import (
     load_instructions,
@@ -33,6 +33,8 @@ from metro.tools.agent import Agent, AgentRegistry
 from metro.tools.bash import Bash
 from metro.tools.files import builtin_tools, seed_read_files
 from metro.tools.git import Git
+from metro.tools.plan import ExitPlanMode
+from metro.tools.progress import Progress
 from metro.tools.question import Question
 from metro.tools.search import search_tools
 from metro.tools.skill import SkillTool
@@ -54,6 +56,7 @@ class Runtime:
     hooks: Hooks | None = None  # Claude Code's lifecycle hooks; None with --no-hooks
     trusted: bool = True  # the project's executable config loads (cwd_trusted): the gate `reload_mcp` keeps
     hook_notes: list[str] = field(default_factory=list)  # malformed settings entries, start notes
+    frontend: str = "terminal"  # what the prompt's environment names: a prompt composed again in place says the same
     catalog: ModelCatalog | None = None  # the provider's models for /model: kept five minutes, one fetch at a time
     _closed: bool = False  # aclose() ran: a second call is a no-op (a frontend's second finally, a test)
 
@@ -85,6 +88,44 @@ class Runtime:
             self.loop.tools.add(tool)
         self.loop.permissions.trust = trust_of(specs)  # the specs are the truth, mcp.json's trust included
         return notes + changed
+
+    def recompose_prompt(self) -> str | None:
+        """The system prompt again, as `build_runtime` composes it — instructions, memory index, skills and
+        the declared check as they are now — and the Bash tool's `check` with it; returns the check. In
+        place: the next request carries it, so the cache prefix breaks once (`/reload`, `load_project_config`).
+        A resume still comes back on the header's, the prompt as the session began."""
+        check = project_check(self.cfg, self.cwd, trusted=self.trusted)
+        self.system_prompt = self.loop.system = compose_prompt(self.cfg, self.cwd, skills=self.skills, frontend=self.frontend, check=check)
+        bash = self.loop.tools.get("Bash")
+        if isinstance(bash, Bash):
+            bash.check = check
+        return check
+
+    async def load_project_config(self) -> list[str]:
+        """What trust allows, into this runtime — `/trust` in place: the servers of `<cwd>/.mcp.json` (every
+        server reconnected, as `/mcp reload` does; nothing to reconnect without the file), the project's
+        settings hooks, the declared `check`. The transcript, the context and the id stay: the command
+        swapped in a new session until 2026-12-08, and the conversation left the screen (the user: "trust
+        command should not clear the session"). Returns what changed, to say; between prompts, as the
+        caller is."""
+        said: list[str] = []
+        self.trusted = True
+        if self.mcp is not None and (self.cwd / ".mcp.json").is_file():
+            said += [line if line.startswith("mcp:") else f"mcp: {line}" for line in await self.reload_mcp()]
+            self.mcp_notes = [n for n in self.mcp_notes if "is not trusted" not in n]  # said at the start, true no more
+        hooks = self.hooks
+        if hooks is not None:
+            held = list(hooks.skipped)  # the project's files that carried hooks, held back until now
+            loaded = Hooks.load(self.cwd, self.session.id, self.session.path, trusted=True)
+            loaded._background.update(hooks._background)  # the ones still running end with the session
+            self.hooks = self.loop.hooks = loaded
+            self.hook_notes = list(loaded.problems)
+            said += [f"hooks: loaded {path}" for path in held]
+        had = project_check(self.cfg, self.cwd, trusted=False)
+        check = self.recompose_prompt()
+        if check != had:
+            said.append(f"check: {check}")
+        return said
 
     async def session_start(self) -> list[str]:
         """The SessionStart hooks, once: their stdout becomes the first turn's context, their
@@ -170,10 +211,23 @@ def build_tools(
     ctx: ToolContext,
     skills: SkillRegistry,
     agents: AgentRegistry | None = None,
+    check: str | None = None,
 ) -> ToolRegistry:
     ctx.skills = skills
     agent = Agent(cfg.max_agents, registry=agents, max_turns_cap=cfg.max_agent_turns) if cfg.max_agents > 0 else None  # 0 = none at all
-    return ToolRegistry([*builtin_tools(), *search_tools(), Bash(), Git(), Question(), SkillTool(skills), *([agent] if agent else [])])
+    return ToolRegistry(
+        [
+            *builtin_tools(),
+            *search_tools(),
+            Bash(check=check),
+            Git(),
+            ExitPlanMode(),
+            Progress(),
+            Question(),
+            SkillTool(skills),
+            *([agent] if agent else []),
+        ]
+    )
 
 
 def attach_agent(tools: ToolRegistry, loop: AgentLoop) -> None:
@@ -208,6 +262,7 @@ def compose_prompt(
     skills: SkillRegistry | None = None,
     frontend: str = "terminal",
     now: dt.datetime | None = None,
+    check: str | None = None,
 ) -> str:
     docs = load_instructions(cwd)
     return compose_system_prompt(
@@ -218,6 +273,7 @@ def compose_prompt(
         skills=(skills or SkillRegistry([])).model_listing(),
         frontend=frontend,
         now=now,
+        check=check,
     )
 
 
@@ -239,7 +295,11 @@ def build_runtime(
     pc = cfg.active_provider()
     provider = provider or build_provider(cfg, pc)
     skills = build_skills(cfg, cwd)
-    system_prompt = system_prompt or compose_prompt(cfg, cwd, skills=skills, frontend=frontend)
+    # the project's own executable config — .mcp.json servers, settings hooks, the declared check — loads
+    # only in a trusted dir; `trusted=` says so from outside (the Telegram front-end: an allowed dir is one)
+    trusted = cwd_trusted(cwd) if trusted is None else trusted
+    check = project_check(cfg, cwd, trusted=trusted)
+    system_prompt = system_prompt or compose_prompt(cfg, cwd, skills=skills, frontend=frontend, check=check)
     session = session or SessionStore.create(
         cwd=cwd,
         model=pc.model,
@@ -252,9 +312,6 @@ def build_runtime(
     agents = AgentRegistry()  # before the tools: the Agent tool registers its sub-agents here
     permissions = build_permissions(cfg)
     permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model)  # resolved by `active_provider`
-    # the project's own executable config — .mcp.json servers, settings hooks — loads only in a
-    # trusted dir; `trusted=` says so from outside (the Telegram front-end: an allowed dir is one)
-    trusted = cwd_trusted(cwd) if trusted is None else trusted
     mcp: MCPManager | None = None
     notes: list[str] = []
     if not cfg.no_mcp:
@@ -274,7 +331,7 @@ def build_runtime(
         fast_model=pc.fast_model,
         system=system_prompt,
         session=session,
-        tools=build_tools(cfg, cwd, ctx, skills, agents),
+        tools=build_tools(cfg, cwd, ctx, skills, agents, check=check),
         permissions=permissions,
         compactor=Compactor(
             limit=pc.context_limit,
@@ -293,6 +350,7 @@ def build_runtime(
         checkpoints=checkpoints,
         keep_thinking_turns=cfg.keep_thinking_turns,
         keep_results_turns=cfg.keep_results_turns,
+        max_tool_calls=cfg.max_tool_calls,
     )
     attach_agent(loop.tools, loop)
     list_models = getattr(provider, "list_models", None)  # a provider that lists none leaves /model its configured names
@@ -300,6 +358,7 @@ def build_runtime(
         cfg=cfg,
         catalog=ModelCatalog(list_models) if callable(list_models) else None,
         trusted=trusted,
+        frontend=frontend,
         cwd=cwd,
         provider=provider,
         session=session,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 from pathlib import Path
 
@@ -38,6 +39,49 @@ def test_segments_normalizes_and_strips_assignments() -> None:
     ]
     assert segments("FOO=1 BAR='x y' ls -la") == ["ls -la"]
     assert segments("(cd sub && make)") == ["cd sub", "make"]
+
+
+def test_a_plain_rm_or_mv_of_a_read_file_inside_the_allowed_paths_runs_unasked(tmp_path: Path) -> None:
+    """Bash had no path rule, so every deletion of a scratch file went to the classifier — and was denied
+    (2026-12-08). A plain `rm` / `mv` is a write like a `Write`: inside the allowed paths, an existing file
+    one read this session, never a directory, a glob, a recursion or a compound with anything else — then
+    it runs unasked; one step outside and the whole command asks; a deny rule still wins."""
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    (tmp_path / "notes").mkdir()
+    (tmp_path / "outside").mkdir()
+    (tmp_path / "notes" / "sub").mkdir()
+    for name in ("notes/scratch.py", "notes/other.py", "outside/keep.py"):
+        (tmp_path / name).write_text("x = 1\n")
+    p = policy(allow_paths=[str(tmp_path / "notes") + "/*"])
+
+    def decide(command: str, rules: PermissionPolicy = p) -> object:
+        return rules.decide(call("Bash", command=command), bash, ctx)
+
+    assert isinstance(decide("rm notes/scratch.py"), Ask)  # not read yet: the classifier's bucket, as before
+    ctx.read_texts[(tmp_path / "notes" / "scratch.py").resolve()] = "x = 1\n"
+    ctx.read_texts[(tmp_path / "notes" / "other.py").resolve()] = "x = 1\n"
+    ctx.read_texts[(tmp_path / "outside" / "keep.py").resolve()] = "x = 1\n"
+    assert isinstance(decide("rm notes/scratch.py"), Allow) and decide("rm -f notes/scratch.py").source == "rule"  # type: ignore[union-attr]
+    assert isinstance(decide("rm notes/scratch.py && rm notes/other.py"), Allow)
+    assert isinstance(decide("mv notes/scratch.py notes/renamed.py"), Allow)  # a new name in an existing directory
+    for asks in (
+        "rm notes/scratch.py outside/keep.py",  # one path outside the allowed ones: the whole command
+        "rm -r notes/sub",
+        "rm -rf notes",
+        "rm notes/*.py",
+        "rm notes/scratch.py && echo done",
+        "rm $(ls notes)",
+        "mv notes/scratch.py outside/renamed.py",
+        "mv notes/scratch.py notes/no-such-dir/x.py",
+        "rm",
+    ):
+        assert isinstance(decide(asks), Ask), asks
+    assert isinstance(
+        policy(allow_paths=[str(tmp_path / "notes") + "/*"], deny_bash=["rm"]).decide(
+            call("Bash", command="rm notes/scratch.py"), bash, ctx
+        ),
+        Deny,
+    )
 
 
 def test_read_only_and_allow_tools() -> None:
@@ -147,6 +191,73 @@ def test_allow_paths_patterns_resolve_their_prefix(tmp_path: Path) -> None:
     link.symlink_to(real)
     p = PermissionPolicy(allow_paths=[f"{link}/*/x", "rel/*", "/tmp/no-glob"])
     assert p.allow_paths == [f"{real.resolve()}/*/x", "rel/*", str(Path("/tmp").resolve() / "no-glob")]
+
+
+def test_an_rm_or_mv_whole_inside_a_scratch_tree_runs_unasked(tmp_path: Path) -> None:
+    """A scratch tree (`scratch_paths`; metro's own `notes/scratch` by default) is thrown-away ground: an
+    `rm -rf` of a directory in it, a glob, a `mv` — unasked, in auto mode too, a static allow the classifier
+    never sees (2026-12-08: auto mode had refused the `rm` of a scratch script as destructive, session after
+    session; the user: "add explicit permission to modify notes/scratch w/o user permission"). Every path is
+    resolved first: `..`, a symlink leading out, one path outside, an option that is not rm's own, a `$VAR`,
+    a brace or a quote asks; plan mode and a deny rule still win."""
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    scratch = tmp_path / "notes" / "scratch"
+    (scratch / "out").mkdir(parents=True)
+    (scratch / "out" / "a.txt").write_text("x")
+    (scratch / "probe.py").write_text("x = 1\n")
+    (tmp_path / "notes" / "keep.py").write_text("x = 1\n")
+    (scratch / "elsewhere").symlink_to(tmp_path / "notes", target_is_directory=True)
+    p = policy(scratch_paths=[str(scratch)])
+
+    def decide(command: str, rules: PermissionPolicy = p) -> object:
+        return rules.decide(call("Bash", command=command), bash, ctx)
+
+    for runs in (
+        "rm notes/scratch/probe.py",  # not read this session: the plain-write rule would ask
+        "rm -rf notes/scratch/out",
+        "rm -r notes/scratch/out/",
+        "rm -Rf notes/scratch",
+        "rm -f notes/scratch/*.py",
+        "rm -rf notes/scratch/out && rm notes/scratch/probe.py",
+        "rm -rf -- notes/scratch/out",
+        f"rm -rf {scratch / 'out'}",
+        "mv notes/scratch/probe.py notes/scratch/renamed.py",
+    ):
+        verdict = decide(runs)
+        assert isinstance(verdict, Allow) and verdict.source == "rule", runs
+    for asks in (
+        "rm -rf notes/scratch/../keep.py",
+        "rm -rf notes/scratch/out/../../keep.py",
+        "rm -rf notes/scratch/elsewhere",  # a symlink: read as the tree it leads to, outside
+        "rm -rf notes/scratch/elsewhere/keep.py",
+        "rm -rf notes/keep.py",
+        "rm -rf notes/scratch/probe.py notes/keep.py",
+        "rm -rf notes/scratch/$X",
+        "rm -rf notes/scratch/{out,probe.py}",
+        'rm -rf "notes/scratch/out"',
+        "rm -d notes/scratch/out",  # an option that is neither rm's recursion nor mv's own
+        "rm -rf notes/scratch/out; echo gone",
+        "rm -rf notes/scratch/out | cat",
+        "rm -rf notes/scratch/out > /dev/null",
+        "mv notes/keep.py notes/scratch/",
+        "rm -rf /tmp",
+    ):
+        assert isinstance(decide(asks), Ask), asks
+    strict = PermissionPolicy(mode="plan", scratch_paths=[str(scratch)])
+    assert isinstance(strict.decide(call("Bash", command="rm -rf notes/scratch/out"), bash, ctx), Deny)
+    denied = PermissionPolicy(deny_bash=["rm -rf"], scratch_paths=[str(scratch)])
+    assert isinstance(denied.decide(call("Bash", command="rm -rf notes/scratch/out"), bash, ctx), Deny)
+
+    class NeverAsked:
+        model = "a spy"
+
+        async def classify(self, *args: object, **kwargs: object) -> object:
+            raise AssertionError("the classifier was asked about a command whole inside a scratch tree")
+
+    auto = PermissionPolicy(mode="auto", scratch_paths=[str(scratch)])
+    auto.auto = NeverAsked()  # type: ignore[assignment]
+    inside = asyncio.run(auto.decide_async(call("Bash", command="rm -rf notes/scratch"), bash, ctx))
+    assert isinstance(inside, Allow) and inside.source == "rule"
 
 
 def test_tmp_is_a_write_root_and_never_asks(tmp_path: Path) -> None:

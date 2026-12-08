@@ -57,6 +57,35 @@ def test_parse_verdict() -> None:
     assert parse_verdict('{"decision": "deny", "reason": "rm -rf"}').reason == "rm -rf"
 
 
+def test_the_reply_rides_with_the_verdict() -> None:
+    """What the model wrote stays beside what metro made of it (`Verdict.raw`, no part of its equality): a
+    refusal's cause is read from the record, not argued (2026-12-08)."""
+    v = parse_verdict('Thinking aloud.\n{"decision": "deny", "reason": "a force-push"}')
+    assert v.raw.startswith("Thinking aloud.") and v == parse_verdict('{"decision": "deny", "reason": "a force-push"}')
+    assert parse_verdict("no json").raw == "no json" and len(parse_verdict("x" * 5000).raw) == 2000
+
+
+async def test_the_classifier_s_own_words_are_recorded_with_the_call(tmp_path: Path) -> None:
+    """Every verdict is a record beside its call — the decision, the reason, and the reply as it came
+    (`auto_verdict`) — so a refusal can be read back, and a recorded one can become a fixture (2026-12-08:
+    until then the record kept only what metro made of it)."""
+    from metro.session import read_records
+
+    loop = make_loop(
+        FakeProvider([Call("bash2", {"text": "x"}), Say("ok")]),
+        tmp_path,
+        tools=[FakeTool("bash2", output="nope")],
+        permissions=PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS),
+    )
+    loop.permissions.auto = AutoModeClassifier(
+        ClassifierProvider(['Thinking aloud.\n{"decision": "deny", "reason": "looks destructive"}']), "c"
+    )
+    await collect(loop, "go", answer=False)
+    (verdict,) = [r for r in read_records(loop.session.path) if r["type"] == "auto_verdict"]
+    assert (verdict["turn"], verdict["decision"], verdict["reason"]) == (1, "deny", "looks destructive")
+    assert verdict["raw"].startswith("Thinking aloud.") and verdict["tool_use_id"] == loop.messages[1].tool_uses()[0].id
+
+
 async def test_classifier_caches_and_falls_back(tmp_path: Path) -> None:
     ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
     bash, call = Bash(), ToolCall("t", "Bash", {"command": "python3 -m pytest -q"})

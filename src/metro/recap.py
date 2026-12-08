@@ -20,8 +20,10 @@ turn whose summary has not landed yet, or never will (a provider down), shows th
 from __future__ import annotations
 
 import asyncio
+import json
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Protocol
 
 from metro.prompts import RECAP_PROMPT
@@ -136,10 +138,18 @@ class _Completer(Protocol):
     async def complete(self, *, model: str, system: str, messages: list[Message], max_tokens: int) -> Message: ...  # type: ignore[override]
 
 
-async def summarise(provider: _Completer, model: str, prompt: str, answer: str) -> str:
-    """The fast model's one line on the turn (the user's choice, 2026-12-06: "2"). Bounded by
-    `RECAP_TIMEOUT_S`, and a failure is an empty line — the recap row falls back to the answer's own
-    opening; nothing here is ever a turn's error."""
+@dataclass(slots=True)
+class TurnSummary:
+    line: str  # the recap's one line; "" = nothing to recap
+    kind: str = ""  # what the prompt asked to be, when the reply said (`KINDS`)
+    size: str = ""  # …and how much work it sounded like (`SIZES`)
+
+
+async def summarise_turn(provider: _Completer, model: str, prompt: str, answer: str) -> TurnSummary:
+    """The fast model's line on the turn (the user's choice, 2026-12-06: "2") and, from the same reply's second
+    line, what the prompt asked to be (`RECAP_PROMPT`; 2026-12-08 — one request, never a second: the endpoint
+    tolerates two at a time, and a turn's end already has this one). Bounded by `RECAP_TIMEOUT_S`, and a failure
+    is an empty line — the recap row falls back to the answer's own opening; nothing here is ever a turn's error."""
     text = RECAP_PROMPT.strip()
     try:
         msg = await asyncio.wait_for(
@@ -151,9 +161,14 @@ async def summarise(provider: _Completer, model: str, prompt: str, answer: str) 
             ),
             RECAP_TIMEOUT_S,
         )
-        return clean_line(msg.text)
     except Exception:
-        return ""
+        return TurnSummary("")
+    return TurnSummary(clean_line(msg.text), *(parse_kind(msg.text) or ("", "")))
+
+
+async def summarise(provider: _Completer, model: str, prompt: str, answer: str) -> str:
+    """The line alone (`summarise_turn`)."""
+    return (await summarise_turn(provider, model, prompt, answer)).line
 
 
 def clean_line(text: str) -> str:
@@ -169,6 +184,30 @@ def clean_line(text: str) -> str:
     line = re.sub(r"^[-*•]\s+", "", line)
     line = line.replace("**", "").replace("`", "")
     return _TRAIL.sub("", re.sub(r"\s+", " ", line))
+
+
+KINDS = ("change", "fix", "review", "investigate", "docs", "release", "chat")
+SIZES = ("small", "medium", "large")
+_KIND_JSON = re.compile(r"\{[^{}]*\}")
+
+
+def origin_of(prompt: str) -> str:
+    """Where a turn's prompt came from, read off its mark (`prompts.TELEGRAM_MARK`): `telegram` or `terminal`."""
+    return "telegram" if _MARK.match(prompt.strip()) else "terminal"
+
+
+def parse_kind(text: str) -> tuple[str, str] | None:
+    """The model's answer: `(kind, size)` from the first JSON object, each in its vocabulary — the size
+    `medium` when missing or unknown — or None when no kind is in it."""
+    match = _KIND_JSON.search(text)
+    try:
+        data = json.loads(match.group(0)) if match else None
+    except ValueError:
+        data = None
+    if not isinstance(data, dict) or data.get("kind") not in KINDS:
+        return None
+    size = data.get("size")
+    return str(data["kind"]), str(size) if size in SIZES else "medium"
 
 
 def recap_lines(messages: Sequence[Message], prompt: str = "") -> list[str]:

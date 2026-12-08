@@ -17,7 +17,17 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from metro.types import CompactionFinished, CompactionProgress, StepUsage, TurnFinished, TurnStep, UIEvent, Usage
+from metro.types import (
+    CompactionFinished,
+    CompactionProgress,
+    ModeChanged,
+    ProgressUpdate,
+    StepUsage,
+    TurnFinished,
+    TurnStep,
+    UIEvent,
+    Usage,
+)
 
 if TYPE_CHECKING:
     from prompt_toolkit.styles import BaseStyle
@@ -78,6 +88,7 @@ class StatusModel:
     activity: str | None = None  # None = idle
     activity_started: float | None = None
     progress: int | None = None  # the running activity's % (a compaction's summary); None = none to show
+    plan: str = ""  # the `Progress` tool's row: the turn's plan and where it is (`Plan.line`); "" = none
     queued: int = 0  # inputs waiting behind the running turn
     mcp_ok: int = 0
     mcp_total: int = 0
@@ -131,6 +142,7 @@ class StatusModel:
         prefix's measure stays, like the chars-per-token one: the next request builds on it."""
         self.streaming = False
         self.step_in = self.step_out = 0
+        self.plan = ""  # the plan was the turn's
 
     def step_counts(self, chars: int) -> tuple[int, int]:
         """(in, out) of the current step — the API turn the toolbar numbers, never a running sum:
@@ -174,6 +186,10 @@ class StatusModel:
         elif isinstance(ev, CompactionFinished):
             self.progress = None
             self.cached = 0  # a new prefix: nothing of it is in the cache yet, the next stand-in is the whole context
+        elif isinstance(ev, ProgressUpdate):
+            self.plan = ev.plan.line()
+        elif isinstance(ev, ModeChanged):
+            self.mode = ev.mode
         elif isinstance(ev, TurnFinished):
             self.ctx_used = ev.context_used
             self.tokens_in += ev.usage.total_input

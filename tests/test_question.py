@@ -36,33 +36,40 @@ def answers(loop) -> list[ToolResultBlock]:
     return [b for m in loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
 
 
-def test_the_box_keeps_the_sentence_whole_pages_the_options_and_ends_with_type_something() -> None:
-    """`question_box`: the sentence wraps and is never cut; the options page under it, `…` where rows
-    are cut; `0 · Type something` is always the last row, however long the list; `●` on the default, the
-    picked row in reverse video; every row of one width."""
+def test_the_box_keeps_the_sentence_whole_wraps_each_option_and_pages_them() -> None:
+    """`question_box`: the sentence wraps and is never cut; an option is its label on a line of its own and its
+    description under it — a long one carried on over more lines, never cut (the user, 2026-12-08: "long lines in
+    question mode can't be read, variants should be able to span multiple lines, explanation of the options should
+    be present"); the options page by rows under the sentence, `…` where they are cut, the picked one always on its
+    page; `0 · Type something` is always the last row; `●` on the default, the picked option's rows in reverse
+    video, a description dim; every row of one width."""
     from metro.types import QuestionOption, QuestionSpec
     from metro.widgets import QUESTION_ROWS, question_box
 
     spec = QuestionSpec(
         "Which " + "very long question " * 12 + "?", [QuestionOption(f"option {n}", f"what {n} does") for n in range(1, 21)], "option 3"
     )
-    frags = question_box(spec, 2, 0, "", width=64)
+    frags = question_box(spec, 2, 0, "dim-style", width=64)
     lines = fragment_list_to_text(frags).split("\n")
     rows = [r.strip(" │") for r in lines]
     assert len({len(r) for r in lines}) == 1 and len(lines[0]) <= 64  # one width, as wide as its widest row
-    first = rows.index("1 · option 1 — what 1 does")
+    first = rows.index("1 · option 1")
     assert first > 3 and " ".join(rows[1:first]) == spec.question  # the sentence, whole, over three rows or more
-    assert rows[first + 2] == "● 3 · option 3 — what 3 does" and rows[first + 8] == "9 · option 9 — what 9 does"
-    assert rows[first + QUESTION_ROWS - 2] == "…" and rows[first + QUESTION_ROWS - 1] == "0 · Type something"
+    assert (rows[first + 1], rows[first + 4], rows[first + 5]) == ("what 1 does", "● 3 · option 3", "what 3 does")
+    assert rows[first + QUESTION_ROWS - 2] == "…" and rows[first + QUESTION_ROWS - 1] == "0 · Type something"  # five options, two rows each
     assert "enter choose" in rows[-1]
-    assert [t for s, t in frags if s == "reverse"] == ["● 3 · option 3 — what 3 does"]  # the pick is the default
-    # the pick on the sixteenth: the page starts there, `…` above for the rows cut
+    assert [t for s, t in frags if s == "reverse"] == ["● 3 · option 3", "      what 3 does"]  # the pick is the default: both its rows
+    assert "      what 1 does" in [t for s, t in frags if s == "dim-style"]  # a description, dim
+    # the pick on the eighth from a page that starts at the first: the page moves to hold it — five options a page — `…` above and below
+    rows = [r.strip(" │") for r in fragment_list_to_text(question_box(spec, 7, 0, "", width=64)).split("\n")]
+    assert rows[rows.index("…") + 1] == "4 · option 4" and rows[rows.index("…") + 11 : rows.index("…") + 13] == ["…", "0 · Type something"]
+    # the pick on the sixteenth, the page asked to start there
     rows = [r.strip(" │") for r in fragment_list_to_text(question_box(spec, 15, 15, "", width=64)).split("\n")]
-    assert rows[rows.index("…") + 1] == "16 · option 16 — what 16 does" and rows[-2] == "0 · Type something"
-    # an option longer than the box is cut with an ellipsis, the frame kept
-    long = QuestionSpec("Which?", [QuestionOption("x" * 200, ""), QuestionOption("short", "fits")])
+    assert rows[rows.index("…") + 1] == "16 · option 16" and rows[-2] == "0 · Type something"
+    # a long label and a long explanation are carried on over lines, not cut: every character still there
+    long = QuestionSpec("Which?", [QuestionOption("x" * 200, "word " * 12), QuestionOption("short", "fits")])
     text = fragment_list_to_text(question_box(long, 0, 0, "", width=40))
-    assert len({len(r) for r in text.split("\n")}) == 1 and "x" * 29 + "…" in text  # cut, the frame kept
+    assert len({len(r) for r in text.split("\n")}) == 1 and "".join(text.split()).count("x") == 200 and "x" * 29 + "…" not in text
 
 
 def test_the_transcript_lists_what_was_offered_under_the_call_and_the_result_under_it() -> None:

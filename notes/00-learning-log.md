@@ -3097,3 +3097,146 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - learned: **a sweep is checked by searching the whole tree for what it leaves dangling — after it,
   under the old name.** I searched for the citations I had fixed, not for the paths that would break.
 - next: —
+
+## 2026-12-07 — turn economy closed; the code-review skill swept
+- did: on the user's "close turn economy", the sixth reading (`turn-stats.py --since 20261206`: 21 sessions,
+  99 turns, 1.9k steps) and the item closed in the README on it — single-`Update` steps 1.5 % (met), checks
+  52 % of tool time against the 25 % target (unmet: 18 per 100 steps, 35 % errored, 10 % of the wall), the
+  "small UI change" median not taken since phase 1. Phase 2: 17 of 17. Then "report to tg" mid-turn, and the
+  architecture sweep of `.metro/skills/code-review` (deep): the map by hand — 101 lines, two commits, the
+  harness contracts read in the tool sources — three sub-agents (a fresh-eyes read of the text, the
+  sub-agent's diff path through the tools, a dry run of the Reviewer brief alone), every lead re-read, the
+  session records as the runtime evidence. The report went to the chat and to Telegram, and is kept in
+  `notes/reviews/code-review-skill-2026-12-07.md`.
+- learned: **a skill's runtime record is the sessions'.** Five `code-review` runs under metro (11-30 → 12-03,
+  all through `review-full`, none since), reconstructed from the records: the Reviewer brief never ran
+  verbatim (0 of 11 reviewer prompts — the orchestrator wrote its own each time, the target in it), and all
+  ten completed reviews open with "no shell tool, so I could not run `git diff`" — they reviewed the named
+  files as they stood, where a deleted line cannot be seen; four more reviewers stopped at 25 steps with
+  nothing. A text under review is dry-run: a sub-agent handed the brief alone spent its first call loading
+  the skill to find the "Step 1" the brief points at. **A share is read against its denominator**: "tool
+  time" holds the waits on `Question` and the sub-agents, so checks went 61 % → 52 % between two readings
+  mostly by waiting; against the shell's own running time they are 78 %, against the wall 10 %.
+- broke: nothing in the code. A scan printed 45 `diff` rows and the Bash tool cut it at 10k — the item's own
+  limit, met in the turn that closed it; narrowed to the reviewer rows.
+- next: the sweep's "Now" items are the skill's to take (five small edits); the harness-side ones are asked
+  first.
+
+## 2026-12-08 — the code-review skill: the hand-offs written down
+- did: on the user's "Go" over Telegram: the skill's "Now" items and the three harness-side fixes.
+  `SKILL.md` 101 → 170 lines: the Reviewer brief a template with six named inputs (`{{TARGET}}`,
+  `{{DIFF}}`, `{{FILES}}`, `{{CLAIM}}`, `{{MAX_TURNS}}`, `{{INSTRUCTIONS}}`), its final message the whole
+  report; Step 1 sizes the diff first (`--stat`), names the reviewable files, reads per file or from one
+  file by ranges; one reviewer per ~10 files; a stopped reviewer is a partial review (a `reviewed <path>`
+  line a file, so the unreached are known); `Worth checking`, a dropped count, "could not check" in the
+  report; the JSON block with `target`, `stats`, `worth_checking` and its merge key. Harness: `Git`'s
+  `diff` paged by lines (`offset`, `_page`), `--no-ext-diff --no-textconv` on `diff` and `show`
+  (`_OWN_DIFF`), the hint names a narrower command, `SUBAGENT_PROMPT` and the `Agent` description say a
+  sub-agent has `Git`'s read operations. Two tests (`test_git.py`: paging over 400 lines follows the
+  footer to the end with nothing cut; `diff.external=/bin/echo` does not reach the diff). 682 green.
+- learned: **only a sub-agent's last message returns on a normal end** (`_final_text`); the trail it
+  writes between its calls comes back only when it is stopped early (`_notes`). A brief that asks for
+  findings "as you go" loses them on the good ending unless the final message repeats them whole —
+  `_notes`' docstring said it; the brief had to say it too. **An approved list covers its items** —
+  "Go" took the harness fixes named under "Next", and left the one real fork (where the standard pass
+  lives) a menu. `ruff format` moves a trailing comment off a too-long constant into a three-line tuple:
+  the comment goes above the line.
+- broke: nothing. A scratch probe (`skill_load.py`) stays — the scratch delete is a classifier deny.
+- open: A9 untouched.
+- next: the user's answer to the menu — the entry below.
+
+## 2026-12-08 — the dead buttons after a `/clear`; the skill bundled
+- did: the user's answer to the menu, typed at the terminal — their tap on `Type something` in the chat
+  was swept: the skill stays in the repo and the setup copies it. `make skills` installs every
+  `.metro/skills/*/SKILL.md` into `~/.metro/skills/`; `make bootstrap` runs it first. `review-full`'s metro
+  copy now says the pass runs in step, where an unknown `code-review` comes from, that OCR applies no fix,
+  the level mapping and the merge key (the Claude Code twin is unchanged: there the pass forks). Then
+  their report: "answer in tg was replied by bot - ⚠ No metro instance took a button press". The daemon's
+  log (`docker logs -t`): the tap at 12:45:49.771 UTC, swept as "its session is no longer live" 2 ms
+  later. `sent.json`: the keyboard (872) under `…27db0197`; the previous session had ended 21:33:50 the
+  evening before with `reason: clear` — the same process, up since 12-06. `_swap` rebound the model's
+  session id and not the inbox: ten Telegram calls named `rt.session.id`. `Repl._tg_session` — the key
+  the inbox polls under — and a test that fails on HEAD's sources at the assertion.
+- learned: **a routing key belongs to the poller, not to what it polls for.** The inbox is built once per
+  process and the runtime is not; after `/clear` the two disagreed and nothing checked — plain messages
+  hid it (they go to the chat's default, the old id) for as long as nobody pressed a button. **Read the
+  daemon's tables before reasoning from its code**: `sent.json` said in one look which session the
+  keyboard was posted under; I first argued from the router's TTLs toward a heartbeat that never stopped
+  and said so on screen. **A fix's proof runs through the repo's own invocation** — `uv run pytest`
+  spawns nothing here (`make test` goes through `python -m pytest`).
+- broke: the chat's half of every menu was unanswerable for a whole session after a `/clear`; three
+  wrong interim lines (a stopped heartbeat) shown before the tables corrected them.
+- open: the user's Telegram copy of the answer (12:46:23 UTC, a plain message) is queued for the next
+  turn. A daemon-side handover (`replaces=`) would also rename the row in `/sessions`; not needed while
+  its name is the label the instance sends.
+- next: the restart at this turn's end binds the inbox to this session again.
+
+## 2026-12-08 — "what else would a harness need": the record read first
+- did: three scans over the 104 sessions since 11-28 (`notes/scratch/`: `tool_errors.py`, `runaways.py`,
+  `burst.py`) — every errored tool result by tool and shape, the `max_tokens` cut calls per session, the
+  one burst turn by turn — and the source grepped for what leaves no trace. Answered in the chat; nothing
+  in the code changed.
+- learned: **one response can tax a whole session.** `6676dbe3` (12-05), turn 8, step 204: 4,648 tool
+  calls, stop `max_tokens`, 64,000 output tokens; the next step was sane, so `consecutive_bad` (responses,
+  not calls) never fired; metro answered all 4,648, the context went 230k → 359k, nothing compacted, and
+  the next 815 steps each carried the ~128k tokens — about 100M tokens of context. `prune.py` never
+  touches a cut step's calls. Without that session the record is healthy: 14,566 results, 4.2 % errored;
+  `Update` the one tool in double digits (224 of 2,340). **A share is read without its outlier**: it was
+  46 % of all steps, and I wrote "a runaway loop" before the turn-by-turn read — the turn ended `end_turn`
+  and the model recovered in one step. `turn_start.turn` is the number, not the prompt; `message.ts` is a
+  float epoch.
+- broke: two wrong interim lines on screen ("a single unbroken run", then "a pattern"), corrected before
+  the answer.
+- next: the user's pick among the needs; the first two (a cut step off the wire, a burst cap) bound the
+  one failure the record measures in a hundred million tokens.
+
+## 2026-12-08 — "go with all, ascending": the thirteen needs built
+- did: items 1–13 in order on the user's word, each with its tests and its decisions-log row (README, "Added
+  on the record's word"): the cut step off the wire (`prune._collapse_cut_steps`), the burst cap
+  (`max_tool_calls`), the guard on by default with the vocabulary rule (the user's choice: text and
+  thinking), the check first-class (`check` in a project's settings, a `check` record), `turn_kind`, the
+  swap invariant (and the recap's session), the `rm`/`mv` path rule, `auto_verdict`, `Progress`, the closed
+  reply, images (`ImageBlock`, files beside the session, `metro doctor`'s row — live: "A red circle."),
+  `metro.records` + `metro stats`, worktrees (the design agreed; ask at exit), plan mode (`ExitPlanMode`).
+  Mid-work the user's request: the question box — a label a line, the explanation under it, both wrapped,
+  the page counted in rows. The daemon rebuilt for 9, 10 and 11; METRO.md's contract lines; the README's log.
+- learned: **a step that asks carries nothing else** (the Question rule) — a test assuming the same step's
+  work runs after an approval was wrong, and said so. **A feature's first failure is its fixture**: three
+  times (a worktree created inside the repository because metro's home is `tmp_path/metro` in the tests; a
+  fake whose schema demanded an argument; a letter counted over a box whose hint held it). **Trace before
+  reasoning about a count**: the old stats script's "Bash by category" hole was found by tracing which lines
+  of its loop ran (16,383 of 21,147 calls entered the branch) — after two wrong readings (old sessions
+  without records; classifier drift: 0 disagreements on 10,567 commands). **An anchor refused is my quoting,
+  not the file's**: nine refusals this session were over-indented or misremembered lines — Read the range,
+  copy it. **A design agreed in a menu is kept to**: "ask at exit" became `_worktree_menu` on `/exit` and
+  the quit guard both, not a line at the end.
+- broke: nothing shipped broken. On screen: three wrong interim readings, corrected before the answers (the
+  burst as "a runaway loop"; the categories as old sessions without records; the same-step assumption). The
+  scratch directory holds the day's throwaways (`cat_*.py`, `qbox.py`, `wt_debug.py`, …) — the classifier
+  denies their `rm`.
+- next: `/trust` in this repo once, for its declared `check` to load; a live `--worktree` session from the
+  terminal; `Progress` and plan mode from the phone; of item 13 only MCP resources and prompts is unbuilt.
+
+## 2026-12-08 — `/trust` in place; the scratch tree unasked
+- did: two asks of the user's, the day after the thirteen. **`/trust` loads the project's config into the
+  running session** (`Runtime.load_project_config`): a `.mcp.json`'s servers reconnected as `/mcp reload`
+  does, the hooks loaded again (`Hooks.load(trusted=True)`, swapped onto the loop; the old object's
+  fire-and-forget tasks handed over), the prompt composed again with the declared `check`
+  (`Runtime.recompose_prompt`, now `/reload`'s too — it composed without the check, and so dropped it);
+  the transcript, the context and the id stay. **A scratch tree is unasked ground** (`scratch_paths`, by
+  default the checkout's `notes/scratch`; `scratch_write_targets`): an `rm`/`mv` whole inside one runs
+  without a question, `-rf`, a directory and a glob included. Tests: the policy's (resolved paths, the
+  shapes that still ask, plan and deny first, a classifier spy never asked), the REPL's (the same runtime,
+  transcript and id; the echo server connected in place), a pty scenario (`--trust`: the turn still in
+  the window, the rows that say what loaded).
+- learned: **a command that "starts fresh" to load config has a cheaper shape** — the swap existed because
+  trust was read once at build; what it gates is three attributes (`Runtime.trusted`, `loop.hooks`,
+  `Bash.check`) and one line of the prompt, each replaceable in place. **A path rule resolves before it
+  trusts text**: `..`, a symlink and a glob's parent are settled by `Path.resolve()`; what text can hide
+  from it (`$VAR`, braces, quotes, `~`) is refused by an allow-list of characters, not chased. **The user
+  reads the plan's counter** ("why is counter still looks like 0/5?"): a `Progress` plan left at its first
+  `done` is a wrong report, not a quiet one.
+- broke: nothing shipped. On screen: the plan's counter stuck at 0/5 through two finished steps.
+- next: `/tmp` under the same `scratch_paths` rule is the user's call (asked, not done); a recomposed
+  prompt is not durable — a resume comes back on the header's (a `prompt` record would make it;
+  `session.py` is the user's to change); the previous day's forty-nine files are still uncommitted.

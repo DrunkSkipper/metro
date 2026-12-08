@@ -7,10 +7,12 @@ Assistant messages are append-only (never edited, thinking blocks never stripped
 from __future__ import annotations
 
 import asyncio
+import base64
 import time
 import uuid
 from dataclasses import dataclass, field
 from enum import StrEnum
+from pathlib import Path
 from typing import Any
 
 
@@ -72,6 +74,9 @@ class ToolResultBlock:
     diff: str = ""  # a write tool's hunks for display; the model's content carries their ranges
     duration_ms: float | None = None  # how long the call took; the frontends' row under its result
     truncated: bool = False  # the content shown to the model was cut: the `· truncated` note
+    images: tuple[
+        ImageBlock, ...
+    ] = ()  # pictures the model can see with the text (`Read` of an image, an MCP result); the record names their files
 
 
 @dataclass(slots=True)
@@ -82,7 +87,42 @@ class RawBlock:
     data: dict[str, Any]
 
 
-Block = TextBlock | ThinkingBlock | ToolUseBlock | ToolResultBlock | RawBlock
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+MAX_IMAGE_B64 = 5 * 1024 * 1024  # base64 characters (about 3.7 MB a picture): a larger one is named in the result, not carried
+
+
+def _image_ext(media_type: str) -> str:
+    return {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}.get(media_type, ".img")
+
+
+@dataclass(slots=True)
+class ImageBlock:
+    """A picture the model can see — `Read` of an image file, an MCP tool's image result, a photo from the
+    chat: the media type and base64 bytes on the wire (`block_to_dict`). In the record the bytes are a file
+    beside the session (`SessionStore._keep_images`: `<id>.images/NNNN.<ext>`), named here as `file`; a
+    replayed one carries `path` and reads them back on demand (`load`). Until 2026-12-08 an image was dropped
+    with "images arrive in a later phase" — the endpoint describes a picture in a prompt and in a tool result
+    alike (a probe of that day)."""
+
+    media_type: str
+    data: str = ""
+    file: str = ""  # the record's: the file's name in the session's pictures directory
+    bytes: int = 0  # as read, before base64
+    path: Path | None = None  # where `file` lives: set by `session.replay`
+
+    def load(self) -> str:
+        """The base64 bytes — from `path` when the record gave a file; "" when it is gone."""
+        if not self.data and self.path is not None and self.file:
+            try:
+                raw = (self.path / self.file).read_bytes()
+            except OSError:
+                return ""
+            self.bytes = len(raw)
+            self.data = base64.b64encode(raw).decode()
+        return self.data
+
+
+Block = TextBlock | ThinkingBlock | ToolUseBlock | ToolResultBlock | ImageBlock | RawBlock
 
 
 def block_to_dict(b: Block, *, for_wire: bool = True) -> dict[str, Any]:
@@ -90,6 +130,10 @@ def block_to_dict(b: Block, *, for_wire: bool = True) -> dict[str, Any]:
     the frontends read back (a result's `summary` and `diff`) — the API never sees those."""
     if isinstance(b, RawBlock):
         return dict(b.data)
+    if isinstance(b, ImageBlock):
+        if for_wire:
+            return {"type": "image", "source": {"type": "base64", "media_type": b.media_type, "data": b.load()}}
+        return {"type": "image", "media_type": b.media_type, "file": b.file, "bytes": b.bytes}  # the bytes are a file beside the session
     match b:
         case TextBlock(text=text):
             return {"type": "text", "text": text}
@@ -97,8 +141,11 @@ def block_to_dict(b: Block, *, for_wire: bool = True) -> dict[str, Any]:
             return {"type": "thinking", "thinking": t, "signature": s}
         case ToolUseBlock(id=i, name=n, input=inp):
             return {"type": "tool_use", "id": i, "name": n, "input": inp}
-        case ToolResultBlock(tool_use_id=tid, content=c, is_error=err, summary=s, diff=d, duration_ms=ms, truncated=cut):
+        case ToolResultBlock(tool_use_id=tid, content=c, is_error=err, summary=s, diff=d, duration_ms=ms, truncated=cut, images=imgs):
             out: dict[str, Any] = {"type": "tool_result", "tool_use_id": tid, "content": c}
+            if imgs and for_wire:
+                # the endpoint's shape (probed 2026-12-08): a result's content is a list when it carries pictures
+                out["content"] = [*([{"type": "text", "text": c}] if c else []), *[block_to_dict(i) for i in imgs]]
             if err:
                 out["is_error"] = True
             if not for_wire:
@@ -110,6 +157,8 @@ def block_to_dict(b: Block, *, for_wire: bool = True) -> dict[str, Any]:
                     out["duration_ms"] = ms
                 if cut:
                     out["truncated"] = True
+                if imgs:
+                    out["images"] = [block_to_dict(i, for_wire=False) for i in imgs]  # a new key, as the recap's: an older record has none
             return out
     return {"type": "text", "text": ""}
 
@@ -126,6 +175,8 @@ def block_from_dict(d: dict[str, Any]) -> Block:
                 # the SDK's tolerant parser can hand back a partial/scalar value at max_tokens
                 inp = {"_raw": inp}
             return ToolUseBlock(d.get("id", ""), d.get("name", ""), inp)
+        case "image":
+            return ImageBlock(str(d.get("media_type", "")), "", str(d.get("file", "")), int(d.get("bytes") or 0))
         case "tool_result":
             content = d.get("content", "")
             if not isinstance(content, str):
@@ -138,6 +189,11 @@ def block_from_dict(d: dict[str, Any]) -> Block:
                 d.get("diff", ""),
                 float(d["duration_ms"]) if d.get("duration_ms") is not None else None,
                 bool(d.get("truncated", False)),
+                tuple(
+                    ImageBlock(str(i.get("media_type", "")), "", str(i.get("file", "")), int(i.get("bytes") or 0))
+                    for i in d.get("images") or []
+                    if isinstance(i, dict)
+                ),
             )
         case other:
             return RawBlock(other or "unknown", dict(d))
@@ -316,6 +372,25 @@ class ToolCall:
 
 
 @dataclass(slots=True)
+class Plan:
+    """The turn's plan and where it is — the model's, through the `Progress` tool: `steps` the plan (replaced
+    whole when given again), `done` how many are finished, `note` what is being done now. One row to every
+    front-end (`line`): the block above the prompt, the Telegram status line."""
+
+    steps: tuple[str, ...] = ()
+    done: int = 0
+    note: str = ""
+
+    def line(self) -> str:
+        """`2/5 reading the router` — where in the plan, then the note or the step in progress; the note alone
+        when there is no plan."""
+        if not self.steps:
+            return self.note
+        current = self.steps[self.done] if self.done < len(self.steps) else ""
+        return f"{min(self.done, len(self.steps))}/{len(self.steps)} {self.note or current}".rstrip()
+
+
+@dataclass(slots=True)
 class ToolOutput:
     content: str
     is_error: bool = False
@@ -325,6 +400,11 @@ class ToolOutput:
     usage: Usage | None = None  # what the tool spent on the model itself (the Agent tool's
     # sub-agent): added to the turn's totals, since the loop never sees those requests
     api_turns: int = 0  # …and how many requests that was
+    kind: str = ""  # "check": the project's check was run (the tool's word, never its name) — the loop records it as one
+    plan: Plan | None = None  # the `Progress` tool's: the turn's plan and where it is — the loop's record and event
+    images: list[ImageBlock] = field(
+        default_factory=list
+    )  # pictures the model can see (Read of an image, an MCP result): on the result, the wire and the record
 
 
 # --- permission decisions -------------------------------------------------------
@@ -334,17 +414,20 @@ class ToolOutput:
 class Allow:
     source: str = "rule"  # rule | session | yolo | default | asked | auto
     reason: str = ""
+    raw: str = ""  # the auto-mode classifier's reply, whole, when it decided: the loop records it
 
 
 @dataclass(slots=True)
 class Deny:
     reason: str
+    raw: str = ""
 
 
 @dataclass(slots=True)
 class Ask:
     preview: str
     reason: str = ""  # the auto-mode classifier's, when it was the one sending the call to the user
+    raw: str = ""
 
 
 Decision = Allow | Deny | Ask
@@ -522,6 +605,22 @@ class ToolCallFinished:
 
 
 @dataclass(slots=True)
+class ProgressUpdate:
+    """The model published the turn's plan and where it is (the `Progress` tool): the frontends' one row —
+    the block above the prompt, the Telegram status line; the loop's `progress` record comes with it."""
+
+    plan: Plan
+
+
+@dataclass(slots=True)
+class ModeChanged:
+    """The permission mode changed under the turn — a plan approved (`ExitPlanMode`): the mode it was entered
+    from is back. The frontends' own copies of the mode follow it (2026-12-08)."""
+
+    mode: str
+
+
+@dataclass(slots=True)
 class RetryScheduled:
     attempt: int
     delay_s: float
@@ -593,6 +692,8 @@ UIEvent = (
     | PermissionDecided
     | QuestionRequest
     | ToolCallFinished
+    | ProgressUpdate
+    | ModeChanged
     | RetryScheduled
     | CompactionStarted
     | CompactionProgress

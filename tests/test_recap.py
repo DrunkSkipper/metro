@@ -191,6 +191,27 @@ def test_a_dash_a_failure_or_a_hang_leaves_no_line(monkeypatch: pytest.MonkeyPat
     assert 0.3 <= time.monotonic() - t0 < 0.3 + 5  # it was the timeout that ended it
 
 
+def test_the_kind_rides_the_reply_s_second_line() -> None:
+    """What the prompt asked to be is the recap reply's second line — one request for both (2026-12-08: a
+    second request a turn would put a third call on an endpoint that tolerates two): `(kind, size)` from the
+    JSON, each in its vocabulary, the size `medium` when missing; nothing from a reply without it, and a dash
+    still carries its kind. Where the prompt came from is read off its mark."""
+    from metro.recap import origin_of, parse_kind, summarise_turn
+
+    summary = asyncio.run(
+        summarise_turn(
+            Completer('Bullet green.\n{"kind": "change", "size": "small"}'), "m", "[from telegram] make the bullet green", "done"
+        )
+    )
+    assert (summary.line, summary.kind, summary.size) == ("Bullet green.", "change", "small")
+    dash = asyncio.run(summarise_turn(Completer('-\n{"kind": "chat", "size": "enormous"}'), "m", "hi", "hello"))
+    assert (dash.line, dash.kind, dash.size) == ("", "chat", "medium")
+    plain = asyncio.run(summarise_turn(Completer("Just a line."), "m", "q", "a"))
+    assert (plain.line, plain.kind, plain.size) == ("Just a line.", "", "")
+    assert parse_kind("no kind here") is None and parse_kind('{"kind": "refactor"}') is None
+    assert (origin_of("[from telegram] go"), origin_of("go"), origin_of("  [from telegram] go")) == ("telegram", "terminal", "telegram")
+
+
 def test_the_recap_reads_the_kept_line_and_falls_back_to_the_opening() -> None:
     """`Message.recap` is the row when the answer carries one; an answer without one (recorded before the
     feature, or a summary that never landed) shows its own opening, as before. A kept dash is an old

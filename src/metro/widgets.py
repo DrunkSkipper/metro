@@ -24,7 +24,7 @@ from prompt_toolkit.layout.containers import AnyContainer, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 
 from metro.status import StatusTheme
-from metro.types import QuestionSpec
+from metro.types import QuestionOption, QuestionSpec
 
 TRACK = 37  # track cells: the first and the last stop sit at its ends, 9 apart for five levels
 WIDTH = TRACK + 4  # the box: track, one cell of padding and a border on each side
@@ -196,30 +196,80 @@ def answer_text(rows: Sequence[StyleAndTextTuples], first: int, dim: str, *, can
     return menu_box("⏹ btw" if cancelled else "btw", paged(rows, first, ANSWER_ROWS), ANSWER_HINT, dim)
 
 
-def question_box(spec: QuestionSpec, pick: int, first: int, dim: str, *, width: int, hint: str = QUESTION_HINT) -> StyleAndTextTuples:
-    """The Question tool's menu (`Repl._prompt_message`), no row past `width` cells: the sentence, wrapped
-    and always whole; then one row an option from `first` on — `n · label — description`, `●` on the default
-    — and, always last and always shown, `0 · Type something`; at most `QUESTION_ROWS - 1` option rows
-    (`paged`), `…` where rows are cut. The picked row is in reverse video, the sub-agent menu's pick.
-    `hint` is the bottom border's — the Repl knows the line under the box. Pure, like `answer_text`."""
+def option_rows(n: int, o: QuestionOption, default: bool, inner: int) -> list[tuple[str, str]]:
+    """One option's rows, no line past `inner` cells: `n · label` (`●` on the default), a long label carried on
+    over its own lines under the number; then the description — a line of its own under the label, and as many
+    more as it takes. Until 2026-12-08 both were one row, cut at the width: a long label and its explanation
+    lost their ends (the user: "long lines in question mode can't be read, variants should be able to span
+    multiple lines, explanation of the options should be present"). `(kind, text)` a row."""
+    head = f"{'●' if default else ' '} {n} · "
+    room = max(8, inner - len(head))
+    label = wrap(o.label, room) or [""]
+    rows = [("label", head + label[0]), *(("label", " " * len(head) + line) for line in label[1:])]
+    if o.description:
+        rows += [("description", " " * len(head) + line) for line in wrap(o.description, room)]
+    return rows
+
+
+def question_first(spec: QuestionSpec, pick: int, first: int, *, width: int) -> int:
+    """The option the page starts from, so that the picked one is on it: never before `first`, unless the pick is;
+    and forward from `first` while the pick's rows would fall past the page — `QUESTION_ROWS - 1` rows of
+    options, an `…` above taking one. An option taller than the page is shown from its first row, cut. Pure:
+    the box asks it on every render, so ↑/↓ needs no arithmetic of its own."""
     inner = max(20, width) - 4
+    heights = [len(option_rows(n, o, o.label == spec.default, inner)) for n, o in enumerate(spec.options, 1)]
+    if not heights:
+        return 0
+    first = max(0, min(first, len(heights) - 1))
+    if pick < first:
+        return pick
 
-    def cut(line: str) -> str:
-        return line if len(line) <= inner else line[: inner - 1] + "…"
+    def last_on(top: int) -> int:
+        budget, used, last = QUESTION_ROWS - 1 - (1 if top > 0 else 0), 0, top
+        for i in range(top, len(heights)):
+            if used + heights[i] > budget and i > top:
+                break
+            used += heights[i]
+            last = i
+        return last
 
-    rows: list[StyleAndTextTuples] = [[("bold", cut(line))] for line in (*wrap(spec.question, inner),)]
-    options = [
-        (f"{n} · {o.label}" + (f" — {o.description}" if o.description else ""), o.label == spec.default)
-        for n, o in enumerate(spec.options, 1)
-    ]
+    while last_on(first) < pick < len(heights) - 1:
+        first += 1
+    return first
 
-    def row(i: int) -> StyleAndTextTuples:
-        text, default = (f"0 · {TYPE_ROW}", False) if i == len(options) else options[i]
-        return [("reverse" if i == pick else "", cut(f"{'● ' if default else '  '}{text}"))]
 
-    page = paged([[("", str(i))] for i in range(len(options))], first, QUESTION_ROWS - 1)  # the type row takes the last
-    shown = [r if r[0][1] == "…" else row(int(r[0][1])) for r in page]
-    return menu_box("?", [*rows, *shown, row(len(options))], hint, dim)
+def question_box(
+    spec: QuestionSpec, pick: int, first: int, dim: str, *, width: int, height: int = 24, hint: str = QUESTION_HINT
+) -> StyleAndTextTuples:
+    """The Question tool's menu (`Repl._prompt_message`), no row past `width` cells: the sentence, wrapped and
+    always whole; then the options from `question_first` on, each as many rows as its label and its description
+    take (`option_rows`) — at most `QUESTION_ROWS - 1` rows of them, `…` where options are cut above and below —
+    and, always last and always shown, `0 · Type something`. The picked option's rows are in reverse video, its
+    description's dim; the sub-agent menu's pick. `hint` is the bottom border's — the Repl knows the line under
+    the box. Pure, like `answer_text`."""
+    inner = max(20, width) - 4
+    text = wrap(spec.question, inner) or [""]
+    cap = max(6, height - 12)  # the sentence's rows: a plan is a long one, and the box must leave the screen its input
+    if len(text) > cap:
+        text = [*text[:cap], f"… ({len(text) - cap} more lines)"]
+    rows: list[StyleAndTextTuples] = [[("bold", line)] for line in text]
+    start = question_first(spec, pick, first, width=width)
+    budget, shown, last = QUESTION_ROWS - 1 - (1 if start > 0 else 0), 0, start
+    if start > 0:
+        rows.append([("", "…")])
+    for i in range(start, len(spec.options)):
+        whole = option_rows(i + 1, spec.options[i], spec.options[i].label == spec.default, inner)
+        if i > start and shown + len(whole) > budget:
+            break  # an option is shown whole or not at all: a label without its explanation misleads
+        block = whole[:budget]  # the first on the page, taller than the page: shown from its first row, cut
+        rows += [[("reverse" if i == pick else dim if kind == "description" else "", text)] for kind, text in block]
+        shown, last = shown + len(block), i
+        if shown >= budget:
+            break
+    if last < len(spec.options) - 1:
+        rows.append([("", "…")])
+    rows.append([("reverse" if pick == len(spec.options) else "", f"0 · {TYPE_ROW}")])
+    return menu_box("?", rows, hint, dim)
 
 
 def answer_box(

@@ -57,6 +57,8 @@ POLL_DESCRIPTION = (
     "stay queued for an idle poll)."
 )
 POST_STATUS_DESCRIPTION = "Post a plain status line (Markdown, no header stamp); returns its message id."
+# the loser's answer of a both-sides menu: said, never a prompt
+CLOSED_NOTE = "⚠ That question is already closed — answered from the other side. Nothing was run."
 ASK_DESCRIPTION = (
     "Post a question with inline buttons ([[label, callback_data], ...] — a list of rows); "
     "returns its message id. Markdown in. The tap arrives on poll_telegram as a callback record with "

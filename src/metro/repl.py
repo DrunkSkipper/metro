@@ -55,7 +55,6 @@ from metro.app import (
     Runtime,
     build_runtime,
     build_skills,
-    compose_prompt,
     expand_slash_skill,
     resume_runtime,
 )
@@ -81,7 +80,7 @@ from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, fil
 from metro.loop import AgentLoop
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.prompts import own_checkout
-from metro.recap import RECAP_TIMEOUT_S, recap_answer, recap_lines, summarise, turn_recaps
+from metro.recap import RECAP_TIMEOUT_S, origin_of, recap_answer, recap_lines, summarise_turn, turn_recaps
 from metro.render import Printer, always_choice
 from metro.scroll import Scroll, WindowReader
 from metro.session import SessionError, find_session, format_usage, list_sessions
@@ -107,9 +106,13 @@ from metro.transcript import (
 )
 from metro.types import (
     CompactionFinished,
+    ImageBlock,
     LoopError,
     Message,
+    ModeChanged,
     PermissionRequest,
+    Plan,
+    ProgressUpdate,
     QuestionRequest,
     RetryScheduled,
     Role,
@@ -125,14 +128,28 @@ from metro.viewer import ViewerCache, show_transcript
 from metro.widgets import (
     ANSWER_ROWS,
     QUESTION_HINT,
-    QUESTION_ROWS,
     TYPED_HINT,
     TYPING_HINT,
     agents_menu,
     answer_box,
     effort_slider,
-    page_window,
     question_box,
+)
+from metro.worktree import (
+    Worktree,
+    WorktreeError,
+)
+from metro.worktree import (
+    create as create_worktree,
+)
+from metro.worktree import (
+    drop as drop_worktree,
+)
+from metro.worktree import (
+    merge as merge_worktree,
+)
+from metro.worktree import (
+    status as worktree_status,
 )
 
 _EXIT = object()
@@ -284,9 +301,12 @@ class Repl:
         history: Any = None,
         sources_dir: Path | None = None,
         restart_command: list[str] | None = None,
+        worktree: Worktree | None = None,
     ) -> None:
         self.cfg = cfg
         self.cwd = cwd
+        self.worktree = worktree  # a session's own git worktree (`--worktree`, `/worktree`): /exit asks what becomes of it
+        self._worktree_asking = False  # that menu was put up: a second Ctrl-D or /exit ends the session
         self.out = out
         self.rt = runtime or build_runtime(cfg, cwd, on_activity=self._on_activity)
         if self.rt.catalog is not None:
@@ -388,6 +408,8 @@ class Repl:
         self._telegram_question: QuestionRequest | None = None  # the question whose menu is in the chat (one at a time)
         self._telegram_question_msg = ""  # its message id, edited to the answer
         self._telegram_typing_msg = ""  # the message that awaits a typed reply (`Type something`), "" until one is posted
+        self._tg_progress_msg = ""  # the turn's status line in the chat (`Progress`): "" until one is posted
+        self._turn_images: list[ImageBlock] = []  # a Telegram message's photo: the next turn's prompt carries it (2026-12-08)
         self._telegram_models_msg = ""  # the chat's model picker, its message id for the `→ <id>` edit
         self._telegram_taken: list[str] = []  # Telegram messages the inbox took and the loop has not run: the next turn each
         self._quit_at = 0.0  # the first quit key on an empty prompt: a warning, not an exit
@@ -826,6 +848,9 @@ class Repl:
             if tokens:
                 rows.append((dim, f" · {tokens}"))
             rows.append(("", "\n"))
+            if self.model.plan:  # the `Progress` tool's: where the turn is in its plan, one dim row under the activity
+                rows.append((dim, cut(f"▸ {self.model.plan}", width)))
+                rows.append(("", "\n"))
         if self.pending is not None:
             question = self.printer.theme.warn_style  # a prompt_toolkit style string, not ANSI
             policy = self.rt.loop.permissions
@@ -833,7 +858,15 @@ class Repl:
         if self.question is not None:  # the Question tool's menu: a box of rows above the line, which is its answer field
             text = self.pt.default_buffer.text
             hint = TYPED_HINT if text else TYPING_HINT if self.question_typing else QUESTION_HINT
-            box = question_box(self.question.spec, self.question_pick, self.question_first, self.printer.theme.dim, width=width, hint=hint)
+            box = question_box(
+                self.question.spec,
+                self.question_pick,
+                self.question_first,
+                self.printer.theme.dim,
+                width=width,
+                height=shutil.get_terminal_size().lines,
+                hint=hint,
+            )
             rows.extend((*box, ("", "\n")))
         if not rows:
             return GLYPH
@@ -861,6 +894,7 @@ class Repl:
             "ask": "⏵ ask mode · every risky call asks (y/n/a)",
             "yolo": "⏵ yolo mode · nothing asks",
             "read-only": "⏵ read-only mode · only read-only tools run",
+            "plan": "⏵ plan mode · nothing changes until a plan is approved (/plan again leaves it)",
         }.get(mode, f"⏵ {mode} mode")
         colour = {"auto": self.theme.pt_style("yellow"), "yolo": "ansibrightred", "read-only": self.theme.pt_style("cyan")}.get(mode, dim)
         rows: StyleAndTextTuples = []
@@ -875,9 +909,19 @@ class Repl:
 
     def _cycle_permission_mode(self) -> None:
         """Shift+Tab: auto → ask → yolo → auto, for the rest of the session (read-only is `/permissions`
-        and the Telegram `/mode` — one key-press should not land on it)."""
-        modes = ("auto", "ask", "yolo")
-        mode = modes[(modes.index(self.model.mode) + 1) % len(modes)] if self.model.mode in modes else "auto"
+        and the Telegram `/mode` — one key-press should not land on it; plan is `/plan`: from it one press
+        goes back to the mode it was entered from)."""
+        policy = self.rt.loop.permissions
+        if self.model.mode == "plan":
+            mode = (policy.plan_from if policy is not None else "") or "auto"
+        else:
+            modes = ("auto", "ask", "yolo")
+            mode = modes[(modes.index(self.model.mode) + 1) % len(modes)] if self.model.mode in modes else "auto"
+        self._apply_mode(mode)
+
+    def _apply_mode(self, mode: str) -> None:
+        """The mode for the rest of the session: the config's (a restart's successor starts in it), the live
+        policy's, the status line's."""
         self.cfg = replace(self.cfg, permission_mode=mode)
         if self.rt.loop.permissions is not None:
             self.rt.loop.permissions.mode = mode
@@ -1585,7 +1629,7 @@ class Repl:
         if self.turn_origin == "telegram":
             self.model.set_activity(f"waiting · {display_tool_name(req.call.name)} — Telegram or here")
             self._invalidate()
-        out = await mcp.call("telegram", "ask_permission", {"text": text, "buttons": buttons, "session": self.rt.session.id})
+        out = await mcp.call("telegram", "ask_permission", {"text": text, "buttons": buttons, "session": self._tg_session()})
         self._telegram_ask_msg = out.content.strip() if not out.is_error else ""
 
     async def _close_telegram_ask(self, req: PermissionRequest) -> None:
@@ -1605,12 +1649,37 @@ class Repl:
                     "message_id": int(msg_id),
                     "text": f"⚠ **{display_tool_name(req.call.name)}**\n→ {decision}",
                     "clear_keyboard": True,
-                    "session": self.rt.session.id,
+                    "session": self._tg_session(),
                 },
             )
         if self.turn_origin == "telegram":
             self.model.set_activity(None)
         self._invalidate()
+
+    # -- the Progress tool's status line ----------------------------------------------------------------
+
+    def _telegram_progress(self, plan: Plan) -> None:
+        """With the inbox on, the turn's plan is one status line in the chat, edited in place as it moves
+        (`post_status`, then `edit_telegram` — the message id kept for the turn, `_send_progress`). A task:
+        never on the prompt's path, and a chat that cannot be reached loses a line, never a turn."""
+        if self.telegram is None or self.rt.mcp is None:
+            return
+        task = asyncio.ensure_future(self._send_progress(plan))
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _send_progress(self, plan: Plan) -> None:
+        text = f"▸ {code_span(plan.line())}"  # the model's words: a code span, so no markdown of its own
+        try:
+            if self._tg_progress_msg.isdigit():
+                await self.rt.mcp.call(
+                    "telegram", "edit_telegram", {"message_id": int(self._tg_progress_msg), "text": text, "session": self._tg_session()}
+                )
+                return
+            out = await self.rt.mcp.call("telegram", "post_status", {"text": text})
+        except Exception:
+            return
+        self._tg_progress_msg = "" if out.is_error else out.content.strip()
 
     # -- the Question tool's menu ---------------------------------------------------------------------
 
@@ -1681,10 +1750,9 @@ class Repl:
         return self.pt.default_buffer.text.lstrip().startswith(("/", "!"))
 
     def _question_scroll(self) -> None:
-        """The picked row is on the page (`page_window`, as the box pages its rows)."""
-        top, last = page_window(len(self.question.spec.options), self.question_first, QUESTION_ROWS - 1)  # the type row takes the last
-        if self.question_pick < last and not top <= self.question_pick < last:
-            self.question_first = self.question_pick if self.question_pick >= last else max(0, self.question_pick - QUESTION_ROWS + 2)
+        """The picked option is on the page: the box pages by rows and asks `widgets.question_first` on every
+        render, so there is nothing to keep here but the redraw (until 2026-12-08 it counted option rows)."""
+        self._invalidate()
 
     def _question_move(self, delta: int) -> None:
         """↑/↓: the pick moves, off one end onto the other (the last row is `Type something`)."""
@@ -1779,7 +1847,9 @@ class Repl:
                         raise _InputSignal(self._telegram_taken[0])
                     text = await self._prompt()
                 except _ExitSignal:
-                    break
+                    if await self._leave():
+                        break
+                    continue  # a worktree's menu is up: the prompt shows it, and its answer ends the session
                 except _InputSignal as sig:
                     if self._telegram_taken[:1] != [sig.text]:
                         self._telegram_taken.append(sig.text)  # ended with a message the loop was not holding: it is now
@@ -1790,6 +1860,9 @@ class Repl:
                         # turn of that session failed the pairing check). Its end ends the prompt again.
                         continue
                     text = self._telegram_taken.pop(0)
+                    self._turn_images = (
+                        self.telegram.photos.pop(text, []) if self.telegram is not None else []
+                    )  # its photo, if one: the prompt's picture
                     # a Telegram message the inbox took: as if typed — the
                     # note row says where it came from, the turn's asks go back to the chat
                     self.printer.note("↘ from telegram")
@@ -1806,6 +1879,7 @@ class Repl:
                         break
                     if not self._running():  # a `/command`, not a turn: no turn's end resets the origin — the next typed turn asks here
                         self.turn_origin = "terminal"
+                        self._turn_images = []  # and the command's photo is nobody's prompt
                     continue
                 except _RestartSignal:
                     if not await self._restart(self.restart_why or "requested"):
@@ -1855,6 +1929,8 @@ class Repl:
                 sid = self.rt.session.id
                 resume = f"resume: metro --resume {sid}  ·  the latest here: metro --resume  ·  all of them: metro sessions"
                 self.printer.announce(resume) if self.metro_scroll else self.printer.note(resume)
+            if self.worktree is not None and not self._worktree_asking:  # nobody was asked (no terminal): kept, and said
+                self._say_now(f"worktree kept: {self.worktree.path} · /worktree end merge|drop finishes it")
         return self.exit_code
 
     def _start_inbox(self) -> None:
@@ -1890,6 +1966,16 @@ class Repl:
         idle again: for the 40 s of that poll the daemon handed it the chat's next message under a
         running turn (2026-12-06)."""
         return self._running() or bool(self._telegram_taken)
+
+    def _tg_session(self) -> str:
+        """The key the daemon routes by — the one the inbox polls under, and so the one a keyboard is posted
+        under: a tap routes to the session that posted it. The process's, not the runtime's: a `/clear`
+        swaps the session under the inbox (`_swap`) and the inbox goes on polling under the id it was
+        built with, so a keyboard posted under the new session's id sent its taps to a session nothing
+        polls — the daemon swept each at once (2026-12-08: "No metro instance took a button press" on a
+        question's `Type something`, every button dead from a `/clear` until a restart, while plain
+        messages — the chat's default, the old id — kept arriving)."""
+        return self.telegram.session if self.telegram is not None else self.rt.session.id
 
     async def _connect_inbox(self, bus: MCPBus) -> None:
         """The inbox's own handshake to the daemon, then its loop. A daemon that is down is said once
@@ -1951,7 +2037,7 @@ class Repl:
             # the message is closed so it is never tappable again — the probe of 2026-12-04 left its
             # buttons standing after two ignored taps
             if mcp is not None and str(rec.get("message_id") or "").isdigit():
-                expired = {"message_id": int(rec["message_id"]), "text": "→ expired", "clear_keyboard": True, "session": self.rt.session.id}
+                expired = {"message_id": int(rec["message_id"]), "text": "→ expired", "clear_keyboard": True, "session": self._tg_session()}
                 task = asyncio.ensure_future(mcp.call("telegram", "edit_telegram", expired))
                 self._tasks.add(task)
                 task.add_done_callback(self._tasks.discard)
@@ -1978,7 +2064,7 @@ class Repl:
             await mcp.call(
                 "telegram",
                 "edit_telegram",
-                {"message_id": int(msg_id), "text": f"Model: `{model}`", "clear_keyboard": True, "session": self.rt.session.id},
+                {"message_id": int(msg_id), "text": f"Model: `{model}`", "clear_keyboard": True, "session": self._tg_session()},
             )
 
     def pending_ask_for(self, call_id: str) -> PermissionRequest | None:
@@ -2004,7 +2090,7 @@ class Repl:
         out = await mcp.call(
             "telegram",
             "ask_permission",
-            {"text": text, "buttons": [list(b) for b in buttons], "session": self.rt.session.id, "one_a_row": True},
+            {"text": text, "buttons": [list(b) for b in buttons], "session": self._tg_session(), "one_a_row": True},
         )
         self._telegram_question_msg = out.content.strip() if not out.is_error else ""
 
@@ -2047,7 +2133,7 @@ class Repl:
         out = await mcp.call(
             "telegram",
             "ask_permission",
-            {"text": question_reply(req.spec), "buttons": [], "session": self.rt.session.id, "force_reply": True},
+            {"text": question_reply(req.spec), "buttons": [], "session": self._tg_session(), "force_reply": True},
         )
         if not out.is_error and req is self._telegram_question:
             self._telegram_typing_msg = out.content.strip()
@@ -2082,7 +2168,7 @@ class Repl:
                 await mcp.call(
                     "telegram",
                     "edit_telegram",
-                    {"message_id": int(msg_id), "text": text, "clear_keyboard": True, "session": self.rt.session.id},
+                    {"message_id": int(msg_id), "text": text, "clear_keyboard": True, "session": self._tg_session()},
                 )
         if self.turn_origin == "telegram":
             self.model.set_activity(None)
@@ -2487,6 +2573,7 @@ class Repl:
 
     async def _turn(self, text: str) -> None:
         self.last_prompt = text
+        images, self._turn_images = self._turn_images, []  # taken once: a retried prompt does not resend its picture
         loop = self.rt.loop
         first = len(loop.messages)  # the turn's messages: from here to its end, the recap's range
         self._turn_sources = source_fingerprint(self._sources_dir)  # the turn's start: what its end is compared against
@@ -2496,12 +2583,17 @@ class Repl:
         failure: str | None = None
         self.model.turn = loop.turn + 1
         self.model.api_turn = 0
+        self._tg_progress_msg = ""  # a new turn posts its own status line in the chat
         self.model.set_activity("thinking…")
         self._invalidate()
         ticker = asyncio.create_task(self._ticker())
         try:
-            async for ev in loop.run_turn(text):
+            async for ev in loop.run_turn(text, images=images):
                 self.model.observe(ev, chars=loop.streamed_chars)  # the counts every front-end keeps
+                if isinstance(ev, ProgressUpdate):  # the plan goes to the chat too: one status line, edited in place
+                    self._telegram_progress(ev.plan)
+                elif isinstance(ev, ModeChanged):
+                    self._apply_mode(ev.mode)  # a plan approved under the turn: the mode it was entered from is back
                 if isinstance(ev, CompactionFinished):
                     self._compacted(ev)  # before the Printer keeps its row: filed after the cut, it does not move
                 if isinstance(ev, TurnFinished) and ev.cancelled:
@@ -2572,12 +2664,17 @@ class Repl:
         provider = self.rt.provider
         model = loop.fast_model or loop.model
 
+        session = self.rt.session  # the turn's own: taken now, before a /clear swaps in another (2026-12-08)
+
         async def fetch() -> str:
-            line = await summarise(provider, model, prompt, answer.text)
+            summary = await summarise_turn(provider, model, prompt, answer.text)
+            line = summary.line
             if line:
                 answer.recap = line
-                self.rt.session.append("recap", message_id=answer.id, recap=line)  # the audit log: what was written, for which answer
+                session.append("recap", message_id=answer.id, recap=line)  # the audit log: what was written, for which answer
                 self._invalidate()
+            if summary.kind:  # what the prompt asked to be, and where it came from: a reading needs a turn's kind to count
+                session.append("turn_kind", turn=loop.turn, kind=summary.kind, size=summary.size, origin=origin_of(prompt))
             return line
 
         if self.metro_scroll:
@@ -2629,7 +2726,7 @@ class Repl:
             if not text:
                 continue
             try:
-                out = await mcp.call("telegram", "send_telegram", {"text": text, "session": self.rt.session.id})
+                out = await mcp.call("telegram", "send_telegram", {"text": text, "session": self._tg_session()})
             except Exception as e:  # the daemon down: said, never fatal to the turn's end
                 self.printer.note(f"telegram: the answer was not sent — {type(e).__name__}: {e}")
                 continue
@@ -2758,8 +2855,131 @@ class Repl:
         return await _HANDLERS[cmd.name](self, cmd.args)
 
     async def _cmd_exit(self, args: str) -> bool:
+        """`/exit`, `/quit`. In a worktree of this session's own the question comes first (`_worktree_menu`): the
+        prompt stays up with the menu as its box, and the answer ends the session."""
+        return await self._leave()
+
+    async def _leave(self) -> bool:
+        """True when the REPL may end now; False when a worktree's menu was put up and the prompt must stay."""
+        if self.worktree is None or self._worktree_asking:
+            self.exiting = True
+            return True
+        self._worktree_asking = True
+        task = asyncio.ensure_future(self._worktree_menu())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+        return False
+
+    async def _worktree_menu(self) -> None:
+        """`/exit` in a session's own worktree asks first (the user's choice, 2026-12-08): keep it, merge it into the
+        main tree's branch — a fast-forward, only when that tree is clean — or drop it with its branch. Esc, a
+        dismissal, words that name none of them, a terminal nobody can be asked on: kept. The Question tool's menu
+        on a prompt of its own, so the chat is asked too when the inbox is on."""
+        from metro.types import QuestionOption, QuestionSpec, ToolCall, new_id
+
+        wt = self.worktree
+        assert wt is not None
+        try:
+            held = await asyncio.to_thread(worktree_status, wt)
+        except WorktreeError as e:
+            held = f"its state unknown ({e})"
+        spec = QuestionSpec(
+            f"Leave the worktree {wt.branch} — {held}?",
+            [
+                QuestionOption("Keep", "left as it is: resume here, merge or remove it by hand later"),
+                QuestionOption("Merge", "fast-forward the main tree to it, then remove the worktree (only when that tree is clean)"),
+                QuestionOption("Drop", "remove the worktree and delete the branch: what is unmerged in it is lost"),
+            ],
+            "Keep",
+        )
+        answer = await self._ask_question(
+            QuestionRequest(ToolCall(new_id(), "Question", {}), spec, asyncio.get_running_loop().create_future())
+        )
+        how = (answer or "").strip().lower()
+        if how not in ("merge", "drop"):
+            self._say_now(f"worktree kept: {wt.path} · {held}")
+        else:
+            try:
+                self._say_now(await asyncio.to_thread(merge_worktree if how == "merge" else drop_worktree, wt))
+            except WorktreeError as e:
+                self._say_now(f"worktree kept: {e}")
         self.exiting = True
-        return True
+        app = self.pt.app
+        if getattr(app, "is_running", False):
+            app.exit(result=_EXIT)  # as the quit guard ends the prompt
+
+    async def _cmd_worktree(self, args: str) -> bool:
+        """`/worktree [name]`: the rest of the session in a worktree of its own (`metro.worktree`) — a fresh runtime
+        there; the session before stays on disk. `/worktree end keep` says what it holds;
+        `end merge` fast-forwards the main tree's branch to it and removes it; `end drop` removes it and its
+        branch — the last two bring the session back to the main tree."""
+        words = args.split()
+        if words[:1] == ["end"]:
+            return await self._worktree_end(" ".join(words[1:]))
+        if self.worktree is not None:
+            self.printer.message(f"already in a worktree: {self.worktree.path} ({self.worktree.branch})")
+            return False
+        try:
+            wt = await asyncio.to_thread(create_worktree, self.cwd, words[0] if words else None)
+        except WorktreeError as e:
+            self.printer.message(f"/worktree: {e}")
+            return False
+        await self._move_session(
+            wt.path, wt, f"worktree {wt.branch} at {wt.path} · from HEAD: the main tree's uncommitted work stays there"
+        )
+        return False
+
+    async def _worktree_end(self, how: str) -> bool:
+        """`/worktree end keep|merge|drop`: a merge or a drop is git's to refuse (a dirty main tree, a branch gone) —
+        refused, the worktree is kept and the session stays in it."""
+        wt = self.worktree
+        if wt is None:
+            self.printer.message("not in a worktree")
+            return False
+        if how in ("merge", "drop"):
+            try:
+                said = await asyncio.to_thread(merge_worktree if how == "merge" else drop_worktree, wt)
+            except WorktreeError as e:
+                self.printer.message(f"/worktree end {how}: {e} · the worktree is kept")
+                return False
+            await self._move_session(wt.repo, None, said)
+            return False
+        if how not in ("", "keep"):
+            self.printer.message("usage: /worktree end keep|merge|drop")
+            return False
+        try:
+            held = await asyncio.to_thread(worktree_status, wt)
+        except WorktreeError as e:
+            held = f"its state unknown ({e})"
+        self.printer.message(f"worktree kept: {wt.path} · {held}")
+        return False
+
+    async def _move_session(self, cwd: Path, worktree: Worktree | None, said: str) -> None:
+        """The session moves to another working tree — into a worktree of its own, or back to the main one: a fresh
+        runtime there; the session before stays on disk; the status line's tree moves too."""
+        old = self.rt.session.id if self.rt.session.started else None
+        self.cwd, self.worktree = cwd, worktree
+        self.model.cwd = cwd
+        await self._rebuild(build_runtime(self.cfg, cwd, on_activity=self._on_activity), reason="worktree")
+        back = f" (the session before: /resume {old})" if old else ""
+        self.printer.message(f"{said}{back}")
+        self._anchor_head()
+
+    async def _cmd_plan(self, args: str) -> bool:
+        """`/plan`: plan mode (2026-12-08) — the model reads and thinks and changes nothing until it presents a plan
+        with `ExitPlanMode` and the user approves it; the approval returns to the mode plan was entered from.
+        `/plan` again leaves it now. Shift+Tab from plan goes back the same way."""
+        if self.model.mode == "plan":
+            policy = self.rt.loop.permissions
+            self._apply_mode((policy.plan_from if policy is not None else "") or "ask")
+            self.printer.message(f"plan mode off · back in {self.model.mode} mode")
+        else:
+            self._apply_mode("plan")
+            self.printer.message(
+                "plan mode · nothing changes until a plan is approved: the model reads, thinks and presents one "
+                "with `ExitPlanMode` · /plan again leaves it"
+            )
+        return False
 
     async def _cmd_restart(self, args: str) -> bool:
         """Between prompts the loop restarts at once (`run`); behind a turn, when it ends and the
@@ -2803,6 +3023,9 @@ class Repl:
         auto = policy.auto if policy is not None else None
         classifier = f" · classifier {auto.model}" if auto is not None and info["mode"] == "auto" else ""
         self.printer.message(f"mode {info['mode']}{classifier} · session grants: {grants}{prefixes}")
+        scratch = info.get("scratch_paths") or []
+        if scratch:
+            self.printer.message(f"rm / mv inside {', '.join(scratch)} never ask")
         return False
 
     async def _cmd_effort(self, args: str) -> bool:
@@ -2960,11 +3183,11 @@ class Repl:
         if got.error:
             buttons = []  # nothing fetched, ever: no picker
         if not buttons:
-            out = await mcp.call("telegram", "send_telegram", {"text": head, "session": self.rt.session.id})
+            out = await mcp.call("telegram", "send_telegram", {"text": head, "session": self._tg_session()})
             if out.is_error:
                 self.printer.note(f"telegram: the list was not sent — {out.content.strip()}")
             return
-        out = await mcp.call("telegram", "ask_permission", {"text": head, "buttons": buttons, "session": self.rt.session.id})
+        out = await mcp.call("telegram", "ask_permission", {"text": head, "buttons": buttons, "session": self._tg_session()})
         self._telegram_models_msg = out.content.strip() if not out.is_error else ""
 
     def _set_model(self, model: str) -> None:
@@ -2984,7 +3207,7 @@ class Repl:
         if isinstance(skill_tool, SkillTool):
             skill_tool.registry = skills
         self.rt.skills = skills
-        self.rt.loop.system = compose_prompt(self.cfg, self.cwd, skills=skills)
+        self.rt.recompose_prompt()  # the check named too: composed without it, a reload dropped it from the prompt
         self.printer.message("reloaded instructions, memory index and skills (the prompt cache resets)")
         return False
 
@@ -3142,25 +3365,31 @@ class Repl:
         return False
 
     async def _cmd_trust(self, args: str) -> bool:
-        """Mark this directory trusted (`config.trust_file`) and start a session that loads what
-        trust allows: the servers of `<cwd>/.mcp.json` and the project's settings hooks — a cloned
-        repo's own executable config, which no permission mode starts untrusted. The marker lives
-        under metro's home, not here (a repo cannot ship its own trust) and outside `allow_paths`
-        (the model cannot grant it). The session before stays on disk: `/resume <id>`."""
-        if cwd_trusted(self.cwd):
+        """Mark this directory trusted (`config.trust_file`) and load what trust allows into *this*
+        session (`Runtime.load_project_config`): the servers of `<cwd>/.mcp.json`, the project's settings
+        hooks, the declared `check` — a cloned repo's own executable config, which no permission mode
+        starts untrusted. The transcript, the context and the session id stay: the command swapped in a
+        new session until 2026-12-08, and the conversation left the screen (the user: "trust command
+        should not clear the session"). The marker lives under metro's home, not here (a repo cannot
+        ship its own trust) and outside `allow_paths` (the model cannot grant it)."""
+        if self.rt.trusted:  # this session loaded the project's config at its start
             self.printer.message(f"already trusted: {self.cwd}")
             return False
-        old = self.rt.session.id if self.rt.session.started else None
-        trust_file(self.cwd).parent.mkdir(parents=True, exist_ok=True)
-        trust_file(self.cwd).write_text(f"{self.cwd}\n")
+        if not cwd_trusted(self.cwd):
+            trust_file(self.cwd).parent.mkdir(parents=True, exist_ok=True)
+            trust_file(self.cwd).write_text(f"{self.cwd}\n")
         settings = [d / name for d in project_dirs(self.cwd) for name in ("settings.json", "settings.local.json")]
         if not (self.cwd / ".mcp.json").is_file() and not any(p.is_file() for p in settings):
             self.printer.message(f"trusted {self.cwd} (no project config here yet: nothing new to load)")
+            self.rt.trusted = True  # the marker is written: a `.mcp.json` added later is `/mcp reload`'s to connect
             return False
-        await self._rebuild(build_runtime(self.cfg, self.cwd, on_activity=self._on_activity), reason="trust")
-        back = f" (the one before: /resume {old})" if old else ""
-        self.printer.message(f"trusted {self.cwd} · started a new session with the project's config{back}")
-        self._anchor_head()
+        said = await self.rt.load_project_config()
+        self.printer.message(f"trusted {self.cwd} · the project's config is live in this session")
+        for line in said:
+            self.printer.message(f"  {safe_text(line)}")  # server names and paths: external text
+        self._refresh_mcp_status()
+        self.printer.tool_names = frozenset(self.rt.loop.tools.names())
+        self._invalidate()
         return False
 
     def _saved_list(self) -> str:
@@ -3298,6 +3527,7 @@ class Repl:
     async def _swap(self, runtime: Runtime, *, wait_idle: bool, reason: str = "exit") -> None:
         if wait_idle:  # from the prompt loop: let a running drain finish first
             await self._wait_idle()
+        await self._drain_recap()  # a summary in flight belongs to the session ending: its last record, before `session_end` (2026-12-08)
         await self.rt.aclose(reason)
         self.rt = runtime
         self.printer.tool_names = frozenset(self.rt.loop.tools.names())
@@ -3340,6 +3570,8 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "mcp": Repl._cmd_mcp,
     "exit": Repl._cmd_exit,
     "quit": Repl._cmd_exit,
+    "worktree": Repl._cmd_worktree,
+    "plan": Repl._cmd_plan,
     "restart": Repl._cmd_restart,
     "clear": Repl._cmd_clear,
     "usage": Repl._cmd_usage,

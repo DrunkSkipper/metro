@@ -24,6 +24,7 @@ from typing import Any
 from metro import __version__
 from metro.config import Config, expand_vars, metro_dir
 from metro.tools import ToolContext, ToolOutput, truncate
+from metro.types import MAX_IMAGE_B64, ImageBlock
 
 MAX_RESULT_CHARS = 30_000
 
@@ -84,6 +85,28 @@ def sanitize_schema(schema: dict[str, Any] | None) -> dict[str, Any]:
     return out
 
 
+def images_of(content: list[Any]) -> list[ImageBlock]:
+    """The pictures in an MCP result: an image content block, or an embedded resource whose blob is one (a browser
+    server's screenshot) — carried to the model as images (until 2026-12-08 they were dropped: "images arrive in a
+    later phase"); one past `MAX_IMAGE_B64` is left out, and `format_content` names it."""
+    out: list[ImageBlock] = []
+    for block in content:
+        kind = getattr(block, "type", type(block).__name__)
+        data = mime = None
+        if kind == "image":
+            data, mime = getattr(block, "data", None), getattr(block, "mime_type", None)
+        elif hasattr(block, "resource"):
+            res = getattr(block, "resource", None)
+            mime = getattr(res, "mimeType", None) or getattr(res, "mime_type", None)
+            if str(mime or "").startswith("image/"):
+                data = getattr(res, "blob", None)
+        if isinstance(data, (str, bytes)) and isinstance(mime, str) and data:
+            text = data.decode() if isinstance(data, bytes) else data
+            if len(text) <= MAX_IMAGE_B64:
+                out.append(ImageBlock(mime, text, bytes=len(text) * 3 // 4))
+    return out
+
+
 def format_content(content: list[Any], structured: Any) -> str:
     parts: list[str] = []
     for block in content:
@@ -92,7 +115,8 @@ def format_content(content: list[Any], structured: Any) -> str:
             parts.append(str(getattr(block, "text", "")))
         elif kind == "image":
             size = len(getattr(block, "data", "") or "")
-            parts.append(f"[image {getattr(block, 'mime_type', '?')}, {size} bytes base64; images arrive in a later phase]")
+            how = "too large to attach" if size > MAX_IMAGE_B64 else "attached to this result"
+            parts.append(f"[image {getattr(block, 'mime_type', '?')}, {size} bytes base64 — {how}]")
         elif kind == "audio":
             parts.append(f"[audio {getattr(block, 'mime_type', '?')}; audio arrives in a later phase]")
         elif kind in ("resource", "embedded_resource") or hasattr(block, "resource"):
@@ -350,7 +374,7 @@ class MCPManager:
         except Exception as e:
             return ToolOutput(f"{type(e).__name__} calling {server}/{name}: {e}", True)
         content, truncated = truncate(format_content(list(result.content or []), result.structured_content), MAX_RESULT_CHARS)
-        return ToolOutput(content, bool(result.is_error), truncated)
+        return ToolOutput(content, bool(result.is_error), truncated, images=images_of(list(result.content or [])))
 
     async def reload(self, specs: list[ServerSpec]) -> tuple[list[str], list[MCPTool]]:
         """The specs as the config files have them now: the old stack closed, every server connected

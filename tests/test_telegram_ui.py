@@ -87,10 +87,12 @@ class FakeBus(Bus):
     async def pulse(self, seconds: int) -> None:
         self.pulses.append(seconds)
 
-    def push_message(self, text: str, chat: str = CHAT, reply_to: int | None = None) -> None:
+    def push_message(self, text: str, chat: str = CHAT, reply_to: int | None = None, image: dict[str, Any] | None = None) -> None:
         rec: dict[str, Any] = {"kind": "message", "chat_id": chat, "message_id": 1, "text": text, "date": 0}
         if reply_to is not None:
             rec["reply_to"] = reply_to  # what it replies to: the daemon's record carries it
+        if image is not None:
+            rec["image"] = image  # a photo the daemon fetched (`Daemon._photo`)
         self.updates.put_nowait([rec])
 
     def push_callback(self, data: str, chat: str = CHAT) -> None:
@@ -373,6 +375,11 @@ async def test_type_something_awaits_a_typed_reply_and_the_keyboard_still_answer
     await wait_until(lambda: "second answer" in h.bus.texts())
     assert _answers(h)[-1] == ("Bounded", False) and _question_edit(h, 2) == ("❓ Which design?\n→ Bounded", True)
     assert _question_edit(h, 3) == ("❓ Which design?\n→ Bounded", True)  # the reply bar's message too: none is left asking
+    # the loser's answer: a typed reply to a question already answered is said once, never a prompt (2026-12-08)
+    runtimes = len(h.runtimes)
+    h.bus.push_message("too late", reply_to=h.bus.ask_ids[3])
+    await wait_until(lambda: any("already closed" in t for t in h.bus.status))
+    assert len(h.runtimes) == runtimes and _answers(h)[-1] == ("Bounded", False) and "too late" not in "".join(h.bus.texts())
     # a daemon from before the flag: the reply message cannot go out — the question's own is replied to
     h.bus.no_force_reply = True
     h.bus.push_message("then")
@@ -385,6 +392,27 @@ async def test_type_something_awaits_a_typed_reply_and_the_keyboard_still_answer
     state = h.frontend.chats[CHAT]
     assert not state.typing and not state.pending and not state.menus  # nothing left waiting
     assert not any(t.startswith("✗") for t in h.bus.texts())  # the replies were answers: no turn ran on them
+    await h.stop()
+
+
+async def test_a_photo_from_the_chat_is_the_prompt_s_picture(tmp_path: Path) -> None:
+    """A photo sent to the chat (2026-12-08): its caption is the prompt and the picture rides on the prompt's message —
+    the model sees it; without a caption the prompt is `(a photo)`."""
+    import base64
+
+    from metro.types import ImageBlock
+
+    h = await Harness(tmp_path, [Say("a red disc"), Say("a red disc again")]).start()
+    data = base64.b64encode(b"\xff\xd8jpeg-bytes").decode()
+    h.bus.push_message("what is this?", image={"media_type": "image/jpeg", "data": data})
+    await wait_until(lambda: "a red disc" in h.bus.texts())
+    (first,) = [m for m in h.runtimes[0].loop.messages if m.role.value == "user"]
+    assert [type(b).__name__ for b in first.content] == ["TextBlock", "ImageBlock"] and first.text == "what is this?"
+    h.bus.push_message("", image={"media_type": "image/jpeg", "data": data})
+    await wait_until(lambda: "a red disc again" in h.bus.texts())
+    (second,) = [m for m in h.runtimes[0].loop.messages if m.role.value == "user"][1:]
+    assert second.text == "(a photo)" and isinstance(second.content[1], ImageBlock)
+    assert not h.frontend.chats[CHAT].photos  # taken with their words, nothing left waiting
     await h.stop()
 
 
@@ -490,8 +518,9 @@ async def test_a_bare_mode_shows_a_keyboard_and_a_tap_sets_it(tmp_path: Path) ->
             "● ask — every risky call asks",
             "yolo — nothing asks",
             "read-only — only read-only tools run",
+            "plan — read and think; the plan is approved before anything changes",
         ]  # `MODE_LABELS`' order, the current one marked
-        assert [b[1] for b in buttons] == ["mode:auto", "mode:ask", "mode:yolo", "mode:read-only"]
+        assert [b[1] for b in buttons] == ["mode:auto", "mode:ask", "mode:yolo", "mode:read-only", "mode:plan"]
         h.bus.push_callback("mode:yolo")
         await wait_until(lambda: "mode set to yolo" in h.bus.texts())
         assert h.bus.answers[-1] == ("cb1", "yolo")

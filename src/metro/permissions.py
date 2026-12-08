@@ -5,7 +5,9 @@ the risk": a bash allow-prefix must cover *every* shell segment, a deny prefix a
 the inside of `$(...)`/backticks), and a command using constructs a prefix cannot reason about
 (command substitution, backticks, redirection, background jobs, newlines) is never auto-allowed —
 by a configured prefix or by one `a` granted for the session alike; an exact grant is the one
-way around it.
+way around it. Two path rules sit under the prefixes, each on a command whose whole effect is an `rm` /
+`mv`: a plain one on files the session read inside `allow_paths`, and any shape of it — the recursion
+and the globs included — whole inside a `scratch_paths` tree.
 """
 
 from __future__ import annotations
@@ -14,6 +16,7 @@ import fnmatch
 import os
 import re
 from collections.abc import Iterable, Sequence
+from pathlib import Path
 from typing import Any
 
 from metro.auto_mode import AutoModeClassifier
@@ -196,6 +199,77 @@ def always_prefix(command: str) -> str:
     return ""
 
 
+_RM_MV_FLAGS = {
+    "-f",
+    "-i",
+    "-v",
+    "-n",
+    "--force",
+    "--interactive",
+    "--verbose",
+    "--",
+}  # what changes the prompting or the overwrite only: nothing that reaches past the named files
+_GLOB_OR_QUOTE = re.compile(r"""[*?\["'`\\]""")
+
+
+def plain_write_targets(command: str) -> tuple[list[str], bool] | None:
+    """The paths a plain `rm` or `mv` names — `(paths, is_move)`, every shell segment one of the two — or
+    None for any other shape: another command, a flag that reaches past the named files (`-r`, `-rf`), a
+    glob, a quote, anything `complexities` names. What is left is a command whose whole effect is on the
+    files it names, each by its own name; `_plain_writes_allowed` says whether those are the project's."""
+    if complexities(command) or _GLOB_OR_QUOTE.search(command):
+        return None
+    paths: list[str] = []
+    move = False
+    for seg in segments(command):
+        tokens = seg.split()
+        if not tokens or tokens[0] not in ("rm", "mv"):
+            return None
+        move = move or tokens[0] == "mv"
+        named = False
+        for token in tokens[1:]:
+            if not named and token.startswith("-"):
+                if token not in _RM_MV_FLAGS:
+                    return None
+                continue
+            named = True  # the first path — or past `--`: every token is one
+            paths.append(token)
+    return (paths, move) if paths else None
+
+
+_QUOTE_OR_ESCAPE = re.compile(r"""["'`\\]""")
+_RM_RECURSIVE = re.compile(r"-[rRfivn]+\Z")  # rm's short options together: under a scratch root the recursion is the point
+_SCRATCH_TOKEN = re.compile(r"[\w.\-/+@:,*?\[\]]+\Z")  # a plain path or a glob: nothing the shell turns into another path
+
+
+def scratch_write_targets(command: str) -> list[str] | None:
+    """The paths of an `rm` / `mv` that could fall whole inside a scratch tree (`PermissionPolicy.scratch_paths`)
+    — the recursion and the globs allowed there — or None for any other shape: another command, an option
+    that is not rm's or mv's own, a quote or a backslash, a token outside letters, digits, `/`, `.`, `-`, `_`
+    and the glob characters (`$`, `{`, `~` expand into a path the command does not spell), anything
+    `complexities` names. `_scratch_writes_allowed` says whether every path does fall inside one."""
+    if complexities(command) or _QUOTE_OR_ESCAPE.search(command):
+        return None
+    paths: list[str] = []
+    for seg in segments(command):
+        tokens = seg.split()
+        if not tokens or tokens[0] not in ("rm", "mv"):
+            return None
+        named = False
+        for token in tokens[1:]:
+            if not named and token.startswith("-"):
+                if token == "--":
+                    named = True  # past it every token is a path
+                elif token not in _RM_MV_FLAGS and not (tokens[0] == "rm" and _RM_RECURSIVE.match(token)):
+                    return None
+                continue
+            named = True
+            if not _SCRATCH_TOKEN.match(token):
+                return None
+            paths.append(token)
+    return paths or None
+
+
 def _resolved_pattern(pattern: str) -> str:
     """An `allow_paths` pattern is matched against resolved targets, so its literal prefix is
     resolved too: `/tmp/*` is `/private/tmp/*` on macOS, where /tmp is a symlink. A relative
@@ -203,6 +277,11 @@ def _resolved_pattern(pattern: str) -> str:
     first = re.search(r"[*?\[]", pattern)
     head = pattern[: first.start() if first else len(pattern)].rstrip("/")
     return os.path.realpath(head) + pattern[len(head) :] if os.path.isabs(head) else pattern
+
+
+PLAN_NOTE = (
+    "plan mode: nothing changes until your plan is approved — present it with `ExitPlanMode`"  # what a refused call is told (2026-12-08)
+)
 
 
 class PermissionPolicy:
@@ -214,6 +293,7 @@ class PermissionPolicy:
         ask_tools: Sequence[str] = (),
         deny_tools: Sequence[str] = (),
         allow_paths: Sequence[str] = (),
+        scratch_paths: Sequence[str] = (),
         allow_bash: Sequence[str] = (),
         deny_bash: Sequence[str] = (),
         trust: dict[str, str] | None = None,
@@ -223,12 +303,25 @@ class PermissionPolicy:
         self.ask_tools = list(ask_tools)
         self.deny_tools = list(deny_tools)
         self.allow_paths = [_resolved_pattern(os.path.expanduser(p)) for p in allow_paths]
+        self.scratch_paths = list(scratch_paths)  # resolved per decision: a symlinked root is followed as its targets are
         self.allow_bash = list(allow_bash)
         self.deny_bash = list(deny_bash)
         self.trust = dict(trust or {})
         self.session_grants: set[str] = set()
         self.session_allow_bash: list[str] = []  # what `a` granted as prefixes (`always_prefix`)
         self.auto: AutoModeClassifier | None = None  # attached by build_runtime; None = no classifier
+
+    @property
+    def mode(self) -> str:
+        """ask | auto | yolo | read-only | plan. Set like an attribute: entering plan remembers the mode it came
+        from (`plan_from`) — an approval returns to it."""
+        return self._mode
+
+    @mode.setter
+    def mode(self, value: str) -> None:
+        old = getattr(self, "_mode", "")
+        self._mode = value
+        self.plan_from = (old if old != "plan" else getattr(self, "plan_from", "")) if value == "plan" else ""
 
     async def decide_async(self, call: ToolCall, tool: Tool, ctx: ToolContext, request: str = "") -> Decision:
         """Static rules first; in auto mode the remaining "ask" goes to the classifier — whose own
@@ -244,14 +337,14 @@ class PermissionPolicy:
         if isinstance(d, Ask) and self.mode == "auto" and self.auto is not None:
             verdict = await self.auto.classify(call, tool, ctx, request)
             if verdict.decision == "allow":
-                return Allow("auto", verdict.reason)
+                return Allow("auto", verdict.reason, verdict.raw)
             if verdict.decision == "deny":
-                return Deny(f"auto mode: {verdict.reason}" if verdict.reason else "auto mode denied")
-            return Ask(d.preview, verdict.reason)
+                return Deny(f"auto mode: {verdict.reason}" if verdict.reason else "auto mode denied", verdict.raw)
+            return Ask(d.preview, verdict.reason, verdict.raw)
         return d
 
     def decide(self, call: ToolCall, tool: Tool, ctx: ToolContext) -> Decision:
-        if always_asks(tool, call.input) and self.mode != "read-only" and not _name_match(tool.name, self.allow_tools):
+        if always_asks(tool, call.input) and self.mode not in ("read-only", "plan") and not _name_match(tool.name, self.allow_tools):
             # `Git`'s `push`: asks in every mode but read-only (which denies without prompting), under any
             # session grant — publishing is the user's call every time (their rule); only their own explicit
             # `allow_tools` entry stands over it. Before the mode: yolo does not publish for them.
@@ -260,11 +353,15 @@ class PermissionPolicy:
             return Allow("yolo")
         if self.mode == "read-only":
             return Allow("read-only") if read_only_call(tool, call.input) else Deny("read-only mode")
+        if self.mode == "plan":
+            # plan mode (2026-12-08): read and think, change nothing — the way out is `ExitPlanMode`, whose
+            # question the user answers; an approval returns to the mode plan was entered from
+            return Allow("plan") if read_only_call(tool, call.input) else Deny(PLAN_NOTE)
         name = tool.name
         if _name_match(name, self.deny_tools):
             return Deny("denied by rule (tool)")
         if name == "Bash":
-            return self._decide_bash(call)
+            return self._decide_bash(call, ctx)
         if name in ("Write", "Update") and self._path_allowed(call, ctx):
             return Allow("rule")
         if _name_match(name, self.allow_tools):
@@ -279,13 +376,19 @@ class PermissionPolicy:
             return Allow("default")
         return Ask(preview_of(name, call.input))
 
-    def _decide_bash(self, call: ToolCall) -> Decision:
+    def _decide_bash(self, call: ToolCall, ctx: ToolContext) -> Decision:
         raw = str(call.input.get("command", ""))
         command = " ".join(raw.split())
         segs = segments(raw)
         inner = [s for body in substitution_bodies(raw) for s in segments(body)]
         if any(_prefix_match(s, d) for d in self.deny_bash for s in [*segs, *inner]):
             return Deny("denied by rule (bash command matches a deny prefix)")
+        plain = plain_write_targets(raw)
+        if plain is not None and self._plain_writes_allowed(*plain, ctx):
+            return Allow("rule")
+        scratch = scratch_write_targets(raw)
+        if scratch is not None and self._scratch_writes_allowed(scratch, ctx):
+            return Allow("rule")
         simple = not complexities(raw)
         if simple and segs:
             by_rule = [any(_prefix_match(s, a) for a in self.allow_bash) for s in segs]
@@ -303,6 +406,52 @@ class PermissionPolicy:
     def _path_allowed(self, call: ToolCall, ctx: ToolContext) -> bool:
         target, _ = ctx.resolve_write(str(call.input.get("path", "")))
         return target is not None and any(fnmatch.fnmatch(str(target), p) for p in self.allow_paths)
+
+    def _plain_writes_allowed(self, paths: list[str], move: bool, ctx: ToolContext) -> bool:
+        """Every path of a plain `rm` / `mv` is a write the rules let through unasked, as a `Write`'s is
+        (2026-12-08: Bash had no path rule, so every deletion of a scratch file went to the classifier — and
+        was denied): inside `allow_paths`; an existing file, one read this session (or written — the
+        read-before-write guard's own ledger); never a directory or a symlink; a `mv`'s last path may be
+        new, its parent an existing directory. One path outside them and the whole command asks."""
+        resolved = []
+        for path in paths:
+            target, _ = ctx.resolve_write(path)
+            if target is None or not any(fnmatch.fnmatch(str(target), p) for p in self.allow_paths):
+                return False
+            resolved.append(target)
+        for i, target in enumerate(resolved):
+            exists = target.exists() or target.is_symlink()
+            if target.is_symlink() or (target.exists() and not target.is_file()):
+                return False
+            if move and i == len(resolved) - 1 and not exists:
+                if not target.parent.is_dir():
+                    return False
+                continue
+            if not exists or target not in ctx.read_texts:
+                return False
+        return True
+
+    def _scratch_writes_allowed(self, paths: list[str], ctx: ToolContext) -> bool:
+        """Every path of an `rm` / `mv` resolves inside a `scratch_paths` tree — thrown-away ground, where a
+        directory, a recursion and a glob are nothing to ask about (2026-12-08: the plain-write rule covers a
+        single read file, and auto mode went on refusing the `rm` of a scratch script as destructive, session
+        after session; the user: "add explicit permission to modify notes/scratch w/o user permission").
+        Resolved first, so `..`, a symlink leading out or a glob's parent outside asks; one path outside and
+        the whole command asks. A relative entry is under the working directory."""
+        if not self.scratch_paths:
+            return False
+        roots = []
+        for entry in self.scratch_paths:
+            root = Path(entry).expanduser()
+            try:
+                roots.append((root if root.is_absolute() else ctx.root / root).resolve())
+            except OSError:
+                continue  # a loop of symlinks names no tree
+        for path in paths:
+            target, _ = ctx.resolve_write(path)
+            if target is None or not any(target == root or target.is_relative_to(root) for root in roots):
+                return False
+        return True
 
     def _decide_mcp(self, call: ToolCall, tool: Tool) -> Decision:
         # mcp__<server>__<tool>; trust = all -> allow, none -> deny, read_only/None -> by annotation
@@ -349,4 +498,5 @@ class PermissionPolicy:
             "ask_tools": self.ask_tools,
             "deny_tools": self.deny_tools,
             "allow_paths": self.allow_paths,
+            "scratch_paths": self.scratch_paths,
         }

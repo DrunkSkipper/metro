@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from metro.provider.base import Provider
 from metro.tools import Tool, ToolContext
@@ -47,10 +47,14 @@ MAX_ARGS_CHARS = 4000
 MAX_REQUEST_CHARS = 600
 
 
+MAX_RAW_CHARS = 2_000  # the classifier's reply, kept whole up to here: a verdict read back is a verdict explained
+
+
 @dataclass(slots=True)
 class Verdict:
     decision: str  # allow | ask | deny
     reason: str
+    raw: str = field(default="", compare=False)  # the model's reply as it came — the loop records it (`auto_verdict`)
 
 
 class AutoModeClassifier:
@@ -112,16 +116,19 @@ class AutoModeClassifier:
 
 
 def parse_verdict(text: str) -> Verdict:
-    """The first JSON object in the text; anything else is 'ask'."""
+    """The first JSON object in the text; anything else is 'ask'. The reply rides along (`raw`, cut at
+    `MAX_RAW_CHARS`): until 2026-12-08 the record kept only what metro made of it — two wrong explanations
+    of a refusal were argued from that, and no test could be built on a real one."""
+    raw = text[:MAX_RAW_CHARS]
     match = _JSON.search(text)
     if not match:
-        return Verdict("ask", "no verdict")
+        return Verdict("ask", "no verdict", raw)
     try:
         data = json.loads(match.group(0))
     except ValueError:
-        return Verdict("ask", "unparsable verdict")
+        return Verdict("ask", "unparsable verdict", raw)
     decision = str(data.get("decision", "ask")).lower()
     if decision not in ("allow", "ask", "deny"):
-        return Verdict("ask", f"unknown decision {decision!r}")
+        return Verdict("ask", f"unknown decision {decision!r}", raw)
     reason = " ".join(str(data.get("reason", "")).split())[:160]
-    return Verdict(decision, reason or decision)
+    return Verdict(decision, reason or decision, raw)

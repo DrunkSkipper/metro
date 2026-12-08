@@ -689,7 +689,6 @@ async def test_a_stream_that_repeats_itself_ends_the_turn_with_what_came_before_
     `degenerate`, the loop never sent back, nothing more asked of the endpoint."""
     fake = FakeProvider([Say("Looking at it.\n\n" + "I must stop\n" * 8 + "沙拉 salad салат salad")])
     loop = make_loop(fake, tmp_path)
-    loop.degenerate_guard = True  # off by default: on for this
     events = await collect(loop, "go")
     (err,) = [e for e in events if isinstance(e, LoopError)]
     assert err.kind is DegenerateOutput and "'I must stop'" in err.message and "in its text" in err.message
@@ -708,25 +707,141 @@ async def test_a_loop_in_the_thinking_ends_the_turn_and_keeps_no_thinking(tmp_pa
     thinking is never kept, as a cancelled stream's is not."""
     fake = FakeProvider([Say("", think="hm\n" + "I must check this\n" * 8 + "and more")])
     loop = make_loop(fake, tmp_path)
-    loop.degenerate_guard = True
     events = await collect(loop, "go")
     (err,) = [e for e in events if isinstance(e, LoopError)]
     assert err.kind is DegenerateOutput and "in its thinking" in err.message
     assert [m.role for m in loop.messages] == [Role.USER]
+    text_only = make_loop(FakeProvider([Say("", think="hm\n" + "I must check this\n" * 8 + "and more")]), tmp_path)
+    text_only.degenerate_guard = "text"  # the thinking is not looked at: the stream ends as it began
+    events = await collect(text_only, "go")
+    assert not any(isinstance(e, LoopError) for e in events) and text_only.messages[-1].stop_reason is StopReason.END_TURN
 
 
-async def test_the_guard_is_off_unless_switched_on(tmp_path: Path) -> None:
-    """Off by default — no recorded stream ever looped (2026-12-06) — so a looping stream is an
-    ordinary answer, loop and all; switched on, the turn ends."""
+async def test_the_guard_is_on_unless_switched_off(tmp_path: Path) -> None:
+    """On by default (the user's choice, 2026-12-08, on the record: the rules fire on the two runaways, on
+    one real text loop and on seven thoughts of the one session that quoted fixtures) — a looping stream
+    ends the turn; switched off, it is an ordinary answer, loop and all."""
     text = "Looking at it.\n\n" + "I must stop\n" * 8
     loop = make_loop(FakeProvider([Say(text)]), tmp_path)
     events = await collect(loop, "go")
-    assert not any(isinstance(e, LoopError) for e in events)
-    assert loop.messages[-1].text == text and loop.messages[-1].stop_reason is StopReason.END_TURN
-    on = make_loop(FakeProvider([Say(text)]), tmp_path)
-    on.degenerate_guard = True
-    events = await collect(on, "go")
     assert [e.kind for e in events if isinstance(e, LoopError)] == [DegenerateOutput]
+    off = make_loop(FakeProvider([Say(text)]), tmp_path)
+    off.degenerate_guard = "off"
+    events = await collect(off, "go")
+    assert not any(isinstance(e, LoopError) for e in events)
+    assert off.messages[-1].text == text and off.messages[-1].stop_reason is StopReason.END_TURN
+
+
+def test_a_thin_vocabulary_is_a_loop_and_its_start_is_walked_back() -> None:
+    """The runaway of 2026-12-07: 240k chars of the answer rotating a dozen short lines, none twice in a
+    row — the phrase rules see nothing. The last 200 non-blank lines drawing on fewer than 40 distinct ones
+    is a loop: found at the first line of the window and walked back over the loop's own lines before it,
+    never over the sound text (the window's head may still be that). A text that keeps saying new things,
+    or is too short to judge, is not."""
+    from metro.loop import VOCAB_DISTINCT, VOCAB_LINES, thin_vocabulary
+
+    fresh = [(i * 8, f"line {i} of the design") for i in range(400)]
+    assert thin_vocabulary(fresh) == -1 and thin_vocabulary(fresh[: VOCAB_LINES - 1]) == -1
+    loop = [(9000 + 4 * i, ("Go.", "Final.", "End.")[i % 3]) for i in range(VOCAB_LINES)]
+    assert thin_vocabulary(fresh + loop) == 9000  # walked back to where the loop began
+    assert thin_vocabulary([(i, "same") for i in range(VOCAB_LINES)]) == 0
+    assert thin_vocabulary([(i, f"l{i % VOCAB_DISTINCT}") for i in range(VOCAB_LINES)]) == -1  # the limit is not a loop
+    assert thin_vocabulary([(i, f"l{i % (VOCAB_DISTINCT - 1)}") for i in range(VOCAB_LINES)]) == 0
+
+
+async def test_a_text_that_thins_out_ends_the_turn_with_the_sound_part_kept(tmp_path: Path) -> None:
+    """The same through the stream: a `LoopError` of the `DegenerateOutput` kind naming the count, the text
+    up to where the loop began kept with the stop reason `degenerate`, the turn over. Off, it is an
+    ordinary answer, loop and all."""
+    import random
+
+    from metro.loop import VOCAB_LINES, repeating_unit
+
+    sound = "The design is sound.\n\n" + "".join(f"Point {i} stands on its own.\n" for i in range(30))
+    vocabulary = [f"Line {i} of the loop it is." for i in range(30)]
+    rng, previous, cycle = random.Random(7), None, ""
+    for _ in range(VOCAB_LINES + 40):
+        previous = rng.choice([line for line in vocabulary if line != previous])  # never the same line twice in a row
+        cycle += previous + "\n"
+    assert repeating_unit(cycle) == ""  # and so no phrase three times over: the phrase rules see nothing of it
+    loop_text = sound + cycle
+    fake = FakeProvider(
+        [Say(loop_text)],
+    )
+    loop = make_loop(fake, tmp_path)  # the guard on, both channels: the default
+    events = await collect(loop, "go")
+    (err,) = [e for e in events if isinstance(e, LoopError)]
+    assert err.kind is DegenerateOutput and f"last {VOCAB_LINES} lines of its text draw on 30 distinct ones" in err.message
+    kept = loop.messages[-1]
+    assert kept.text.startswith(sound) and len(kept.text) < len(loop_text) - 1000 and kept.stop_reason is StopReason.DEGENERATE
+    assert kept.text.count(vocabulary[0]) < cycle.count(vocabulary[0])  # the loop is what was cut
+    assert len(fake.requests) == 1  # the turn is over: nothing more asked of the endpoint
+    off = make_loop(FakeProvider([Say(loop_text)]), tmp_path)
+    off.degenerate_guard = "off"
+    events = await collect(off, "go")
+    assert not any(isinstance(e, LoopError) for e in events) and off.messages[-1].text == loop_text
+
+
+async def test_a_burst_of_tool_calls_ends_the_turn_with_none_run(tmp_path: Path) -> None:
+    """One response with more tool calls than `max_tool_calls` (2026-12-05: 4,648 in one response; the
+    largest of 10,162 recorded responses otherwise holds 12): the turn ends as a degenerate stream's does —
+    the response's text kept with the stop reason `degenerate` and its own usage, none of its calls run,
+    no results, one `turn_error` record; what it spent is still the turn's. The cap off: the calls run."""
+    from conftest import Calls
+
+    from metro.config import DEFAULT_MAX_TOOL_CALLS as CAP
+    from metro.loop import ToolBurst
+
+    calls = [("echo", {"text": str(i)}) for i in range(CAP + 1)]
+    tool = FakeTool("echo")
+    fake = FakeProvider([Calls(*calls, text="Bursting.")])
+    loop = make_loop(fake, tmp_path, tools=[tool])
+    events = await collect(loop, "hi")
+    (err,) = [e for e in events if isinstance(e, LoopError)]
+    assert err.kind is ToolBurst and f"{CAP + 1} tool calls in one response (more than {CAP})" in err.message
+    assert tool.calls == [] and len(fake.requests) == 1
+    kept = loop.messages[-1]
+    assert kept.text == "Bursting." and kept.stop_reason is StopReason.DEGENERATE and kept.usage.output_tokens == 5
+    assert [m.role for m in loop.messages] == [Role.USER, Role.ASSISTANT] and assert_pairing(loop.messages) is None
+    assert finished(events).usage.output_tokens == 5
+    errors = [r for r in read_records(loop.session.path) if r["type"] == "turn_error"]
+    assert len(errors) == 1 and "none run" in errors[0]["message"]
+    loose = FakeTool("echo")
+    uncapped = make_loop(FakeProvider([Calls(*calls, text="Bursting."), Say("done")]), tmp_path, tools=[loose])
+    uncapped.max_tool_calls = 0
+    events = await collect(uncapped, "hi")
+    assert not any(isinstance(e, LoopError) for e in events) and len(loose.calls) == CAP + 1 and assert_pairing(uncapped.messages) is None
+
+
+async def test_the_project_s_check_is_recorded_as_one(tmp_path: Path) -> None:
+    """A tool that says its call was the project's check (`ToolOutput.kind` — the tool's word; the loop never
+    reads a name): a `check` record beside the `tool_result`'s — passed or failed, how long — a new record
+    type, nothing existing reshaped. A tool that says nothing leaves none."""
+    from dataclasses import replace
+
+    from conftest import Call, FakeTool
+
+    from metro.types import ToolOutput
+
+    class Lint(FakeTool):
+        def __init__(self) -> None:
+            super().__init__("Lint")
+            self.runs = 0
+
+        async def run(self, args: dict[str, object], ctx: object) -> ToolOutput:
+            self.runs += 1
+            out = replace(await super().run(args, ctx), content="ok" if self.runs == 1 else "boom", is_error=self.runs > 1)  # type: ignore[arg-type]
+            return replace(out, kind="check")
+
+    loop = make_loop(FakeProvider([Call("Lint", {"text": "a"}), Call("Lint", {"text": "b"}), Say("done")]), tmp_path, tools=[Lint()])
+    await collect(loop, "go")
+    records = read_records(loop.session.path)
+    checks = [r for r in records if r["type"] == "check"]
+    assert [(c["turn"], c["ok"]) for c in checks] == [(1, True), (1, False)] and all(c["duration_ms"] >= 0 for c in checks)
+    assert checks[0]["tool_use_id"] != checks[1]["tool_use_id"] and len([r for r in records if r["type"] == "tool_result"]) == 2
+    plain = make_loop(FakeProvider([Call("echo", {"text": "a"}), Say("done")]), tmp_path, tools=[FakeTool("echo")])
+    await collect(plain, "go")
+    assert not [r for r in read_records(plain.session.path) if r["type"] == "check"]
 
 
 async def test_a_repeat_that_stops_on_its_own_is_an_answer(tmp_path: Path) -> None:
