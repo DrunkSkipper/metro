@@ -11,6 +11,7 @@
     uv run python tests/fixtures/_pty.py --restart [WIDTH HEIGHT]  # a turn changes "the sources": the REPL restarts itself (80x24)
     uv run python tests/fixtures/_pty.py --inject [WIDTH HEIGHT]  # a prompt during a turn (80x14)
     uv run python tests/fixtures/_pty.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
+    uv run python tests/fixtures/_pty.py --btw-ask [WIDTH HEIGHT]  # an ask under the /btw box closes it (80x18)
     uv run python tests/fixtures/_pty.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
     uv run python tests/fixtures/_pty.py --trust [WIDTH HEIGHT]  # `/trust` keeps the transcript on screen (80x18)
     uv run python tests/fixtures/_pty.py --tg [WIDTH HEIGHT]  # Ctrl-G, `/tg` with no daemon to mirror into (80x10)
@@ -184,12 +185,16 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         # `/trust` after a turn: the work dir's own `.metro/settings.json` (the parent's: a Stop hook and a
         # `check`) loads into the running session, and the turn before stays in the window
         script = [c.Say("kept **on screen**")]
+    if mode == "btw-ask":
+        # `/btw` beside a turn whose next call asks (ask mode): the answer's box is open when the ask
+        # arrives and must close for it — its swallow-all ate the y/n/a (the /btw sweep, A1)
+        script = [c.Call("Slow", {"text": "wait"}), c.Say("side answer"), c.Call("Noisy", {"text": "bang"}), c.Say("turn done")]
     sources = Path(cwd).parent / "src"  # `restart`: a stand-in for metro's package, so the real tree is never touched
     if mode in ("restart", "restart-typed"):
         # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
         # exec'd command being this fixture's `resume` child over the same session, at the same scroll
         script = [c.Call("Bash", {"command": f"mkdir -p {sources} && touch {sources}/new.py"}), c.Say("done")]
-    cfg = Config(permission_mode="yolo", no_mcp=True, scroll=scroll)
+    cfg = Config(permission_mode="ask" if mode == "btw-ask" else "yolo", no_mcp=True, scroll=scroll)
     work = Path(cwd)
     if mode in ("resume", "resume-answers"):
         # `metro --resume`'s path: the transcript-mode run's session (the same METRO_DIR), loaded into
@@ -204,6 +209,9 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
 
         return asyncio.run(resumed())
     rt = build_runtime(cfg, work, provider=c.FakeProvider(script))
+    if mode == "btw-ask":
+        rt.loop.tools.add(c.FakeTool("Slow", is_read_only=True, delay=2.0))  # the window the scenario types /btw into
+        rt.loop.tools.add(c.FakeTool("Noisy"))  # asks in ask mode
     if mode == "thinking":  # the deltas 80 ms apart: a thought that streams for a couple of seconds
 
         class Slow(c.FakeProvider):
@@ -531,8 +539,9 @@ def run_question(width: int = 80, height: int = 16, *, timeout: float = 60.0) ->
     """The Question tool's menu over the real prompt (`child(mode="question")`: five turns, a question
     each). The box is rows of the block above the input; a digit picks and Enter takes the option, text
     typed on the line and Enter is the answer, Esc skips, `0` + Enter takes `Type something` and a digit
-    goes to the line, a `/btw` on the line runs as a command beside the question. Snapshots: `asked`,
-    `picked`, `typed`, `line`, `done` (the last answer and every result row)."""
+    goes to the line, a `/btw` on the line runs as a command beside the question — and its answer's box
+    waits for the question to be answered (`side` says so, `shown` is the box). Snapshots: `asked`,
+    `picked`, `typed`, `line`, `side`, `shown`, `done` (the last answer and every result row)."""
     t = _Pty(width, height, mode="question")
     t.settle = 0.1  # every wait here is under a turn: the block redraws every 0.25 s, so no 0.4 s of silence ever comes
     try:
@@ -569,12 +578,16 @@ def run_question(width: int = 80, height: int = 16, *, timeout: float = 60.0) ->
         t.type("go")
         t.wait("asked fifth", "esc skip", timeout=timeout)
         t.type("/btw side")  # a command on the line is not the answer: the side question runs beside the turn
-        t.wait("side", "side answer", timeout=timeout)
-        t.key(b"\x1b")  # Esc closes the /btw box; the question under it is still open
+        # its answer is held while the question waits — the box would swallow the keys that answer it
+        t.wait("side", "shown when the waiting ask is answered", timeout=timeout)
+        assert not any("╭─ btw" in str(row) for row in t.screen.display), "the /btw box is open over the waiting question"
         t.wait("question again", "esc skip", timeout=timeout)
         t.raw("after the side question")
         t.key(b"\r")
         t.gone("fifth sent", "enter send", timeout=timeout)
+        t.wait("shown", "╭─ btw", timeout=timeout)  # answered: the held answer's box
+        t.key(b"\x1b")  # Esc closes it
+        t.gone("closed", "╭─ btw", timeout=timeout)
         t.wait("done", "answer 5", timeout=timeout, settle=0.4)
         t.type("/exit")
         code = t.close()
@@ -1211,6 +1224,34 @@ def run_metro_trust(width: int = 80, height: int = 18, *, timeout: float = 60.0)
     return t.shots
 
 
+def run_btw_ask(width: int = 80, height: int = 18, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """A permission ask arriving under an open `/btw` box (`child(mode="btw-ask")`: the turn's first call
+    is slow and read-only, its second asks in ask mode). `/btw` beside the slow call opens the answer's
+    box by itself (`box`); the ask then closes it — the question row shows with no frame over the block
+    (`asked`) — and `y` answers (`done`: the call's result, the turn's answer). Until 2026-12-09 the box's
+    swallow-all ate the y/n/a and the turn stalled until it was closed (the `/btw` sweep, A1)."""
+    t = _Pty(width, height, mode="btw-ask")
+    t.settle = 0.1  # every wait here is under a turn: the block redraws every 0.25 s
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("run")
+        t.wait("slow", "● Slow", timeout=timeout)
+        t.type("/btw quick one")
+        t.wait("box", "╭─ btw", timeout=timeout)
+        t.wait("asked", "Allow? [y]es [n]o", timeout=timeout)
+        assert not any("╭─ btw" in str(row) for row in t.screen.display), "the /btw box is still up over the ask"
+        t.key(b"y")
+        t.wait("done", "turn done", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
 def run_metro_tg(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """Ctrl-G (`/tg`'s key) over the real one, vim mode included, in the suite's world of no daemon: the row
     says there is no inbox to mirror into and the prompt stays live. The footer names no `tg`: it appears
@@ -1457,6 +1498,10 @@ def main(argv: list[str]) -> int:
         r = run_wheel(width, height)
         print(f"=== mouse reporting asked: {r['mouse_asked']} ===")
         for label, screen in r["shots"].items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] == ["--btw-ask"]:
+        for label, screen in run_btw_ask(int(argv[1]) if len(argv) > 1 else 80, int(argv[2]) if len(argv) > 2 else 18).items():
             print(dump(screen, label))
         return 0
     if argv[:1] == ["--tg"]:

@@ -457,8 +457,8 @@ class Printer:
 
     def block(self, text: str) -> None:
         """A finished assistant message as markdown — the live buffer's path, for text that did
-        not stream through it (`side_answer`). Under `silent` the conversation window renders the
-        message from the list: nothing to do."""
+        not stream through it (a compaction's summary, a block the window renders again). Under
+        `silent` the conversation window renders the message from the list: nothing to do."""
         if self.silent or not text.strip():
             return
         self._newline()
@@ -467,26 +467,6 @@ class Printer:
         else:
             self._write(text.rstrip("\n") + "\n")
         self._at_line_start = True
-
-    def side_answer(self, text: str, ev: TurnFinished, seconds: float, error: str | None = None) -> None:
-        """A side question answered beside a running turn: dim `btw` header, the answer as one
-        block (it was not streamed — the live buffer is the turn's), the usage line under the
-        same marker. Counted lines like any other: a ● recoloured later reprints the block."""
-        if self.silent:
-            self._keep("  btw", dim=True)
-            self._keep(
-                f"  ✗ {safe_text(error)}" if error is not None else safe_text(text),
-                dim=error is not None,
-                kind=ERROR if error is not None else "",
-            )
-            self._keep(f"  btw · {self._usage_line(ev, seconds)}", dim=True)
-            return
-        self._line(self._c(self.theme.dim_code, "  btw"))
-        if error is not None:
-            self._line(self._c(self.theme.error_code, f"  ✗ {safe_text(error)}"))
-        else:
-            self.block(safe_text(text))
-        self._line(self._c(self.theme.dim_code, f"  btw · {self._usage_line(ev, seconds)}"))
 
     @property
     def calls_in_flight(self) -> bool:

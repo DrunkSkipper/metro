@@ -43,6 +43,7 @@ COMMANDS = (
     "theme",
     "agents",
     "btw",
+    "oneshot",
     "save",
     "hooks",
     "trust",
@@ -65,6 +66,7 @@ ARG_HINTS = {
     "theme": " [name]",
     "worktree": " [name|end keep|merge|drop]",
     "btw": " <question>",
+    "oneshot": " <question>",
 }
 
 
@@ -94,6 +96,7 @@ COMMAND_HELP = {
     "theme": "show or set the colour theme (for this session)",
     "agents": "the running sub-agents: select one, see its history, pause or cancel it (Ctrl-A, or ↓ on an empty prompt)",
     "btw": "ask a side question outside the session, nothing kept",
+    "oneshot": "a side question outside the session, as /btw — the chat's name for it",
     "save": "save the context here under a name (/resume <name> goes back to it)",
     "hooks": "the lifecycle hooks configured, per event",
     "trust": "trust this directory: its .mcp.json servers, project hooks and check load into this session",

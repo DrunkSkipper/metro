@@ -89,7 +89,8 @@ def test_the_question_menu_is_rows_above_the_line_and_the_line_its_answer_field(
     of the block right above the input — the sentence, `●` on the default, the pick in reverse video — a
     digit picks and Enter takes the option; letters typed go to the line and Enter sends them; Esc with
     nothing typed skips; `0` + Enter takes `Type something` and a digit goes to the line; a `/btw` on
-    the line is a command still. Each result sits under its call, under the options it chose between."""
+    the line is a command still — and its answer's box waits for the question to be answered (a modal over
+    the menu would swallow its keys). Each result sits under its call, under the options it chose between."""
     shots: dict[str, Any] = _fixture().run_question(90, 22)
 
     def rows(shot: Any) -> list[str]:
@@ -116,8 +117,13 @@ def test_the_question_menu_is_rows_above_the_line_and_the_line_its_answer_field(
     assert "› my own words" in rows(shots["typed"])  # noqa: RUF001 — the prompt glyph; the line under the box is the answer field
     assert "enter send" in box(shots["line"])[7]  # `Type something` chosen: the hint says the line is the answer
     assert "› 42" in rows(shots["typed digit"])  # noqa: RUF001 — the prompt glyph; a digit went to the line, not the pick
-    assert "side answer" in "\n".join(rows(shots["side"]))  # a /btw on the line ran beside the question
-    assert "esc skip" in "\n".join(rows(shots["question again"]))  # …which stayed open under the /btw box
+    side = rows(shots["side"])
+    assert "btw answered — shown when the waiting ask is answered" in "\n".join(side)  # a /btw on the line ran beside the question…
+    assert "side answer" not in "\n".join(side) and "esc skip" in "\n".join(side)  # …and its box waited: the question stayed answerable
+    assert "esc skip" in "\n".join(rows(shots["question again"]))  # still open under the typed answer
+    shown = box(shots["shown"])
+    assert shown and shown[0].startswith("╭─ btw ") and "side answer" in shown  # answered: the held answer's box
+    assert not box(shots["closed"])  # Esc closes it
     first = rows(shots["first"])
     call = first.index("● Question (Which design?)")
     assert first[call + 1 : call + 4] == [
@@ -511,6 +517,26 @@ def test_trust_loads_the_project_s_config_and_keeps_the_turn_on_screen() -> None
     assert said.startswith("trusted ") and " · the project's config is live in this session" in said
     assert "hooks: loaded " in said and "/.metro/settings.json" in said and "check: true" in said
     assert "not trusted" not in " ".join(again) and "already trusted: " in " ".join(again)
+
+
+@pytest.mark.slow
+def test_an_ask_arriving_under_the_btw_box_closes_it_and_y_answers() -> None:
+    """A permission ask arriving under an open `/btw` box (`child(mode="btw-ask")`: the turn's first call is
+    slow and read-only, its second asks). The box is modal — its swallow-all is the last of a key's
+    matches — so until 2026-12-09 it ate the `y`/`n`/`a` and the turn stalled until it was closed (the
+    `/btw` sweep, A1). Now the ask closes it: the question row shows with no frame over the block, and
+    `y` answers (`done`)."""
+    shots = _fixture().run_btw_ask(80, 18)
+
+    def frame(shot: Any) -> list[str]:
+        return [r.strip() for r in _rows(shot) if r.strip().startswith(("╭─", "│", "╰"))]
+
+    opened = frame(shots["box"])
+    assert opened and opened[0].startswith("╭─ btw ") and any("side answer" in r for r in opened)  # open by itself
+    assert not frame(shots["asked"])  # closed for the ask
+    assert any("Allow? [y]es [n]o" in r for r in _rows(shots["asked"]))
+    done = _rows(shots["done"])
+    assert "turn done" in done and any(r.startswith("⎿ ok") for r in done)  # `y` answered: the call ran
 
 
 @pytest.mark.slow

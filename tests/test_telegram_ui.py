@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from conftest import Call, Fail, FakeProvider, FakeTool, Say, retryable
+from conftest import Call, Fail, FakeProvider, FakeTool, Hold, Say, retryable
 
 from metro.app import Runtime, build_runtime
 from metro.config import Config
@@ -650,6 +650,27 @@ async def test_oneshot_answers_outside_the_session_and_keeps_nothing(tmp_path: P
         h.bus.push_message("/oneshot")
         await wait_until(lambda: any("usage: /oneshot" in t for t in h.bus.texts()))
         assert "never" not in h.bus.texts()
+    finally:
+        await h.stop()
+
+
+async def test_a_stopped_oneshot_posts_its_partial_answer_marked_cancelled(tmp_path: Path) -> None:
+    """`/stop` during `/oneshot`: the cancel is caught inside `loop.ask`, which ends as a turn does —
+    `TurnFinished(cancelled)` — and `collect_ask` hands the outcome on. So the chat gets the partial
+    answer under `⏹ cancelled`, never as a whole one with a bare `✅` (the `/btw` sweep, A4: the client's
+    own collector ignored the cancel; 2026-12-09)."""
+    hold = Hold("partial answer")
+    h = await Harness(tmp_path, [Say("first"), hold]).start()
+    try:
+        h.bus.push_message("hi")
+        await wait_until(lambda: "first" in h.bus.texts())
+        h.bus.push_message("/oneshot slow one")
+        await wait_until(lambda: hold.holding.is_set())
+        h.bus.push_message("/stop")
+        await wait_until(lambda: "✗ cancelled" in h.bus.texts())
+        assert "partial answer" in h.bus.texts()
+        closing = [t for _, t in h.bus.edits]
+        assert "✅ oneshot · ⏹ cancelled" in closing and "✅ oneshot" not in closing
     finally:
         await h.stop()
 

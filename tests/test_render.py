@@ -171,31 +171,6 @@ async def test_uncommitted_thinking_ends_when_the_calls_start() -> None:
     assert p.uncommitted_thinking == "" and p.thinking_all == "I will run ls"  # the pane keeps it
 
 
-async def test_side_answer_is_counted_like_any_line() -> None:
-    """A side answer beside a turn prints even while a ● is open: its rows go through `_write`
-    (`_rows` exact, `_since` holds them), so the ●'s recolour reprints the block instead of
-    erasing it. Header, the answer as markdown and the usage line under `btw`, timed by the
-    caller; nothing of the turn's is touched — its live buffer stays."""
-    out = io.StringIO()
-    p = Printer(out=out, color=True)
-    assert not p.calls_in_flight
-    await p.handle(TurnStarted(1))
-    await p.handle(ToolCallStarted("1", "Bash", {}, "sleep 2"))
-    await p.handle(TextDelta("live"))  # the turn's buffer, not the side answer's
-    assert p.calls_in_flight
-    done = TurnFinished(StopReason.END_TURN, Usage(input_tokens=150, output_tokens=5), 0.0, 1, False, 155)
-    rows = p._rows
-    p.side_answer("**side** answer", done, 1.8)  # printed under the open ●
-    assert p._rows - rows == 3  # header, one markdown row, the usage line — every one counted
-    text = out.getvalue()
-    assert text.count("  btw\x1b[0m\n") == 1 and p.calls_in_flight  # the header, once
-    await p.handle(ToolCallFinished("1", "Bash", False, "", 2000.0, False))  # the ● is recoloured
-    after = out.getvalue()
-    assert after.count("  btw\x1b[0m\n") == 2 and after.count("side answer") == 2
-    assert "**" not in text and "1.8s" in text  # markdown; the caller's timing, not the turn's
-    assert p.live_text == "live"
-
-
 async def test_thinking_hidden_entirely_when_disabled() -> None:
     out = io.StringIO()
     p = Printer(out=out, color=True, show_thinking=False, thinking="expanded")
@@ -638,7 +613,7 @@ async def test_clear_screen_scrolls_the_page_into_the_scrollback_and_restarts_th
 async def test_a_silent_printer_writes_nothing_and_keeps_metro_s_own_rows() -> None:
     """`scroll = metro`: the turn's rows — the prompt echo, a call, its result, the answer — are the
     conversation window's to render from the message list: nothing reaches the stream and none of
-    them is kept. The banner, a note, a hook notice, a `! command`'s output and a `btw` answer are
+    them is kept. The banner, a note, a hook notice and a `! command`'s output are
     not in the list: kept in `lines`, plainly (no SGR), in order, a note dim."""
     out = io.StringIO()
     p = Printer(out=out, color=True, silent=True)
@@ -652,7 +627,6 @@ async def test_a_silent_printer_writes_nothing_and_keeps_metro_s_own_rows() -> N
     await p.handle(TurnFinished(StopReason.END_TURN, Usage(input_tokens=10, output_tokens=2), 0.0, 1, False, 12))
     await p.handle(HookNotice("hook says hi"))
     p.shell_result("first\nsecond\n", is_error=False, duration_ms=12.0, truncated=False)
-    p.side_answer("side answer", END, 0.5)
     assert out.getvalue() == "" and p.live_text == ""  # the turn's end hands the text to the message list
     assert [(row[0], row[1]) for row in p.lines[:6]] == [  # a Printer alone has no `at`: every row is -1, a head or tail note
         ("metro 0.1.0 · glm", False),
@@ -663,7 +637,6 @@ async def test_a_silent_printer_writes_nothing_and_keeps_metro_s_own_rows() -> N
         ("    0.0s", True),
     ]
     assert p.lines[2][3] == "warn" and p.lines[0][3] == ""  # the hook row keeps its kind: the window paints it warn; the banner has none
-    assert [row[0] for row in p.lines[6:8]] == ["  btw", "side answer"] and p.lines[8][0].startswith("  btw · ")
     # not silent: the same rows go to the stream, nothing is kept
     plain = Printer(out=out, color=False)
     plain.note("a note")

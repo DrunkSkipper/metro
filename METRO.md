@@ -489,7 +489,8 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   the daemon's (`help_text`, and `setMyCommands` at its start — both from the one `BOT_COMMANDS`
   table, the instance's commands listed too, per chat: `scope: chat` + each known `chat_id`, a newly
   remembered chat's at once, `Daemon.note_user`). `/oneshot <q>` is the front-end's: `loop.ask`, on
-  `turn_task` so `/stop` cancels it, nothing kept. A bare `/mode` is an inline keyboard over the
+  `turn_task` so `/stop` cancels it — a stopped one posts its partial answer `⏹ cancelled` — nothing kept; a
+  REPL session takes `/oneshot` as `/btw`. A bare `/mode` is an inline keyboard over the
   four modes (the tap a `mode:<name>` callback, `_set_mode` applies it mid-turn too). Every way a
   chat leaves a runtime is `aclose(reason=…)` (`/new`, `/cd`, `/resume`, shutdown — the cancelled
   turns awaited first); the front-end's `pulse` sleeps through `_real_sleep` (bound before a test's
@@ -679,6 +680,15 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   never moves the conversation window. `/btw` is `AgentLoop.ask` — the session prompt plus
   `SIDE_QUESTION_PROMPT`, no tools, nothing recorded; its answer goes to the chat when the question
   came from there or the mirror is on (`_reply_goes_to_chat("btw")`).
+  **The box is a side view too, never a liability** (`_btw_yield`, `_show_btw`): an ask or a Question
+  about to wait closes it — its swallow-all is the last of a key's matches, and over a waiting ask it ate
+  the `y`/`n`/`a` — and an answer that ends under a waiting ask is held (a row says so) and shown when
+  the ask is answered. **`AgentLoop.collect_ask` is the one collector** (`AskResult`: the text as
+  streamed, the error, the `TurnFinished`, the seconds; `failure` is the error or `cancelled`): the
+  REPL's two paths and the headless client's `/oneshot` go through it, and no frontend writes its own
+  loop over `ask`. The spend is the side questions' own (`loop.side_usage`, `side_questions` — `/usage`
+  shows it apart from the turns'; no record). `/oneshot <question>` is `/btw` in a REPL session.
+  `Popups` is one state (`current`, `index`): `effort`, `agents`, `btw` are views over it.
   Inputs during a turn: a prompt or skill *joins* the turn (`_inject` → `AgentLoop.inject`); a slash
   command queues (`_enqueue`, silent: the toolbar's `N queued`) and `_drain` runs it in order — `_run_input(drain=…)` is the single dispatcher.
   Typing `/` completes (`completion.py`: the list is `COMPLETION_ROWS` painted rows of the input

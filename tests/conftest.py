@@ -313,8 +313,8 @@ class ReplDriver:
     async def run_input(self, text: str) -> bool:
         return await self.repl._run_input(text, drain=False)
 
-    async def answer(self, value: str) -> None:
-        await self.repl._answer(value)
+    def answer(self, value: str) -> None:
+        self.repl._answer(value)  # sync, as the y/n/a binding's handler is
 
     def move_question(self, delta: int) -> None:
         self.repl._question_move(delta)

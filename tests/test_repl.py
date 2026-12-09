@@ -625,6 +625,17 @@ def test_popups_exclude_each_other(tmp_path: Path) -> None:
     repl = ScriptedRepl(Config(), tmp_path, script=[], out=out, history=None)
     repl.effort_pick = 2  # what the slider test does to prove a binding's filter: the pick is the popup's state
     assert repl.popups.effort == 2 and not repl.popups.none_open
+    # the three names are one state (2026-12-09): a write through any of them is the one popup's
+    popups.open_btw()
+    assert popups.btw and popups.effort is None and popups.agents is None and not popups.none_open
+    popups.effort = None  # closing what is not open closes nothing
+    assert popups.btw
+    popups.effort = 3
+    assert not popups.btw and popups.effort == 3
+    popups.btw = True
+    assert popups.effort is None and popups.btw
+    popups.btw = False
+    assert popups.none_open
 
 
 async def test_compact_is_cancel_safe_and_refreshes_ctx(tmp_path: Path) -> None:
@@ -2210,6 +2221,114 @@ async def test_btw_beside_the_turn_leaves_the_toolbar_to_it(tmp_path: Path) -> N
     assert repl._prompt_message()[1] == (repl.theme.pt_style("dim"), " · ↓ 100 · ↑ 5")
     gate.set()
     await repl._wait_idle()
+
+
+async def test_an_ask_arriving_under_the_btw_box_closes_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The `/btw` box is a modal: its swallow-all is the last of a key's matches, so over a waiting
+    permission ask it ate the `y`/`n`/`a` and the turn stalled until the box was closed (the `/btw`
+    sweep, A1; the pty scenario is the proof over the real keys). An ask that arrives under an open
+    box closes it, and nothing is held — the answer is gone, as after Esc."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    gate = asyncio.Event()
+    slow, noisy = FakeTool("Slow", is_read_only=True, block=gate), FakeTool("Noisy")
+    fake = FakeProvider([Call("Slow", {"text": "wait"}), Say("side answer"), Call("Noisy", {"text": "bang"}), Say("done")])
+    cfg = replace(Config(), no_hooks=True, permission_mode="ask")
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.loop.tools.add(slow)
+    rt.loop.tools.add(noisy)
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    d = driver(repl)
+    try:
+        d.start_turn("go")
+        async with asyncio.timeout(5):
+            while not slow.calls:  # noqa: ASYNC110 — the turn's first call is under way: its request is spent
+                await asyncio.sleep(0.01)
+        await d.submit_during_turn("/btw quick one")
+        async with asyncio.timeout(5):
+            while not repl.popups.btw:  # noqa: ASYNC110 — the side answer's box, open by itself
+                await asyncio.sleep(0.01)
+        assert btw_text(repl) == "side answer"
+        gate.set()
+        async with asyncio.timeout(5):
+            while repl.pending is None:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert not repl.popups.btw and not repl.btw_deferred  # closed for the ask, nothing held
+        d.answer("y")  # the key the box would have swallowed
+        await d.wait_idle()
+        async with asyncio.timeout(5):
+            while repl.turn_task is None or not repl.turn_task.done():  # noqa: ASYNC110 — a failed wait must fail, never hang
+                await asyncio.sleep(0.01)
+        assert noisy.calls == [{"text": "bang"}] and "done" in repl.out.getvalue()
+    finally:
+        await repl.rt.aclose()
+
+
+async def test_a_side_answer_ending_under_a_waiting_question_is_shown_when_it_is_answered(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The other way round: a `/btw` typed while a Question waits. Its answer's box must not open over
+    the menu (the same swallowed keys), so the answer is held — a row says so — and its box opens when
+    the question is answered (`_btw_show_deferred`)."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Call("Question", SPEC), Say("side answer"), Say("the answer")]))
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    d = driver(repl)
+    try:
+        d.start_turn("go")
+        req = await _asked(repl)
+        await d.submit_during_turn("/btw side")
+        async with asyncio.timeout(5):
+            while not repl.btw_deferred:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert not repl.popups.btw and repl.question is req  # held: the menu's keys are its own
+        assert "shown when the waiting ask is answered" in repl.out.getvalue()
+        d.choose_question()  # Enter
+        assert req.future.result() == "Unbounded"
+        await d.wait_idle()
+        assert repl.popups.btw and not repl.btw_deferred  # the question's `finally` showed the held answer
+        assert btw_text(repl) == "side answer"
+        assert [b.content for b in _results(repl)] == ["Unbounded"]
+    finally:
+        await repl.rt.aclose()
+
+
+async def test_oneshot_is_the_chat_s_name_for_a_side_question(tmp_path: Path) -> None:
+    """`/oneshot <question>` runs as `/btw` in a REPL session. The bot's command menu advertises it as
+    "ask outside the session; nothing is kept", but only the headless client ran it: here the words
+    went to the model as a prompt, tools and transcript and all (the `/btw` sweep, A3; 2026-12-09)."""
+    fake = FakeProvider([Say("four")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    d = driver(repl)
+    await d.run_input("/oneshot two plus two")
+    await d.wait_idle()
+    assert btw_text(repl) == "four" and rt.loop.messages == [] and "  oneshot · " in repl.out.getvalue()
+    assert len(fake.requests) == 1 and fake.requests[0]["tools"] == []  # a side question: no tools
+    await d.run_input("/oneshot")
+    assert "usage: /oneshot <question>" in repl.out.getvalue()
+
+
+async def test_usage_shows_the_side_questions_apart_from_the_turns(tmp_path: Path) -> None:
+    """A side question is the whole system prompt each, and was in no total. The loop keeps the side
+    questions' spend apart (`side_usage`) and `/usage` shows it under the turns' line, which it does not
+    move (the `/btw` sweep, A2; the user's choice: no record in the session file)."""
+    fake = FakeProvider([Say("one"), Say("side"), Say("side again")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    d = driver(repl)
+    d.start_turn("hello")
+    await d.wait_idle()
+    await d.run_input("/usage")
+    assert "turns 1 · in 150 · out 5" in repl.out.getvalue() and "side questions" not in repl.out.getvalue()
+    for question in ("quick", "another"):
+        await d.run_input(f"/btw {question}")
+        await d.wait_idle()
+    repl.out.seek(0)
+    repl.out.truncate()
+    await d.run_input("/usage")
+    said = repl.out.getvalue()
+    assert "turns 1 · in 150 · out 5" in said  # the turns' line, as it was
+    assert "side questions 2 · in 300 · out 10 · cache 100" in said and "not in the turns' totals" in said
 
 
 async def test_btw_reports_a_broken_stream_as_a_line(tmp_path: Path) -> None:

@@ -666,32 +666,27 @@ class TelegramFrontend:
             await _real_sleep(PULSE_EVERY_S)
 
     async def _oneshot(self, state: ChatState, rt: Runtime, question: str) -> None:
-        """A side question outside the session: `loop.ask` — no tools, no transcript, nothing recorded.
-        Rendered like a turn (the status post, the answer, the closing line), through the same
-        cancel path: a `/stop` during it cancels `turn_task`."""
+        """A side question outside the session: `loop.ask`, drained by `collect_ask` — no tools, no
+        transcript, nothing recorded. Rendered like a turn (the status post, the answer, the closing
+        line), through the same cancel path: a `/stop` during it cancels `turn_task` — and the cancel is
+        caught inside `ask`, which ends as a turn does, `TurnFinished(cancelled)` — so a stopped
+        question posts its partial answer marked `⏹ cancelled`, never as a whole one."""
         model = state.model
         assert model is not None
         loop = rt.loop
         model.set_activity("answering")
         status_id = await self._swallow(lambda: self.bus.post_status("⏳ oneshot · thinking…"))
-        pieces: list[str] = []
-        error: str | None = None
         try:
-            async for ev in loop.ask(question):
-                model.observe(ev, chars=loop.streamed_chars)
-                if isinstance(ev, TextDelta):
-                    pieces.append(ev.text)
-                elif isinstance(ev, LoopError):
-                    error = ev.message
+            result = await loop.collect_ask(question, lambda ev: model.observe(ev, chars=loop.streamed_chars))
         finally:
             model.set_activity(None)
-        answer = "".join(pieces).strip()
+        answer = result.text.strip()
         if answer:
             await self._swallow(lambda: self.bus.send(answer))
-        if error:
-            await self._swallow(lambda: self.bus.send(f"✗ {error}"))
+        if result.failure:
+            await self._swallow(lambda: self.bus.send(f"✗ {result.failure}"))
         if status_id:
-            await self._swallow(lambda: self.bus.edit(status_id, f"✅ oneshot{' · ⏹ ' + error if error else ''}"))
+            await self._swallow(lambda: self.bus.edit(status_id, f"✅ oneshot{' · ⏹ ' + result.failure if result.failure else ''}"))
 
     async def _permission(self, state: ChatState, req: PermissionRequest) -> None:
         assert state.runtime is not None

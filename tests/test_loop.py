@@ -9,6 +9,7 @@ import pytest
 from conftest import (
     Call,
     Calls,
+    FailAfter,
     FakeProvider,
     FakeTool,
     Hold,
@@ -623,6 +624,37 @@ async def test_a_cancelled_stream_that_wrote_nothing_appends_nothing(tmp_path: P
     run.cancel()
     await asyncio.gather(run, return_exceptions=True)
     assert [m.role for m in loop.messages] == [Role.USER]
+
+
+async def test_collect_ask_is_the_one_collector_of_a_side_question(tmp_path: Path) -> None:
+    """`AgentLoop.collect_ask` drains `ask` and returns the outcome every frontend shares (`AskResult`):
+    the text as streamed, the error line, the `TurnFinished`, the seconds — each event to its callback
+    on the way. A cancel is caught inside `ask`, so the outcome says `cancelled` and keeps the partial
+    answer. The spend is the side questions' own: counted on the loop, apart from every turn's, and
+    nothing reaches the transcript (the `/btw` sweep, A2 and A4; 2026-12-09 — three collectors had
+    drifted, and the spend was in no total)."""
+    hold = Hold("cut short", think="weighing it")
+    fake = FakeProvider([Say("the **answer**", think="hm"), FailAfter("partial", ProviderError("endpoint down")), hold])
+    loop = make_loop(fake, tmp_path)
+    seen: list[str] = []
+    first = await loop.collect_ask("what is a monad", lambda ev: seen.append(type(ev).__name__))
+    assert (first.text, first.error, first.failure, first.cancelled) == ("the **answer**", None, None, False)
+    assert first.finished is not None and first.finished.api_turns == 1 and first.seconds >= 0
+    assert {"TurnStarted", "TextDelta", "TurnFinished"} <= set(seen) and "ToolCallStarted" not in seen
+    broken = await loop.collect_ask("and now")
+    assert broken.text == "partial" and broken.error is not None and "endpoint down" in broken.error
+    assert broken.failure == broken.error and not broken.cancelled
+    run = asyncio.ensure_future(loop.collect_ask("slow one"))
+    async with asyncio.timeout(5):
+        while not hold.holding.is_set():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    run.cancel()
+    cut = await run  # the cancel is caught inside `ask`: the outcome comes back, not a CancelledError
+    assert cut.cancelled and cut.text == "cut short" and cut.failure == "cancelled"
+    assert cut.finished is not None and cut.finished.cancelled and cut.finished.api_turns == 1
+    assert loop.side_questions == 3 and loop.side_usage.total_input == 150 and loop.side_usage.output_tokens == 5
+    assert loop.turn == 0 and loop.usage.total_input == 0 and loop.cost_usd == 0.0 and loop.messages == []
+    assert loop.session.path is None or not loop.session.path.exists()  # nothing recorded: a session that ran no turn is never saved
 
 
 async def test_a_cancel_during_a_tool_step_does_not_repeat_the_message_that_landed(tmp_path: Path) -> None:

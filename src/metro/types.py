@@ -673,6 +673,31 @@ class LoopError:
 
 
 @dataclass(slots=True)
+class AskResult:
+    """A side question's outcome, as `AgentLoop.collect_ask` — the one collector — reads it off the
+    events: the answer's text as streamed (a cancelled stream's partial answer included), the error
+    line when the stream failed, the `TurnFinished` (None when the stream broke before one), and the
+    wall-clock seconds. What each frontend does with them stays its own: the box, the chat, the
+    status post."""
+
+    text: str = ""
+    error: str | None = None
+    finished: TurnFinished | None = None
+    seconds: float = 0.0
+
+    @property
+    def cancelled(self) -> bool:
+        return self.finished is not None and self.finished.cancelled
+
+    @property
+    def failure(self) -> str | None:
+        """The ✗ line: the stream's error, or `cancelled` when a stop cut it — a turn's own words."""
+        if self.error is not None:
+            return self.error
+        return "cancelled" if self.cancelled else None
+
+
+@dataclass(slots=True)
 class HookNotice:
     """A lifecycle hook's non-blocking trouble (a timeout, a crash, a malformed entry): said
     once as a dim line, the turn goes on."""

@@ -36,6 +36,7 @@ from metro.tools import Tool, ToolContext, ToolRegistry, asks_question, exits_pl
 from metro.types import (
     Allow,
     Ask,
+    AskResult,
     Block,
     Decision,
     Deny,
@@ -346,6 +347,9 @@ class AgentLoop:
         self.turn = 0
         self.usage = Usage()
         self.cost_usd = 0.0
+        self.side_usage = Usage()  # the side questions' (`/btw`): the whole system prompt each — shown by /usage apart, never a turn's
+        self.side_cost_usd = 0.0
+        self.side_questions = 0
         self.context_used = 0  # tokens the next prompt will carry (last response usage)
         self._active_tools = 0
         self._on_activity = on_activity
@@ -568,8 +572,11 @@ class AgentLoop:
 
     async def ask(self, text: str) -> AsyncIterator[UIEvent]:
         """A side question (`/btw`): one streamed answer under this loop's system prompt and model,
-        no tools, no transcript — nothing is appended, counted or recorded. The events are a
-        turn's, so a frontend renders and cancels it like one; `self.turn` does not move."""
+        no tools, no transcript — nothing is appended or recorded, and no turn's totals move: its
+        spend is the side questions' own (`side_usage`, `side_cost_usd`, `side_questions`), counted
+        here as every frontend goes through this one path. The events are a turn's, so a frontend
+        renders and cancels it like one; `self.turn` does not move. A frontend drains it through
+        `collect_ask`, the one collector."""
         yield TurnStarted(self.turn)
         st = _TurnState()
         cancelled = False
@@ -594,7 +601,34 @@ class AgentLoop:
         usage = msg.usage if msg is not None and msg.usage is not None else Usage()
         stop = (msg.stop_reason if msg is not None else None) or StopReason.UNKNOWN
         cost = usage.cost_usd(self.prices_for(self.model))
-        yield TurnFinished(stop, usage, cost, 1, cancelled, usage.next_context)
+        self.side_usage = self.side_usage + usage
+        self.side_cost_usd += cost
+        self.side_questions += 1
+        yield TurnFinished(
+            stop, usage, cost, 1, cancelled, usage.next_context
+        )  # one step: `st.api_turns` is `_steps`'s, which a side question never runs
+
+    async def collect_ask(self, text: str, on_event: Callable[[UIEvent], None] | None = None) -> AskResult:
+        """A side question, drained — the one collector (a frontend never writes its own `async for` over
+        `ask`: three had, and one had drifted — a stopped `/oneshot` posted its partial text as the
+        answer, 2026-12-09). Every event goes to `on_event` as it comes (a frontend's own rows: the
+        retry line, a redraw). The outcome is read off the events, so it is the same for every consumer:
+        the text as streamed (a cancelled stream's partial answer included), the error line, the
+        `TurnFinished` (None when the stream broke before one) and the wall-clock seconds."""
+        started = time.monotonic()
+        parts: list[str] = []
+        error: str | None = None
+        finished: TurnFinished | None = None
+        async for ev in self.ask(text):
+            if isinstance(ev, TextDelta):
+                parts.append(ev.text)
+            elif isinstance(ev, LoopError):
+                error = ev.message
+            elif isinstance(ev, TurnFinished):
+                finished = ev
+            if on_event is not None:
+                on_event(ev)
+        return AskResult("".join(parts), error, finished, time.monotonic() - started)
 
     async def wrap_up(self, note: str) -> Message:
         """One last step without tools, for a sub-agent that ran out of its steps (`tools.agent`):

@@ -3304,3 +3304,29 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   `AgentLoop.ask`, the `/oneshot` alias, the `ask` record (the session vocabulary is the user's), A5 and A6.
   The price table has no `glm-5.4`: every cost reads $0.00.
 
+## 2026-12-09 — the `/btw` sweep's findings fixed
+- did: all six (the user: "fix /btw sweep findings"; A2 by their choice, "only the `/usage` line, no record").
+  **A1** both ways round — an ask or a Question closes the box (`_btw_yield`), an answer ending under a
+  waiting ask is held and shown when it is answered (`_show_btw`, `_btw_show_deferred`); the question pty
+  scenario — which had pinned the hazard ("Esc closes the /btw box; the question under it is still open")
+  — rewritten, a new one for a permission ask under an open box. **A4** `AgentLoop.collect_ask` returns
+  `AskResult`; the headless `/oneshot` marks a stopped question `⏹ cancelled`. **A3** `/oneshot` is a
+  command in the REPL. **A2** `loop.side_usage` and a `/usage` line. **A5** the dead renderer and its
+  tests. **A6** `Popups.current`. 743 green.
+- learned: **an async generator cannot `return` a value** — the first design had `ask` return an
+  `AskResult`; Python refuses it at compile time, and the tree would not have imported. The outcome is
+  read off the events in the collector. **`_stream` clears `st.text` when a message lands** ("in the list
+  now"): a result's text built from it is blank for every whole answer. **`st.api_turns` is `_steps`'s**:
+  a side question never runs it. **A modal has two directions**: closing it when an ask arrives is half —
+  an answer *arriving* under a waiting ask must not open it either. **`ReplDriver.answer` awaited a sync
+  method** (no caller until now) and my test left its coroutine un-awaited: two 7-minute hangs were a `y`
+  never delivered. The plain flow in a scratch script with the state printed cleared the fix and indicted
+  the test in one run — the experiment before more reading.
+- broke: nothing shipped. On paper: one file rewritten by line range through a heredoc (against the
+  file-tool rule; verified by a read — nothing else went that way), five refused multi-line anchors (each
+  a line retyped from memory: a joined docstring wrap, a comment's wording, a block one line longer than
+  the Read's limit), and a table row glued to its neighbour by an anchor that opened with newlines —
+  the same slip as the day before.
+- next: a side question's spend has no record (the user's choice for now); the headless client's `/usage`
+  shows no side line; the price table has no `glm-5.4`.
+

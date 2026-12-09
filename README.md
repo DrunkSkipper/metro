@@ -83,7 +83,8 @@ the toolbar shows `N queued`, the bold `> ` line comes when the drain dispatches
 dropped with the queue never was in the transcript;
 `/queue` lists both kinds and `/queue clear` drops them — both act at once, even mid-turn — and Ctrl-C cancels the turn together with the queue and the pending prompts. `/help /exit /quit /clear /compact [focus] /usage
 /skills /permissions /model <id> /effort [level] /theme [name] /agents /reload /retry /sessions /resume [id] /restart /mcp
-/queue [clear] /btw <question>` and `/<skill-name> args` load a skill. `/btw <question>` asks a
+/queue [clear] /btw <question> /oneshot <question>` and `/<skill-name> args` load a skill. `/btw <question>`
+(from the chat, `/oneshot`) asks a
 side question outside the session — the same instructions and model, no tools, no transcript: the
 answer prints like a turn's and nothing is kept (its one usage line is the only record). `/tg [on|off]` (Ctrl-G)
 is the session's Telegram mirror: on, every reply goes to the chat as well as here. Typing `/`
@@ -764,22 +765,22 @@ Where the work is, checked against the code and the records — `v0.1.0` is `bc1
 
 - Whether the phase 3 item *metro's own API client* is the next thing to build.
 
-**Open, from the `/btw` architecture sweep (2026-12-09)** — the whole report with its evidence in
-`notes/reviews/btw-2026-12-09.md`; none of it is changed yet:
+**The `/btw` architecture sweep (2026-12-09) — its six findings, fixed the same day.** The report with
+its evidence is in `notes/reviews/btw-2026-12-09.md`, its resolution at the end:
 
-- **A1 (high)** — an open `/btw` box swallows the `y`/`n`/`a` of a permission ask waiting behind it: the turn
-  stalls until the box is closed. The fix is one line in the codebase's own idiom — an ask waiting closes the
-  box, as it closes the viewer.
-- **A2 (medium)** — a side question carries the whole system prompt (measured: 27.5k input tokens, cached from
-  the second ask on) and is counted nowhere: no total, no record.
-- **A3 (medium)** — `/oneshot`, in the bot's command menu as "ask outside the session; nothing is kept", is not
-  a command in a REPL session: it runs as a full turn.
-- **A4 (medium)** — three collectors of `AgentLoop.ask` (`_btw`, `_btw_beside`, the headless client's
-  `_oneshot`), already drifted: a stopped `/oneshot` posts its partial answer as complete.
-- **A5, A6 (low)** — `Printer.side_answer` has been dead since 12-03, with two tests and two docstrings
-  describing it; "one popup at a time" is enforced by hand in each of three openers.
+- **A1** — the box is a modal over a live turn and swallowed a waiting ask's keys. Now an ask or a
+  Question closes it, and an answer ending under a waiting ask is held until the ask is answered
+  (`Repl._btw_yield`, `_show_btw`). A pty scenario for each way round.
+- **A2** — a side question's spend (the whole system prompt, ~27.5k input tokens) is kept apart on the
+  loop (`side_usage`) and shown by `/usage`. No record: the session vocabulary is untouched.
+- **A3** — `/oneshot <question>` is a command in a REPL session: `/btw` under the chat's name.
+- **A4** — `AgentLoop.collect_ask` is the one collector (`AskResult`); a stopped `/oneshot` posts its
+  partial answer marked `⏹ cancelled`.
+- **A5** — `Printer.side_answer` and its two tests are gone; the docstrings that described it are true.
+- **A6** — `Popups` is one state (`current`, `index`); the three names are views over it.
 
-**Since `v0.1.0`:** `9f64aa5` — the `/tmp` rule and the push's question; then `/tg` (Ctrl-G) and this list.
+**Since `v0.1.0`:** `9f64aa5` — the `/tmp` rule and the push's question; `fdcc12d` — `/tg` (Ctrl-G) and
+the sweep's report; then the six fixes above.
 
 Also seen on the way, outside the block: the price table has no `glm-5.4` — every cost line reads $0.00
 (`prices_for` falls back to zeros).
@@ -1000,6 +1001,7 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-08 | `/tmp` is a scratch tree too (`scratch_paths`: the checkout's `notes/scratch`, `/tmp`): an `rm`/`mv` whole inside it runs unasked | the user: "add /tmp scratch-tree rule, never ask" — `/tmp` was a write root with its `allow_paths` entry since 12-01; the deletion was the gap. Scripts stay in `notes/scratch`: the classifier still denies one run from `/tmp` (live, the same probe allowed there) |
 | 2026-12-08 | An `always_asks` call is never the classifier's (`PermissionPolicy.decide_async`): a `Git` `push` in auto mode asks the user as it is — never denied, never allowed, no classifier reason on the question | it denied a push the user had just requested, with the reason worded as the question; the user: "go with git push never denied, but asks". Live, the real classifier attached: `push` and `force_with_lease` both `Ask`, no request made |
 | 2026-12-09 | `/tg [on|off]` (Ctrl-G): the session's Telegram mirror — on, every reply goes to the chat as well as here, a turn's answer and failure, a `/btw` answer, a command's report; a mirrored reply's first line says `↖ from the terminal` (`_reply_goes_to_chat`); a restart's successor keeps the state | the user: "add new /tg command, to toggle sending all replires to both tg & repl, add it to footer with ctrl-t command, switch effort shortcut to ctrl-t" — read as `/tg` on Ctrl-G (the user's pick from a menu), Ctrl-T staying the effort slider's; the marker is in the text, never the header: the header is the session's name in the chat's `/sessions` picker |
+| 2026-12-09 | The `/btw` sweep's six findings fixed the same day — the box yields to a waiting ask (closes; an answer ending under an ask is held and shown after it); `AgentLoop.collect_ask` is the one collector (`AskResult`); a side question's spend is `loop.side_usage`, shown by `/usage` (no record); `/oneshot` is `/btw` in a REPL session; `Printer.side_answer` deleted; `Popups` is one state | the sweep (`notes/reviews/btw-2026-12-09.md`): an open box ate a waiting ask's `y`/`n`/`a` (prompt_toolkit runs the last match and sorts `Keys.Any` last); three collectors had drifted. The user: "fix /btw sweep findings", and for A2 "only the `/usage` line, no record" |
 
 ## Home (`~/.metro`)
 

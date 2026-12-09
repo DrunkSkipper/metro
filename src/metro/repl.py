@@ -261,33 +261,61 @@ class _InputSignal(Exception):
 
 @dataclass
 class Popups:
-    """Which popup is open over the input block: the effort slider (`effort`, an index into
-    EFFORT_LEVELS) or the sub-agents menu (`agents`, an index into the agents in flight) — never
-    both. The two opens go through `open_effort` / `open_agents`, each closing the other; the
-    bindings, the completion list and the widgets read the picks (`Repl.effort_pick`,
-    `Repl.agents_pick`) and `none_open`."""
+    """Which popup is open over the input block — one at a time, by construction: `current` names it
+    (`effort`, `agents`, `btw`) or None, and `index` is the two menus' pick (`Repl.effort_pick`,
+    `Repl.agents_pick`). The three names stay readable and writable — a value opens, None / False
+    closes — so no opener has another to clear: until 2026-12-09 each of the three cleared the other
+    two by hand, and a fourth would have had three to forget."""
 
-    effort: int | None = None
-    agents: int | None = None
-    btw: bool = False  # the /btw answer box is open
+    current: str | None = None
+    index: int = 0
+
+    @property
+    def effort(self) -> int | None:
+        return self.index if self.current == "effort" else None
+
+    @effort.setter
+    def effort(self, index: int | None) -> None:
+        if index is None:
+            if self.current == "effort":
+                self.current = None  # closing what is not open closes nothing
+            return
+        self.current, self.index = "effort", index
+
+    @property
+    def agents(self) -> int | None:
+        return self.index if self.current == "agents" else None
+
+    @agents.setter
+    def agents(self, index: int | None) -> None:
+        if index is None:
+            if self.current == "agents":
+                self.current = None
+            return
+        self.current, self.index = "agents", index
+
+    @property
+    def btw(self) -> bool:
+        return self.current == "btw"
+
+    @btw.setter
+    def btw(self, open_: bool) -> None:
+        if open_:
+            self.current = "btw"
+        elif self.current == "btw":
+            self.current = None
 
     @property
     def none_open(self) -> bool:
-        return self.effort is None and self.agents is None and not self.btw
+        return self.current is None
 
     def open_effort(self, index: int) -> None:
-        self.agents = None  # one popup at a time
-        self.btw = False
         self.effort = index
 
     def open_agents(self, index: int = 0) -> None:
-        self.effort = None  # one popup at a time
-        self.btw = False
         self.agents = index
 
     def open_btw(self) -> None:
-        self.effort = None  # one popup at a time
-        self.agents = None
         self.btw = True
 
 
@@ -427,6 +455,7 @@ class Repl:
         self.btw_answer: list[StyleAndTextTuples] = []  # the /btw box's rows (markdown fragments), empty = nothing to show
         self.btw_scroll = 0  # the first of them shown (`j`/`k` while the box is open)
         self.btw_cancelled = False  # Ctrl-C cut the answer: the box's title says `⏹`
+        self.btw_deferred = False  # an answer that ended under a waiting ask: shown when it is answered (`_show_btw`)
         self._agent_history: SubAgent | None = None  # the one Enter opened, for the detour
         self._drawn = {self.rt.session.id}  # sessions whose rows this screen shows (live or replayed)
         self.rt.agents.on_change = self._agents_changed  # the bar, the menu: redraw on every change
@@ -1112,10 +1141,11 @@ class Repl:
         open_ = Condition(lambda: self.popups.btw)
         return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
 
-    def _show_btw(self, text: str, error: str | None, *, cancelled: bool = False) -> None:
+    def _show_btw(self, text: str, error: str | None, *, cancelled: bool = False, kind: str = "btw") -> None:
         """A side question ended: its answer in the box (an error in the theme's red; `⏹` in the
         title when Ctrl-C cut it — the partial answer is shown, marked), scrolled to its top, the
-        other popups closed."""
+        other popups closed. While an ask or a Question waits the box stays shut — a modal over the
+        keys that answer it — and the answer is shown when they are answered (`_btw_yield`)."""
         rows: list[StyleAndTextTuples] = [[("class:transcript.error", f"✗ {error}")]] if error is not None else []
         if text:
             rows = markdown_lines(
@@ -1130,8 +1160,29 @@ class Repl:
         self.btw_answer = [list(r) for r in rows]
         self.btw_cancelled = cancelled
         self.btw_scroll = 0
+        if self.pending is not None or self.question is not None:
+            # an ask is waiting: the box would swallow the keys that answer it — the answer waits too
+            self.btw_deferred = True
+            self.printer.note(f"  {kind} answered — shown when the waiting ask is answered")
+            self._invalidate()
+            return
         self.popups.open_btw()
         self._invalidate()
+
+    def _btw_yield(self) -> None:
+        """An ask or a Question is about to wait: a side view, never a liability — the `/btw` box closes, as
+        the viewer does. Its swallow-all is the last of a key's matches (`Keys.Any` sorts last in
+        prompt_toolkit), so over a waiting ask it ate the `y`/`n`/`a` that answer it, and the turn
+        stalled until the box was closed (the `/btw` sweep, A1; 2026-12-09)."""
+        if self.popups.btw:
+            self._close_btw()
+
+    def _btw_show_deferred(self) -> None:
+        """The ask is answered: a side answer that ended under it is shown now."""
+        if self.btw_deferred:
+            self.btw_deferred = False
+            self.popups.open_btw()
+            self._invalidate()
 
     def _scroll_btw(self, rows: int) -> None:
         self.btw_scroll = max(0, self.btw_scroll + rows)
@@ -1606,6 +1657,7 @@ class Repl:
         # turn's included (the user, 2026-12-05: "duplicate permission requests to repl, even when sent
         # to tg, user may answer in repl"); whichever side answers first resolves the one future, the
         # other's answer is ignored (`_close_telegram_ask` edits the message to the decision)
+        self._btw_yield()
         to_chat = self.telegram is not None and self.rt.mcp is not None
         to_terminal = sys.stdin.isatty()
         if not to_chat and not to_terminal:
@@ -1626,6 +1678,7 @@ class Repl:
             self._invalidate()
             if to_chat:
                 await self._close_telegram_ask(req)
+            self._btw_show_deferred()
 
     async def _post_telegram_ask(self, req: PermissionRequest) -> None:
         """The ask to the chat: Allow / Deny / Always buttons, a tap's callback resolves it
@@ -1707,6 +1760,7 @@ class Repl:
         ways ("report to tg"). Whoever answers first wins: the one future resolves, the other side's menu
         closes with a row saying what answered it, and the chat's message is edited to the choice. `""`
         only where nobody could be asked."""
+        self._btw_yield()
         to_chat = self.telegram is not None and self.rt.mcp is not None
         posted = asyncio.ensure_future(self._post_telegram_question(req)) if to_chat else None
         try:
@@ -1742,6 +1796,7 @@ class Repl:
         """The question is over — answered, skipped, or its turn cancelled: the line's own text is back,
         in the live prompt or as the draft the next one opens with."""
         self.question, self.question_typing = None, False
+        self._btw_show_deferred()
         text, self._question_draft = self._question_draft, ""
         if text:
             # answered from elsewhere under a half-typed line: the line keeps what is on it
@@ -2516,7 +2571,7 @@ class Repl:
             self._echo(text)  # dispatched at once, like an idle input: under `metro` a kept row (a slash command)
             await self._command(cmd)  # manages the queue itself: acts now, mid-turn
         elif cmd is not None and cmd.name == "btw":
-            self._echo(text)  # as above: the kept `> /btw` row, above its answer
+            self._echo(text)  # as above: the kept `> /btw` row — its usage line under it; the answer is the box's
             if cmd.args:
                 self._start_btw(cmd.args)
             else:
@@ -3021,6 +3076,14 @@ class Repl:
             + (f" · ${loop.cost_usd:.4f}" if loop.cost_usd else "")
             + f" · ctx {self.model.ctx_pct:.0f}% · session {self.rt.session.id}"
         )
+        if loop.side_questions:
+            # apart from the turns': a side question carries the whole system prompt, and no turn's totals
+            self.printer.message(
+                f"side questions {loop.side_questions} · in {loop.side_usage.total_input} · out {loop.side_usage.output_tokens}"
+                f" · cache {loop.side_usage.cache_read_input_tokens}"
+                + (f" · ${loop.side_cost_usd:.4f}" if loop.side_cost_usd else "")
+                + " · not in the turns' totals"
+            )
         return False
 
     async def _cmd_skills(self, args: str) -> bool:
@@ -3083,12 +3146,12 @@ class Repl:
             return False, ""
         return True, "*" + " · ".join([kind, "↖ from the terminal"] if kind else ["↖ from the terminal"]) + "*"
 
-    @staticmethod
-    def _btw_failure(error: str | None, finished: TurnFinished | None) -> str | None:
-        """The ✗ line a side question sends the chat: its error, or `stopped` when Ctrl-C cut it."""
-        if error is not None:
-            return error
-        return "stopped" if finished is not None and finished.cancelled else None
+    def _side_event(self, ev: Any, kind: str) -> None:
+        """A side question's event as it comes (`collect_ask`): the retry's line, counted like any row —
+        safe beside an open ● — and a redraw."""
+        if isinstance(ev, RetryScheduled):
+            self.printer.note(f"  {kind}: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}")
+        self._invalidate()
 
     def _tg_row(self) -> str:
         state = "on · every reply goes to the chat as well as here" if self.tg_mirror else "off · a reply goes where its prompt came from"
@@ -3403,11 +3466,22 @@ class Repl:
             await self._answer_to_chat(text, None)
 
     async def _cmd_btw(self, args: str) -> bool:
-        if not args:
-            self.printer.message("usage: /btw <question> — answered outside the session")
-            return False
-        await self._like_a_turn(lambda: self._btw(args))
+        await self._ask_side(args, "btw")
         return False
+
+    async def _cmd_oneshot(self, args: str) -> bool:
+        """`/oneshot <question>`: the chat's name for a side question. The bot's command menu lists it as
+        "ask outside the session; nothing is kept", but only the headless client ran it — in a REPL
+        session the words went to the model as a prompt, tools and transcript and all (the `/btw`
+        sweep, A3; 2026-12-09)."""
+        await self._ask_side(args, "oneshot")
+        return False
+
+    async def _ask_side(self, question: str, kind: str) -> None:
+        if not question:
+            self.printer.message(f"usage: /{kind} <question> — answered outside the session, nothing kept")
+            return
+        await self._like_a_turn(lambda: self._btw(question, kind))
 
     async def _cmd_save(self, args: str) -> bool:
         if not args:
@@ -3497,63 +3571,37 @@ class Repl:
         task.add_done_callback(lambda _: self._restart_if_due())  # a restart that waited for it
 
     async def _btw_beside(self, question: str) -> None:
-        """The side question beside a turn: sent at once, rendered apart. Nothing of the turn's
-        is touched — the live buffer, the thinking pane, the activity — so the answer is buffered
-        and printed as one block (`Printer.side_answer`), counted like any line: a ● recoloured
-        after it reprints it. Its thinking is not shown; Ctrl-C reaches it through `_cancel`."""
-        parts: list[str] = []
-        error: str | None = None
-        finished: TurnFinished | None = None
-        started = time.monotonic()
+        """The side question beside a turn: sent at once, its own task. Nothing of the turn's is touched —
+        the live buffer, the thinking pane, the activity — the answer buffered and shown in the box when
+        it ends (`_show_btw`: held while an ask waits), its usage a dim row under the question. Its
+        thinking is not shown; Ctrl-C reaches it through `_cancel`."""
         to_chat, note = self._reply_goes_to_chat("btw")  # the turn's origin, and the mirror, as the question starts
-        async for ev in self.rt.loop.ask(question):
-            if isinstance(ev, TextDelta):
-                parts.append(ev.text)
-            elif isinstance(ev, LoopError):
-                error = ev.message
-            elif isinstance(ev, TurnFinished):
-                finished = ev
-            elif isinstance(ev, RetryScheduled):  # a plain line, counted: safe beside an open ●
-                self.printer.note(f"  btw: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}")
-        if finished is not None:
-            self._show_btw("".join(parts), error, cancelled=finished.cancelled)
-            self.printer.note(f"  btw · {self.printer._usage_line(finished, time.monotonic() - started)}")
-        elif error is not None:  # a broken stream: the box says it, no usage to print
-            self._show_btw("", error)
-        if to_chat and (parts or error is not None or finished is not None):
-            await self._answer_to_chat("".join(parts), self._btw_failure(error, finished), note=note)
+        result = await self.rt.loop.collect_ask(question, lambda ev: self._side_event(ev, "btw"))
+        self._show_btw(result.text, result.error, cancelled=result.cancelled)
+        if result.finished is not None:  # the usage line, under the question, counted like any row
+            self.printer.note(f"  btw · {self.printer._usage_line(result.finished, result.seconds)}")
+        if to_chat and (result.text or result.failure):
+            await self._answer_to_chat(result.text, result.failure, note=note)
 
-    async def _btw(self, question: str) -> None:
-        """A side question (`AgentLoop.ask`): the answer in the box over the input block (`_show_btw`),
-        nothing kept in the transcript — the turn counter and the totals stand, and its usage shows
-        once, in a dim line under the question. Buffered, not streamed into the window: the box is
-        the answer's one place. The prompt stays up; Ctrl-C cancels through the same task."""
-        parts: list[str] = []
-        error: str | None = None
-        finished: TurnFinished | None = None
-        started = time.monotonic()
-        to_chat, note = self._reply_goes_to_chat("btw")  # where the answer goes is decided as the question starts
+    async def _btw(self, question: str, kind: str = "btw") -> None:
+        """A side question from the idle prompt (`AgentLoop.ask`, drained by `collect_ask`): the answer in
+        the box over the input block (`_show_btw`), nothing kept in the transcript — the turn counter and
+        the turn's totals stand (its spend is the loop's `side_usage`, `/usage`), and its usage shows
+        once, in a dim line under the question. Buffered, not streamed into the window: the box is the
+        answer's one place. The prompt stays up; Ctrl-C cancels through the same task."""
+        to_chat, note = self._reply_goes_to_chat(kind)  # where the answer goes is decided as the question starts
         ticker = asyncio.create_task(self._ticker())
         try:
-            async for ev in self.rt.loop.ask(question):
-                if isinstance(ev, TextDelta):
-                    parts.append(ev.text)
-                elif isinstance(ev, LoopError):
-                    error = ev.message
-                elif isinstance(ev, TurnFinished):
-                    finished = ev
-                elif isinstance(ev, RetryScheduled):
-                    self.printer.note(f"  btw: retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}")
-                self._invalidate()
+            result = await self.rt.loop.collect_ask(question, lambda ev: self._side_event(ev, kind))
         finally:
             ticker.cancel()
             self.model.set_activity(None)
-        self._show_btw("".join(parts), error, cancelled=bool(finished and finished.cancelled))
-        if finished is not None:  # the usage line, under the question, counted like any row
-            self.printer.note(f"  btw · {self.printer._usage_line(finished, time.monotonic() - started)}")
+        self._show_btw(result.text, result.error, cancelled=result.cancelled, kind=kind)
+        if result.finished is not None:  # the usage line, under the question, counted like any row
+            self.printer.note(f"  {kind} · {self.printer._usage_line(result.finished, result.seconds)}")
         self._invalidate()
-        if to_chat:  # asked from the chat, or the mirror on (`/tg`): the answer there too
-            await self._answer_to_chat("".join(parts), self._btw_failure(error, finished), note=note)
+        if to_chat and (result.text or result.failure):  # asked from the chat, or the mirror on (`/tg`)
+            await self._answer_to_chat(result.text, result.failure, note=note)
 
     async def _compact(self, compactor: Compactor, focus: str) -> None:
         """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task. Asked from the
@@ -3668,6 +3716,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "theme": Repl._cmd_theme,
     "agents": Repl._cmd_agents,
     "btw": Repl._cmd_btw,
+    "oneshot": Repl._cmd_oneshot,
     "save": Repl._cmd_save,
     "hooks": Repl._cmd_hooks,
     "trust": Repl._cmd_trust,
