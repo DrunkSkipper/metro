@@ -1,4 +1,5 @@
-"""Tiny stdio MCP server for tests: echo, add (read-only), fail, img."""
+"""Tiny stdio MCP server for tests: echo, add (read-only), fail, img; a resource, a template and a picture;
+two prompts."""
 
 from __future__ import annotations
 
@@ -37,6 +38,31 @@ async def die() -> str:
     import os
 
     os._exit(0)  # no response, no goodbye: the read stream ends under the call in flight
+
+
+@mcp.resource("echo://hello", description="A greeting, as text.")
+async def hello() -> str:
+    return "hello from a resource"
+
+
+@mcp.resource("echo://upper/{text}", description="The text, uppercased.", mime_type="text/plain")
+async def upper(text: str) -> str:
+    return text.upper()
+
+
+@mcp.resource("echo://dot.png", description="A picture.", mime_type="image/png")
+async def dot() -> bytes:
+    return b"png"
+
+
+@mcp.prompt(name="greet", description="Greet someone by name.")
+async def greet(name: str, punctuation: str = "!") -> str:
+    return f"Say hello to {name}{punctuation}"
+
+
+@mcp.prompt(name="dialogue", description="Two messages, one of each role.")
+async def dialogue() -> list[dict]:
+    return [{"role": "assistant", "content": "Ready."}, {"role": "user", "content": "Go."}]
 
 
 if __name__ == "__main__":

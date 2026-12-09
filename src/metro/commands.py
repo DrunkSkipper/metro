@@ -11,6 +11,8 @@ add a command in both tables, and its handler there.
 from __future__ import annotations
 
 import re
+import shlex
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 from metro.prompts import INJECTED_NOTE, SHELL_NOTE, TELEGRAM_MARK
@@ -73,7 +75,10 @@ ARG_HINTS = {
 # one line per command for the completion popup; a command without one fails at startup
 COMMAND_HELP = {
     "help": "list the commands and keys",
-    "mcp": "MCP server status (reload: re-read mcp.json, reconnect every server, trust included)",
+    "mcp": (
+        "MCP server status — its tools, resources and prompts, which run as /server:prompt "
+        "(reload: re-read mcp.json, reconnect every server, trust included)"
+    ),
     "exit": "leave the REPL",
     "quit": "leave the REPL",
     "restart": "start metro again on the current sources, this session kept (also automatic after a turn that changed them)",
@@ -108,7 +113,8 @@ def help_text() -> str:
     """Built from COMMANDS so the help cannot drift from the dispatch again."""
     names = " ".join(f"/{c}{ARG_HINTS.get(c, '')}" for c in COMMANDS)
     return (
-        f"commands: {names}; /<skill-name> args loads a skill; Tab completes commands, skills and "
+        f"commands: {names}; /<skill-name> args loads a skill; /<server>:<prompt> args runs an MCP server's "
+        "prompt (/mcp lists them; in Telegram /<server>_<prompt>); Tab completes commands, skills and "
         "argument values (↑/↓ or Tab cycle the popup, Enter runs what is in the input); Enter "
         "during a turn: a prompt joins it (echoed at once, the model reads it with the next tool "
         "results) and a command queues behind it, echoed when it runs; /queue lists both at once; "
@@ -139,10 +145,42 @@ def parse_slash(text: str) -> Command | None:
     return None
 
 
+def slash_name(text: str) -> str:
+    """The name of a `/name args` line as `parse_slash` reads it — the first line's, up to the first
+    space; "" for anything else. For whoever asks whether a skill or an MCP prompt answers to it
+    (`Repl._skill_command`, `_prompt_command`): the one reading, as the resolver's own."""
+    return text.partition("\n")[0][1:].strip().partition(" ")[0] if text.startswith("/") else ""
+
+
 def parse_shell(text: str) -> str | None:
     """`!command` / `! command`: the shell command to run directly, no model deciding it; None
     for the rest."""
     return text[1:].strip() if text.startswith("!") else None
+
+
+def fill_arguments(text: str, declared: Sequence[tuple[str, bool]]) -> tuple[dict[str, str], str | None]:
+    """An MCP prompt's arguments from the rest of its command line: `name=value` fills the argument of that
+    name, any other word the next declared one without a value, in the order declared (quotes group words).
+    (arguments, None) — or ({}, why not): an unknown name, one too many, a required one missing."""
+    try:
+        tokens = shlex.split(text)
+    except ValueError as e:
+        return {}, f"cannot read the arguments ({e})"
+    names = [n for n, _ in declared]
+    out: dict[str, str] = {}
+    for token in tokens:
+        key, sep, value = token.partition("=")
+        if sep and key in names:
+            out[key] = value
+            continue
+        free = next((n for n in names if n not in out), None)
+        if free is None:
+            return {}, ("takes no arguments" if not names else f"one argument too many: {token!r}")
+        out[free] = token
+    missing = [n for n, required in declared if required and not out.get(n)]
+    if missing:
+        return {}, "missing: " + ", ".join(f"{n}=…" for n in missing)
+    return out, None
 
 
 _TIMING = re.compile(r"\[\d+\.\ds\]\Z")  # the bash tool's last line, `[{elapsed:.1f}s]` for the model

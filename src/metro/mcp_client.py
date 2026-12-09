@@ -7,6 +7,9 @@ fails to start is one warning line; the others are unaffected. The servers are o
 close may be requested from different tasks. An HTTP server (`type: "http"`, `url`, `headers`) is
 the same `Client` over the SDK's `streamable_http_client`; its headers ride the SDK's own httpx
 client, and `terminate_on_close` ends the session server-side when the manager closes.
+
+Beside its tools, a server's resources (`read_resource`) and prompts (`get_prompt`) are listed at
+connect — a list the server cannot answer is an absent capability, never a failed server.
 """
 
 from __future__ import annotations
@@ -60,8 +63,56 @@ class ServerStatus:
     name: str
     state: str = "pending"  # pending | ok | failed
     tools: int = 0
+    resources: int = 0
+    prompts: int = 0
     error: str | None = None
     connect_ms: float = 0.0
+
+
+@dataclass
+class McpResource:
+    """A resource a server hands over by URI, or a template — its `{placeholders}` filled first."""
+
+    server: str
+    uri: str
+    name: str
+    description: str
+    mime_type: str | None = None
+    template: bool = False
+
+
+@dataclass
+class McpPrompt:
+    """A prompt a server offers the user: `/server:name arg=value` asks for its messages — in Telegram
+    `/server_name` (`flat`: its bot commands are lowercase letters, digits and underscores)."""
+
+    server: str
+    name: str
+    description: str = ""
+    arguments: list[tuple[str, bool]] = field(default_factory=list)  # (name, required), as declared
+
+    @property
+    def command(self) -> str:
+        return f"{self.server}:{self.name}"
+
+    @property
+    def flat(self) -> str:
+        return f"{self.server}_{self.name}"
+
+    @property
+    def signature(self) -> str:
+        """The arguments as a command line names them: `name` for a required one, `[name]` for the rest."""
+        return " ".join(n if req else f"[{n}]" for n, req in self.arguments)
+
+
+@dataclass
+class PromptReply:
+    """What `prompts/get` came back with: the messages as one prompt and their pictures — or `error`, said
+    to the user, and no turn."""
+
+    text: str = ""
+    images: list[ImageBlock] = field(default_factory=list)
+    error: str | None = None
 
 
 def _strip_refs(node: Any) -> Any:
@@ -134,6 +185,78 @@ def format_content(content: list[Any], structured: Any) -> str:
     return "\n".join(p for p in parts if p)
 
 
+async def _pages(list_one: Callable[..., Awaitable[Any]], attr: str) -> tuple[list[Any], str | None]:
+    """Every page of a list call, as `_list_all` walks the tools': (items, None), or what came and why
+    the rest did not. A cancelled caller is left to propagate."""
+    items: list[Any] = []
+    cursor = None
+    try:
+        while True:
+            page = await list_one(cursor=cursor)
+            items.extend(getattr(page, attr, None) or [])
+            cursor = getattr(page, "next_cursor", None)
+            if not cursor:
+                return items, None
+    except Exception as e:
+        return items, _describe(e)
+
+
+def _cut(text: str, width: int) -> str:
+    """One line, its runs of whitespace folded, cut to `width` with an ellipsis."""
+    flat = " ".join(text.split())
+    return flat if len(flat) <= width else flat[: width - 1] + "…"
+
+
+def _resource_text(res: Any, images: list[ImageBlock]) -> list[str]:
+    """One resource's contents: its text; a picture to `images`; other bytes named."""
+    text = getattr(res, "text", None)
+    if isinstance(text, str):
+        return [text]
+    blob, mime = getattr(res, "blob", None) or "", getattr(res, "mime_type", None)
+    if str(mime or "").startswith("image/") and blob and len(blob) <= MAX_IMAGE_B64:
+        images.append(ImageBlock(mime, blob, bytes=len(blob) * 3 // 4))
+        return [f"[image {mime}]"]
+    return [f"[binary resource {mime or '?'}, {len(blob) * 3 // 4} bytes]"]
+
+
+def _prompt_text(messages: list[Any], images: list[ImageBlock]) -> str:
+    """A prompt's messages as one text: their text in order, a message that is not the user's tagged with
+    its role; the pictures go to `images`, and everything else is named."""
+    parts: list[str] = []
+    for message in messages:
+        role = getattr(message, "role", None) or "user"
+        content = getattr(message, "content", None)
+        said: list[str] = []
+        for block in content if isinstance(content, list) else [content]:
+            kind = getattr(block, "type", type(block).__name__)
+            text = getattr(block, "text", None)
+            if isinstance(text, str):
+                said.append(text)
+            elif kind == "image":
+                data, mime = getattr(block, "data", None) or "", getattr(block, "mime_type", None)
+                if isinstance(mime, str) and len(data) <= MAX_IMAGE_B64:
+                    images.append(ImageBlock(mime, data, bytes=len(data) * 3 // 4))
+                    said.append(f"[image {mime}]")
+                else:
+                    said.append(f"[image {mime or '?'} — too large to attach]")
+            elif kind == "audio":
+                said.append(f"[audio {getattr(block, 'mime_type', '?')}]")
+            elif hasattr(block, "resource"):
+                said.extend(_resource_text(block.resource, images))
+            elif hasattr(block, "uri"):  # a resource_link: where it is, for ReadMcpResource
+                desc = getattr(block, "description", None)
+                said.append(f"[resource {getattr(block, 'uri', '')}" + (f": {desc}" if desc else "") + "]")
+            else:
+                try:
+                    said.append(json.dumps(block.model_dump(), ensure_ascii=False, default=str)[:4000])
+                except Exception:
+                    said.append(str(block)[:4000])
+        body = "\n".join(s for s in said if s)
+        if body:
+            parts.append(body if role == "user" else f'<message role="{role}">\n{body}\n</message>')
+    return "\n\n".join(parts)
+
+
 class MCPTool:
     def __init__(self, manager: MCPManager, server: str, tool: Any) -> None:
         self.manager = manager
@@ -176,6 +299,11 @@ class MCPManager:
         # a server whose transport died (the daemon restarted under a call in flight): its client
         # answers `Connection closed` forever, so the stack is reopened by the next connect_all
         self._dead: set[str] = set()
+        # what each connected server offers beyond its tools, listed at connect (resources with their
+        # templates, prompts); and a list that failed for another reason than `Method not found`, by server
+        self.resources: dict[str, list[McpResource]] = {}
+        self.prompts: dict[str, list[McpPrompt]] = {}
+        self.unavailable: dict[tuple[str, str], str] = {}
 
     @property
     def connected(self) -> bool:
@@ -258,6 +386,9 @@ class MCPManager:
             self._owner = None
 
     async def _connect_all(self) -> list[MCPTool]:
+        self.resources.clear()  # listed anew below: a server that fails this time offers nothing
+        self.prompts.clear()
+        self.unavailable.clear()
         self._stack = AsyncExitStack()
         await self._stack.__aenter__()
         try:
@@ -276,6 +407,9 @@ class MCPManager:
                     continue
                 self.status[spec.name].tools = len(listed)
                 tools.extend(MCPTool(self, spec.name, t) for t in listed)
+            for spec in self.specs:
+                if spec.name in self._clients:
+                    await self._list_rest(spec.name, self._clients[spec.name])
             self._dead.clear()
             return tools
         except BaseException:
@@ -352,7 +486,36 @@ class MCPManager:
             if not cursor:
                 return tools
 
-    async def call(self, server: str, name: str, args: dict[str, Any]) -> ToolOutput:
+    async def _list_rest(self, name: str, client: Any) -> None:
+        """A connected server's resources and prompts, listed after its tools. Unlike a failed tool listing
+        these never fail the server: most servers offer neither, and one that cannot answer a list — the
+        plain `Method not found`, or a shape the SDK rejects (youtrack's `resources/list`, 2026-12-09) —
+        has the capability absent, that is all. Only a failure that is not the plain one is kept
+        (`unavailable`): `/mcp` says it, or a server's resources would have vanished without a word."""
+        static, err = await _pages(client.list_resources, "resources")
+        templates, terr = await _pages(client.list_resource_templates, "resource_templates")
+        prompts, perr = await _pages(client.list_prompts, "prompts")
+        for what, why in (("resources", err), ("templates", terr), ("prompts", perr)):
+            if why and "Method not found" not in why:
+                self.unavailable[(name, what)] = why
+        self.resources[name] = [
+            McpResource(name, r.uri, getattr(r, "name", None) or r.uri, r.description or "", r.mime_type) for r in static
+        ]
+        self.resources[name] += [
+            McpResource(name, t.uri_template, getattr(t, "name", None) or t.uri_template, t.description or "", t.mime_type, True)
+            for t in templates
+        ]
+        self.prompts[name] = [
+            McpPrompt(name, p.name, p.description or "", [(a.name, bool(a.required)) for a in (p.arguments or [])]) for p in prompts
+        ]
+        self.status[name].resources = len(self.resources[name])
+        self.status[name].prompts = len(self.prompts[name])
+
+    async def _request(self, server: str, what: str, send: Callable[[Any], Awaitable[Any]]) -> Any | ToolOutput:
+        """One request to a server with `call`'s failure handling: the exception comes back as the error
+        output and a dead transport marks the server — nothing reaches the loop as a raise. `send` gets the
+        client; a read or a prompt is bounded by the call timeout where it is called (the SDK's own bound
+        is the connect's)."""
         client = self._clients.get(server)
         if client is None:
             return ToolOutput(f"MCP server '{server}' is not connected", True)
@@ -360,7 +523,7 @@ class MCPManager:
         from mcp_types import CONNECTION_CLOSED
 
         try:
-            result = await client.call_tool(name, args, read_timeout_seconds=self.call_timeout)
+            return await send(client)
         except MCPError as e:
             if getattr(e, "code", None) == CONNECTION_CLOSED:  # the SDK's constant lives in mcp_types, not mcp
                 # the transport died under a call in flight (the daemon restarted): every later call would
@@ -368,13 +531,40 @@ class MCPManager:
                 # reopens the stack (the inbox's loop calls it on a failed poll)
                 self._dead.add(server)
                 self.status[server] = ServerStatus(server, "failed", error="connection lost — reconnecting on the next call")
-            return ToolOutput(f"MCP error from {server}/{name}: {getattr(e, 'message', e)}", True)
+            return ToolOutput(f"MCP error from {server}/{what}: {getattr(e, 'message', e)}", True)
         except TimeoutError:
-            return ToolOutput(f"MCP call timed out after {self.call_timeout:.0f}s: {server}/{name}", True)
+            return ToolOutput(f"MCP call timed out after {self.call_timeout:.0f}s: {server}/{what}", True)
         except Exception as e:
-            return ToolOutput(f"{type(e).__name__} calling {server}/{name}: {e}", True)
+            return ToolOutput(f"{type(e).__name__} calling {server}/{what}: {e}", True)
+
+    async def call(self, server: str, name: str, args: dict[str, Any]) -> ToolOutput:
+        result = await self._request(server, name, lambda c: c.call_tool(name, args, read_timeout_seconds=self.call_timeout))
+        if isinstance(result, ToolOutput):
+            return result
         content, truncated = truncate(format_content(list(result.content or []), result.structured_content), MAX_RESULT_CHARS)
         return ToolOutput(content, bool(result.is_error), truncated, images=images_of(list(result.content or [])))
+
+    async def read_resource(self, server: str, uri: str) -> ToolOutput:
+        """`resources/read` as a tool result (`_resource_text`): the text as it is, a picture as a picture.
+        Never the SDK's response cache (`bypass`): a read answers the server as it is now, as a call does."""
+        result = await self._request(server, uri, lambda c: asyncio.wait_for(c.read_resource(uri, cache_mode="bypass"), self.call_timeout))
+        if isinstance(result, ToolOutput):
+            return result
+        images: list[ImageBlock] = []
+        parts: list[str] = []
+        for part in result.contents or []:
+            parts.extend(_resource_text(part, images))
+        content, truncated = truncate("\n".join(p for p in parts if p), MAX_RESULT_CHARS)
+        return ToolOutput(content, False, truncated, images=images)
+
+    async def get_prompt(self, server: str, name: str, arguments: dict[str, str]) -> PromptReply:
+        """`prompts/get`: the server's messages as one prompt (`_prompt_text`) and their pictures — or
+        `PromptReply.error`, said to the user, and no turn."""
+        result = await self._request(server, name, lambda c: asyncio.wait_for(c.get_prompt(name, arguments), self.call_timeout))
+        if isinstance(result, ToolOutput):
+            return PromptReply(error=result.content)
+        images: list[ImageBlock] = []
+        return PromptReply(_prompt_text(list(result.messages or []), images), images)
 
     async def reload(self, specs: list[ServerSpec]) -> tuple[list[str], list[MCPTool]]:
         """The specs as the config files have them now: the old stack closed, every server connected
@@ -418,20 +608,74 @@ class MCPManager:
             await stack.aclose()
         self._clients.clear()
         self._dead.clear()  # the stack is gone, dead or not; a manager with no stack is not dead
+        self.resources.clear()  # and closed servers offer nothing
+        self.prompts.clear()
+
+    @property
+    def has_resources(self) -> bool:
+        """Whether the resource tools are worth the model's while (`app.Runtime._register_mcp`)."""
+        return any(self.resources.values())
+
+    def all_resources(self) -> list[McpResource]:
+        return [r for name in sorted(self.resources) for r in self.resources[name]]
+
+    def all_prompts(self) -> list[McpPrompt]:
+        return [p for name in sorted(self.prompts) for p in self.prompts[name]]
+
+    def find_prompt(self, server: str, name: str) -> McpPrompt | None:
+        return next((p for p in self.prompts.get(server, []) if p.name == name), None)
+
+    def by_command(self, name: str) -> list[McpPrompt]:
+        """The prompts a `/name` names: `server:prompt` names one; `server_prompt` (Telegram's spelling,
+        `McpPrompt.flat`) every one whose server and name compose it — more than one where a server's name
+        ends inside another's (`gitlab` + `review_merge_request`, `gitlab_review` + `merge_request`), for
+        the caller to say so. Empty: no such prompt, or no such server."""
+        if ":" in name:
+            server, _, prompt = name.partition(":")
+            found = self.find_prompt(server, prompt)
+            return [found] if found is not None else []
+        return [p for p in self.all_prompts() if p.flat == name]
+
+    def offerings(self, server: str) -> list[str]:
+        """`/mcp`'s rows under a server's line: its prompts as commands with their arguments, its resources
+        by URI, and a list of its that failed for another reason than the plain `Method not found`."""
+        rows: list[str] = []
+        for p in self.prompts.get(server, []):
+            row = f"  prompt /{p.command} {p.signature}".rstrip()
+            rows.append(row + (f" — {_cut(p.description, 90)}" if p.description else ""))
+        for r in self.resources.get(server, []):
+            row = f"  {'template' if r.template else 'resource'} {r.uri}"
+            rows.append(row + (f" — {_cut(r.description, 90)}" if r.description else ""))
+        rows += [f"  {what}: not available — {_cut(why, 100)}" for (name, what), why in self.unavailable.items() if name == server]
+        return rows
+
+    def _line(self, s: ServerStatus) -> str:
+        if s.state == "failed":
+            line = f"{s.name}: failed — {s.error}"
+        elif s.state == "ok":
+            line = f"{s.name}: ok · {s.tools} tool(s)"
+            line += f" · {s.resources} resource(s)" if s.resources else ""
+            line += f" · {s.prompts} prompt(s)" if s.prompts else ""
+            line += f" · {s.connect_ms:.0f} ms"
+        else:
+            line = f"{s.name}: not connected"
+        specs = {x.name: x for x in self.specs}
+        target = specs.get(s.name)
+        if target is not None and target.is_http:
+            line += f" · {target.url}"  # an endpoint, not a process: what it talked to
+        return line
 
     def summary(self) -> list[str]:
-        lines = []
-        specs = {s.name: s for s in self.specs}
+        return [self._line(s) for s in self.status.values()]
+
+    def report(self) -> list[str]:
+        """`/mcp`'s rows: a server a line (`summary`), and under a connected one what it offers beyond its
+        tools (`offerings`)."""
+        lines: list[str] = []
         for s in self.status.values():
-            if s.state == "failed":
-                lines.append(f"{s.name}: failed — {s.error}")
-            elif s.state == "ok":
-                lines.append(f"{s.name}: ok · {s.tools} tool(s) · {s.connect_ms:.0f} ms")
-            else:
-                lines.append(f"{s.name}: not connected")
-            target = specs.get(s.name)
-            if target is not None and target.is_http:
-                lines[-1] += f" · {target.url}"  # an endpoint, not a process: what it talked to
+            lines.append(self._line(s))
+            if s.state == "ok":
+                lines.extend(self.offerings(s.name))
         return lines
 
 

@@ -179,6 +179,28 @@ async def test_update_file_edits_apply_in_one_pass(ctx: ToolContext) -> None:
     assert out.is_error and "overlap" in out.content and (ctx.root / "e.txt").read_text() == "a\nb\na\n"
 
 
+async def test_update_file_skips_a_pair_that_changes_nothing(ctx: ToolContext) -> None:
+    """A pair whose old_string and new_string are identical is left out and named, and the rest apply: until
+    2026-12-09 it refused the whole call, and the batch retyped by hand was where an edit went missing. With
+    nothing left to apply it is an error, as the single pair's always was."""
+    (ctx.root / "f.txt").write_text("one\ntwo\nthree\n")
+    await ReadFile().run({"path": "f.txt"}, ctx)
+    edits = [
+        {"old_string": "one", "new_string": "1"},
+        {"old_string": "two", "new_string": "two"},
+        {"old_string": "three", "new_string": "3"},
+    ]
+    out = await UpdateFile().run({"path": "f.txt", "edits": edits}, ctx)
+    assert not out.is_error and (ctx.root / "f.txt").read_text() == "1\ntwo\n3\n"
+    assert out.content == (
+        "Updated f.txt (2 edits, +2 -2)\n@@ -1,3 +1,3 @@\n(edits[1] not applied: old_string and new_string are identical)"
+    )
+    assert out.summary == "Updated f.txt (2 edits, +2 -2) · edits[1] skipped (identical strings)"
+    out = await UpdateFile().run({"path": "f.txt", "edits": [{"old_string": "two", "new_string": "two"}]}, ctx)
+    assert out.is_error and "edits[0]: old_string and new_string are identical" in out.content
+    assert (ctx.root / "f.txt").read_text() == "1\ntwo\n3\n"
+
+
 async def test_list_dir(ctx: ToolContext) -> None:
     out = await ListDir().run({}, ctx)
     assert out.content.splitlines() == ["a.txt", "bin.dat", "sub/"]

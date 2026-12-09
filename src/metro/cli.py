@@ -12,7 +12,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from metro import __version__
-from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
+from metro.app import Runtime, build_runtime, expand_slash, resume_runtime
 from metro.config import EFFORT_LEVELS, Config, ConfigError, load_config, repo_home
 from metro.render import Printer, make_terminal_ask, make_terminal_question
 from metro.session import SessionError, find_session
@@ -161,14 +161,21 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
         ground=True,  # the theme's text colour and ground under every printed row
     )
     printer.tool_names = frozenset(rt.loop.tools.names())  # a tool named in prose wears the tool colour
-    prompt = expand_slash_skill(rt, prompt)
     code = 0
     try:
         for note in await rt.connect_mcp():
             print(f"metro: {note}", file=sys.stderr)
+        # a `/skill` or an MCP `/server:prompt` as the prompt: resolved once the servers are up (it may ask one)
+        expanded = await expand_slash(rt, prompt)
+        if expanded is None:
+            print(f"metro: unknown command or skill: {prompt.split()[0]} — a skill, or /server:prompt", file=sys.stderr)
+            return 1
+        if expanded.error is not None:
+            print(f"metro: {expanded.error}", file=sys.stderr)
+            return 1
         for note in await rt.session_start():
             print(f"metro: {note}", file=sys.stderr)
-        async for ev in rt.loop.run_turn(prompt):
+        async for ev in rt.loop.run_turn(expanded.text, images=expanded.images):
             if isinstance(ev, LoopError):
                 code = 1
             elif isinstance(ev, TurnFinished) and ev.cancelled:

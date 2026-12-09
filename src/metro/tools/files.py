@@ -241,7 +241,8 @@ class UpdateFile:
         "Exact string replacement in an existing file: one old_string/new_string pair, or `edits`, "
         "a list of pairs applied in one pass — every change you can see now in this file goes in "
         "one call, and the answer is one diff. Each old_string must match the file text exactly "
-        "(whitespace included) and be unique unless replace_all is true. The file must have been "
+        "(whitespace included) and be unique unless replace_all is true; a pair whose two strings "
+        "are identical changes nothing — it is skipped and said. The file must have been "
         "read in this session and unchanged since. The result is the summary line and the hunks' "
         "line ranges; an anchor that is not found comes back with the nearest lines, so the retry needs no Read."
     )
@@ -278,9 +279,10 @@ class UpdateFile:
             target, _ = await _writable(str(args["path"]), ctx, "update", must_exist=True)
         except _Refused as e:
             return ToolOutput(str(e), True)
-        edits = _edits(args)
-        if isinstance(edits, str):
-            return ToolOutput(edits, True)
+        parsed = _edits(args)
+        if isinstance(parsed, str):
+            return ToolOutput(parsed, True)
+        edits, skipped = parsed
         text = await asyncio.to_thread(target.read_text, encoding="utf-8")
         name = _display(target, ctx)
         spans, problem = _locate(text, edits, name)
@@ -290,16 +292,26 @@ class UpdateFile:
         await asyncio.to_thread(target.write_text, updated, encoding="utf-8")
         _mark_read(target, ctx, (await probe(target)).mtime, updated)
         note = f"{_plural(len(edits), 'edit')}, " if len(edits) > 1 else f"{_plural(len(spans), 'replacement')}, "
-        return await _changed(target, ctx, text, updated, note)
+        out = await _changed(target, ctx, text, updated, note)
+        if skipped:
+            # the model is told which of its pairs changed nothing: the summary (one line, the frontends')
+            # short, the content's sentence for the model
+            named = ", ".join(f"edits[{i}]" for i in skipped)
+            out.summary += f" · {named} skipped (identical strings)"
+            out.content += f"\n({named} not applied: old_string and new_string are identical)"
+        return out
 
 
 class _Refused(Exception):
     """A write the context refuses; the message is the tool's error output."""
 
 
-def _edits(args: dict[str, Any]) -> list[tuple[str, str, bool]] | str:
-    """The replacements asked for — the single pair, or `edits`, never both — as (old, new, every);
-    a message instead when the arguments are neither."""
+def _edits(args: dict[str, Any]) -> tuple[list[tuple[str, str, bool]], list[int]] | str:
+    """The replacements asked for — the single pair, or `edits`, never both — as (edits, skipped): the
+    (old, new, every) triples, and the indices of an `edits` list whose two strings are identical, left
+    out — a pair that changes nothing is named in the answer, never a reason to refuse the rest (it was
+    until 2026-12-09, and the batch retyped by hand was where an edit went missing). A message instead
+    when the arguments are neither, or nothing would change."""
     single = "old_string" in args or "new_string" in args
     if single and "edits" in args:
         return "give old_string/new_string or edits, not both"
@@ -309,7 +321,7 @@ def _edits(args: dict[str, Any]) -> list[tuple[str, str, bool]] | str:
         items = args.get("edits") or []
         if not items:
             return "give old_string/new_string, or edits: a list of {old_string, new_string} pairs"
-    edits = []
+    edits, skipped = [], []
     for i, item in enumerate(items):
         label = "" if single else f"edits[{i}]: "
         if not isinstance(item, dict):
@@ -323,9 +335,15 @@ def _edits(args: dict[str, Any]) -> list[tuple[str, str, bool]] | str:
         if not isinstance(old, str) or not isinstance(new, str):
             return f"{label}old_string and new_string must be strings"
         if old == new:
-            return f"{label}old_string and new_string are identical"
+            if single:
+                return "old_string and new_string are identical"
+            skipped.append(i)
+            continue
         edits.append((old, new, every))
-    return edits
+    if not edits:
+        named = ", ".join(f"edits[{i}]" for i in skipped)
+        return f"{named}: old_string and new_string are identical — nothing to update"
+    return edits, skipped
 
 
 def _locate(text: str, edits: list[tuple[str, str, bool]], name: str) -> tuple[list[tuple[int, int, str]], str]:
@@ -526,9 +544,10 @@ def _apply(lines: list[str], args: dict[str, Any], target: Path) -> list[str] | 
     """An Update's recorded edits on lines the transcript says the file had — the tool's own
     `_edits`/`_locate`/`_splice`, so the replay lands where the real edit did. None when the anchor
     misses (a trailing newline Read's rows cannot show is tried both ways)."""
-    edits = _edits(args)
-    if isinstance(edits, str):
+    parsed = _edits(args)
+    if isinstance(parsed, str):
         return None
+    edits, _ = parsed
     for text in ("\n".join(lines) + "\n", "\n".join(lines)):
         spans, problem = _locate(text, edits, str(target))
         if not problem:

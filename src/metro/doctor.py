@@ -394,8 +394,8 @@ def local_rows(cfg: Config, cwd: Path) -> list[Row]:
 
 
 async def mcp_rows(cfg: Config, cwd: Path, log_dir: Path) -> list[Row]:
-    """One row per MCP server, connected as the REPL connects it (`MCPManager`): the tool count and
-    what it talked to — a process, or an http endpoint. The live probe is the only place an http
+    """One row per MCP server, connected as the REPL connects it (`MCPManager`): the tool, resource and
+    prompt counts and what it talked to — a process, or an http endpoint. The live probe is the only place an http
     server's handshake is seen before a turn needs it (the acceptance of the HTTP transport,
     2026-12-03). `--no-mcp`: one row saying so; no servers: none."""
     if cfg.no_mcp:
@@ -413,18 +413,24 @@ async def mcp_rows(cfg: Config, cwd: Path, log_dir: Path) -> list[Row]:
         await manager.connect_all()
     finally:
         await manager.aclose()
-    rows = [
-        Row(
-            f"mcp {s.name}",
-            "ok" if s.state == "ok" else "fail",
-            (
-                f"{s.tools} tool(s) · {s.connect_ms:.0f} ms · {next(x.target for x in specs if x.name == s.name)}"
-                if s.state == "ok"
-                else f"{s.error}"
-            ),
+    rows = []
+    for s in manager.status.values():
+        what = f"{s.tools} tool(s)"
+        if s.resources:
+            what += f" · {s.resources} resource(s)"
+        if s.prompts:
+            what += f" · {s.prompts} prompt(s)"
+        rows.append(
+            Row(
+                f"mcp {s.name}",
+                "ok" if s.state == "ok" else "fail",
+                (
+                    f"{what} · {s.connect_ms:.0f} ms · {next(x.target for x in specs if x.name == s.name)}"
+                    if s.state == "ok"
+                    else f"{s.error}"
+                ),
+            )
         )
-        for s in manager.status.values()
-    ]
     rows += [Row("mcp", "info", note) for note in notes if "disabled" in note or "skipped" in note]
     return rows
 

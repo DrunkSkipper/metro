@@ -128,6 +128,31 @@ async def test_one_shot_loop_error_exit_code(tmp_path: Path, capsys: pytest.Capt
     assert code == 1 and "boom" in capsys.readouterr().out
 
 
+async def test_a_one_shot_takes_an_mcp_prompt_as_its_prompt(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """`/server:prompt args` as the one-shot's prompt: the servers connect first, the prompt is fetched,
+    and what comes back — its pictures beside it — is the turn's prompt. What cannot be resolved is said
+    on stderr and exits 1, with no turn."""
+    from conftest import PromptMCP
+
+    from metro.mcp_client import PromptReply
+    from metro.types import ImageBlock, Role
+
+    picture = ImageBlock("image/png", "AAAA")
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("hello")]))
+    rt.mcp = PromptMCP(reply=PromptReply(text="Say hello to world!", images=[picture]))
+    assert await run_oneshot(rt.cfg, "/echo:greet world", tmp_path, runtime=rt) == 0
+    (user,) = [m for m in rt.loop.messages if m.role is Role.USER]
+    assert user.text == "Say hello to world!" and [b for b in user.content if isinstance(b, ImageBlock)] == [picture]
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("never")]))
+    rt.mcp = PromptMCP()
+    assert await run_oneshot(rt.cfg, "/echo:greet", tmp_path, runtime=rt) == 1
+    assert "missing: name=…" in capsys.readouterr().err and rt.loop.messages == []
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("never")]))
+    assert await run_oneshot(rt.cfg, "/nowhere:greet x", tmp_path, runtime=rt) == 1
+    assert "unknown command or skill: /nowhere:greet" in capsys.readouterr().err and rt.loop.messages == []
+
+
 def test_config_error_exit_code(capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:
     assert main(["--config", str(tmp_path / "nope.toml"), "hi"]) == 2
     assert "not found" in capsys.readouterr().err

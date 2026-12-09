@@ -21,7 +21,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from metro.app import Runtime, build_runtime, expand_slash_skill, resume_runtime
+from metro.app import Runtime, build_runtime, expand_slash, resume_runtime
 from metro.config import Config, cwd_trusted, expand_path, metro_dir, session_label
 from metro.mcp_client import MCPManager, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
@@ -51,7 +51,8 @@ HELP = (
     "/stop (cancel the running turn) · /status · /usage · /sessions (the saved ones of this directory) · "
     "/resume <id>\n"
     "/oneshot <question> (answered outside the session, nothing kept) · /help\n"
-    "anything else is a prompt; `/skill args` loads a skill"
+    "anything else is a prompt; `/skill args` loads a skill, `/server_prompt args` runs an MCP server's prompt "
+    "(`/server:prompt` at a terminal)"
 )
 POLL_SECONDS = 40
 PULSE_EVERY_S = 30.0  # the busy heartbeat: a quarter of the daemon's 600 s TTL, often enough to type
@@ -567,11 +568,16 @@ class TelegramFrontend:
                         state.turn_task = None
             else:
                 rt = await self._ensure_runtime(state)
-                expanded = expand_slash_skill(rt, f"/{name} {args}".strip())
-                if expanded == f"/{name} {args}".strip():
+                expanded = await expand_slash(rt, f"/{name} {args}".strip())
+                if expanded is None:
                     await self.bus.send(f"unknown command or skill: /{name} — /help")
                     return
-                self._enqueue(state, expanded)
+                if expanded.error is not None:
+                    await self.bus.send(expanded.error)
+                    return
+                if expanded.images:
+                    state.photos.setdefault(expanded.text, []).extend(expanded.images)  # as a photo's: the turn finds them by the text
+                self._enqueue(state, expanded.text)
         except (SessionError, BusError, TelegramError) as e:
             msg = str(e)
             await self._swallow(lambda: self.bus.send(f"error: {msg}"))
@@ -918,6 +924,7 @@ class TelegramInbox:
         *,
         on_input: Callable[[str], None],
         on_callback: Callable[[dict[str, Any]], None],
+        on_record: Callable[[dict[str, Any]], None] | None = None,
         on_message: Callable[[dict[str, Any]], bool] | None = None,
         busy: Callable[[], bool] = lambda: False,
         pulse_seconds: int = 30,
@@ -925,6 +932,7 @@ class TelegramInbox:
         self.mcp = mcp  # the REPL's MCPManager
         self.session = session
         self.on_input = on_input
+        self.on_record = on_record  # a message whole, when the REPL keeps its id beside the words (`Repl._telegram_record`)
         self.photos: dict[str, list[ImageBlock]] = {}  # a taken message's picture, by its words: the turn it starts carries it (2026-12-08)
         self.on_callback = on_callback
         self.on_message = on_message  # a message under a turn: the question's typed answer when it returns True, else the next input
@@ -998,13 +1006,7 @@ class TelegramInbox:
                 backoff = min(backoff * 2, 60)
                 continue
             for rec in records:
-                if rec.get("kind") == "callback":
-                    self.on_callback(rec)
-                elif rec.get("kind") == "message":
-                    text = (rec.get("text") or "").strip()
-                    if text:
-                        self._photo_of(rec, text)
-                        self.on_input(text)
+                self._give(rec)
             if not records and not self.busy():
                 # nothing came: wait for a kick (the prompt went idle) — never past the moment a turn
                 # starts under the wait. `kick` had no caller: the inbox parked for the rest of the
@@ -1019,13 +1021,23 @@ class TelegramInbox:
         busy session only as the reply to a message that awaits one — `on_message` takes it (the open
         question's typed answer), and what it leaves is the next input, as any Telegram message is (a
         `/command`, a reply whose question is gone)."""
+        if rec.get("kind") == "message" and self.on_message is not None and self.on_message(rec):
+            return
+        self._give(rec)
+
+    def _give(self, rec: dict[str, Any]) -> None:
+        """One record to the REPL: a tap goes to the pending ask; a message is handed whole when the REPL
+        takes records (`on_record`: it keeps the message's id beside the words), else its words alone."""
         if rec.get("kind") == "callback":
             self.on_callback(rec)
-        elif rec.get("kind") == "message" and not (self.on_message is not None and self.on_message(rec)):
+        elif rec.get("kind") == "message":
             text = (rec.get("text") or "").strip()
             if text:
                 self._photo_of(rec, text)
-                self.on_input(text)
+                if self.on_record is not None:
+                    self.on_record(rec)
+                else:
+                    self.on_input(text)
 
     def _photo_of(self, rec: dict[str, Any], text: str) -> None:
         """A photo the record carries waits with its words for the turn they start (`Repl` takes it at the pop)."""

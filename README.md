@@ -83,7 +83,8 @@ the toolbar shows `N queued`, the bold `> ` line comes when the drain dispatches
 dropped with the queue never was in the transcript;
 `/queue` lists both kinds and `/queue clear` drops them — both act at once, even mid-turn — and Ctrl-C cancels the turn together with the queue and the pending prompts. `/help /exit /quit /clear /compact [focus] /usage
 /skills /permissions /model <id> /effort [level] /theme [name] /agents /reload /retry /sessions /resume [id] /restart /mcp
-/queue [clear] /btw <question> /oneshot <question>` and `/<skill-name> args` load a skill. `/btw <question>`
+/queue [clear] /btw <question> /oneshot <question>`, `/<skill-name> args` loads a skill and `/<server>:<prompt> args` runs
+an MCP server's prompt (`/mcp` lists them; `/server_prompt` in Telegram). `/btw <question>`
 (from the chat, `/oneshot`) asks a
 side question outside the session — the same instructions and model, no tools, no transcript: the
 answer prints like a turn's and nothing is kept (its one usage line is the only record). `/tg [on|off]` (Ctrl-G)
@@ -752,11 +753,12 @@ Where the work is, checked against the code and the records — `v0.1.0` is `bc1
   doctor`, which lists youtrack 23 tools and wiki 35).
 - `/trust` over a real `.mcp.json` from the REPL (unit-tested with the echo server, the pty scenario over
   a settings file).
+- MCP resources and prompts (2026-12-09): `ListMcpResources` + `ReadMcpResource`, and
+  `/server:prompt args` — the echo fixture's, unit- and real-server-tested; your gitlab server's three
+  resources and three prompts are listed by the live probe.
 
 **Wanted, not built:**
 
-- **MCP resources and prompts** — the record wanted them beside worktrees and plan mode; you picked
-  worktrees and plan mode.
 - **A prompt recomposed in place is not durable.** After `/trust` or `/reload` a resume comes back on
   the prompt as the session began — without the declared `check`. A `prompt` record would make it so; it
   changes the session format (`session.py`), so it is your call.
@@ -1002,6 +1004,11 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-08 | An `always_asks` call is never the classifier's (`PermissionPolicy.decide_async`): a `Git` `push` in auto mode asks the user as it is — never denied, never allowed, no classifier reason on the question | it denied a push the user had just requested, with the reason worded as the question; the user: "go with git push never denied, but asks". Live, the real classifier attached: `push` and `force_with_lease` both `Ask`, no request made |
 | 2026-12-09 | `/tg [on|off]` (Ctrl-G): the session's Telegram mirror — on, every reply goes to the chat as well as here, a turn's answer and failure, a `/btw` answer, a command's report; a mirrored reply's first line says `↖ from the terminal` (`_reply_goes_to_chat`); a restart's successor keeps the state | the user: "add new /tg command, to toggle sending all replires to both tg & repl, add it to footer with ctrl-t command, switch effort shortcut to ctrl-t" — read as `/tg` on Ctrl-G (the user's pick from a menu), Ctrl-T staying the effort slider's; the marker is in the text, never the header: the header is the session's name in the chat's `/sessions` picker |
 | 2026-12-09 | The `/btw` sweep's six findings fixed the same day — the box yields to a waiting ask (closes; an answer ending under an ask is held and shown after it); `AgentLoop.collect_ask` is the one collector (`AskResult`); a side question's spend is `loop.side_usage`, shown by `/usage` (no record); `/oneshot` is `/btw` in a REPL session; `Printer.side_answer` deleted; `Popups` is one state | the sweep (`notes/reviews/btw-2026-12-09.md`): an open box ate a waiting ask's `y`/`n`/`a` (prompt_toolkit runs the last match and sorts `Keys.Any` last); three collectors had drifted. The user: "fix /btw sweep findings", and for A2 "only the `/usage` line, no record" |
+| 2026-12-09 | MCP resources reach the model as two read-only tools (`ListMcpResources`, `ReadMcpResource`), present only while a server has resources; prompts are slash commands — `/server:prompt args` — through the one resolver for an unknown `/name` (`app.expand_slash`: a skill first, then the prompt); a list a server cannot answer is an absent capability, never its failure | the user's picks from a menu: two tools over an index in the prompt (the prompt is frozen before the servers connect, and an index rides every request) or `@mentions`; `/server:prompt` over `mcp__server__prompt` (metro's plugin skills are already `/plugin:name`). Probed live first: gitlab offers 3 resources and 3 prompts, codegraph one; youtrack's `resources/list` fails the SDK's validation while its tools work |
+| 2026-12-09 | A `/skill` sent from the chat into a REPL session loads as if typed (its body on the wire, marked); a `/skill` or an MCP `/server:prompt` resolves inside the turn task (`Repl._resolved`) — the prompt stays live for a slow fetch, Ctrl-C cancels it, and the resolved text goes to the turn directly, never through the dispatch again | the user's "go with both" on two things found while MCP prompts were built: every `/name` outside the command table was marked and sent as the prompt itself (`repl.py:1939`), so the model read `/skill args` as words; and the first cut fetched in the prompt loop (a hung server would have held the prompt for the call timeout), then handed the fetched text back through the dispatch — one starting with `!` would have run in the shell |
+| 2026-12-09 | `Update` skips a pair whose old_string and new_string are identical and names it in the answer (`edits[1] skipped`), applying the rest; with nothing left to apply it is still an error | it refused the whole call, and the batch retyped by hand was where a wiring edit went missing the same day (`connect_mcp` never registered the resource tools; an end-to-end test found it). The user's "go with both" |
+| 2026-12-09 | An MCP prompt is `/server_prompt` in Telegram (`McpPrompt.flat`, `MCPManager.by_command`): both spellings through the one resolver, a flat name that composes more than one prompt refused with the candidates; the terminal's completion offers the colon form alone | the user: "For telegram commands, go with server_resource convention" — Telegram's bot commands are lowercase letters, digits and underscores, so `/server:prompt` can never be one. Open: the chat's `/` menu lists them only once the daemon learns a session's prompts (it knows none today) |
+| 2026-12-09 | A restart's successor drops a Telegram message its predecessor already ran: the REPL keeps the last message id it ran per chat and carries it through the exec (`RESTART_TG_RUN_ENV`); a re-handed record at or below it is dropped with a row, one that had not run runs | the daemon acks a take only on the same client's next idle poll (`Router.take`), and a process that execs never polls — so every restart re-ran the last Telegram turn ("Go with both" three times: the session's turns counted against the daemon's arrivals). Open: the ten minutes after one restart when the successor's inbox took nothing (not explained by the records); the daemon-side alternative — `poll_telegram` acknowledging specific message ids — needs a daemon rebuild, a terminal turn's |
 
 ## Home (`~/.metro`)
 

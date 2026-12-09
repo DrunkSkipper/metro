@@ -12,6 +12,7 @@ from pathlib import Path
 from metro import __version__
 from metro.auto_mode import AutoModeClassifier
 from metro.catalog import ModelCatalog
+from metro.commands import fill_arguments
 from metro.compact import Compactor
 from metro.config import SCRATCH, Config, ProviderConfig, cwd_trusted, metro_config_paths, metro_dir, project_check
 from metro.hooks import Hooks
@@ -28,17 +29,18 @@ from metro.prompts import compose_system_prompt, own_checkout
 from metro.provider import AnthropicProvider
 from metro.session import SessionMeta, SessionStore, load_session
 from metro.skills import SkillRegistry
-from metro.tools import ToolContext, ToolRegistry
+from metro.tools import Tool, ToolContext, ToolRegistry
 from metro.tools.agent import Agent, AgentRegistry
 from metro.tools.bash import Bash
 from metro.tools.files import builtin_tools, seed_read_files
 from metro.tools.git import Git
+from metro.tools.mcp_resources import ListMcpResources, ReadMcpResource
 from metro.tools.plan import ExitPlanMode
 from metro.tools.progress import Progress
 from metro.tools.question import Question
 from metro.tools.search import search_tools
 from metro.tools.skill import SkillTool
-from metro.types import Message, Usage
+from metro.types import ImageBlock, Message, Usage
 
 
 @dataclass
@@ -64,10 +66,21 @@ class Runtime:
         """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""
         if self.mcp is None or self.mcp.connected:
             return list(self.mcp_notes)
-        tools = await self.mcp.connect_all()
+        self._register_mcp(await self.mcp.connect_all())
+        return list(self.mcp_notes)
+
+    def _register_mcp(self, tools: Sequence[Tool]) -> None:
+        """What a connect or a reload hands back: the servers' tool wrappers, and the resource tools with
+        them — there while some server has resources, gone when none does (a reload can take the last one
+        away). The wrappers hold the manager and read its clients per call, so they survive a reconnect."""
         for tool in tools:
             self.loop.tools.add(tool)
-        return list(self.mcp_notes)
+        if self.mcp is not None and self.mcp.has_resources:
+            for tool in (ListMcpResources(self.mcp), ReadMcpResource(self.mcp)):
+                self.loop.tools.add(tool)
+        else:
+            for name in (ListMcpResources.name, ReadMcpResource.name):
+                self.loop.tools.discard(name)
 
     async def reload_mcp(self) -> list[str]:
         """`/mcp reload`: the config files as they are now. The specs re-read (`mcp.json`, metro's
@@ -84,8 +97,7 @@ class Runtime:
             return [f"mcp: {e}"]
         changed, tools = await self.mcp.reload(specs)
         self.loop.tools.discard_prefix("mcp__")  # the old wrappers hold the closed clients
-        for tool in tools:
-            self.loop.tools.add(tool)
+        self._register_mcp(tools)
         self.loop.permissions.trust = trust_of(specs)  # the specs are the truth, mcp.json's trust included
         return notes + changed
 
@@ -432,3 +444,49 @@ def expand_slash_skill(runtime: Runtime, prompt: str) -> str:
     if skill is None:
         return prompt
     return runtime.skills.load(skill, args.strip()) + ("\n\n" + rest.strip() if rest.strip() else "")
+
+
+@dataclass
+class Expanded:
+    """What a `/name args` input becomes (`expand_slash`): a skill's text, an MCP prompt's messages — their
+    pictures ride the turn — or, `error` set, a row for the user and no turn."""
+
+    text: str = ""
+    images: list[ImageBlock] = field(default_factory=list)
+    error: str | None = None
+
+
+async def expand_slash(runtime: Runtime, text: str) -> Expanded | None:
+    """`/name args` as what to send: a skill's body (`expand_slash_skill`), else an MCP prompt's messages
+    (`/server:prompt`, or Telegram's `/server_prompt`: the rest of the line fills its declared arguments, the
+    lines after the first are added after what the server returns, as a skill's are), else the input itself;
+    None for an unknown command or skill. The one resolver the REPL, a one-shot and headless Telegram go
+    through, so a prompt runs the same from each (a skill keeps its head start: `plugin:name` is one)."""
+    if not text.startswith("/"):
+        return Expanded(text)
+    head, _, rest = text.partition("\n")
+    name, _, args = head[1:].strip().partition(" ")
+    if runtime.skills.for_user(name) is not None:
+        return Expanded(expand_slash_skill(runtime, text))
+    mcp = runtime.mcp
+    if mcp is None or not (":" in name or "_" in name):
+        return None  # a prompt's name has a colon or an underscore: nothing else is asked of the servers
+    found = mcp.by_command(name)
+    server, _, prompt = name.partition(":")
+    if not found:
+        state = mcp.status.get(server) if prompt else None
+        if state is not None and state.state != "ok":
+            return Expanded(error=f"MCP server '{server}' is not connected — /mcp")
+        if state is not None:
+            return Expanded(error=f"MCP server '{server}' has no prompt '{prompt}' — /mcp lists them")
+        return None
+    if len(found) > 1:
+        return Expanded(error=f"/{name} names more than one prompt: " + ", ".join(f"/{p.command}" for p in found))
+    target = found[0]
+    arguments, problem = fill_arguments(args, target.arguments)
+    if problem is not None:
+        return Expanded(error=f"/{name} {target.signature}: {problem}")
+    reply = await mcp.get_prompt(target.server, target.name, arguments)
+    if reply.error is not None:
+        return Expanded(error=f"/{name}: {reply.error}")
+    return Expanded(reply.text + ("\n\n" + rest.strip() if rest.strip() else ""), reply.images)

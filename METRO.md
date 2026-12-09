@@ -251,7 +251,22 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   (`MCPManager._owned`): an anyio cancel scope must be exited by the task that entered it, while
   connect and close are requested from different tasks — never `gather()` the handshakes or close
   the exit stack from another task. Tools become `mcp__<server>__<tool>` with `$ref`-stripped
-  schemas; server stderr → `~/.metro/logs/mcp-<name>.log`. Server specs: metro's
+  schemas; server stderr → `~/.metro/logs/mcp-<name>.log`. **Resources and prompts are listed at
+  connect too** (`manager.resources` / `prompts`, metro's `McpResource` / `McpPrompt` — never the SDK's
+  objects past this module): a list the server cannot answer is an absent capability, not its failure
+  (`Method not found` said nowhere, another error kept for `/mcp`; youtrack's `resources/list` fails the
+  SDK's own validation, 2026-12-09). Resources are the model's through two read-only tools,
+  `ListMcpResources` + `ReadMcpResource` (`tools/mcp_resources.py`), registered only while some server
+  has them (`Runtime._register_mcp`); a read never comes from the SDK's response cache. Prompts are the
+  user's as `/server:prompt args` — the one resolver for an unknown `/name` is `app.expand_slash` (a
+  skill first, then the prompt): the rest of the line fills the prompt's declared arguments
+  (`commands.fill_arguments`: a bare word the next free one, `name=value` by name), what the server
+  returns is the turn's prompt, and anything unresolved is a row, no turn. **In Telegram the spelling is
+  `/server_prompt`** (`McpPrompt.flat`, `MCPManager.by_command` — both spellings through the one resolver;
+  a flat name that composes more than one prompt is refused with the candidates; the terminal's completion
+  offers the colon form alone): its bot commands are lowercase letters, digits and underscores, 32 at most.
+  The chat's `/` menu cannot carry the colon form, and listing the flat ones there is the daemon's to learn
+  — open (2026-12-09). Server specs: metro's
   `[mcp.servers.*]` wins by name over `~/.metro/mcp.json` and `<cwd>/.mcp.json` — the project file
   only in a trusted directory (`config.cwd_trusted`; `/trust` writes the marker
   `projects/<slug>/trusted` under `~/.metro`, outside `allow_paths`; untrusted: read, skipped, a
@@ -370,7 +385,10 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   the hunks' line ranges — the model wrote the text; the hunks (`_changed`, cut at
   `MAX_DIFF_LINES`) ride `ToolOutput.summary`/`.diff` to the frontends and the record, never the
   wire. `Update` takes one pair or `edits: [{old_string, new_string}, …]` — every change to a file
-  in one call, all anchors located first so one miss writes nothing; a failed anchor's error
+  in one call, all anchors located first so one miss writes nothing — a missed anchor still refuses
+  the whole call, so a re-sent batch gets its file's diff read once before the first check (a
+  hand-retyped list is where an edit went missing, 2026-12-09); a pair whose two strings are
+  identical is skipped and named in the answer (`edits[1] skipped`), never a refusal; a failed anchor's error
   carries the nearest lines (`_nearest`) so the retry needs no Read; a file changed since its Read
   is refused with *what* changed (`_since_read` over `ToolContext.read_texts`: whitespace only — a
   formatter? — or the first differing line, or `+N lines`). A tool declares its one line,
@@ -691,6 +709,20 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   `Popups` is one state (`current`, `index`): `effort`, `agents`, `btw` are views over it.
   Inputs during a turn: a prompt or skill *joins* the turn (`_inject` → `AgentLoop.inject`); a slash
   command queues (`_enqueue`, silent: the toolbar's `N queued`) and `_drain` runs it in order — `_run_input(drain=…)` is the single dispatcher.
+  An MCP `/server:prompt` — `/server_prompt` from the chat — is a command there: under a turn it queues (it
+  asks a server), and from the
+  chat it is not marked — what it fetches is the prompt, and carries the mark (`Repl._prompt_command`);
+  **a `/skill` from the chat goes as typed too** (until 2026-12-09 every `/name` outside the table was
+  marked and sent as the prompt itself). Both resolve **inside the turn task** (`Repl._resolved`, from
+  `_run_input`): the prompt stays live for a slow fetch, Ctrl-C cancels it, and the resolved text goes to
+  `_turn` directly — handed back through the dispatch, a fetched text starting with `!` ran in the shell.
+  **A restart's successor is handed its predecessor's last take again, run or not** (2026-12-09: one
+  instruction ran three times): the daemon acknowledges a take only when the same client polls idle again
+  (`Router.take`), a message waiting under the turn keeps the inbox on its heartbeat, and a process that
+  execs never polls. The REPL keeps the last message it ran per chat (`_tg_run`, marked when the turn or
+  inline command a Telegram message started is done — `_tg_ran`; the inbox hands records whole,
+  `on_record`, their ids beside `_telegram_taken`), carries it through the exec (`RESTART_TG_RUN_ENV`,
+  `tg_carry`), and a re-handed record at or below it is dropped with a row; one that had not run runs.
   Typing `/` completes (`completion.py`: the list is `COMPLETION_ROWS` painted rows of the input
   block, prompt_toolkit's own menu dropped, `reserve_space_for_menu=0`).
   `/restart` replaces the process by `metro --resume <id>` (`restart_argv`) between prompts only: the

@@ -178,6 +178,95 @@ async def test_real_stdio_server(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
+async def test_resources_and_prompts_are_listed_at_connect_read_and_gotten(tmp_path: Path) -> None:
+    """What the fixture offers beyond its tools: a resource, a template and a picture, two prompts. They
+    are listed at connect (`report`, `/mcp`'s rows), a resource is read by URI and a prompt is gotten with
+    its arguments; a read or a get of what the server has not is an error output, never a raise, and never
+    the server's failure. Closed, the manager offers nothing."""
+    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    try:
+        await manager.connect_all()
+        st = manager.status["echo"]
+        assert (st.state, st.tools, st.resources, st.prompts) == ("ok", 5, 3, 2)
+        by_uri = {r.uri: r for r in manager.all_resources()}
+        assert set(by_uri) == {"echo://hello", "echo://dot.png", "echo://upper/{text}"}
+        upper = by_uri["echo://upper/{text}"]
+        assert upper.template and upper.mime_type == "text/plain" and not by_uri["echo://hello"].template
+        assert manager.has_resources
+        greet = manager.find_prompt("echo", "greet")
+        assert greet is not None and greet.command == "echo:greet" and greet.signature == "name [punctuation]"
+        assert greet.arguments == [("name", True), ("punctuation", False)] and greet.description == "Greet someone by name."
+        assert manager.find_prompt("echo", "nope") is None and manager.find_prompt("nowhere", "greet") is None
+        assert greet.flat == "echo_greet"  # Telegram's spelling: its bot commands have no colon
+        assert [p.command for p in manager.by_command("echo_greet")] == ["echo:greet"]
+        assert [p.command for p in manager.by_command("echo:dialogue")] == ["echo:dialogue"]
+        assert manager.by_command("echo_gree") == [] and manager.by_command("nowhere:greet") == []
+        out = await manager.read_resource("echo", "echo://hello")
+        assert (out.content, out.is_error, out.images) == ("hello from a resource", False, [])
+        out = await manager.read_resource("echo", "echo://upper/abc")
+        assert out.content == "ABC"
+        out = await manager.read_resource("echo", "echo://dot.png")
+        assert [i.media_type for i in out.images] == ["image/png"] and out.content == "[image image/png]"
+        out = await manager.read_resource("echo", "echo://nope")
+        assert out.is_error and manager.status["echo"].state == "ok"  # the call's failure, not the server's
+        out = await manager.read_resource("nowhere", "echo://hello")
+        assert out.is_error and "not connected" in out.content
+        reply = await manager.get_prompt("echo", "greet", {"name": "world", "punctuation": "?"})
+        assert (reply.text, reply.images, reply.error) == ("Say hello to world?", [], None)
+        reply = await manager.get_prompt("echo", "dialogue", {})
+        assert reply.text == '<message role="assistant">\nReady.\n</message>\n\nGo.'
+        reply = await manager.get_prompt("echo", "nope", {})
+        assert reply.error is not None and manager.status["echo"].state == "ok"
+        assert "echo: ok · 5 tool(s) · 3 resource(s) · 2 prompt(s) · " in manager.summary()[0]
+        report = "\n".join(manager.report())
+        assert "  prompt /echo:greet name [punctuation] — Greet someone by name." in report
+        assert "  prompt /echo:dialogue — Two messages, one of each role." in report
+        assert "  resource echo://hello — A greeting, as text." in report
+        assert "  template echo://upper/{text} — The text, uppercased." in report
+        assert "not available" not in report  # the fixture answers every list
+    finally:
+        await manager.aclose()
+    assert manager.resources == {} and manager.prompts == {} and not manager.has_resources
+
+
+@pytest.mark.slow
+async def test_the_model_lists_and_reads_resources_through_the_two_tools(tmp_path: Path) -> None:
+    """The model's side: with a server that has resources the two tools are registered, and they run like
+    any read-only tool — the list in one step, a read in the next; nothing to ask."""
+    from conftest import Calls, Say, collect
+
+    from metro.types import ToolResultBlock
+
+    cfg = Config()
+    cfg.mcp_servers = {"echo": {"command": sys.executable, "args": [str(FIXTURE)]}}
+    fake = FakeProvider([Calls(("ListMcpResources", {}), ("ReadMcpResource", {"server": "echo", "uri": "echo://upper/abc"})), Say("done")])
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    try:
+        await rt.connect_mcp()
+        names = set(rt.loop.tools.names())
+        assert {"ListMcpResources", "ReadMcpResource", "mcp__echo__echo"} <= names
+        await collect(rt.loop, "list them, then read one")
+        results = [b for m in rt.loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+        assert not results[0].is_error
+        assert "echo · echo://upper/{text} (template: fill the {placeholders}) — The text, uppercased. [text/plain]" in results[0].content
+        assert results[1].content == "ABC" and not results[1].is_error
+    finally:
+        # an unclosed MCP owner task keeps the loop from closing: a failed assert must still show (2026-12-09)
+        await asyncio.wait_for(rt.aclose("test"), 10)
+
+
+@pytest.mark.slow
+async def test_doctor_counts_what_a_server_offers_beyond_its_tools(tmp_path: Path) -> None:
+    from metro.doctor import mcp_rows
+
+    cfg = Config()
+    cfg.mcp_servers = {"echo": {"command": sys.executable, "args": [str(FIXTURE)]}}
+    rows = await mcp_rows(cfg, tmp_path, tmp_path / "logs")
+    assert [(r.check, r.status) for r in rows] == [("mcp echo", "ok")]
+    assert "5 tool(s) · 3 resource(s) · 2 prompt(s) · " in rows[0].detail
+
+
+@pytest.mark.slow
 async def test_a_dead_transport_is_marked_and_the_stack_reopens(tmp_path: Path) -> None:
     """The daemon restarts under a call in flight: the client answers `Connection closed` for good
     (every later call in 0 ms, against a server that is back — the REPL's Telegram inbox was deaf

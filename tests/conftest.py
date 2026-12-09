@@ -359,6 +359,59 @@ class Policy:
         return self.decide(call, tool, ctx)
 
 
+class PromptMCP:
+    """Stands in for MCPManager with one prompt, `echo:greet` (`name` required, `punctuation` not): what
+    `/echo:greet world` — or Telegram's `/echo_greet world` — asks, answered as the echo fixture answers
+    `MCPManager.get_prompt` — or `reply`, given: that answer every time. `down`: a server that did not
+    connect, which offers no prompt and says so (`app.expand_slash`)."""
+
+    def __init__(self, reply: object | None = None, *, down: bool = False) -> None:
+        from metro.mcp_client import McpPrompt, ServerStatus
+
+        self.reply = reply
+        self.connected = not down
+        self.has_resources = False
+        self.resources: dict = {}
+        self.unavailable: dict = {}
+        self.greet = McpPrompt("echo", "greet", "Greet someone by name.", [("name", True), ("punctuation", False)])
+        self.prompts = {"echo": [self.greet]} if not down else {}
+        self.status = {"echo": ServerStatus("echo", "failed", error="boom") if down else ServerStatus("echo", "ok")}
+        self.asked: list[tuple[str, str, dict[str, str]]] = []
+
+    async def connect_all(self) -> list:
+        return []
+
+    async def aclose(self) -> None:
+        pass
+
+    def summary(self) -> list[str]:
+        return ["echo: ok · 0 tool(s)"]
+
+    def report(self) -> list[str]:
+        from metro.mcp_client import MCPManager
+
+        return [*self.summary(), *MCPManager.offerings(self, "echo")]  # type: ignore[arg-type]
+
+    def all_prompts(self) -> list:
+        return [p for ps in self.prompts.values() for p in ps]
+
+    def find_prompt(self, server: str, name: str):
+        return self.greet if (server, name) == ("echo", "greet") and self.prompts else None
+
+    def by_command(self, name: str):
+        from metro.mcp_client import MCPManager
+
+        return MCPManager.by_command(self, name)  # type: ignore[arg-type]
+
+    async def get_prompt(self, server: str, name: str, arguments: dict[str, str]):
+        from metro.mcp_client import PromptReply
+
+        self.asked.append((server, name, arguments))
+        if self.reply is not None:
+            return self.reply
+        return PromptReply(f"Say hello to {arguments.get('name', '')}{arguments.get('punctuation', '!')}")
+
+
 class AllowAll(Policy):
     def decide(self, call, tool, ctx):
         from metro.types import Allow

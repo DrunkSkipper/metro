@@ -48,6 +48,17 @@ def complete(text: str, s: Sources | None = None) -> list[tuple[str, int, str, s
     return [(c.text, c.start_position, c.display_text, c.display_meta_text) for c in got]
 
 
+def test_the_mcp_prompts_complete_after_the_skills() -> None:
+    """`/server:prompt` completes with the commands and the skills, in that order; the `:` stays inside the
+    word, so `/echo:` lists that server's prompts alone."""
+    s = sources(prompts=lambda: [("echo:greet", "Greet someone by name."), ("echo:dialogue", "Two messages.")])
+    assert [g[0] for g in complete("/", s)][-3:] == ["/review-full", "/echo:greet", "/echo:dialogue"]
+    got = complete("/echo:", s)
+    assert [g[0] for g in got] == ["/echo:greet", "/echo:dialogue"] and got[0][1] == -6
+    assert [g[3] for g in got] == ["Greet someone by name.", "Two messages."]
+    assert complete("/x", s) == []
+
+
 def test_every_command_has_a_menu_description() -> None:
     assert set(COMMAND_HELP) == set(COMMANDS)
 

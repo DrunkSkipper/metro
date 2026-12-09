@@ -3330,3 +3330,61 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: a side question's spend has no record (the user's choice for now); the headless client's `/usage`
   shows no side line; the price table has no `glm-5.4`.
 
+## 2026-12-09 — MCP resources and prompts
+- did: the `/btw` fixes committed (`00be138`); then the phase 3 item, on the user's word. A live
+  inventory first (gitlab: 3 resources, 3 prompts with required named arguments; codegraph: 1 prompt;
+  youtrack / wiki / telegram: none) and a scoped architecture pass over `mcp_client.py` and its wiring;
+  the design's two forks as menus (two resource tools; `/server:prompt`). `MCPManager` lists resources,
+  templates and prompts at connect (`_list_rest`: a failed list is an absent capability), `read_resource`
+  and `get_prompt` over the one `_request` (the transport-error mapping `call` had, shared); two
+  read-only tools (`tools/mcp_resources.py`, registered by `Runtime._register_mcp` only while a server
+  has resources); `app.expand_slash` as the one resolver for an unknown `/name` (REPL, one-shot, headless
+  Telegram), `commands.fill_arguments` for the line's arguments; `/mcp` shows what each server offers,
+  `metro doctor` counts it, the completion popup lists the prompts. Then, on the user's "go with both":
+  a `/skill` from the chat loads as if typed (`Repl._skill_command`); a `/skill` or a prompt resolves
+  inside the turn task (`Repl._resolved`) — the prompt stays live for a slow fetch, and the resolved
+  text is never dispatched again; `Update` skips a pair whose two strings are identical and names it,
+  applying the rest. Then the user's "For telegram commands, go with server_resource convention":
+  `McpPrompt.flat` and `MCPManager.by_command` — `/server_prompt` is the same prompt as `/server:prompt`
+  through the one resolver (a name that composes two is refused with the candidates); the chat's `/` menu
+  still lists none, the daemon knowing no session's prompts (open).
+- did (the evening): "Go with both" came back as a turn twice more — the daemon's arrivals (two) against the
+  session's turns (four) said re-delivery, not a resend. The cause, from `Router.take` and the records: a
+  take is acknowledged only by the same client's next idle poll; a message waiting under a turn keeps the
+  inbox on its heartbeat, and a restart execs before any other poll — so each successor (a new client) was
+  handed the predecessor's last take again, run or not, and the newer messages sat behind it. Fix,
+  client-only: the inbox hands records whole (`on_record`: the message's chat and id beside
+  `_telegram_taken`), the REPL marks the last message it ran per chat when its turn or inline command is
+  done (`_tg_ran`), carries it through the exec (`RESTART_TG_RUN_ENV`, `tg_carry`) and drops a re-handed
+  record at or below it with a row. Tested through the daemon's real `Router` and the REPL's real loop,
+  predecessor and successor.
+- learned: **youtrack answers `resources/list` with a shape the SDK rejects** (`cacheScope` missing) while
+  its tools work — an optional capability's listing needs its own failure rule, never the tool listing's
+  (which fails the server). **`Client.read_resource` serves an SDK response cache** — a read passes
+  `cache_mode="bypass"`. **`Calls` takes `(name, input)` tuples**, not `Call` objects: my loop test took
+  the loop's six retries of backoff (two minutes) instead of failing. **A `/skill` sent from the chat into
+  a REPL session reached the model as text** (`repl.py:1939` marked every non-table `/name`): fixed the
+  same day on the user's word — and reading that line for the fix showed my own prompt path fetching in
+  the prompt loop, then handing the fetched text back through the dispatch: **a resolved text goes to
+  `_turn` directly, never through `_run_input` again** (one starting with `!` would have run in the shell).
+  **A restart-ending Telegram turn is never acknowledged, and its successor is handed it again** (the
+  evening's "Go with both", run three times): a take is acked only by the same client's next idle poll
+  (`Router.take`), a message waiting under the turn keeps the inbox on its heartbeat, and the exec cuts
+  every other poll — three restarts, three re-runs; the day's first restart re-ran nothing because
+  nothing was pending then. Counted from the daemon's arrivals against the session's turns, never the
+  model's view. **After that first restart the successor's inbox took nothing for ten minutes**: two
+  messages that arrived at 16:10Z were answered "no longer live" at 16:18:42Z, the session's TTL after
+  its last touch, and the next was taken 9 s after the user's `/sessions` tap — one metro process, one
+  connection, nothing else polling. Not explained by any record: the sockets on both sides at the next
+  restart. Also found by reading: `_connect_inbox` promises "the inbox retries in the background" after a
+  failed handshake and starts no loop. **A scratch `METRO_DIR` under the repo makes a repo-wide search
+  match a transcript**: scope it to `src`, `tests`, `docker`.
+- broke: nothing shipped. On paper: two multi-edit batches refused whole for a pasted no-op pair; the
+  one-shot's resolver called and its result never handed to `run_turn` (the typed line went as the
+  prompt — caught by its test); a conftest edit before its Read; the prompt path dispatched its fetched
+  text a second time, as a typed line — found by reading for the skills fix, its test written with the fix;
+  a doc edit whose anchor would have cut a line, refused only because the file wanted a Read first.
+- next: committed and pushed on the user's "Commit, push" (if the push's own question went unanswered,
+  `git push` is the one step left); the ten-minute silence after a restart (above) is the open one — a
+  terminal turn with the sockets watched; the price table has no `glm-5.4`.
+

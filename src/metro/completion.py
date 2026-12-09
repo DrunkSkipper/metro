@@ -1,7 +1,8 @@
 """Slash-command completion: the `Completer`, and the popup the REPL draws while it is open.
 
 `SlashCompleter` answers only inside a `/` input: the first word completes the REPL commands
-(`COMMANDS` with `COMMAND_HELP`) and the loaded skills, the second word the values a few
+(`COMMANDS` with `COMMAND_HELP`), the loaded skills and the MCP servers' prompts (`/server:name`),
+the second word the values a few
 commands take (`/effort`, `/keys`, `/queue`, `/resume`, `/model`). Anything else yields nothing,
 so ordinary prompts never see a menu. Selection is prompt_toolkit's: Tab / arrows replace the
 word in the buffer with the highlighted completion (so Enter runs what is in the input), going
@@ -50,6 +51,7 @@ class Sources:
     levels: Sequence[str]  # for /effort
     keys: Sequence[str] = ("vi", "emacs")  # for /keys
     themes: Sequence[str] = tuple(BUILT_INS)  # for /theme
+    prompts: Callable[[], Choices] = list  # (server:name, description): the MCP servers' prompts, as `/server:prompt`
 
 
 class SlashCompleter(Completer):
@@ -76,7 +78,7 @@ class SlashCompleter(Completer):
             if name.startswith(needle):
                 label = f"/{name}{s.arg_hints.get(name, '')}"
                 yield Completion(f"/{name}", start_position=start, display=label, display_meta=desc)
-        for name, desc in s.skills():
+        for name, desc in (*s.skills(), *s.prompts()):
             if name.startswith(needle):
                 yield Completion(f"/{name}", start_position=start, display_meta=desc)
 

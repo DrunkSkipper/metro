@@ -654,6 +654,40 @@ async def test_oneshot_answers_outside_the_session_and_keeps_nothing(tmp_path: P
         await h.stop()
 
 
+async def test_an_mcp_prompt_runs_from_the_chat_as_a_skill_does(tmp_path: Path) -> None:
+    """`/echo:greet world` in the chat — or `/echo_greet world`, Telegram's spelling: the daemon knows no
+    such command and routes it on; the headless
+    client resolves it as it resolves a skill — the prompt is fetched, and its text is the turn's. What
+    cannot be resolved is said in the chat, and no turn starts."""
+    from conftest import PromptMCP
+
+    from metro.types import Role
+
+    h = Harness(tmp_path, [Say("hello from the prompt"), Say("hello again")])
+    build = h.factory
+
+    def factory(cwd, chat_id, session_id, mode):
+        rt = build(cwd, chat_id, session_id, mode)
+        rt.mcp = PromptMCP()  # type: ignore[assignment]
+        return rt
+
+    h.frontend._factory = factory  # type: ignore[method-assign]
+    await h.start()
+    try:
+        h.bus.push_message("/echo:greet world")
+        await wait_until(lambda: "hello from the prompt" in h.bus.texts())
+        loop = h.runtimes[0].loop
+        assert [m.text for m in loop.messages if m.role is Role.USER] == ["Say hello to world!"]
+        h.bus.push_message("/echo_greet metro")  # Telegram's spelling: what its bot commands are made of
+        await wait_until(lambda: "hello again" in h.bus.texts())
+        assert [m.text for m in loop.messages if m.role is Role.USER] == ["Say hello to world!", "Say hello to metro!"]
+        h.bus.push_message("/echo_greet")
+        await wait_until(lambda: any("/echo_greet name [punctuation]: missing: name=…" in t for t in h.bus.texts()))
+        assert loop.turn == 2
+    finally:
+        await h.stop()
+
+
 async def test_a_stopped_oneshot_posts_its_partial_answer_marked_cancelled(tmp_path: Path) -> None:
     """`/stop` during `/oneshot`: the cancel is caught inside `loop.ask`, which ends as a turn does —
     `TurnFinished(cancelled)` — and `collect_ask` hands the outcome on. So the chat gets the partial

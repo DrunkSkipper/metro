@@ -52,9 +52,11 @@ from prompt_toolkit.patch_stdout import patch_stdout
 
 from metro import __version__
 from metro.app import (
+    Expanded,
     Runtime,
     build_runtime,
     build_skills,
+    expand_slash,
     expand_slash_skill,
     resume_runtime,
 )
@@ -70,6 +72,7 @@ from metro.commands import (
     parse_slash,
     shell_body,
     shell_prompt,
+    slash_name,
     telegram_echo,
 )
 from metro.compact import Compactor
@@ -163,6 +166,7 @@ RESTART_ENV = "METRO_RESTART"  # set by a restarting metro for its successor: it
 RESTART_DRAFT_ENV = "METRO_RESTART_DRAFT"  # … and the draft that was on the line, seeded into the successor's buffer
 RESTART_EFFORT_ENV = "METRO_RESTART_EFFORT"  # … and the effort the user picked live (Ctrl-T, /effort): the successor starts there
 RESTART_TG_ENV = "METRO_RESTART_TG"  # … and the Telegram mirror's state (`/tg` on: the successor mirrors as the predecessor did)
+RESTART_TG_RUN_ENV = "METRO_RESTART_TG_RUN"  # … and, `chat:id,…`, the last Telegram message it ran per chat: what ran is not run twice
 
 
 def source_fingerprint(sources: Path | None) -> dict[str, tuple[int, int]] | None:
@@ -345,6 +349,10 @@ class Repl:
         self.restart_draft = os.environ.pop(RESTART_DRAFT_ENV, None)  # what was on the line when the predecessor exec'd
         self.restart_effort = os.environ.pop(RESTART_EFFORT_ENV, None)  # the predecessor's live effort, when the user had moved it
         self.restart_tg = os.environ.pop(RESTART_TG_ENV, None) == "1"  # … and its Telegram mirror, when it was on
+        self._tg_run = {  # … and, per chat, the last Telegram message it ran: a successor is handed its predecessor's last take again
+            chat: int(mid)
+            for chat, _, mid in (part.partition(":") for part in os.environ.pop(RESTART_TG_RUN_ENV, "").split(",") if ":" in part)
+        }
         self.restart_command = restart_command  # what `os.execve` runs; None = `restart_argv` (the pty fixture names its own child)
         own = own_checkout()
         self._sources_dir = sources_dir if sources_dir is not None else (own / "src" / "metro" if own is not None else None)
@@ -443,6 +451,10 @@ class Repl:
         self._turn_images: list[ImageBlock] = []  # a Telegram message's photo: the next turn's prompt carries it (2026-12-08)
         self._telegram_models_msg = ""  # the chat's model picker, its message id for the `→ <id>` edit
         self._telegram_taken: list[str] = []  # Telegram messages the inbox took and the loop has not run: the next turn each
+        self._telegram_ids: list[
+            tuple[str, int] | None
+        ] = []  # beside each taken message, its (chat, message id): what tells a re-handed one already run
+        self._turn_tg: tuple[str, int] | None = None  # the message the input under way came from: run when it ends (`_tg_ran`)
         self._quit_at = 0.0  # the first quit key on an empty prompt: a warning, not an exit
         self.last_prompt: str | None = None
         self.exit_code = 0
@@ -469,6 +481,7 @@ class Repl:
                 commands={c: COMMAND_HELP[c] for c in sorted(COMMANDS)},
                 arg_hints=ARG_HINTS,
                 skills=lambda: [(s.qualified_name, s.description) for s in self.rt.skills.all()],
+                prompts=lambda: [(p.command, p.description) for p in self.rt.mcp.all_prompts()] if self.rt.mcp is not None else [],
                 sessions=self._session_choices,
                 models=self._model_choices,
                 levels=EFFORT_LEVELS,
@@ -1919,6 +1932,7 @@ class Repl:
                 except _InputSignal as sig:
                     if self._telegram_taken[:1] != [sig.text]:
                         self._telegram_taken.append(sig.text)  # ended with a message the loop was not holding: it is now
+                        self._telegram_ids.append(None)
                     if self._turn_running():
                         # taken under a running turn — the idle poll in flight when the turn began came
                         # back with it: the turn after this one, never a second one on the loop (2026-12-06:
@@ -1926,6 +1940,16 @@ class Repl:
                         # turn of that session failed the pairing check). Its end ends the prompt again.
                         continue
                     text = self._telegram_taken.pop(0)
+                    source = self._telegram_ids.pop(0) if self._telegram_ids else None
+                    if source is not None and source[1] <= self._tg_run.get(source[0], 0):
+                        # the daemon handed back a message this session ran before a restart: a successor is given its
+                        # predecessor's last take again, run or not (`Router.take`), and the exec cut the poll that would
+                        # have said so (2026-12-09: one instruction ran three times)
+                        self.printer.note(f"↘ from telegram · message {source[1]} already ran before the restart: not again")
+                        if self.telegram is not None:
+                            self.telegram.photos.pop(text, None)
+                        continue
+                    self._turn_tg = source
                     self._turn_images = (
                         self.telegram.photos.pop(text, []) if self.telegram is not None else []
                     )  # its photo, if one: the prompt's picture
@@ -1935,8 +1959,12 @@ class Repl:
                     self.turn_origin = "telegram"
                     # the mark is the model's (`prompts.TELEGRAM_MARK`): a prompt — one that joins a turn, queues,
                     # or runs now — carries it on the wire; a `/command` or `! shell` never does (it is not sent
-                    # to the model, and a marked `/model` would not parse). The echo shows the typed words.
-                    marked = text if parse_slash(text) is not None or text.startswith("!") else from_telegram(text)
+                    # to the model, and a marked `/model` would not parse). Nor a `/skill` or an MCP
+                    # `/server:prompt`: the line resolves, and what it resolves to is the prompt, marked
+                    # there (`_resolved`). The echo shows the typed words.
+                    resolved = self._prompt_command(text) or self._skill_command(text)
+                    as_typed = parse_slash(text) is not None or text.startswith("!") or resolved
+                    marked = text if as_typed else from_telegram(text)
                     if not self._running() and not self.metro_scroll:
                         self._echo(
                             telegram_echo(marked) or marked
@@ -1946,6 +1974,7 @@ class Repl:
                     if not self._running():  # a `/command`, not a turn: no turn's end resets the origin — the next typed turn asks here
                         self.turn_origin = "terminal"
                         self._turn_images = []  # and the command's photo is nobody's prompt
+                        self._tg_ran()  # the command ran here and now: done, as a turn's end has it
                     continue
                 except _RestartSignal:
                     if not await self._restart(self.restart_why or "requested"):
@@ -2020,6 +2049,7 @@ class Repl:
             busy=self._telegram_busy,
             on_input=self._telegram_input,
             on_callback=self._telegram_callback,
+            on_record=self._telegram_record,
             on_message=self._telegram_reply,
         )
         self.telegram_bus = bus
@@ -2054,7 +2084,7 @@ class Repl:
         if self.telegram is not None and not self.exiting:
             self.telegram.start()
 
-    def _telegram_input(self, text: str) -> None:
+    def _telegram_input(self, text: str, source: tuple[str, int] | None = None) -> None:
         """A Telegram message the inbox took: the next input, as if typed. It joins `_telegram_taken`,
         whose first ends the prompt with it (`app.exit(_InputSignal)`, as a queued `/exit` does) when the
         prompt is up and no turn runs under it; between prompts, or under a turn, it waits — the top of
@@ -2064,7 +2094,30 @@ class Repl:
         if self.exiting:
             return
         self._telegram_taken.append(text)
+        self._telegram_ids.append(source)
         self._telegram_end_prompt()
+
+    def _telegram_record(self, rec: dict[str, Any]) -> None:
+        """A message the inbox took, whole: its words are the next input, and its chat and message id go beside
+        them — the daemon hands a restart's successor its predecessor's last take again, run or not, and the id
+        is what tells the two apart."""
+        if self.exiting:
+            return
+        chat, mid = str(rec.get("chat_id") or ""), str(rec.get("message_id") or "")
+        self._telegram_input((rec.get("text") or "").strip(), (chat, int(mid)) if chat and mid.isdigit() else None)
+
+    def _tg_ran(self) -> None:
+        """The Telegram message the input under way came from has run — a turn's end, or a command that ran
+        inline: its id is kept for the restart's successor (`tg_carry`, `_restart`)."""
+        if self._turn_tg is not None:
+            chat, mid = self._turn_tg
+            self._tg_run[chat] = max(self._tg_run.get(chat, 0), mid)
+            self._turn_tg = None
+
+    def tg_carry(self) -> str:
+        """What a restart's successor needs of this process's Telegram (`RESTART_TG_RUN_ENV`): `chat:id` per
+        chat, the last message it ran."""
+        return ",".join(f"{chat}:{mid}" for chat, mid in sorted(self._tg_run.items()))
 
     def _telegram_end_prompt(self) -> None:
         """End the prompt with the first taken Telegram message — when one waits and no turn runs under
@@ -2452,11 +2505,13 @@ class Repl:
         argv = list(self.restart_command) if self.restart_command is not None else restart_argv(sid)
         # the live effort goes along when the user had moved it off what the successor would start with
         effort = self.model.effort
+        tg_run = self.tg_carry()  # what this process ran from the chat: its successor is handed the same take again
         carry = {
             RESTART_ENV: "1",
             **({RESTART_DRAFT_ENV: self.restart_draft} if self.restart_draft else {}),
             **({RESTART_EFFORT_ENV: effort} if effort in EFFORT_LEVELS and effort != self.cfg.active_provider().effort else {}),
             **({RESTART_TG_ENV: "1"} if self.tg_mirror else {}),
+            **({RESTART_TG_RUN_ENV: tg_run} if tg_run else {}),
         }
         try:
             os.execve(argv[0], argv, {**os.environ, **carry})
@@ -2488,6 +2543,7 @@ class Repl:
         restarts (`_restart_if_due`); a Telegram message that waited under the turn ends the prompt
         with it (`_telegram_end_prompt`: the next turn); and the inbox is kicked off whatever it waits
         in — no turn runs now, so its next poll is an idle one unless a taken message still waits."""
+        self._tg_ran()  # first: what this turn ran is its successor's to know (`_restart` carries it)
         self._restart_if_due()
         # a restart goes first: what was taken is the daemon's to hand the successor (its pending, to a new client)
         if self.restart_why is None:
@@ -2564,8 +2620,8 @@ class Repl:
         """Enter while something runs: `/queue` acts now, `/btw` goes out beside the turn — it
         shares nothing with it (no tools, no transcript), so it has no reason to wait; a prompt
         (a skill included) joins the running turn (`_inject`: the model reads it with the next
-        tool results — a clarification in time); a command — `! command` too — waits in the queue,
-        in order."""
+        tool results — a clarification in time); a command — `! command` too, and an MCP
+        `/server:prompt`, which asks a server — waits in the queue, in order."""
         cmd = parse_slash(text)
         if cmd is not None and cmd.name == "queue":
             self._echo(text)  # dispatched at once, like an idle input: under `metro` a kept row (a slash command)
@@ -2576,7 +2632,7 @@ class Repl:
                 self._start_btw(cmd.args)
             else:
                 await self._command(cmd)  # the usage line
-        elif cmd is None and not text.startswith("!"):
+        elif cmd is None and not text.startswith("!") and not self._prompt_command(text):
             self._inject(text)
         else:
             self._enqueue(text)
@@ -2609,9 +2665,34 @@ class Repl:
         loaded = expand_slash_skill(self.rt, text)
         return None if loaded == text else loaded
 
+    def _prompt_command(self, text: str) -> bool:
+        """An MCP prompt by name — `/server:prompt`, or Telegram's `/server_prompt` (`MCPManager.by_command`,
+        one reading of the line wherever it was typed). It asks a server for its messages, so under a turn it
+        queues like a command (nothing of it can be injected), and from the chat it is not marked as a
+        prompt — the typed line never reaches the model; what it fetches does, marked (`_resolved`)."""
+        mcp = self.rt.mcp
+        if mcp is None or not text.startswith("/"):
+            return False
+        name = slash_name(text)
+        if ":" not in name and "_" not in name:
+            return False  # a prompt's name has a colon or an underscore: the rest is not the servers' to answer
+        return bool(mcp.by_command(name))
+
+    def _skill_command(self, text: str) -> bool:
+        """`/skill args` by name: a user-invocable skill. From the chat it goes as typed — the skill loads,
+        and what it loads is the prompt (until 2026-12-09 the line was marked and sent as the prompt itself,
+        so the model read `/skill args` as words). At the terminal, typed under a turn, it still joins it."""
+        return self.rt.skills.for_user(slash_name(text)) is not None
+
+    async def _expand(self, text: str) -> Expanded | None:
+        """What to send for a `/…` input: a skill's instructions or an MCP prompt's messages (`expand_slash`,
+        the one resolver); None for an unknown command or skill."""
+        return await expand_slash(self.rt, text)
+
     async def _run_input(self, text: str, *, drain: bool) -> bool:
         """One input: `! command` runs in the shell here and now, then goes to the model as the
-        user's prompt; a slash command runs now, `/<skill> args` loads the skill, the rest is a
+        user's prompt; a slash command runs now, `/<skill> args` and `/server:prompt args` resolve to
+        their prompt (`_resolved`), the rest is a
         turn — as a task from the prompt loop (the prompt stays live), inline from the drain.
         Returns True when the REPL should exit."""
         shell = parse_shell(text)
@@ -2627,16 +2708,39 @@ class Repl:
         if cmd is not None:
             return await self._command(cmd)
         if text.startswith("/"):
-            loaded = self._expand_skill(text)
-            if loaded is None:
-                self.printer.message(f"unknown command or skill: {text.split()[0]} — /help")
-                return False
-            text = loaded
+            # resolved in the turn task from the start: an MCP prompt's fetch is a request to a server (a
+            # skill's is instant), and the prompt stays live while it runs — Ctrl-C cancels it as a turn's.
+            # What it resolves to goes to `_turn` directly, never through the dispatch again: a fetched
+            # prompt that starts with `!` is the model's to read, not a shell command.
+            if drain:
+                await self._resolved(text)
+            else:
+                self._spawn_turn(self._run_then_drain(self._resolved(text)))
+            return False
         if drain:
             await self._turn(text)
         else:
             self._start_turn(text)
         return False
+
+    async def _resolved(self, text: str) -> None:
+        """A `/skill args` or an MCP `/server:prompt args` as a turn: resolved (`_expand`), and what comes
+        back is the prompt — marked when the line came from the chat, the line's photo and its pictures the
+        turn's. What cannot be resolved is a row (to the chat too, when the line came from there), and no
+        turn: its photo is nobody's prompt."""
+        loaded = await self._expand(text)
+        if loaded is None or loaded.error is not None:
+            self._turn_images = []
+            if loaded is None:
+                self.printer.message(f"unknown command or skill: {text.split()[0]} — /help")
+            else:
+                await self._report(loaded.error)  # to the chat too when the line came from there
+            return
+        body = loaded.text
+        if self.turn_origin == "telegram":
+            body = from_telegram(body)  # a prompt on the wire: it carries the mark, the typed line did not
+        self._turn_images += loaded.images
+        await self._turn(body)
 
     async def _turn(self, text: str) -> None:
         self.last_prompt = text
@@ -3374,7 +3478,7 @@ class Repl:
         elif not mcp.connected:
             self.printer.message("MCP servers are not connected")
         else:
-            for line in mcp.summary():
+            for line in mcp.report():
                 self.printer.message(safe_text(line))  # server names and exception text are external
         return False
 
@@ -3390,7 +3494,7 @@ class Repl:
         self._refresh_mcp_status()
         self.printer.tool_names = frozenset(self.rt.loop.tools.names())
         self._invalidate()
-        for line in self.rt.mcp.summary() if self.rt.mcp is not None else []:
+        for line in self.rt.mcp.report() if self.rt.mcp is not None else []:
             self.printer.message(safe_text(line))
         return False
 

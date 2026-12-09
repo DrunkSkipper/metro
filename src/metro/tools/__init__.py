@@ -238,6 +238,11 @@ class ToolRegistry:
             del self._tools[n]
         return len(gone)
 
+    def discard(self, name: str) -> bool:
+        """Drop one tool by name (`app.Runtime._register_mcp`: the resource tools go when no server has
+        resources left). Whether it was there."""
+        return self._tools.pop(name, None) is not None
+
     def names(self) -> list[str]:
         return sorted(self._tools)
 

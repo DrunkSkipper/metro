@@ -226,6 +226,245 @@ async def test_repl_slash_skill_expansion(tmp_path: Path) -> None:
     assert fake.requests[0]["messages"][0].text.startswith("SKILL BODY x 42")
 
 
+async def test_an_mcp_prompt_runs_as_a_turn(tmp_path: Path) -> None:
+    """`/server:prompt args`: the server is asked for its prompt, and what comes back is the turn's. A bare
+    word fills the prompt's first declared argument, `name=value` one by name; a missing required argument,
+    an unknown prompt or an unknown server is a row and no turn; `/mcp` lists the prompts under the server."""
+    from conftest import PromptMCP
+
+    fake = FakeProvider([Say("hello to you"), Say("again")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    mcp = rt.mcp = PromptMCP()
+    out = io.StringIO()
+    repl = ScriptedRepl(
+        Config(),
+        tmp_path,
+        script=[
+            "/echo:greet world",
+            "/echo:greet punctuation=? name=metro",
+            "/echo:greet",
+            "/echo:other x",
+            "/nowhere:greet x",
+            "/mcp",
+            "",
+        ],
+        runtime=rt,
+        out=out,
+        history=None,
+    )
+    assert await repl.run() == 0
+    assert [m.text for m in rt.loop.messages if m.role is Role.USER] == ["Say hello to world!", "Say hello to metro?"]
+    assert mcp.asked == [("echo", "greet", {"name": "world"}), ("echo", "greet", {"punctuation": "?", "name": "metro"})]
+    text = out.getvalue()
+    assert "/echo:greet name [punctuation]: missing: name=…" in text
+    assert "MCP server 'echo' has no prompt 'other' — /mcp lists them" in text
+    assert "unknown command or skill: /nowhere:greet" in text
+    assert "  prompt /echo:greet name [punctuation] — Greet someone by name." in text
+    assert rt.loop.turn == 2
+
+
+async def test_an_mcp_prompt_s_pictures_ride_the_turn_and_a_failed_one_is_a_row(tmp_path: Path) -> None:
+    """A prompt's pictures are the turn's images, as a photo's are; a prompt the server cannot give — or a
+    server that is down — is one row, and no turn starts."""
+    from conftest import PromptMCP
+
+    from metro.mcp_client import PromptReply
+    from metro.types import ImageBlock
+
+    picture = ImageBlock("image/png", "AAAA")
+    fake = FakeProvider([Say("seen")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    rt.mcp = PromptMCP(reply=PromptReply(text="What is in the picture?", images=[picture]))
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=["/echo:greet world", ""], runtime=rt, out=out, history=None)
+    await repl.run()
+    (user,) = [m for m in rt.loop.messages if m.role is Role.USER]
+    assert user.text == "What is in the picture?" and [b for b in user.content if isinstance(b, ImageBlock)] == [picture]
+
+    for mcp, row in (
+        (PromptMCP(reply=PromptReply(error="MCP error from echo/greet: boom")), "/echo:greet: MCP error from echo/greet: boom"),
+        (PromptMCP(down=True), "MCP server 'echo' is not connected — /mcp"),
+    ):
+        fake = FakeProvider([Say("never")])
+        rt = build_runtime(Config(), tmp_path, provider=fake)
+        rt.mcp = mcp
+        out = io.StringIO()
+        repl = ScriptedRepl(Config(), tmp_path, script=["/echo:greet world", ""], runtime=rt, out=out, history=None)
+        await repl.run()
+        assert rt.loop.messages == [] and fake.requests == [] and row in out.getvalue()
+
+
+async def test_an_mcp_prompt_typed_under_a_turn_queues_like_a_command(tmp_path: Path) -> None:
+    """Enter while something runs: a skill joins the turn, an MCP `/server:prompt` waits behind it — it asks
+    a server, and what it fetches is a prompt of its own — and runs then, as the next turn."""
+    from conftest import PromptMCP
+
+    gate = asyncio.Event()
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("done"), Say("hello to you too")])
+    rt = build_runtime(replace(Config(), permission_mode="yolo"), tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("slow", block=gate))
+    mcp = rt.mcp = PromptMCP()
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    repl._start_turn("first")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    await repl._submit_during_turn("/echo:greet world")
+    assert rt.loop.pending_injections == [] and list(repl.queue) == ["/echo:greet world"]
+    gate.set()
+    await repl._wait_idle()
+    typed = [m.text for m in rt.loop.messages if m.role is Role.USER and m.text]  # the tool result is a user message too
+    assert typed == ["first", "Say hello to world!"]
+    assert mcp.asked == [("echo", "greet", {"name": "world"})] and rt.loop.turn == 2
+
+
+class _PromptUp:
+    """prompt_toolkit's app with the prompt up, as the REPL has it: `exit` keeps its result for the scripted
+    prompt to raise — what the real prompt does with it (`test_a_telegram_message_taken_under_a_running_turn…`
+    has its own, under a turn)."""
+
+    def __init__(self) -> None:
+        self.exited: asyncio.Queue[BaseException] = asyncio.Queue()
+        self.future = SimpleNamespace(done=lambda: False)
+
+    is_running = True
+
+    def exit(self, result: BaseException | None = None, **_: Any) -> None:
+        assert result is not None
+        self.exited.put_nowait(result)
+
+    def invalidate(self) -> None:
+        pass
+
+
+def _from_the_chat(rt: Any, cwd: Path, line: str, *, out: io.StringIO | None = None) -> ScriptedRepl:
+    """A REPL whose first prompt is ended by a Telegram message, as the inbox ends it (`_telegram_input`,
+    then the signal the app was exited with); its last prompt exits. `rt`'s loop then holds what the line
+    became."""
+    import metro.repl as repl_mod
+
+    app = _PromptUp()
+
+    class Prompt(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts == 1:
+                self._telegram_input(line)  # the idle poll in flight came back with it
+                raise await app.exited.get()
+            raise repl_mod._ExitSignal
+
+    repl = Prompt(Config(), cwd, script=[], runtime=rt, out=out if out is not None else io.StringIO(), history=None)
+    repl.pt.app = app  # type: ignore[method-assign]  # the prompt is "up": its ending with the signal is the fake app's to hand back
+    return repl
+
+
+async def test_a_skill_from_the_chat_loads_as_if_typed(tmp_path: Path) -> None:
+    """`/x 42` sent from the chat loads the skill, as it does typed: the model reads the skill's body with
+    the Telegram mark, never the line. Until 2026-12-09 every `/name` outside the command table was marked
+    and sent as the prompt itself, so the model read `/x 42` as words."""
+
+    class Reg:
+        def for_user(self, name: str) -> object:
+            return object() if name == "x" else None
+
+        def load(self, skill: object, args: str) -> str:
+            return f"SKILL BODY x {args}"
+
+        def __len__(self) -> int:
+            return 1
+
+    fake = FakeProvider([Say("skill ran")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    rt.skills = Reg()  # type: ignore[assignment]
+    repl = _from_the_chat(rt, tmp_path, "/x 42")
+    await repl.run()
+    assert [m.text for m in rt.loop.messages if m.role is Role.USER] == ["[from telegram] SKILL BODY x 42"]
+    assert rt.loop.turn == 1
+
+
+async def test_an_mcp_prompt_in_telegram_s_spelling_runs_from_the_chat_and_the_terminal(tmp_path: Path) -> None:
+    """`/echo_greet world` — Telegram's spelling, its bot commands being letters, digits and underscores — is
+    the same prompt as `/echo:greet world`: from the chat it is a command, not a prompt, and what it fetches
+    carries the mark; typed at the terminal it runs too (the completion there offers the colon form alone)."""
+    from conftest import PromptMCP
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("hello from the phone")]))
+    mcp = rt.mcp = PromptMCP()
+    await _from_the_chat(rt, tmp_path, "/echo_greet world").run()
+    assert [m.text for m in rt.loop.messages if m.role is Role.USER] == ["[from telegram] Say hello to world!"]
+    assert mcp.asked == [("echo", "greet", {"name": "world"})]
+    rt = build_runtime(
+        Config(), tmp_path, provider=FakeProvider([Say("hello from the terminal")])
+    )  # its own: the first REPL's exit closed that one
+    mcp = rt.mcp = PromptMCP()
+    repl = ScriptedRepl(Config(), tmp_path, script=["/echo_greet metro punctuation=?", ""], runtime=rt, out=io.StringIO(), history=None)
+    await repl.run()
+    assert [m.text for m in rt.loop.messages if m.role is Role.USER] == ["Say hello to metro?"]
+    assert mcp.asked == [("echo", "greet", {"name": "metro", "punctuation": "?"})]
+
+
+async def test_an_mcp_prompt_from_the_chat_is_fetched_and_its_prompt_carries_the_mark(tmp_path: Path) -> None:
+    """`/echo:greet world` sent from the chat is a command, not a prompt: the typed line never reaches the
+    model — an unknown `/name` from the chat used to be marked and sent as the prompt itself — what it
+    fetches does, and that prompt carries the Telegram mark as a prompt from the chat does."""
+    from conftest import PromptMCP
+
+    fake = FakeProvider([Say("hello from the phone")])
+    rt = build_runtime(Config(), tmp_path, provider=fake)
+    mcp = rt.mcp = PromptMCP()
+    repl = _from_the_chat(rt, tmp_path, "/echo:greet world")
+    await repl.run()
+    (user,) = [m for m in rt.loop.messages if m.role is Role.USER]
+    assert user.text == "[from telegram] Say hello to world!" and rt.loop.turn == 1
+    assert mcp.asked == [("echo", "greet", {"name": "world"})]
+
+
+async def test_a_resolved_line_s_fetch_is_the_turn_task_s_and_its_text_is_never_dispatched_again(tmp_path: Path) -> None:
+    """Enter on `/server:prompt` returns at once: the fetch runs in the turn task, as a turn does, so the
+    prompt is not held for a slow server and Ctrl-C cancels it there, nothing reaching the loop. What comes
+    back goes to the turn as it is — a fetched text starting with `!` is the model's to read, never a shell
+    command (the first cut handed it back through the dispatch, as a typed line)."""
+    from conftest import PromptMCP, driver
+
+    from metro.mcp_client import PromptReply
+
+    class Slow(PromptMCP):
+        def __init__(self) -> None:
+            super().__init__(PromptReply(text="!print never-run\n/usage"))
+            self.gate = asyncio.Event()
+
+        async def get_prompt(self, server: str, name: str, arguments: dict[str, str]) -> PromptReply:
+            await self.gate.wait()
+            return await super().get_prompt(server, name, arguments)
+
+    ran: list[str] = []
+
+    async def shell(command: str) -> None:
+        ran.append(command)
+
+    for cancelled in (False, True):
+        fake = FakeProvider([Say("read, not run")])
+        rt = build_runtime(Config(), tmp_path, provider=fake)
+        mcp = rt.mcp = Slow()
+        out = io.StringIO()
+        repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=out, history=None)
+        repl._shell = shell  # type: ignore[method-assign]
+        d = driver(repl)
+        assert await d.run_input("/echo:greet world") is False  # back before the fetch ends: the prompt loop is free
+        await asyncio.sleep(0.01)
+        assert rt.loop.messages == [] and fake.requests == []  # the fetch is under way, in the turn task
+        if cancelled:
+            d.cancel()
+            await d.wait_idle()
+            assert rt.loop.messages == [] and "cancelled" in out.getvalue()
+        else:
+            mcp.gate.set()
+            await d.wait_idle()
+            (user,) = [m for m in rt.loop.messages if m.role is Role.USER]
+            assert user.text == "!print never-run\n/usage" and rt.loop.turn == 1
+    assert ran == []  # the fetched text was never a typed line: no shell ran, no command did
+
+
 async def test_repl_toolbar_follows_the_theme_and_no_status(tmp_path: Path) -> None:
     """The session's style replaces prompt_toolkit's default `reverse`: coloured text on the
     terminal bg by default, an optional theme bg on the toolbar row, segment overrides in the
@@ -427,6 +666,8 @@ class FakeMCP:
         self.closes = 0
         self.status: dict = {}
         self.dead: list[str] = []  # as the real manager: the servers whose transport died
+        self.has_resources = False  # as the real manager: whether the resource tools are registered
+        self.resources: dict = {}
 
     async def connect_all(self):
         self.connected = True
@@ -439,6 +680,18 @@ class FakeMCP:
 
     def summary(self) -> list[str]:
         return ["fake: ok · 0 tool(s)"]
+
+    def report(self) -> list[str]:
+        return self.summary()
+
+    def all_prompts(self) -> list:
+        return []
+
+    def find_prompt(self, server: str, name: str):
+        return None
+
+    def by_command(self, name: str) -> list:
+        return []
 
 
 def test_help_lists_every_command() -> None:
@@ -3559,16 +3812,20 @@ async def test_the_telegram_mirror_goes_along_through_a_restart(tmp_path: Path, 
     rt.mcp = FakeMCP()
     repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
     repl.tg_mirror = True  # flipped in the session: Ctrl-G needs the inbox, which a test fakes elsewhere
+    repl._tg_run = {"4242": 447}  # a Telegram message it ran: its successor is handed the same take again
     await repl._restart("test")
-    assert calls[0][2][repl_mod.RESTART_TG_ENV] == "1"
+    assert calls[0][2][repl_mod.RESTART_TG_ENV] == "1" and calls[0][2][repl_mod.RESTART_TG_RUN_ENV] == "4242:447"
     monkeypatch.setenv(repl_mod.RESTART_TG_ENV, "1")
+    monkeypatch.setenv(repl_mod.RESTART_TG_RUN_ENV, "4242:447,99:3")
     rt2 = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
     rt2.mcp = FakeMCP()
     repl2 = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt2, out=io.StringIO(), history=None)
     assert repl2.tg_mirror and repl_mod.RESTART_TG_ENV not in os.environ
+    assert repl2._tg_run == {"4242": 447, "99": 3} and repl_mod.RESTART_TG_RUN_ENV not in os.environ
     repl2.tg_mirror = False
+    repl2._tg_run = {}
     await repl2._restart("test")
-    assert repl_mod.RESTART_TG_ENV not in calls[1][2]
+    assert repl_mod.RESTART_TG_ENV not in calls[1][2] and repl_mod.RESTART_TG_RUN_ENV not in calls[1][2]
 
 
 async def test_a_typed_turn_s_ask_is_duplicated_to_the_chat_and_either_side_answers(
@@ -4818,6 +5075,115 @@ async def test_a_message_taken_under_a_turn_is_the_daemon_s_to_hand_a_restart_s_
     finally:
         repl.telegram.stop()
         await repl.rt.aclose()
+
+
+def _message(mid: int, text: str) -> dict[str, Any]:
+    return {"kind": "message", "chat_id": "4242", "message_id": mid, "text": text, "date": 0}
+
+
+def _inbox(repl: ScriptedRepl, router: Any) -> _DaemonMCP:
+    """A REPL's inbox over the daemon's real `Router`, wired as `_start_inbox` wires it (records whole)."""
+    from metro.telegram_ui import TelegramInbox
+
+    mcp = _DaemonMCP(router, "S")
+    repl.telegram = TelegramInbox(
+        mcp,
+        "S",
+        on_input=repl._telegram_input,
+        on_callback=repl._telegram_callback,
+        on_record=repl._telegram_record,
+        busy=lambda: repl._running() or bool(repl._telegram_taken),
+        pulse_seconds=0.01,
+    )
+    return mcp
+
+
+async def test_the_inbox_is_wired_to_hand_the_repl_records_whole(tmp_path: Path) -> None:
+    """`_start_inbox` gives the inbox `on_record`: a message's chat and id travel beside its words. A line
+    that came another way has none — `_telegram_ids` stays beside `_telegram_taken`, entry for entry."""
+    cfg = Config()
+    cfg.telegram["url"] = "http://daemon.test"  # a daemon configured: the inbox starts
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    assert rt.mcp is not None
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=_DaemonMCP(_router(), "S"), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+    repl._start_inbox()
+    try:
+        await asyncio.sleep(0.02)
+        assert repl.telegram is not None and repl.telegram._task is not None
+        assert repl.telegram.on_record == repl._telegram_record
+    finally:
+        if repl.telegram is not None:
+            repl.telegram.stop()
+        await rt.aclose()
+    repl._telegram_input("typed")
+    repl._telegram_record(_message(447, " first "))
+    repl._telegram_record({"kind": "message", "text": "no id", "chat_id": "", "message_id": None})
+    assert repl._telegram_taken == ["typed", "first", "no id"]
+    assert repl._telegram_ids == [None, ("4242", 447), None]
+
+
+async def test_a_restart_s_successor_runs_only_what_its_predecessor_did_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """2026-12-09, one instruction run three times. The daemon acknowledges a take when the same client polls
+    again (`Router.take`), and a process that restarts never does: its successor, a new client, is handed the
+    last take again — run or not. The REPL keeps the last message it ran per chat, carries it through the
+    exec (`RESTART_TG_RUN_ENV`), and a re-handed record at or below it is dropped with a row; one that had
+    not run runs. Through the daemon's real `Router` and the REPL's real loop, predecessor and successor."""
+    import metro.repl as repl_mod
+
+    router = _router()
+    router.set_default("4242", "S")
+    router.push(_message(447, "first"), "4242")
+    router.push(_message(448, "second"), "4242")  # sent while the first ran: the turn after it
+
+    # the predecessor: takes both, runs the first as its turn — which changes the sources, so it restarts
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("ran first")]))
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    monkeypatch.setattr(repl, "_sources_changed", lambda: True)
+    carried: list[str] = []
+
+    async def restart(why: str, *, carry_draft: bool = True) -> bool:
+        carried.append(repl.tg_carry())  # what the exec would hand the successor
+        return True
+
+    monkeypatch.setattr(repl, "_restart", restart)
+    mcp = _inbox(repl, router)
+    repl.telegram.start()
+    try:
+        await asyncio.sleep(0.05)  # the idle poll takes both
+        assert repl._telegram_taken == ["first", "second"]
+        assert repl._telegram_ids == [("4242", 447), ("4242", 448)]
+        await repl.run()
+    finally:
+        repl.telegram.stop()
+    assert [m.text for m in rt.loop.messages if m.role is Role.USER] == ["[from telegram] first"]
+    assert carried == ["4242:447"] and mcp.takes == 1  # one take: no idle poll said so before the "exec"
+
+    # the successor: started with what the predecessor carried, it is handed the same take again
+    monkeypatch.setenv(repl_mod.RESTART_TG_RUN_ENV, carried[0])
+    rt2 = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("ran second")]))
+    out = io.StringIO()
+
+    class Successor(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            await asyncio.sleep(0.4)  # the turn is over: the inbox's own idle poll acknowledges the take
+            raise repl_mod._ExitSignal
+
+    successor = Successor(Config(), tmp_path, script=[], runtime=rt2, out=out, history=None)
+    assert successor._tg_run == {"4242": 447} and repl_mod.RESTART_TG_RUN_ENV not in os.environ
+    _inbox(successor, router)
+    successor.telegram.start()
+    try:
+        await asyncio.sleep(0.05)
+        assert successor._telegram_taken == ["first", "second"]  # the daemon's re-handoff, as it was live
+        await successor.run()
+    finally:
+        successor.telegram.stop()
+    assert [m.text for m in rt2.loop.messages if m.role is Role.USER] == ["[from telegram] second"]
+    rows = out.getvalue() + "\n".join(str(line[0]) for line in successor.printer.lines)
+    assert "↘ from telegram · message 447 already ran before the restart: not again" in rows
+    assert successor._tg_run == {"4242": 448}
+    assert router.take("S", "a-third-client") == []  # acknowledged: nothing is left for whoever comes next
 
 
 # -- the window's memo key: rows that change in place (the viewer's sweep, A1) ------------------------------------
