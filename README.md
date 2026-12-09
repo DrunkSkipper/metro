@@ -791,6 +791,10 @@ Where the work is, checked against the code and the records — `v0.1.0` is `bc1
 - The Telegram `/` menu listing MCP prompts (2026-12-09): the chat's list is the bot's commands and its
   default session's `server_prompt` commands, pushed when they change, moved by `/sessions`; the daemon
   rebuilt with it, the list proven against it.
+- The Bash sandbox (2026-12-09, the user's "Go with 1 first — maybe use docker?"): one throwaway
+  container a call, proven before a line of the tool was written (`notes/scratch/sandbox_proof.py`,
+  `sandbox_warm.py`) — the confinement, 0.15 s a call, and the venv rule the proof's own accident
+  taught. Five tests against the real daemon (`test_sandbox.py`).
 
 **Wanted, not built:**
 
@@ -1054,6 +1058,7 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-09 | An unanswered poll means the daemon is gone: `TelegramInbox._poll_call` bounds a poll (the ask, the daemon's cap, a grace), past it `MCPManager.mark_dead` and the stack is reopened | live: the daemon rebuilt under this REPL's idle poll, and nineteen minutes later no socket to it — the transport says nothing when its process is replaced, the SDK's read waits out the call timeout, and the inbox reconnected only on a *failed* poll. A clean `docker stop` closes the socket and the old recovery fires at once (`notes/scratch/recover_live.py`): the rebuild is the case that never says a word |
 | 2026-12-09 | metro's own API client: `provider/` over `httpx2` with no SDK — `transport.py` (the request, the failure classification) and the stream assembler over `httpx2.EventSource`; the `anthropic` dependency removed; the SDK's own suite, the client class swapped, is the regression oracle | the phase 3 item, on the user's "Full client now". The inventory first — five operations behind one seam, two importing files — and the wire recorded raw before any code (`tests/fixtures/wire/`). Found there: `signature_delta` rode into the transcript only through the SDK's final message; usage is split across two frames; the SDK's `anthropic-version`/`X-Stainless-*` headers are its own, not the API's. Built behind the same `AnthropicProvider` class — no wrapper stage. Accepted on z.ai (785 green with the SDK uninstalled, doctor's probes `ok`); real Anthropic unverified: the configured provider wants `ANTHROPIC_API_KEY`, the user's to resolve |
 | 2026-12-09 | `doctor`'s cache row counts repeats of one prompt (5, seconds apart, the marker on alternating calls) and reports how many were served — `info` on a miss, never a `warn`; z.ai stays `cache_control = false` | the "cache ignored" warning of 2026-11-29 was a probe artefact, and so was its first replacement ("no prompt cache"). Measured (`cache_probe2.py`): the same prompt hits and misses at random for a small probe, with and without the marker, while a live session read 15 of 15 requests from cache — 340k+ tokens each. The user's pick: markers stay off for z.ai |
+| 2026-12-09 | `Bash` runs in a sandbox container by default: `docker run --rm --network none --read-only --user uid:gid` a call, the repo at its own path, `HOME` of its own; the sandbox's venv mounted over `.venv` read-only (`metro sandbox build|warm|status`); `!host` / `host: true` / `--no-sandbox` the ways out | the user: "Go with 1 first — maybe use docker?" and "Sandbox by default, escape hatch". Sized from a census (11,078 calls: seven binaries did 99 %, 1 % touched the network), proven by experiment first — and the proof's own accident set the venv rule: a `uv run` in the container deleted the repo's host-bound `.venv`. Docker over `sandbox-exec` for the daemon precedent; no `docker` inside, the socket would undo it |
 
 ## Home (`~/.metro`)
 

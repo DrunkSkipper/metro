@@ -194,7 +194,7 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
         # exec'd command being this fixture's `resume` child over the same session, at the same scroll
         script = [c.Call("Bash", {"command": f"mkdir -p {sources} && touch {sources}/new.py"}), c.Say("done")]
-    cfg = Config(permission_mode="ask" if mode == "btw-ask" else "yolo", no_mcp=True, scroll=scroll)
+    cfg = Config(permission_mode="ask" if mode == "btw-ask" else "yolo", no_mcp=True, no_sandbox=True, scroll=scroll)
     work = Path(cwd)
     if mode in ("resume", "resume-answers"):
         # `metro --resume`'s path: the transcript-mode run's session (the same METRO_DIR), loaded into

@@ -45,6 +45,9 @@ def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("ZAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    monkeypatch.setenv(
+        "METRO_NO_SANDBOX", "1"
+    )  # no test starts a container: Bash runs on the host, as before the sandbox (the pty child inherits it)
     return tmp_path
 
 

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from metro import __version__
 from metro.app import Runtime, build_runtime, expand_slash, resume_runtime
-from metro.config import EFFORT_LEVELS, Config, ConfigError, load_config, repo_home
+from metro.config import EFFORT_LEVELS, Config, ConfigError, cwd_trusted, load_config, repo_home
 from metro.render import Printer, make_terminal_ask, make_terminal_question
 from metro.session import SessionError, find_session
 from metro.types import LoopError, TurnFinished
@@ -22,7 +22,7 @@ from metro.worktree import create as create_worktree
 from metro.worktree import linked as worktree_linked
 from metro.worktree import status as worktree_status
 
-VERBS = ("doctor", "sessions", "stats", "telegram", "mcp")
+VERBS = ("doctor", "sessions", "stats", "telegram", "mcp", "sandbox")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -91,6 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--no-mcp", action="store_true", help="do not start MCP servers")
     p.add_argument("--no-hooks", action="store_true", help="do not run the lifecycle hooks")
     p.add_argument("--no-telegram", action="store_true", help="REPL: do not receive Telegram messages (the daemon configured)")
+    p.add_argument("--no-sandbox", action="store_true", help="Bash runs on the host, in no container")
     p.add_argument("--no-status", action="store_true", help="hide the status line")
     p.add_argument("--no-clear", action="store_true", help="REPL: do not clear the screen at start")
     p.add_argument(
@@ -301,6 +302,29 @@ def _verb(argv: list[str]) -> int:
             return telegram_main(rest[1:])
         print("usage: metro mcp telegram [--poll]", file=sys.stderr)
         return 2
+    if verb == "sandbox":
+        from metro.sandbox import build, status, warm
+
+        usage = "usage: metro sandbox build|warm|status [--cwd DIR]"
+        rest = [a for a in rest if not a.startswith("-")]
+        if not rest or rest[0] not in ("build", "warm", "status"):
+            print(usage, file=sys.stderr)
+            return 2
+        cfg = load_config()
+        cwd = Path.cwd().resolve()
+        from metro.app import sandbox_settings
+
+        settings = sandbox_settings(cfg, cwd, trusted=cwd_trusted(cwd))
+        if settings is None:
+            print("the sandbox is off (--no-sandbox, or [sandbox] enabled = false)")
+            return 0
+        if rest[0] == "build":
+            return build(settings)
+        if rest[0] == "warm":
+            return warm(settings, cwd)
+        for name, state, detail in status(settings, cwd):
+            print(f"{name:9} {state:4} {detail}")
+        return 0
     if verb == "telegram":
         from metro.telegram_ui import run_telegram
 

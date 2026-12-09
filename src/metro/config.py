@@ -347,10 +347,12 @@ class Config:
     # (4,648 calls, 2026-12-05 — answered one by one, their errors on the session's next 815 steps). 0 = off.
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     check: str | None = None  # a project's check command where its own settings name none (`project_check`)
+    sandbox: dict[str, Any] = field(default_factory=dict)  # `[sandbox]`: the Bash container's image, network, volumes (`metro.sandbox`)
     max_agents: int = 4  # sub-agents (the Agent tool) running at a time; more wait their turn
     max_agent_turns: int = DEFAULT_MAX_TURNS  # steps a sub-agent may take at most: the ceiling on its `max_turns`
     no_mcp: bool = False
     no_hooks: bool = False  # do not load the lifecycle hooks from the settings files
+    no_sandbox: bool = False  # Bash runs on the host as before (no container); `[sandbox] enabled = false` is the setting's way
     no_telegram: bool = False  # REPL: do not receive Telegram messages, even with the daemon configured
     no_status: bool = False
     prices: dict[str, Prices] = field(default_factory=dict)
@@ -440,6 +442,25 @@ def project_check(cfg: Config, cwd: Path, *, trusted: bool) -> str | None:
     return declared or (" ".join(cfg.check.split()) if cfg.check and cfg.check.strip() else None)
 
 
+def project_sandbox(cfg: Config, cwd: Path, *, trusted: bool) -> dict[str, Any]:
+    """The project's `[sandbox]` table as a mapping (`settings_of` merges it over `cfg.sandbox`): the last
+    one among its settings files, read as the `check` is — only in a trusted directory, since it names
+    volumes and the network (a cloned repo must not mount the home directory into the container)."""
+    project = project_dirs(cwd)
+    files = [*(d / "settings.json" for d in project), *(d / "settings.local.json" for d in project)]
+    found: dict[str, Any] = {}
+    if trusted:
+        for path in files:
+            try:
+                data = json.loads(path.read_text())
+            except (OSError, ValueError):
+                continue
+            table = data.get("sandbox") if isinstance(data, dict) else None
+            if isinstance(table, dict):
+                found = {**found, **table}
+    return found
+
+
 GUARD_LEVELS = ("off", "text", "both")
 
 
@@ -473,6 +494,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "check",
         "no_mcp",
         "no_hooks",
+        "no_sandbox",
         "no_telegram",
         "no_status",
         "compact_at",
@@ -492,6 +514,11 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
             if key in scalars and (isinstance(scalars[key], bool) or not isinstance(scalars[key], int) or scalars[key] < 0):
                 raise ConfigError(f"{key} must be an integer >= 0 (0 = off)")
         cfg = replace(cfg, **scalars)
+    if "sandbox" in data:
+        table = data["sandbox"]
+        if not isinstance(table, dict):
+            raise ConfigError("[sandbox] must be a table")
+        cfg = replace(cfg, sandbox={**cfg.sandbox, **table})
     providers = dict(cfg.providers)
     for name, pdata in (data.get("providers") or {}).items():
         base = providers.get(name) or ProviderConfig(name=name)

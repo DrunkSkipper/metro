@@ -3483,3 +3483,32 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   I nearly took it for the new one's. Read what a run *says* against what the edit *wrote*.
 - next: uncommitted until the user says so.
 
+## 2026-12-09 (late night) — the Bash sandbox
+- did: the user's "Go with 1 first — maybe use docker?" and "Sandbox by default, escape hatch". Measured
+  first: a census of 11,078 real `Bash` calls over 10 days (`bash_census.py`: git, sed, rg, uv, make do
+  99 %; 1 % touched the network; almost nothing outside the repo but `~/.metro` and `/tmp`), the image
+  (676 MB, 29 s), a call's cost (0.15 s). `sandbox.py`: the plan (a `docker run --rm --network none
+  --read-only --user uid:gid` argv, the repo at its own path, `HOME=/home/metro` of its own with
+  `~/.metro` mounted, the Linux uv cache, the sandbox venv over `.venv` read-only), `build` / `warm` /
+  `status`, `startup_note`. `Bash`'s seam is one decision: the argv or the host. `!host command`,
+  `host: true`, `--no-sandbox`, `[sandbox]` (the user's table, a project's settings over it — trusted
+  directories only). A plan with no argv falls back and says why once a session. Five tests against the
+  real daemon; `METRO_NO_SANDBOX=1` keeps the rest of the suite off Docker.
+- learned: **the proof's own accident was the design's main rule.** A plain `uv run` in the container
+  *deleted the repo's `.venv`* — it binds a macOS interpreter the container cannot see — and remade it
+  Linux; on the host `uv` noticed at the next call and rebuilt it, nothing lost. A sandbox for a model's
+  commands has to protect the host *from the tools it invites in*: the project's venv is never exposed
+  (mounted over, read-only), `HOME` is never the user's path, `docker` is not in the container. **"The
+  write escaped!" was a false alarm read too fast**: the file was not on the host — it had landed on the
+  tmpfs over `$HOME` and gone with the container; `ls` settled it in one command. **The classifier kept
+  declining my proof scripts** — rightly: they named secret paths and host writes, and it judges the line,
+  not the sandbox behind it. A sandbox is proven by a test in the suite over the real argv, not by a
+  shell line from the host. **A patch script per fix is a habit to drop**: four string-patches of one
+  script drifted (a regex self-deceived: `/venv` matches inside `/venvs`); the fifth version was written
+  whole, and worked.
+- broke: the pty suite — 8 failures and 86 s, the child's first `Bash` printing the fallback note into
+  transcripts the scenarios wait on; fixed by the suite-wide switch, as `silent_cues` does for the player.
+- next: uncommitted until the user says so; `extra_volumes` and `packages` are untested live; the
+  classifier still judges the *command*, not what the sandbox makes of it (a sandboxed write outside the
+  repo is refused by the container, and asked of the user first: a double gate, safe but redundant).
+

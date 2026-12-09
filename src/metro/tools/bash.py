@@ -15,6 +15,7 @@ import time
 from collections import deque
 from typing import Any
 
+from metro import sandbox as sandbox_mod
 from metro.tools import ToolContext, ToolOutput, schema, summary_of, truncate
 
 DEFAULT_TIMEOUT = 120
@@ -25,6 +26,15 @@ GRACE = 2.0
 
 # what a check looks like where a project declares none: a test or lint runner, at the head of a shell segment
 CHECK_RE = re.compile(r"^(?:make\s+(?:check|test|lint|fast)|(?:uv run )?(?:python\s+-m\s+)?(?:pytest|ruff|py\.test))(?:\s|$)")
+HOST_PREFIX = re.compile(r"^!host\s+")  # the way out for one command: on the host, as before the sandbox
+_said: set[str] = set()  # the sandbox's fallback reasons, said once a session each
+
+
+def host_command(command: str) -> tuple[str, bool]:
+    """`!host command` → (the command without the prefix, True); anything else → (itself, False)."""
+    stripped = command.lstrip()
+    m = HOST_PREFIX.match(stripped)
+    return (stripped[m.end() :].lstrip(), True) if m else (command, False)
 
 
 def is_check(command: str, check: str | None = None) -> bool:
@@ -142,7 +152,10 @@ class Bash:
         "in seconds (max 600); the whole process group is killed on timeout or cancellation. For "
         "searching use the `Grep` tool, or `rg` (ripgrep) in the shell when it is installed — not "
         "`grep`. A plain `rm` or `mv` of files you have read or written this session, inside the "
-        "project's allowed paths, runs unasked; anything else about a deletion asks."
+        "project's allowed paths, runs unasked; anything else about a deletion asks. The command runs in a "
+        "sandbox container by default — the working directory mounted, the network off, nothing of the home "
+        "directory but `~/.metro`: a write outside the repo is refused. `host: true` runs it on the host "
+        "instead, for what only the host has (the docker daemon, a system tool)."
     )
     input_schema = schema(
         {
@@ -151,12 +164,18 @@ class Bash:
                 "type": "integer",
                 "description": (f"seconds before the process group is killed (default {DEFAULT_TIMEOUT})"),
             },
+            "host": {
+                "type": "boolean",
+                "description": "run on the host, outside the sandbox (default false) — for what only the host has",
+            },
         },
         ["command"],
     )
 
-    def __init__(self, check: str | None = None) -> None:
+    def __init__(self, check: str | None = None, sandbox: sandbox_mod.SandboxSettings | None = None) -> None:
         self.check = check  # the project's check command (`config.project_check`): a run of it is recorded as one
+        self.sandbox = sandbox  # None: no sandbox configured (the tests', `--no-sandbox`); else the settings in force
+        self._image_ready: bool | None = None  # asked of the daemon once a process: a missing image does not cost a call
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         command = str(args["command"])
@@ -167,21 +186,32 @@ class Bash:
             return ToolOutput(f"timeout must be a positive integer (max {MAX_TIMEOUT})", True)
         timeout = min(timeout, MAX_TIMEOUT)
         shell = str(ctx.env.get("shell") or "/bin/zsh")
+        command, on_host = host_command(command)
+        argv, cwd, note = [shell, "-c", command], ctx.root, ""
+        if self.sandbox is not None and not on_host and not args.get("host"):
+            # the sandbox: one throwaway container a call (`metro.sandbox`). A plan that falls back to the
+            # host says why — once a session: the user's to act on (`metro sandbox build` / `warm`), never the model's.
+            plan = sandbox_mod.plan(command, ctx.root, self.sandbox, image_ready=self._image_ready)
+            if plan.why is None:
+                argv, cwd = plan.argv, None
+                self._image_ready = True
+                note = "sandboxed"
+            elif plan.why not in _said:
+                _said.add(plan.why)
+                note = f"metro: {plan.why}; this command ran on the host"
         start = time.monotonic()
         try:
             proc = await asyncio.create_subprocess_exec(
-                shell,
-                "-c",
-                command,
-                cwd=ctx.root,
-                env={**os.environ, "METRO": "1"},
+                *argv,
+                cwd=cwd,
+                env=None if cwd is None else {**os.environ, "METRO": "1"},
                 stdin=asyncio.subprocess.DEVNULL,  # never the terminal: a reader gets EOF, not the user's keys
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
                 start_new_session=True,
             )
         except OSError as e:
-            return ToolOutput(f"cannot start {shell}: {e}", True)
+            return ToolOutput(f"cannot start {argv[0]}: {e}", True)
         readers = [asyncio.create_task(_read_capped(s, MAX_CAPTURE)) for s in (proc.stdout, proc.stderr)]
         watchers = [asyncio.create_task(proc.wait()), *readers]
         timed_out, died = False, True  # `died`: the killed group is gone, its output whole
@@ -205,6 +235,8 @@ class Bash:
         dropped = dropped_out + dropped_err
         if dropped:
             text += f"\n[{dropped:,} bytes of output not captured]"
+        if note:
+            text = f"[{note}]\n{text}"
         if timed_out:
             text += f"\n[timeout after {timeout}s — process group {'killed' if died else 'did not exit, its output lost'}]"
         elif proc.returncode:
@@ -218,6 +250,6 @@ class Bash:
             content,
             is_error=bool(timed_out or proc.returncode),
             truncated=truncated or dropped > 0 or not died,
-            summary=summary,
+            summary=("sandbox · " if argv[0] == "docker" else "") + summary,
             kind="check" if is_check(command, self.check) else "",
         )

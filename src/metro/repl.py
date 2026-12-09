@@ -59,6 +59,7 @@ from metro.app import (
     expand_slash,
     expand_slash_skill,
     resume_runtime,
+    sandbox_settings,
 )
 from metro.catalog import ModelCatalog
 from metro.commands import (
@@ -85,6 +86,7 @@ from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.prompts import own_checkout
 from metro.recap import RECAP_TIMEOUT_S, origin_of, recap_answer, recap_lines, summarise_turn, turn_recaps
 from metro.render import Printer, always_choice
+from metro.sandbox import startup_note
 from metro.scroll import Scroll, WindowReader
 from metro.session import SessionError, find_session, format_usage, list_sessions
 from metro.sound import ATTENDED_S, PLAY_TIMEOUT_S, muted, play, set_muted
@@ -1901,6 +1903,8 @@ class Repl:
                 self.printer.note(f"metro: {note}")
             for note in await self.rt.session_start():
                 self.printer.note(f"metro: {note}")
+            if (sandbox_note := startup_note(sandbox_settings(self.rt.cfg, self.cwd, trusted=self.rt.trusted))) is not None:
+                self.printer.note(f"metro: {sandbox_note}")  # where Bash runs, said once at the start
             self._refresh_mcp_status()
             self._anchor_head()  # the banner, the MCP and hook notes: the head
             if self._tail_line is not None:  # the resumed or restarted line, under `metro`: after the transcript, not above it

@@ -5,6 +5,7 @@ permissions, session, loop. Everything a frontend (one-shot, REPL, Telegram) nee
 from __future__ import annotations
 
 import datetime as dt
+import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -14,7 +15,7 @@ from metro.auto_mode import AutoModeClassifier
 from metro.catalog import ModelCatalog
 from metro.commands import fill_arguments
 from metro.compact import Compactor
-from metro.config import SCRATCH, Config, ProviderConfig, cwd_trusted, metro_config_paths, metro_dir, project_check
+from metro.config import SCRATCH, Config, ProviderConfig, cwd_trusted, metro_config_paths, metro_dir, project_check, project_sandbox
 from metro.hooks import Hooks
 from metro.instructions import (
     load_instructions,
@@ -27,6 +28,7 @@ from metro.mcp_client import MCPManager, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
 from metro.prompts import compose_system_prompt, own_checkout
 from metro.provider import AnthropicProvider
+from metro.sandbox import SandboxSettings, settings_of
 from metro.session import SessionMeta, SessionStore, load_session
 from metro.skills import SkillRegistry
 from metro.tools import Tool, ToolContext, ToolRegistry
@@ -111,6 +113,7 @@ class Runtime:
         bash = self.loop.tools.get("Bash")
         if isinstance(bash, Bash):
             bash.check = check
+            bash.sandbox = sandbox_settings(self.cfg, self.cwd, trusted=self.trusted)  # a project's `[sandbox]` table loads with its check
         # said in the transcript, as a `/model` is: a resume — a restart's successor too — comes back on
         # this prompt, with its check (until 2026-12-09 it came back on the header's, the one as the session began)
         self.session.append("prompt", system_prompt=self.system_prompt, check=check)
@@ -221,6 +224,17 @@ def build_skills(cfg: Config, cwd: Path) -> SkillRegistry:
     return SkillRegistry.discover(cwd)
 
 
+def sandbox_settings(cfg: Config, cwd: Path, *, trusted: bool) -> SandboxSettings | None:
+    """The sandbox's settings in force, or None when there is none: `--no-sandbox` / `[sandbox] enabled =
+    false`, else the user's table with the project's over it (a project's settings are read only in a
+    trusted directory: the table names volumes and the network). `METRO_NO_SANDBOX=1` is the tests' switch
+    (conftest's autouse fixture, inherited by the pty child): no test starts a container — the suite's
+    world is smaller than the machine's."""
+    if cfg.no_sandbox or os.environ.get("METRO_NO_SANDBOX") == "1" or not cfg.sandbox.get("enabled", True):
+        return None
+    return settings_of(cfg.sandbox, project_sandbox(cfg, cwd, trusted=trusted))
+
+
 def build_tools(
     cfg: Config,
     cwd: Path,
@@ -228,6 +242,7 @@ def build_tools(
     skills: SkillRegistry,
     agents: AgentRegistry | None = None,
     check: str | None = None,
+    trusted: bool = True,
 ) -> ToolRegistry:
     ctx.skills = skills
     agent = Agent(cfg.max_agents, registry=agents, max_turns_cap=cfg.max_agent_turns) if cfg.max_agents > 0 else None  # 0 = none at all
@@ -235,7 +250,7 @@ def build_tools(
         [
             *builtin_tools(),
             *search_tools(),
-            Bash(check=check),
+            Bash(check=check, sandbox=sandbox_settings(cfg, cwd, trusted=trusted)),
             Git(),
             ExitPlanMode(),
             Progress(),
@@ -354,7 +369,7 @@ def build_runtime(
         fast_model=pc.fast_model,
         system=system_prompt,
         session=session,
-        tools=build_tools(cfg, cwd, ctx, skills, agents, check=check),
+        tools=build_tools(cfg, cwd, ctx, skills, agents, check=check, trusted=trusted),
         permissions=permissions,
         compactor=Compactor(
             limit=pc.context_limit,

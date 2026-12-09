@@ -31,6 +31,7 @@ uv run pytest -m "not slow"                     # skip tests that spawn real sub
 make lint                                       # ruff check + ruff format --check
 make format                                     # ruff format + ruff check --fix
 make check                                      # lint + test (~20 s: the pty scenarios in parallel) — once before done
+metro sandbox build|warm|status                 # the Bash sandbox's image, this project's venv in it, the rows
 make build                                      # pyinstaller (metro.spec) → dist/metro, one file per OS/arch — only when asked for a binary; metro itself runs from the sources via uv
 make install [PREFIX=~/.local]                  # build + install -m755 into $(PREFIX)/bin (sudo … PREFIX=/usr/local)
 make run P="prompt" | make repl | make doctor | make telegram
@@ -392,7 +393,19 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   question opening in it took it for a draft and put it back — five prompts concatenated into one (the
   pty scenario). Bash and `rg` are subprocesses (own process group,
   cancellable); file tools do their I/O through `asyncio.to_thread` so the status line never
-  stalls. `Write`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`) and
+  stalls. **`Bash` runs in a sandbox container by default** (`sandbox.py`, `docker/sandbox/Dockerfile`;
+  2026-12-09, on a census of 11,078 real calls — seven binaries did 99 % of the work): one throwaway
+  `docker run --rm --network none --read-only --user uid:gid` a call, the repo mounted at its own path,
+  `HOME` of its own (`/home/metro`: the user's path is never named inside), `~/.metro` mounted, 0.15–0.5 s
+  a call. `permissions.py` still decides *whether* a command runs; the sandbox decides *where*. **The
+  venv rule**: the project's `.venv` binds the host's interpreter, which the container cannot see — a plain
+  `uv run` inside *deleted it* in the first proof — so the sandbox's own venv is mounted over `.venv`
+  read-only (`metro sandbox warm`; the host's is byte-identical after). The cost is honest: `uv sync` is a
+  host operation. `docker` is not in the container (the socket would undo the sandbox). The way out:
+  `!host command`, `Bash(host=True)`, `--no-sandbox`, `[sandbox] enabled = false`; a missing image or
+  venv falls back to the host and says why once a session (never the model's to act on). No test starts
+  a container: `METRO_NO_SANDBOX=1` (conftest's autouse fixture, inherited by the pty child), lifted in
+  `test_sandbox.py` alone. `Write`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`) and
   the hunks' line ranges — the model wrote the text; the hunks (`_changed`, cut at
   `MAX_DIFF_LINES`) ride `ToolOutput.summary`/`.diff` to the frontends and the record, never the
   wire. `Update` takes one pair or `edits: [{old_string, new_string}, …]` — every change to a file
