@@ -739,9 +739,8 @@ The items that outgrew phase 2 (the user, 2026-12-05: "move metro api client to 
   asks the wire directly (`doctor.Wire`). The SDK's own suite (`test_anthropic_provider.py`) runs
   unchanged against the new client but for the transport's class: it is the regression oracle.
   **The acceptance:** the whole suite with the SDK uninstalled (785), `metro doctor` on z.ai with every
-  provider probe `ok` (one `warn`: its known cache behaviour), a real turn with a tool call and a cache
-  read. **Real Anthropic is not verified**: the configured `anthropic` provider is `auth = "api_key"` and
-  only an `ANTHROPIC_AUTH_TOKEN` exists — metro refuses the key cleanly; the user's to resolve.
+  provider probe `ok`, a real turn with a tool call and a cache read. (The item's text had named real
+  Anthropic as a second endpoint; dropped on the user's word — a provider not in use.)
   A second adapter (OpenAI-compatible) is a sibling assembler over the same transport.
 
 ### Added on the record's word (2026-12-08)
@@ -801,7 +800,8 @@ Where the work is, checked against the code and the records — `v0.1.0` is `bc1
 
 **Open questions:**
 
-- None at the moment: the phase 3 item is built (above); real Anthropic awaits a key the user's.
+- None at the moment: the phase 3 list is built (above). What a harness might still want: the user's
+  question of 2026-12-09, answered in the chat — not yet a list here.
 
 **The `/btw` architecture sweep (2026-12-09) — its six findings, fixed the same day.** The report with
 its evidence is in `notes/reviews/btw-2026-12-09.md`, its resolution at the end:
