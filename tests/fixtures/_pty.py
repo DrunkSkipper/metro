@@ -13,6 +13,7 @@
     uv run python tests/fixtures/_pty.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
     uv run python tests/fixtures/_pty.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
     uv run python tests/fixtures/_pty.py --trust [WIDTH HEIGHT]  # `/trust` keeps the transcript on screen (80x18)
+    uv run python tests/fixtures/_pty.py --tg [WIDTH HEIGHT]  # Ctrl-G, `/tg` with no daemon to mirror into (80x10)
 
 `tests/test_pty.py` imports the `run_*` functions. The child (`--child`) builds a real `Repl` around
 conftest's FakeProvider (yolo, no MCP, isolated METRO_DIR) so the prompt_toolkit + `patch_stdout`
@@ -1210,6 +1211,25 @@ def run_metro_trust(width: int = 80, height: int = 18, *, timeout: float = 60.0)
     return t.shots
 
 
+def run_metro_tg(width: int = 80, height: int = 10, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """Ctrl-G (`/tg`'s key) over the real one, vim mode included, in the suite's world of no daemon: the row
+    says there is no inbox to mirror into and the prompt stays live. The footer names no `tg`: it appears
+    with the inbox. Snapshot: `said`."""
+    t = _Pty(width, height)
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.key(b"\x07")  # Ctrl-G
+        t.wait("said", "tg: no Telegram inbox in this session", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
 def run_metro_exit(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> dict[str, Any]:
     """The exit under `scroll = metro`: the conversation goes into the terminal's scrollback as the
     `terminal` mode's did — the window's own rows printed (`Printer.to_scrollback`: the whole
@@ -1437,6 +1457,10 @@ def main(argv: list[str]) -> int:
         r = run_wheel(width, height)
         print(f"=== mouse reporting asked: {r['mouse_asked']} ===")
         for label, screen in r["shots"].items():
+            print(dump(screen, label))
+        return 0
+    if argv[:1] == ["--tg"]:
+        for label, screen in run_metro_tg(int(argv[1]) if len(argv) > 1 else 80, int(argv[2]) if len(argv) > 2 else 10).items():
             print(dump(screen, label))
         return 0
     if argv[:1] == ["--trust"]:

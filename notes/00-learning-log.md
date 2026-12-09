@@ -3278,3 +3278,29 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - broke: nothing shipped.
 - next: a *shell* `git push` (`Bash`, not `Git`) is still the classifier's; the prompt says ask, and the
   record shows asks — not a change, a known edge.
+
+## 2026-12-09 — `/tg`; the `/btw` sweep
+- did: **`/tg [on|off]` (Ctrl-G)**, the session's Telegram mirror (the user: "toggle sending all replies to both tg &
+  repl"). `Repl.tg_mirror`, carried through a restart as the live effort is (`RESTART_TG_ENV`);
+  `_reply_goes_to_chat` is the one question — where a reply goes, and its first line in the chat
+  (`*↖ from the terminal*`); the footer names the switch and its state, only with the inbox. Tests: the mirror
+  on and off through a turn and a `/btw`, no inbox, the restart's carry, and a pty scenario for the key.
+  Then the **`/btw` architecture sweep** (standard depth, no sub-agents: ~150 lines, read whole) —
+  `notes/reviews/btw-2026-12-09.md`: one high (the open box swallows a waiting ask's keys), three medium (the
+  cost counted nowhere, `/oneshot` a prompt in a REPL session, three collectors), two low. Nothing changed there.
+- learned: **prompt_toolkit runs the last match, and sorts `Keys.Any` last** (`key_bindings.py:395`,
+  `key_processor.py:189`): a modal's swallow-all beats every binding registered before it — a filter that
+  does not name the modal lets its keys through on paper and never in fact. **A side question is 27.5k input
+  tokens** (a 102,553-char system prompt on glm-5.4; the endpoint's cache serves 27,520 from the second ask
+  on) — and `loop.usage` is `run_turn`'s alone, so it is in no total. **The scratch rules cover a command
+  that is nothing but the `rm`**: an `;` or a `$(…)` beside it sends it to the classifier (denied once for
+  that shape today). **`/oneshot` is `None` to `parse_slash`**: a command the bot's menu advertises is a prompt
+  in a REPL session.
+- broke: nothing shipped. On paper: three refused multi-edit batches (one anchor each), a test assertion I
+  wrote as a conditional and another as a sliced bool, and a METRO.md edit that ate the next sentence's
+  subject — each caught by the check or the next read. The README's `/tmp` and push rows were joined on one
+  line by an anchor that took their newline.
+- next: the sweep's Now — an ask waiting closes the `/btw` box (the user's yes); then one collector for
+  `AgentLoop.ask`, the `/oneshot` alias, the `ask` record (the session vocabulary is the user's), A5 and A6.
+  The price table has no `glm-5.4`: every cost reads $0.00.
+

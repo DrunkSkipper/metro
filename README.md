@@ -85,7 +85,8 @@ dropped with the queue never was in the transcript;
 /skills /permissions /model <id> /effort [level] /theme [name] /agents /reload /retry /sessions /resume [id] /restart /mcp
 /queue [clear] /btw <question>` and `/<skill-name> args` load a skill. `/btw <question>` asks a
 side question outside the session — the same instructions and model, no tools, no transcript: the
-answer prints like a turn's and nothing is kept (its one usage line is the only record). Typing `/`
+answer prints like a turn's and nothing is kept (its one usage line is the only record). `/tg [on|off]` (Ctrl-G)
+is the session's Telegram mirror: on, every reply goes to the chat as well as here. Typing `/`
 opens a completion list above the input's rule — up to six rows of commands with their
 descriptions, skills, and the values `/effort` `/keys` `/queue` `/resume` `/model` take; the output
 above gives way while it is open — that narrows as you type: Tab / ↑ / ↓ put a pick into the
@@ -738,7 +739,7 @@ each with its test, its decisions-log row below and its line in `METRO.md`:
       permission"). `scratch_paths`: an `rm`/`mv` whole inside one runs unasked. `/tmp` joined it the same
       day ("never ask").
 
-### The tree as it stands (2026-12-08)
+### The tree as it stands (2026-12-09)
 
 Where the work is, checked against the code and the records — `v0.1.0` is `bc17c11`.
 
@@ -763,7 +764,25 @@ Where the work is, checked against the code and the records — `v0.1.0` is `bc1
 
 - Whether the phase 3 item *metro's own API client* is the next thing to build.
 
-**Not committed in `v0.1.0`:** this section, the `/tmp` rule and the push's question.
+**Open, from the `/btw` architecture sweep (2026-12-09)** — the whole report with its evidence in
+`notes/reviews/btw-2026-12-09.md`; none of it is changed yet:
+
+- **A1 (high)** — an open `/btw` box swallows the `y`/`n`/`a` of a permission ask waiting behind it: the turn
+  stalls until the box is closed. The fix is one line in the codebase's own idiom — an ask waiting closes the
+  box, as it closes the viewer.
+- **A2 (medium)** — a side question carries the whole system prompt (measured: 27.5k input tokens, cached from
+  the second ask on) and is counted nowhere: no total, no record.
+- **A3 (medium)** — `/oneshot`, in the bot's command menu as "ask outside the session; nothing is kept", is not
+  a command in a REPL session: it runs as a full turn.
+- **A4 (medium)** — three collectors of `AgentLoop.ask` (`_btw`, `_btw_beside`, the headless client's
+  `_oneshot`), already drifted: a stopped `/oneshot` posts its partial answer as complete.
+- **A5, A6 (low)** — `Printer.side_answer` has been dead since 12-03, with two tests and two docstrings
+  describing it; "one popup at a time" is enforced by hand in each of three openers.
+
+**Since `v0.1.0`:** `9f64aa5` — the `/tmp` rule and the push's question; then `/tg` (Ctrl-G) and this list.
+
+Also seen on the way, outside the block: the price table has no `glm-5.4` — every cost line reads $0.00
+(`prices_for` falls back to zeros).
 
 ## Decisions log
 
@@ -978,7 +997,9 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-08 | The question box: a label on a line of its own, its explanation under it, both carried on over as many lines as they take; the page is counted in rows | the user: "long lines in question mode can't be read, variants should be able to span multiple lines, explanation of the options should be present" — both were one row, cut at the width |
 | 2026-12-08 | `/trust` loads the project's config in place (`Runtime.load_project_config`): a `.mcp.json`'s servers reconnected as `/mcp reload` does, the hooks loaded again, the prompt composed again with the declared `check` (`Runtime.recompose_prompt`, `/reload`'s too) | it swapped in a new session, and the conversation left the screen (the user: "trust command should not clear the session"); `/reload` composed without the `check` — the day the check was born — and so dropped it |
 | 2026-12-08 | A scratch tree is unasked ground (`scratch_paths`, the default the checkout's `notes/scratch`): an `rm`/`mv` whose every path resolves inside one runs unasked, `-rf`, a directory and a glob included (`scratch_write_targets`) | the plain-write rule covers a single file read this session; auto mode refused the `rm` of a scratch script as destructive in three sessions running, and the user cleared the directory by hand (the user: "add explicit permission to modify notes/scratch w/o user permission") |
-| 2026-12-08 | `/tmp` is a scratch tree too (`scratch_paths`: the checkout's `notes/scratch`, `/tmp`): an `rm`/`mv` whole inside it runs unasked | the user: "add /tmp scratch-tree rule, never ask" — `/tmp` was a write root with its `allow_paths` entry since 12-01; the deletion was the gap. Scripts stay in `notes/scratch`: the classifier still denies one run from `/tmp` (live, the same probe allowed there) || 2026-12-08 | An `always_asks` call is never the classifier's (`PermissionPolicy.decide_async`): a `Git` `push` in auto mode asks the user as it is — never denied, never allowed, no classifier reason on the question | it denied a push the user had just requested, with the reason worded as the question; the user: "go with git push never denied, but asks". Live, the real classifier attached: `push` and `force_with_lease` both `Ask`, no request made |
+| 2026-12-08 | `/tmp` is a scratch tree too (`scratch_paths`: the checkout's `notes/scratch`, `/tmp`): an `rm`/`mv` whole inside it runs unasked | the user: "add /tmp scratch-tree rule, never ask" — `/tmp` was a write root with its `allow_paths` entry since 12-01; the deletion was the gap. Scripts stay in `notes/scratch`: the classifier still denies one run from `/tmp` (live, the same probe allowed there) |
+| 2026-12-08 | An `always_asks` call is never the classifier's (`PermissionPolicy.decide_async`): a `Git` `push` in auto mode asks the user as it is — never denied, never allowed, no classifier reason on the question | it denied a push the user had just requested, with the reason worded as the question; the user: "go with git push never denied, but asks". Live, the real classifier attached: `push` and `force_with_lease` both `Ask`, no request made |
+| 2026-12-09 | `/tg [on|off]` (Ctrl-G): the session's Telegram mirror — on, every reply goes to the chat as well as here, a turn's answer and failure, a `/btw` answer, a command's report; a mirrored reply's first line says `↖ from the terminal` (`_reply_goes_to_chat`); a restart's successor keeps the state | the user: "add new /tg command, to toggle sending all replires to both tg & repl, add it to footer with ctrl-t command, switch effort shortcut to ctrl-t" — read as `/tg` on Ctrl-G (the user's pick from a menu), Ctrl-T staying the effort slider's; the marker is in the text, never the header: the header is the session's name in the chat's `/sessions` picker |
 
 ## Home (`~/.metro`)
 

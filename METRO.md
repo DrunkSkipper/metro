@@ -521,7 +521,12 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   for a kick, **never past one pulse** — unbounded (and `kick` without a caller) it parked for the
   rest of the process, no heartbeat went out, the daemon forgot the session after its TTL and swept
   its tap. **A Telegram-originated turn's answer goes back to the chat** (`Repl._answer_to_chat`:
-  the text the model showed during the turn, then `✗ …` on an error or a cancel). **A `/compact`
+  the text the model showed during the turn, then `✗ …` on an error or a cancel). **With the mirror on**
+  (`/tg [on|off]`, Ctrl-G — the session's switch, named in the footer, kept across a restart by
+  `RESTART_TG_ENV`) a typed turn's answer goes there too, and a `/btw` answer and a command's report:
+  `Repl._reply_goes_to_chat` is the one question — where a reply goes, and its first line in the chat
+  (`*↖ from the terminal*`, in the text: the header is the session's name in the chat's `/sessions`
+  picker). **A `/compact`
   asked from the chat reports back there** (`Repl._report`, `_compact`: the row the terminal keeps —
   `status.compacted_row`; `✗ …` on a failure or a cancel; `nothing to compact yet` too — the chat saw
   `typing`, then nothing; the user, 2026-12-07). `turn_origin`
@@ -672,7 +677,8 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   answer is the third float over the block (`widgets.answer_box`, `ANSWER_ROWS` 12, `⏹ btw` when
   Ctrl-C cut it); both `/btw` paths buffer the answer and end in `Repl._show_btw`, so a side answer
   never moves the conversation window. `/btw` is `AgentLoop.ask` — the session prompt plus
-  `SIDE_QUESTION_PROMPT`, no tools, nothing recorded.
+  `SIDE_QUESTION_PROMPT`, no tools, nothing recorded; its answer goes to the chat when the question
+  came from there or the mirror is on (`_reply_goes_to_chat("btw")`).
   Inputs during a turn: a prompt or skill *joins* the turn (`_inject` → `AgentLoop.inject`); a slash
   command queues (`_enqueue`, silent: the toolbar's `N queued`) and `_drain` runs it in order — `_run_input(drain=…)` is the single dispatcher.
   Typing `/` completes (`completion.py`: the list is `COMPLETION_ROWS` painted rows of the input

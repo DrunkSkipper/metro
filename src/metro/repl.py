@@ -162,6 +162,7 @@ COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when th
 RESTART_ENV = "METRO_RESTART"  # set by a restarting metro for its successor: it skips drawing the transcript again
 RESTART_DRAFT_ENV = "METRO_RESTART_DRAFT"  # … and the draft that was on the line, seeded into the successor's buffer
 RESTART_EFFORT_ENV = "METRO_RESTART_EFFORT"  # … and the effort the user picked live (Ctrl-T, /effort): the successor starts there
+RESTART_TG_ENV = "METRO_RESTART_TG"  # … and the Telegram mirror's state (`/tg` on: the successor mirrors as the predecessor did)
 
 
 def source_fingerprint(sources: Path | None) -> dict[str, tuple[int, int]] | None:
@@ -315,6 +316,7 @@ class Repl:
         self.restarted = bool(os.environ.pop(RESTART_ENV, None))  # a restart's successor: the transcript is on screen
         self.restart_draft = os.environ.pop(RESTART_DRAFT_ENV, None)  # what was on the line when the predecessor exec'd
         self.restart_effort = os.environ.pop(RESTART_EFFORT_ENV, None)  # the predecessor's live effort, when the user had moved it
+        self.restart_tg = os.environ.pop(RESTART_TG_ENV, None) == "1"  # … and its Telegram mirror, when it was on
         self.restart_command = restart_command  # what `os.execve` runs; None = `restart_argv` (the pty fixture names its own child)
         own = own_checkout()
         self._sources_dir = sources_dir if sources_dir is not None else (own / "src" / "metro" if own is not None else None)
@@ -400,6 +402,7 @@ class Repl:
         self._recap_task: asyncio.Task[str] | None = None  # the turn's summary in flight: drained on the way out
         self.queue: deque[str] = deque()  # inputs waiting behind the running turn (FIFO)
         self.turn_origin = "terminal"  # where the running turn's prompt came from: its asks and its answer go back there
+        self.tg_mirror = self.restart_tg  # `/tg` (Ctrl-G): every reply goes to the chat as well as here — a restart's successor keeps it
         self.telegram: TelegramInbox | None = None  # the REPL's ear on the daemon, when one is configured
         self.telegram_bus: MCPBus | None = None  # its own connection: never the turn's client (calls wait behind calls in flight)
         self.inbox_bus_factory: Callable[[], MCPBus] = lambda: MCPBus(url=telegram_daemon_url(self.cfg, self.cwd))  # the tests replace it
@@ -621,6 +624,11 @@ class Repl:
         @kb.add("c-s")
         def _ctrl_s(event: Any) -> None:
             self._toggle_sound()  # the mute, kept across restarts: a row says which way it went
+
+        # the Telegram mirror (`/tg`): Ctrl-G flips it, a row says which way it went; the footer names it
+        @kb.add("c-g")
+        def _ctrl_g(event: Any) -> None:
+            self._toggle_tg_mirror()
 
         # the sub-agent menu, a popup over the input: Ctrl-A, /agents or ↓ on the empty prompt opens
         # it; j / k move the pick (off the top: closed), Enter opens that sub-agent's transcript,
@@ -900,11 +908,14 @@ class Repl:
         rows: StyleAndTextTuples = []
         if self.metro_scroll and not self.scroll.following:
             rows += [(self.theme.pt_style("yellow"), " ↑ scrolled · q to follow"), (dim, " ·")]
+        keys = " · Shift+Tab cycles · Ctrl-O transcript · Ctrl-T effort · Ctrl-S sound"
+        if self.telegram is not None:  # the mirror is the inbox's to flip: with none, the footer names no key for it
+            keys += f" · Ctrl-G tg {'on' if self.tg_mirror else 'off'}"
         return [
             *rows,
             ("", "  "),
             (colour, text),
-            (dim, " · Shift+Tab cycles · Ctrl-O transcript · Ctrl-T effort · Ctrl-S sound · /help"),
+            (dim, keys + " · /help"),
         ]
 
     def _cycle_permission_mode(self) -> None:
@@ -2390,6 +2401,7 @@ class Repl:
             RESTART_ENV: "1",
             **({RESTART_DRAFT_ENV: self.restart_draft} if self.restart_draft else {}),
             **({RESTART_EFFORT_ENV: effort} if effort in EFFORT_LEVELS and effort != self.cfg.active_provider().effort else {}),
+            **({RESTART_TG_ENV: "1"} if self.tg_mirror else {}),
         }
         try:
             os.execve(argv[0], argv, {**os.environ, **carry})
@@ -2578,7 +2590,7 @@ class Repl:
         first = len(loop.messages)  # the turn's messages: from here to its end, the recap's range
         self._turn_sources = source_fingerprint(self._sources_dir)  # the turn's start: what its end is compared against
         self.turn_cancelled = False
-        to_chat = self.turn_origin == "telegram"  # the prompt came from the chat: its answer goes back there
+        to_chat, mirror_note = self._reply_goes_to_chat()  # the prompt came from the chat, or the mirror is on (`/tg`)
         said: list[str] = []  # the text the model showed during the turn
         failure: str | None = None
         self.model.turn = loop.turn + 1
@@ -2648,7 +2660,7 @@ class Repl:
             self.turn_origin = "terminal"  # the turn the origin belonged to is over: the next one's asks and answer are the terminal's
             self._invalidate()
         if to_chat:
-            await self._answer_to_chat("".join(said).strip(), failure)
+            await self._answer_to_chat("".join(said), failure, note=mirror_note)
 
     async def _recap(self, loop: AgentLoop, prompt: str, first: int) -> list[str]:
         """The turn's summary (`recap.summarise`, the user's choice 2026-12-06: a model's line): fetched
@@ -2707,13 +2719,14 @@ class Repl:
         with contextlib.suppress(Exception, asyncio.CancelledError):
             await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), PLAY_TIMEOUT_S + 1)
 
-    async def _answer_to_chat(self, answer: str, failure: str | None) -> None:
+    async def _answer_to_chat(self, answer: str, failure: str | None, *, note: str = "") -> None:
         """A Telegram-originated turn's answer to the chat, as the Telegram front-end delivers it at its
-        turn's end (`telegram_ui._turn`) — and a `/compact` asked from the chat its report (`_compact`,
-        `_report`): the text the model showed during the turn, then `✗ …` when it
-        ended in an error or was stopped. Until 2026-12-05 the asks went back and the answer did not: a
-        `Status` sent from the chat was answered in the terminal alone (the user). A send that fails is
-        said here — the chat's reader is waiting for it."""
+        turn's end (`telegram_ui._turn`) — a `/compact` asked from the chat its report (`_compact`,
+        `_report`) — and, with the mirror on, a typed turn's answer too: `note` is then its first line,
+        where it came from (`_reply_goes_to_chat`). The text the model showed during the turn, then
+        `✗ …` when it ended in an error or was stopped. Until 2026-12-05 the asks went back and the answer
+        did not: a `Status` sent from the chat was answered in the terminal alone (the user). A send that
+        fails is said here — the chat's reader is waiting for it."""
         mcp = self.rt.mcp
         if mcp is None:
             return
@@ -2722,6 +2735,9 @@ class Repl:
                 await asyncio.wait_for(mcp.connect_all(), 10)
             except Exception as e:
                 self.printer.note(f"telegram: the daemon is not back — {type(e).__name__}: {e}")
+        answer = answer.strip()
+        if note:
+            answer = f"{note}\n\n{answer}" if answer else note
         for text in (answer, f"✗ {failure}" if failure else None):
             if not text:
                 continue
@@ -3055,6 +3071,61 @@ class Repl:
         self.printer.message("  /sound on|off · Ctrl-S")
         return False
 
+    def _reply_goes_to_chat(self, kind: str = "") -> tuple[bool, str]:
+        """Where a reply goes, and the first line that says in the chat where it came from: a prompt that
+        came from the chat is answered there; with the mirror on (`tg_mirror`, `/tg`) every reply goes
+        there as well as here (the user, 2026-12-08: "toggle sending all replies to both tg & repl"). The
+        note is Markdown in the text, never the header — the header is the session's name in the chat's
+        `/sessions` picker (`Daemon.send`). Decided once, as the reply's turn or question starts."""
+        if self.turn_origin == "telegram":
+            return True, f"*{kind}*" if kind else ""
+        if not self.tg_mirror:
+            return False, ""
+        return True, "*" + " · ".join([kind, "↖ from the terminal"] if kind else ["↖ from the terminal"]) + "*"
+
+    @staticmethod
+    def _btw_failure(error: str | None, finished: TurnFinished | None) -> str | None:
+        """The ✗ line a side question sends the chat: its error, or `stopped` when Ctrl-C cut it."""
+        if error is not None:
+            return error
+        return "stopped" if finished is not None and finished.cancelled else None
+
+    def _tg_row(self) -> str:
+        state = "on · every reply goes to the chat as well as here" if self.tg_mirror else "off · a reply goes where its prompt came from"
+        return f"tg: {state} (Ctrl-G, /tg)"
+
+    def _set_tg_mirror(self, on: bool) -> bool:
+        """The session's switch, and the row that says which way it went. Needs the chat's ear: with no
+        inbox (no daemon configured, `--no-telegram`) the switch is not there to flip — said, and left as
+        it was. Returns whether it now stands as asked."""
+        if self.telegram is None:
+            self.printer.message("tg: no Telegram inbox in this session — no daemon configured, or --no-telegram")
+            return False
+        self.tg_mirror = on
+        self.printer.message(self._tg_row())
+        self._invalidate()  # the footer names the state
+        return True
+
+    def _toggle_tg_mirror(self) -> None:
+        """Ctrl-G: `/tg` with no argument."""
+        self._set_tg_mirror(not self.tg_mirror)
+
+    async def _cmd_tg(self, args: str) -> bool:
+        """`/tg [on|off]`: the session's Telegram mirror (Ctrl-G). Off, a reply goes where its prompt came
+        from — a typed turn's answer is the terminal's alone, a chat prompt's comes back to the chat; on,
+        every reply goes to both: a turn's answer and failure, a `/btw` answer, a command's report (`_report`).
+        Asks and questions are both sides' already. Switched on from here, the chat hears the row — the
+        proof the way is open. A restart's successor keeps the state (`RESTART_TG_ENV`)."""
+        arg = args.strip()
+        if arg not in ("", "on", "off"):
+            self.printer.message("usage: /tg [on|off] — every reply to the Telegram chat as well as here")
+            return False
+        if not self._set_tg_mirror(not self.tg_mirror if not arg else arg == "on"):
+            return False
+        if self.turn_origin == "telegram" or (self.tg_mirror and arg != "off"):
+            await self._answer_to_chat(self._tg_row(), None)
+        return False
+
     def _cue(self, event: str | None) -> None:
         """The cue, in a task of its own — never on a turn's or an ask's path, and never a fault there:
         `play` answers None when nothing is to sound (muted, watched, off), and the task is dropped when
@@ -3328,7 +3399,7 @@ class Repl:
         success report should be duplicated to tg, if request originated there" — the chat saw `typing`,
         then nothing, and "did /compact run?" was answered from the session record)."""
         self.printer.message(text)
-        if self.turn_origin == "telegram":
+        if self._reply_goes_to_chat()[0]:  # asked from the chat, or the mirror on (`/tg`)
             await self._answer_to_chat(text, None)
 
     async def _cmd_btw(self, args: str) -> bool:
@@ -3434,6 +3505,7 @@ class Repl:
         error: str | None = None
         finished: TurnFinished | None = None
         started = time.monotonic()
+        to_chat, note = self._reply_goes_to_chat("btw")  # the turn's origin, and the mirror, as the question starts
         async for ev in self.rt.loop.ask(question):
             if isinstance(ev, TextDelta):
                 parts.append(ev.text)
@@ -3448,6 +3520,8 @@ class Repl:
             self.printer.note(f"  btw · {self.printer._usage_line(finished, time.monotonic() - started)}")
         elif error is not None:  # a broken stream: the box says it, no usage to print
             self._show_btw("", error)
+        if to_chat and (parts or error is not None or finished is not None):
+            await self._answer_to_chat("".join(parts), self._btw_failure(error, finished), note=note)
 
     async def _btw(self, question: str) -> None:
         """A side question (`AgentLoop.ask`): the answer in the box over the input block (`_show_btw`),
@@ -3458,6 +3532,7 @@ class Repl:
         error: str | None = None
         finished: TurnFinished | None = None
         started = time.monotonic()
+        to_chat, note = self._reply_goes_to_chat("btw")  # where the answer goes is decided as the question starts
         ticker = asyncio.create_task(self._ticker())
         try:
             async for ev in self.rt.loop.ask(question):
@@ -3477,6 +3552,8 @@ class Repl:
         if finished is not None:  # the usage line, under the question, counted like any row
             self.printer.note(f"  btw · {self.printer._usage_line(finished, time.monotonic() - started)}")
         self._invalidate()
+        if to_chat:  # asked from the chat, or the mirror on (`/tg`): the answer there too
+            await self._answer_to_chat("".join(parts), self._btw_failure(error, finished), note=note)
 
     async def _compact(self, compactor: Compactor, focus: str) -> None:
         """Runs like a turn: the prompt stays up, Ctrl-C cancels through the same task. Asked from the
@@ -3586,6 +3663,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "queue": Repl._cmd_queue,
     "effort": Repl._cmd_effort,
     "sound": Repl._cmd_sound,
+    "tg": Repl._cmd_tg,
     "keys": Repl._cmd_keys,
     "theme": Repl._cmd_theme,
     "agents": Repl._cmd_agents,

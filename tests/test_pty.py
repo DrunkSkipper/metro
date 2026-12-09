@@ -8,6 +8,7 @@ queries, so the bottom-pinned layout appears at once.
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from types import ModuleType
@@ -72,8 +73,11 @@ def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() 
     # ● echo ok / ⎿ ok / [0.0s] / "" / ● false / ✗ / [0.0s] — never both ● then both results
     y_ok = next(i for i, r in enumerate(rows) if r.startswith("● Bash (echo ok)"))
     y_err = next(i for i, r in enumerate(rows) if r.startswith("● Bash (false)"))
-    assert rows[y_ok + 1 : y_ok + 3] == ["⎿ ok", "  [0.0s]"] and rows[y_ok + 3] == ""
-    assert rows[y_err + 1 : y_err + 3] == ["✗ [exit 1]", "  [0.0s]"] and y_err == y_ok + 4
+    # the duration is the call's own time, any value: a loaded machine's `false` took 0.1 s in a whole-suite
+    # run (2026-12-09) — what is pinned is that each result sits under its own call
+    duration = r"  \[\d+\.\ds\]"
+    assert rows[y_ok + 1] == "⎿ ok" and re.fullmatch(duration, rows[y_ok + 2]) and rows[y_ok + 3] == ""
+    assert rows[y_err + 1] == "✗ [exit 1]" and re.fullmatch(duration, rows[y_err + 2]) and y_err == y_ok + 4
     assert not any(r.startswith(("⎿ Bash:", "✗ Bash:")) for r in rows)  # never a labelled result
     # every row sits on the theme's ground, padded to the width: the ● rows' last cells too
     assert {screen.buffer[y][79].bg for y in screen.buffer if screen.buffer[y][0].data == "●"} == {_hex(MONOKAI.bg)}
@@ -507,6 +511,17 @@ def test_trust_loads_the_project_s_config_and_keeps_the_turn_on_screen() -> None
     assert said.startswith("trusted ") and " · the project's config is live in this session" in said
     assert "hooks: loaded " in said and "/.metro/settings.json" in said and "check: true" in said
     assert "not trusted" not in " ".join(again) and "already trusted: " in " ".join(again)
+
+
+@pytest.mark.slow
+def test_ctrl_g_is_the_telegram_mirror_s_key() -> None:
+    """Ctrl-G is `/tg`'s key (Ctrl-T stays the effort slider's; the user's choice, 2026-12-08), over the real
+    key path, vim mode included. In the suite's world of no daemon the row says there is no inbox to mirror
+    into — and the footer, which names the switch only with an inbox, keeps its keys as they were."""
+    rows = _rows(_fixture().run_metro_tg()["said"])
+    assert any("tg: no Telegram inbox in this session" in row for row in rows)
+    footer = next(row for row in rows if "Shift+Tab cycles · Ctrl-O transcript" in row)  # the hint row
+    assert "Ctrl-G" not in footer  # no inbox: the switch is not named there
 
 
 @pytest.mark.slow

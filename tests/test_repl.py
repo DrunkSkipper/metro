@@ -3355,6 +3355,103 @@ async def test_a_telegram_command_leaves_the_next_typed_turn_s_asks_in_the_termi
     assert not [n for n, _ in rt.mcp.calls if n == "send_telegram"]  # type: ignore[union-attr]  # its answer is the terminal's alone
 
 
+async def test_tg_mirrors_every_reply_to_the_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`/tg` (Ctrl-G), the session's Telegram mirror (the user, 2026-12-08: "toggle sending all replies to
+    both tg & repl"). Off: a typed turn's answer is the terminal's alone. On: the row goes to the chat — the
+    proof the way is open — and then a typed turn's answer, its first line saying it came from the terminal,
+    and a `/btw` answer with its kind. Off again: a typed turn sends nothing. The footer names the switch
+    and its state; a usage error flips nothing."""
+    import metro.repl as repl_mod
+
+    class TelegramMCP(FakeMCP):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict]] = []
+
+        async def call(self, server: str, name: str, args: dict) -> Any:
+            from metro.types import ToolOutput
+
+            self.calls.append((name, args))
+            return ToolOutput("4242" if name == "ask_permission" else "[]")
+
+    typed = ["/tg", "hello there", "/tg off", "and now", "/tg maybe", "/tg", "/btw two plus two"]
+
+    class Prompt(ScriptedRepl):
+        """The inputs typed in order, then the exit."""
+
+        def __init__(self, *args, **kw) -> None:
+            super().__init__(*args, **kw)
+            self.prompts = 0
+
+        async def _prompt(self) -> str | None:
+            self.prompts += 1
+            if self.prompts <= len(typed):
+                return typed[self.prompts - 1]
+            raise repl_mod._ExitSignal  # as `ScriptedRepl` does when its script is empty
+
+    fake = FakeProvider([Say("hi from the model"), Say("not mirrored"), Say("four")])
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.mcp = TelegramMCP()  # type: ignore[assignment]
+    monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    out = io.StringIO()
+    repl = Prompt(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    repl.inbox_bus_factory = lambda: SimpleNamespace(manager=TelegramMCP(), start=_noop, stop=_noop, session="")  # type: ignore[assignment]
+    await repl.run()
+
+    assert repl.tg_mirror and "usage: /tg [on|off]" in out.getvalue()
+    said = out.getvalue()
+    assert "tg: off · a reply goes where its prompt came from (Ctrl-G, /tg)" in said
+    sent = [(n, a) for n, a in rt.mcp.calls if n == "send_telegram"]  # type: ignore[union-attr]
+    assert [a["text"] for _, a in sent] == [
+        "tg: on · every reply goes to the chat as well as here (Ctrl-G, /tg)",  # switched on: the chat hears it
+        "*↖ from the terminal*\n\nhi from the model",  # the typed turn's answer, marked where it came from
+        "tg: on · every reply goes to the chat as well as here (Ctrl-G, /tg)",  # on again
+        "*btw · ↖ from the terminal*\n\nfour",  # a side question's answer, with its kind
+    ]  # and the turn while it was off ("and now") sent nothing
+    assert {a["session"] for _, a in sent} == {repl._tg_session()}  # each under the routing key a reply comes back by
+    footer = " ".join(fragment[1] for fragment in repl._footer())
+    assert footer.endswith("Ctrl-T effort · Ctrl-S sound · Ctrl-G tg on · /help")
+
+
+async def test_tg_without_an_inbox_is_not_there_to_flip(tmp_path: Path) -> None:
+    """No daemon configured: `/tg` says so and flips nothing, and the footer names no key for it."""
+    cfg = replace(Config(), no_hooks=True)
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=build_runtime(cfg, tmp_path, provider=FakeProvider([])), out=out, history=None)
+    await driver(repl).run_input("/tg on")
+    assert repl.tg_mirror is False and repl.telegram is None
+    assert "tg: no Telegram inbox in this session" in out.getvalue() and "tg: on" not in out.getvalue()
+    assert "Ctrl-G" not in " ".join(fragment[1] for fragment in repl._footer())
+
+
+async def test_the_telegram_mirror_goes_along_through_a_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The mirror is the session's, not the process's: a restart's successor starts as the predecessor
+    stood (`RESTART_TG_ENV`), as the live effort does — off, nothing is carried."""
+    import metro.repl as repl_mod
+
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(os, "execve", lambda p, a, e: calls.append((p, list(a), dict(e))))
+    monkeypatch.setattr(sys, "argv", ["metro", "--no-mcp"])
+    monkeypatch.setattr(repl_mod, "startable", lambda root: None)
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    rt.mcp = FakeMCP()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    repl.tg_mirror = True  # flipped in the session: Ctrl-G needs the inbox, which a test fakes elsewhere
+    await repl._restart("test")
+    assert calls[0][2][repl_mod.RESTART_TG_ENV] == "1"
+    monkeypatch.setenv(repl_mod.RESTART_TG_ENV, "1")
+    rt2 = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    rt2.mcp = FakeMCP()
+    repl2 = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt2, out=io.StringIO(), history=None)
+    assert repl2.tg_mirror and repl_mod.RESTART_TG_ENV not in os.environ
+    repl2.tg_mirror = False
+    await repl2._restart("test")
+    assert repl_mod.RESTART_TG_ENV not in calls[1][2]
+
+
 async def test_a_typed_turn_s_ask_is_duplicated_to_the_chat_and_either_side_answers(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
