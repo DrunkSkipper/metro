@@ -4,12 +4,16 @@ The compatibility report that drives the `[providers.*]` flags (thinking, cache_
 max_tokens): SSE shapes, tool-input streaming, stop reasons, cache behaviour, limits,
 error shapes, concurrency.
 Never raises on provider failures — every check becomes a row.
+Over metro's own client (`provider/transport.py`: the wire, raw) — every probe sends the request a
+Messages API endpoint takes and reads the frames as they come, so the report says what the endpoint
+does, not what a client library made of it.
 """
 
 from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import struct
 import time
 import zlib
@@ -17,15 +21,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import anthropic
+import httpx2
 from rich.console import Console
 from rich.table import Table
 
 from metro.app import build_provider, compose_prompt
 from metro.config import Config, ConfigError, cwd_trusted, metro_dir
 from metro.instructions import load_instructions, load_memory_index, memory_dir
-from metro.provider import AnthropicProvider
-from metro.provider.anthropic_provider import describe
+from metro.provider import AnthropicProvider, transport
 from metro.types import Message, Role, StopReason, ToolResultBlock, ToolSpec, ToolUseBlock, Usage, block_to_dict, user_message
 
 FILLER = "The quick brown fox jumps over the lazy dog. " * 400  # ~3k tokens, cacheable prefix
@@ -65,58 +68,152 @@ def _mask(key: str) -> str:
 
 
 def _keys(u: Any) -> str:
-    d = u.model_dump() if hasattr(u, "model_dump") else dict(u)
+    d = u if isinstance(u, dict) else (u.model_dump() if hasattr(u, "model_dump") else dict(u))
     return ", ".join(f"{k}={v}" for k, v in d.items() if v) or "(empty)"
 
 
 def _err(e: BaseException) -> str:
-    headers = getattr(e, "response", None)
-    ra = headers.headers.get("retry-after") if headers is not None else None
-    return describe(e)[:300] + (f" retry-after={ra}" if ra else "")
+    ra = getattr(e, "retry_after", None)
+    return f"{type(e).__name__}: {e}"[:300] + (f" retry-after={ra}" if ra else "")
 
 
-async def probe_text(client: anthropic.AsyncAnthropic, model: str, verbose: bool) -> list[Row]:
+class Wire:
+    """The probes' way to the endpoint: metro's client's transport, a request built and sent as
+    `AnthropicProvider` builds and sends one, the answer read raw — the frames as they came, a one-shot's
+    JSON as it came. A refusal comes back as `ProviderError` (the client's own classification)."""
+
+    def __init__(self, provider: AnthropicProvider) -> None:
+        self.p = provider
+
+    def _request(self, body: dict[str, Any], *, stream: bool) -> httpx2.Request:
+        return transport.build_request(
+            "POST",
+            self.p._url("/v1/messages"),
+            key=self.p.key,
+            auth=self.p.auth,
+            api_version=self.p.api_version,
+            json_body=body,
+            accept="text/event-stream" if stream else "application/json",
+        )
+
+    async def one(self, body: dict[str, Any]) -> dict[str, Any]:
+        """A one-shot's message object, as the endpoint sent it."""
+        resp = await transport.send(self.p.client, self._request(body, stream=False))
+        try:
+            return json.loads(await resp.aread())  # type: ignore[no-any-return]
+        finally:
+            await resp.aclose()
+
+    async def frames(self, body: dict[str, Any]) -> list[dict[str, Any]]:
+        """A stream's frames, each parsed, in order — `ping`s included: the report names them."""
+        resp = await transport.send(self.p.client, self._request({**body, "stream": True}, stream=True))
+        out: list[dict[str, Any]] = []
+        try:
+            async for sse in httpx2.EventSource(resp):
+                if sse.data:
+                    try:
+                        out.append(json.loads(sse.data))  # type: ignore[arg-type]
+                    except ValueError:
+                        out.append({"type": "unreadable", "raw": sse.data[:200]})
+        finally:
+            await resp.aclose()
+        return out
+
+
+def _assemble(frames: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], str | None, dict[str, Any]]:
+    """The frames' message: its blocks (as the API's dicts), its stop reason, its usage — the report's
+    material, not metro's `Message` (that is `AnthropicProvider`'s, probed apart)."""
+    blocks: list[dict[str, Any]] = []
+    stop: str | None = None
+    usage: dict[str, Any] = {}
+    for f in frames:
+        kind = f.get("type")
+        if kind == "message_start":
+            usage = {**((f.get("message") or {}).get("usage") or {})}
+        elif kind == "content_block_start":
+            while len(blocks) <= int(f.get("index") or 0):
+                blocks.append({"type": "text", "text": ""})
+            blocks[int(f.get("index") or 0)] = dict(f.get("content_block") or {})
+        elif kind == "content_block_delta":
+            b = blocks[int(f.get("index") or 0)] if blocks else {}
+            d = f.get("delta") or {}
+            if d.get("type") == "text_delta":
+                b["text"] = b.get("text", "") + (d.get("text") or "")
+            elif d.get("type") == "thinking_delta":
+                b["thinking"] = b.get("thinking", "") + (d.get("thinking") or "")
+            elif d.get("type") == "signature_delta":
+                b["signature"] = b.get("signature", "") + (d.get("signature") or "")
+            elif d.get("type") == "input_json_delta":
+                b["_json"] = b.get("_json", "") + (d.get("partial_json") or "")
+        elif kind == "message_delta":
+            if (f.get("delta") or {}).get("stop_reason") is not None:
+                stop = str(f["delta"]["stop_reason"])
+            usage = {**usage, **{k: v for k, v in (f.get("usage") or {}).items() if v}}
+        elif kind == "error":
+            raise transport.ApiError(200, f)
+    for b in blocks:
+        if b.get("type") == "tool_use" and b.get("_json"):
+            try:
+                b["input"] = json.loads(b.pop("_json"))
+            except ValueError:
+                pass
+        b.pop("_json", None)
+    return blocks, stop, usage
+
+
+async def probe_text(wire: Wire, model: str, verbose: bool) -> list[Row]:
     rows: list[Row] = []
     seen: list[str] = []
     start_usage = None
     ttfb = 0.0
     try:
         t0 = time.monotonic()
-        async with client.messages.stream(
-            model=model,
-            max_tokens=64,
-            system=[{"type": "text", "text": "You are terse."}],
-            messages=[{"role": "user", "content": "Reply with exactly: hi"}],
-        ) as s:
-            async for ev in s:
+        frames: list[dict[str, Any]] = []
+        resp = await transport.send(
+            wire.p.client,
+            wire._request(
+                {
+                    "model": model,
+                    "max_tokens": 64,
+                    "system": [{"type": "text", "text": "You are terse."}],
+                    "messages": [{"role": "user", "content": "Reply with exactly: hi"}],
+                    "stream": True,
+                },
+                stream=True,
+            ),
+        )
+        try:
+            async for sse in httpx2.EventSource(resp):
                 if not seen:
                     ttfb = time.monotonic() - t0
-                seen.append(ev.type)
-                if ev.type == "message_start":
-                    start_usage = ev.message.usage
-            final = await s.get_final_message()
+                if sse.event == "ping" or not sse.data:
+                    seen.append(sse.event or "ping")
+                    continue
+                f = json.loads(sse.data)
+                seen.append(str(f.get("type")))
+                if f.get("type") == "message_start":
+                    start_usage = (f.get("message") or {}).get("usage")
+                frames.append(f)
+        finally:
+            await resp.aclose()
+        blocks, stop, usage = _assemble(frames)
         rows.append(
             Row(
                 "text stream",
                 "ok",
-                f"ttfb {ttfb * 1000:.0f} ms, stop={final.stop_reason}, events={', '.join(dict.fromkeys(seen))}",
+                f"ttfb {ttfb * 1000:.0f} ms, stop={stop}, events={', '.join(dict.fromkeys(seen))}",
             )
         )
-        rows.append(
-            Row(
-                "usage fields",
-                "ok",
-                f"message_start: {_keys(start_usage)} | final: {_keys(final.usage)}",
-            )
-        )
+        rows.append(Row("usage fields", "ok", f"message_start: {_keys(start_usage)} | final: {_keys(usage)}"))
         if verbose:
-            rows.append(Row("text", "info", final.content[0].text if final.content else "(none)"))
+            text = "".join(b.get("text", "") for b in blocks if b.get("type") == "text")
+            rows.append(Row("text", "info", text or "(none)"))
     except Exception as e:
         rows.append(Row("text stream", "fail", _err(e)))
     return rows
 
 
-async def probe_tool_use(provider: AnthropicProvider, client: anthropic.AsyncAnthropic, model: str) -> list[Row]:
+async def probe_tool_use(provider: AnthropicProvider, wire: Wire, model: str) -> list[Row]:
     rows: list[Row] = []
     tools = [
         {
@@ -133,49 +230,51 @@ async def probe_tool_use(provider: AnthropicProvider, client: anthropic.AsyncAnt
     deltas = 0
     start_input: Any = None
     try:
-        async with client.messages.stream(model=model, max_tokens=512, tools=tools, messages=messages) as s:
-            async for ev in s:
-                if ev.type == "raw_content_block_start" and getattr(ev.content_block, "type", "") == "tool_use":
-                    start_input = ev.content_block.input
-                elif ev.type == "content_block_delta" and ev.delta.type == "input_json_delta":
-                    deltas += 1
-            final = await s.get_final_message()
-        uses = [b for b in final.content if getattr(b, "type", "") == "tool_use"]
+        frames = await wire.frames({"model": model, "max_tokens": 512, "tools": tools, "messages": messages})
+        deltas = sum(
+            1 for f in frames if f.get("type") == "content_block_delta" and (f.get("delta") or {}).get("type") == "input_json_delta"
+        )
+        starts = [f for f in frames if f.get("type") == "content_block_start" and (f.get("content_block") or {}).get("type") == "tool_use"]
+        start_input = starts[0]["content_block"].get("input") if starts else None
+        blocks, stop, _ = _assemble(frames)
+        uses = [b for b in blocks if b.get("type") == "tool_use"]
         rows.append(
             Row(
                 "tool_use",
-                "ok" if uses and final.stop_reason == "tool_use" else "warn",
-                f"stop={final.stop_reason}, "
-                + (f"name={uses[0].name} input={uses[0].input}, " if uses else "")
+                "ok" if uses and stop == "tool_use" else "warn",
+                f"stop={stop}, "
+                + (f"name={uses[0]['name']} input={uses[0].get('input')}, " if uses else "")
                 + (f"input streamed in {deltas} input_json_delta(s)" if deltas else "input buffered at content_block_start")
                 + ("" if start_input in (None, {}) else f" (start input={start_input})"),
             )
         )
-        messages.append({"role": "assistant", "content": [b.model_dump() for b in final.content]})
+        messages.append({"role": "assistant", "content": blocks})
         messages.append(
             {
                 "role": "user",
-                "content": [{"type": "tool_result", "tool_use_id": uses[0].id, "content": "pong"}],
+                "content": [{"type": "tool_result", "tool_use_id": uses[0]["id"], "content": "pong"}],
             }
             if uses
             else {"role": "user", "content": "thanks"}
         )
-        reply = await client.messages.create(model=model, max_tokens=64, tools=tools, messages=messages)
-        text = "".join(getattr(b, "text", "") for b in reply.content)
+        reply = await wire.one({"model": model, "max_tokens": 64, "tools": tools, "messages": messages})
+        text = "".join(b.get("text", "") for b in reply.get("content") or [])
         rows.append(Row("tool_result accepted", "ok", f"reply: {text[:80]!r}"))
         try:  # a picture the model can see (2026-12-08): a generated red disc on white
             picture = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": disc_png()}}
-            seen = await client.messages.create(
-                model=model,
-                max_tokens=64,
-                messages=[
-                    {
-                        "role": "user",
-                        "content": [picture, {"type": "text", "text": "One short line: what shape and colour is in this picture?"}],
-                    }
-                ],
+            seen = await wire.one(
+                {
+                    "model": model,
+                    "max_tokens": 64,
+                    "messages": [
+                        {
+                            "role": "user",
+                            "content": [picture, {"type": "text", "text": "One short line: what shape and colour is in this picture?"}],
+                        }
+                    ],
+                }
             )
-            said = "".join(getattr(b, "text", "") for b in seen.content)
+            said = "".join(b.get("text", "") for b in seen.get("content") or [])
             rows.append(Row("image in the prompt", "ok" if "red" in said.lower() else "warn", f"reply: {said[:80]!r}"))
         except Exception as e:
             rows.append(Row("image in the prompt", "warn", _err(e)))  # not carried: the endpoint names no picture
@@ -207,16 +306,14 @@ async def probe_tool_use(provider: AnthropicProvider, client: anthropic.AsyncAnt
     return rows
 
 
-async def probe_cache(client: anthropic.AsyncAnthropic, model: str) -> list[Row]:
+async def probe_cache(wire: Wire, model: str) -> list[Row]:
     system = [{"type": "text", "text": FILLER, "cache_control": {"type": "ephemeral"}}]
     msgs = [{"role": "user", "content": "Reply with one word: ready"}]
     try:
-        first = await client.messages.create(model=model, max_tokens=16, system=system, messages=msgs)
-        second = await client.messages.create(model=model, max_tokens=16, system=system, messages=msgs)
-        u1, u2 = (
-            Usage.from_dict(first.usage.model_dump()),
-            Usage.from_dict(second.usage.model_dump()),
-        )
+        first = await wire.one({"model": model, "max_tokens": 16, "system": system, "messages": msgs})
+        second = await wire.one({"model": model, "max_tokens": 16, "system": system, "messages": msgs})
+        u1 = Usage.from_dict(first.get("usage") or {})
+        u2 = Usage.from_dict(second.get("usage") or {})
         if u2.cache_read_input_tokens > 0:
             status, note = (
                 "ok",
@@ -232,26 +329,29 @@ async def probe_cache(client: anthropic.AsyncAnthropic, model: str) -> list[Row]
         return [Row("cache_control", "warn", "rejected: " + _err(e))]
 
 
-async def probe_thinking(client: anthropic.AsyncAnthropic, model: str) -> list[Row]:
+async def probe_thinking(wire: Wire, model: str) -> list[Row]:
     for label, cfg in (
         ("adaptive", {"type": "adaptive"}),
         ("enabled/budget", {"type": "enabled", "budget_tokens": 1024}),
     ):
         try:
-            m = await client.messages.create(
-                model=model,
-                max_tokens=2048,
-                thinking=cfg,
-                messages=[{"role": "user", "content": "What is 17 * 23? Answer with the number only."}],
+            m = await wire.one(
+                {
+                    "model": model,
+                    "max_tokens": 2048,
+                    "thinking": cfg,
+                    "messages": [{"role": "user", "content": "What is 17 * 23? Answer with the number only."}],
+                }
             )
-            blocks = [b.model_dump() for b in m.content]
+            blocks = m.get("content") or []
             thinking = [b for b in blocks if b.get("type") in ("thinking", "redacted_thinking")]
             signed = sum(1 for b in thinking if b.get("signature") or b.get("data"))
+            out_tokens = (m.get("usage") or {}).get("output_tokens")
             return [
                 Row(
                     f"thinking ({label})",
                     "ok",
-                    f"accepted; {len(thinking)} thinking block(s), {signed} signed; output_tokens={m.usage.output_tokens}",
+                    f"accepted; {len(thinking)} thinking block(s), {signed} signed; output_tokens={out_tokens}",
                 )
             ]
         except Exception as e:
@@ -292,41 +392,37 @@ async def probe_pruned_wire(provider: AnthropicProvider, model: str) -> list[Row
         return [Row(check, "warn", "rejected: " + _err(e)[:220] + " — set keep_thinking_turns = 0")]
 
 
-async def probe_limits(client: anthropic.AsyncAnthropic, model: str) -> list[Row]:
+async def probe_limits(wire: Wire, model: str) -> list[Row]:
     rows: list[Row] = []
     try:
-        m = await client.messages.create(model=model, max_tokens=128000, messages=[{"role": "user", "content": "Reply with: ok"}])
-        rows.append(Row("max_tokens=128000", "ok", f"accepted (output_tokens={m.usage.output_tokens})"))
+        m = await wire.one({"model": model, "max_tokens": 128000, "messages": [{"role": "user", "content": "Reply with: ok"}]})
+        rows.append(Row("max_tokens=128000", "ok", f"accepted (output_tokens={(m.get('usage') or {}).get('output_tokens')})"))
     except Exception as e:
         rows.append(Row("max_tokens=128000", "warn", _err(e)))
     try:
-        await client.messages.create(model=model, max_tokens=16, messages=[])
+        await wire.one({"model": model, "max_tokens": 16, "messages": []})
         rows.append(Row("error shape (400)", "warn", "empty messages accepted?!"))
-    except anthropic.APIStatusError as e:
-        rows.append(
-            Row(
-                "error shape (400)",
-                "ok",
-                f"{type(e).__name__} status={e.status_code} {_err(e)[:160]}",
-            )
-        )
+    except transport.ApiError as e:
+        rows.append(Row("error shape (400)", "ok", f"{type(e).__name__} status={e.status} {_err(transport.to_provider_error(e))[:160]}"))
     except Exception as e:
         rows.append(Row("error shape (400)", "warn", _err(e)))
     try:
-        await client.messages.create(model="metro-no-such-model", max_tokens=16, messages=[{"role": "user", "content": "hi"}])
+        await wire.one({"model": "metro-no-such-model", "max_tokens": 16, "messages": [{"role": "user", "content": "hi"}]})
         rows.append(Row("unknown model", "warn", "accepted?!"))
-    except anthropic.APIStatusError as e:
-        rows.append(Row("unknown model", "ok", f"{type(e).__name__} status={e.status_code}"))
+    except transport.ApiError as e:
+        rows.append(Row("unknown model", "ok", f"{type(e).__name__} status={e.status}"))
     except Exception as e:
         rows.append(Row("unknown model", "warn", _err(e)))
     try:
         t0 = time.monotonic()
         results = await asyncio.gather(
             *[
-                client.messages.create(
-                    model=model,
-                    max_tokens=16,
-                    messages=[{"role": "user", "content": f"Reply with: {i}"}],
+                wire.one(
+                    {
+                        "model": model,
+                        "max_tokens": 16,
+                        "messages": [{"role": "user", "content": f"Reply with: {i}"}],
+                    }
                 )
                 for i in range(2)
             ],
@@ -395,9 +491,7 @@ def local_rows(cfg: Config, cwd: Path) -> list[Row]:
 
 async def mcp_rows(cfg: Config, cwd: Path, log_dir: Path) -> list[Row]:
     """One row per MCP server, connected as the REPL connects it (`MCPManager`): the tool, resource and
-    prompt counts and what it talked to — a process, or an http endpoint. The live probe is the only place an http
-    server's handshake is seen before a turn needs it (the acceptance of the HTTP transport,
-    2026-12-03). `--no-mcp`: one row saying so; no servers: none."""
+    prompt counts and what it talked to"""
     if cfg.no_mcp:
         return [Row("mcp", "info", "--no-mcp")]
     from metro.mcp_client import MCPManager, load_server_specs
@@ -463,14 +557,14 @@ async def run(cfg: Config, *, verbose: bool = False, cwd: Path | None = None) ->
         return 1
     key = pc.resolve_key()
     rows.append(Row("credentials", "ok", f"key {_mask(key)} via {pc.auth}"))
-    client = provider.client
     try:
-        rows += await probe_text(client, pc.model, verbose)
-        rows += await probe_tool_use(provider, client, pc.model)
-        rows += await probe_cache(client, pc.model)
-        rows += await probe_thinking(client, pc.model)
+        wire = Wire(provider)
+        rows += await probe_text(wire, pc.model, verbose)
+        rows += await probe_tool_use(provider, wire, pc.model)
+        rows += await probe_cache(wire, pc.model)
+        rows += await probe_thinking(wire, pc.model)
         rows += await probe_pruned_wire(provider, pc.model)
-        rows += await probe_limits(client, pc.model)
+        rows += await probe_limits(wire, pc.model)
     finally:
         await provider.close()
     rows += local_rows(cfg, cwd)

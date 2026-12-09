@@ -1,0 +1,180 @@
+{
+ "request": {
+  "model": "glm-5.4",
+  "stream": true,
+  "max_tokens": 2048,
+  "thinking": {
+   "type": "adaptive"
+  },
+  "messages": [
+   {
+    "role": "user",
+    "content": "What is 17 × 23? Think it through, then answer in one line."
+   }
+  ]
+ },
+ "status": 200,
+ "headers": {
+  "content-type": "text/event-stream; charset=utf-8",
+  "x-request-id": "57bb1564-de46-42f8-ab2b-9fc1eed8c481"
+ },
+ "error": null,
+ "frames": [
+  {
+   "event": "message_start",
+   "data": {
+    "type": "message_start",
+    "message": {
+     "id": "msg_20261210031004083585b3e28f40d0",
+     "type": "message",
+     "role": "assistant",
+     "model": "glm-5.4",
+     "content": [],
+     "stop_reason": null,
+     "stop_sequence": null,
+     "usage": {
+      "input_tokens": 0,
+      "output_tokens": 0
+     }
+    }
+   }
+  },
+  {
+   "event": "ping",
+   "data": {
+    "type": "ping"
+   }
+  },
+  {
+   "event": "content_block_start",
+   "data": {
+    "type": "content_block_start",
+    "index": 0,
+    "content_block": {
+     "type": "text",
+     "text": ""
+    }
+   }
+  },
+  {
+   "event": "content_block_delta",
+   "data": {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+     "type": "text_delta",
+     "text": "17"
+    }
+   }
+  },
+  {
+   "event": "content_block_delta",
+   "data": {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+     "type": "text_delta",
+     "text": " ×"
+    }
+   }
+  },
+  {
+   "event": "content_block_delta",
+   "data": {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+     "type": "text_delta",
+     "text": " "
+    }
+   }
+  },
+  {
+   "event": "content_block_delta",
+   "data": {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+     "type": "text_delta",
+     "text": "23"
+    }
+   }
+  },
+  {
+   "event": "content_block_delta",
+   "data": {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+     "type": "text_delta",
+     "text": " ="
+    }
+   }
+  },
+  {
+   "event": "content_block_delta",
+   "data": {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+     "type": "text_delta",
+     "text": " "
+    }
+   }
+  },
+  {
+   "event": "content_block_delta",
+   "data": {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+     "type": "text_delta",
+     "text": "39"
+    }
+   }
+  },
+  {
+   "event": "content_block_delta",
+   "data": {
+    "type": "content_block_delta",
+    "index": 0,
+    "delta": {
+     "type": "text_delta",
+     "text": "1"
+    }
+   }
+  },
+  {
+   "event": "content_block_stop",
+   "data": {
+    "type": "content_block_stop",
+    "index": 0
+   }
+  },
+  {
+   "event": "message_delta",
+   "data": {
+    "type": "message_delta",
+    "delta": {
+     "stop_reason": "end_turn",
+     "stop_sequence": null
+    },
+    "usage": {
+     "input_tokens": 30,
+     "output_tokens": 10,
+     "cache_read_input_tokens": 0,
+     "server_tool_use": {
+      "web_search_requests": 0
+     },
+     "service_tier": "standard"
+    }
+   }
+  },
+  {
+   "event": "message_stop",
+   "data": {
+    "type": "message_stop"
+   }
+  }
+ ]
+}

@@ -1,4 +1,6 @@
-"""AnthropicProvider against recorded SSE served through httpx2.MockTransport — no network."""
+"""AnthropicProvider against recorded SSE served through httpx2.MockTransport — no network, no SDK: the
+suite that guarded the SDK-backed provider, unchanged but for the transport's class, is the regression
+oracle for metro's own client (2026-12-09)."""
 
 from __future__ import annotations
 
@@ -7,7 +9,6 @@ from typing import Any
 
 import httpx2
 import pytest
-from anthropic import DefaultAsyncHttpxClient
 
 from metro.provider import (
     AnthropicProvider,
@@ -188,7 +189,7 @@ def json_message(text: str = "Hi", stop: str = "end_turn") -> httpx2.Response:
 
 
 def make_provider(recorder: Recorder, **kw: Any) -> AnthropicProvider:
-    client = DefaultAsyncHttpxClient(transport=httpx2.MockTransport(recorder))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(recorder))
     return AnthropicProvider(api_key="test-key", http_client=client, **kw)
 
 
@@ -212,7 +213,7 @@ async def test_list_models_reads_the_models_api_in_pages() -> None:
         ]
         return httpx2.Response(200, json={"data": data, "hasMore": True, "firstId": data[0]["id"], "lastId": data[-1]["id"]})
 
-    provider = AnthropicProvider(api_key="test-key", http_client=DefaultAsyncHttpxClient(transport=httpx2.MockTransport(handler)))
+    provider = AnthropicProvider(api_key="test-key", http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(handler)))
     models = await provider.list_models()
     assert asked == [("/v1/models", {"limit": "100"}), ("/v1/models", {"limit": "100", "after_id": "m099"})]
     assert len(models) == 103 and (models[0].id, models[0].name) == ("m083", "Model 83")  # the latest release date in the data
@@ -221,7 +222,7 @@ async def test_list_models_reads_the_models_api_in_pages() -> None:
 
 async def test_list_models_turns_the_endpoint_s_refusal_into_a_provider_error() -> None:
     down = httpx2.MockTransport(lambda request: httpx2.Response(500, json={"error": {"type": "api_error"}}))
-    provider = AnthropicProvider(api_key="test-key", http_client=DefaultAsyncHttpxClient(transport=down))
+    provider = AnthropicProvider(api_key="test-key", http_client=httpx2.AsyncClient(transport=down))
     with pytest.raises(ProviderError):
         await provider.list_models()
 

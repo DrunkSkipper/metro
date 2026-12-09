@@ -3442,3 +3442,25 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: uncommitted until the user says so; the menu seen live only from the daemon's side (the user's
   `/` in the chat is the real look); the API client is phase 3's one open item of its own.
 
+## 2026-12-09 (late night) — metro's own API client; the SDK removed
+- did: the phase 3 item, on the user's "Full client now" — the inventory first (the SDK did five things
+  behind one seam: the streamed message, the one-shot, the models list, the timeouts, the error classes;
+  two files imported it), then the wire recorded raw before a line of client code (`wire_record.py`:
+  text, a tool call, thinking, a one-shot, two refusals, the models page; kept as
+  `tests/fixtures/wire/`). `provider/transport.py` (the request, the failure classification), the stream
+  assembler over `httpx2.EventSource` in `anthropic_provider.py` behind the same class, `doctor` asking
+  the wire directly (`Wire`), `anthropic` out of `pyproject` and the lock, `httpx2` a direct dependency.
+- learned: **`httpx2` ships an SSE reader** (`EventSource`: lines, multi-line `data:`, comments, CRLF) —
+  the planned hand-rolled parser was the SDK's value all along, and not even that. **The recording was
+  the specification**: hand-written test frames had hidden `signature_delta` for a week (the old provider
+  forwarded `thinking_delta` alone and the signature reached the transcript through the SDK's final
+  message); usage split across frames; the models page's camelCase. **An acceptance with two endpoints
+  is two acceptances**: z.ai passed, real Anthropic refused the key cleanly (the provider wants
+  `ANTHROPIC_API_KEY`, a token is what exists) — recorded as unverified, not claimed. **My own Write
+  dropped `local_rows`' five rows in doctor** (caught by diffing against the committed file before the
+  check); **a `{**x or {}}` is a tuple** (precedence); **a `\n` in an edit's string can land as a real
+  newline** (the transport's first draft did not parse — checked before anything else ran).
+- broke: a doctor that parsed not (one line), a test file with an `IndentationError` (repaired at once).
+- next: committed on the user's word; real Anthropic when a key exists; the OpenAI-compatible adapter
+  is a sibling assembler now.
+

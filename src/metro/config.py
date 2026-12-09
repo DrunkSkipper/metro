@@ -111,7 +111,8 @@ def expand_path(p: str | Path) -> Path:
 @dataclass
 class ProviderConfig:
     name: str
-    base_url: str | None = None  # None = SDK default (api.anthropic.com)
+    base_url: str | None = None  # None = Anthropic's own (api.anthropic.com)
+    api_version: str = "2023-06-01"  # the `anthropic-version` header (`provider.transport.DEFAULT_API_VERSION`)
     auth: str = "api_key"  # api_key -> x-api-key header | bearer -> Authorization: Bearer
     key_env: str = ""
     key_file: str | None = None

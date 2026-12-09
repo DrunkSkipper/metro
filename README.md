@@ -696,7 +696,7 @@ driver. Phase 2 is three things the harness leans on others for:
 
 The items that outgrew phase 2 (the user, 2026-12-05: "move metro api client to phase 3").
 
-- [ ] **metro's own API client.** `provider/` is the one module that imports `anthropic`, and the SDK
+- [x] **metro's own API client** (2026-12-09). `provider/` was the one module that imported `anthropic`, and the SDK
       decides a lot metro then works around: the `[1m]`-suffix alias quirk, the `[1m]`-less ids Z.ai
       wants, the buffered tool-input streaming Z.ai does, the parsed-event names (`message_start` vs
       `raw_message_start`), retries metro already owns (`ProviderError.retryable`, `max_retries=0`),
@@ -710,6 +710,39 @@ The items that outgrew phase 2 (the user, 2026-12-05: "move metro api client to 
       and the `anthropic` dependency dropped; an OpenAI-compatible provider becomes a second
       `provider/` module on the same client. Accepted when `metro doctor` reports the same findings
       against zai and anthropic with the SDK uninstalled.
+
+  **Built (2026-12-09), on the inventory and the wire recorded raw — `notes/scratch/wire_record.py`, its
+  frames kept as fixtures under `tests/fixtures/wire/`).** The SDK did five things for metro, behind one seam
+      (`Provider`): the streamed message, the one-shot, the models list, the timeouts, the error classes.
+      Two files imported it (`provider/anthropic_provider.py`; `doctor.py`, the instrument).
+      What the recording showed a client must reproduce:
+
+  - **`signature_delta`** ends a thinking block on the wire; metro forwards `thinking_delta` alone, and
+    the signature reaches the transcript only through the SDK's *final message*. The stream assembler
+    accumulates it — else a thinking block loses its signature on resend.
+  - **Usage is split**: z.ai reports zeros at `message_start` and the real counts in `message_delta`; the
+    SDK merges them, and so does the assembler (`Usage` at `MessageStart` from the start frame, at
+    `MessageDone` from both).
+  - **Errors are JSON with a status** (`{"type":"error","error":{"type","code","message"}}`):
+    the classification is a function of `(status, body)` — `RETRYABLE_STATUS`, `RETRYABLE_ERROR_TYPES` —
+    not of SDK classes; a `retry-after` header rides along.
+  - **The SDK's request headers** (`anthropic-version: 2026-10-21`, a dozen `X-Stainless-*` telemetry
+    ones) are not a specification: the bare request with `2023-06-01` is answered on z.ai, and the client
+    sends `anthropic-version` from the config (`ProviderConfig.api_version`, default `2023-06-01`),
+    bearer or `x-api-key` by `ProviderConfig.auth`, nothing else.
+  - **The models page** is camelCase on z.ai (`hasMore`, `lastId`), snake_case on anthropic: both read.
+
+  As built: `provider/transport.py` (the request builder and the failure classification — pure; the
+  frames are `httpx2.EventSource`'s, which httpx2 ships and the SDK had wrapped), and the stream
+  assembler, `complete` and `list_models` in `anthropic_provider.py` behind the same `AnthropicProvider`
+  class — no wrapper stage was needed, the loop and every frontend never saw the difference. `doctor`
+  asks the wire directly (`doctor.Wire`). The SDK's own suite (`test_anthropic_provider.py`) runs
+  unchanged against the new client but for the transport's class: it is the regression oracle.
+  **The acceptance:** the whole suite with the SDK uninstalled (785), `metro doctor` on z.ai with every
+  provider probe `ok` (one `warn`: its known cache behaviour), a real turn with a tool call and a cache
+  read. **Real Anthropic is not verified**: the configured `anthropic` provider is `auth = "api_key"` and
+  only an `ANTHROPIC_AUTH_TOKEN` exists — metro refuses the key cleanly; the user's to resolve.
+  A second adapter (OpenAI-compatible) is a sibling assembler over the same transport.
 
 ### Added on the record's word (2026-12-08)
 
@@ -762,14 +795,13 @@ Where the work is, checked against the code and the records — `v0.1.0` is `bc1
 
 **Wanted, not built:**
 
-- **metro's own API client** (the phase 3 item, above).
 - **Cost per turn — TBD** (the user, 2026-12-09: "Price table is unneeded, only rate limits, and they
   require web cookie"). `[prices.<model>]` in the config stays as it is — a table of one's own shows the
   cost — and without one every cost line is left out (a zero cost is never drawn), so nothing reads $0.00.
 
 **Open questions:**
 
-- Whether the phase 3 item *metro's own API client* is the next thing to build.
+- None at the moment: the phase 3 item is built (above); real Anthropic awaits a key the user's.
 
 **The `/btw` architecture sweep (2026-12-09) — its six findings, fixed the same day.** The report with
 its evidence is in `notes/reviews/btw-2026-12-09.md`, its resolution at the end:
@@ -1020,6 +1052,7 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-09 | Cost per turn is TBD; no built-in price table | the user: "Price table is unneeded, only rate limits, and they require web cookie". `[prices.<model>]` stays for a table of one's own; a zero cost is never drawn (it was not before either — the README's "every cost line reads $0.00" was wrong) |
 | 2026-12-09 | The chat's `/` menu lists its default session's MCP prompts: the inbox says the session's commands with every poll, the daemon sets `scope: chat` to the bot's commands and the default's, once and again only when it changes; `/sessions` moves it | the user's "Go with telegram menu first": typed in full `/server_prompt` ran, and the menu knew nothing of it. A per-chat list, because Telegram reads it before every other scope (the reason the daemon drops those lists at start). The default session's, the user's pick: the menu follows `/sessions` |
 | 2026-12-09 | An unanswered poll means the daemon is gone: `TelegramInbox._poll_call` bounds a poll (the ask, the daemon's cap, a grace), past it `MCPManager.mark_dead` and the stack is reopened | live: the daemon rebuilt under this REPL's idle poll, and nineteen minutes later no socket to it — the transport says nothing when its process is replaced, the SDK's read waits out the call timeout, and the inbox reconnected only on a *failed* poll. A clean `docker stop` closes the socket and the old recovery fires at once (`notes/scratch/recover_live.py`): the rebuild is the case that never says a word |
+| 2026-12-09 | metro's own API client: `provider/` over `httpx2` with no SDK — `transport.py` (the request, the failure classification) and the stream assembler over `httpx2.EventSource`; the `anthropic` dependency removed; the SDK's own suite, the client class swapped, is the regression oracle | the phase 3 item, on the user's "Full client now". The inventory first — five operations behind one seam, two importing files — and the wire recorded raw before any code (`tests/fixtures/wire/`). Found there: `signature_delta` rode into the transcript only through the SDK's final message; usage is split across two frames; the SDK's `anthropic-version`/`X-Stainless-*` headers are its own, not the API's. Built behind the same `AnthropicProvider` class — no wrapper stage. Accepted on z.ai (785 green with the SDK uninstalled, doctor's probes `ok`); real Anthropic unverified: the configured provider wants `ANTHROPIC_API_KEY`, the user's to resolve |
 
 ## Home (`~/.metro`)
 

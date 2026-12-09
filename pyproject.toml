@@ -9,8 +9,9 @@ requires-python = ">=3.12"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = [
-    # phase 1: Messages API streaming + tool use (built on httpx2)
-    "anthropic>=2.14,<3",
+    # phase 1: the Messages API — metro's own client over httpx2 (`provider/`: the SDK left 2026-12-09);
+    # httpx2 is a direct dependency since: the stream's SSE (`httpx2.EventSource`) is its
+    "httpx2>=2.16,<3",
     # phase 2/3: one-shot ask, REPL input (patch_stdout), terminal rendering
     # <3.1: the REPL leans on prompt_toolkit's private renderer (repl.py, layout.py) — a minor may restructure
     "prompt-toolkit>=3.0.51,<3.1",

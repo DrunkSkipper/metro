@@ -1,0 +1,24 @@
+{
+ "request": {
+  "model": "glm-5.4",
+  "stream": true,
+  "max_tokens": 999999,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Reply with: ok"
+   }
+  ]
+ },
+ "status": 400,
+ "headers": {
+  "content-type": "application/json",
+  "request-id": "202612100310087a8ac5eafd3640db"
+ },
+ "error": null,
+ "frames": [
+  {
+   "raw": "{\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"code\":\"1210\",\"message\":\"[1210][The max_tokens parameter is illegal.：限制数值范围[1,131072]][202612100310087a8ac5eafd3640db]\"},\"request_id\":\"202612100310087a8ac5eafd3640db\"}"
+  }
+ ]
+}

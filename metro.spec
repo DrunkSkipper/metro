@@ -16,7 +16,7 @@ def _keep(name: str) -> bool:
 
 
 datas, binaries, hidden = [], [], []
-for pkg in ("anthropic", "mcp"):
+for pkg in ("mcp",):
     d, b, h = collect_all(pkg, filter_submodules=_keep)
     datas += d
     binaries += b

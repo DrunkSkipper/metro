@@ -110,10 +110,19 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the viewer and the replay share) and nothing else; `viewer.py` is the Ctrl-O viewer over them —
   `ViewerCache`, `_Pager`, `show_transcript` (split out 2026-12-06: one file held the style, the
   rows, the cache and the app); `status.py` the toolbar fragments and the Telegram status text.
-- **`types.py` is the only shared vocabulary.** Loop, session, compaction and UI never import
-  `anthropic`; the wire format lives in `provider/` alone (`block_to_dict` / `block_from_dict`,
-  `RawBlock` carries unknown blocks through untouched). A second adapter is planned — keep it
-  that way.
+- **`types.py` is the only shared vocabulary.** Loop, session, compaction and UI never import a
+  client library; the wire format lives in `provider/` alone (`block_to_dict` / `block_from_dict`,
+  `RawBlock` carries unknown blocks through untouched). **No SDK since 2026-12-09**: `provider/` is
+  metro's own client over `httpx2` — `transport.py` (the request: bearer or `x-api-key`,
+  `anthropic-version` from `ProviderConfig.api_version`, no telemetry; a failure classified by status and
+  error type into `ProviderError`, `httpx2.HTTPError` — a dropped transport, a read timeout, `SSEError` —
+  retryable) and `anthropic_provider.py`'s `_Assembler` over `httpx2.EventSource` frames. What the
+  assembler carries that the frames only imply: a thinking block's `signature_delta` (kept, or a resent
+  block is refused), the usage split between `message_start` and `message_delta` (merged), a tool call's
+  input pieces joined (a cut one as `_raw`), a stream without `message_stop` a failure. The frames z.ai
+  really sent are fixtures (`tests/fixtures/wire/`); `test_anthropic_provider.py` — the SDK's own suite,
+  the client class swapped — is the regression oracle. `metro doctor` asks the wire directly (`Wire`).
+  A second adapter (OpenAI-compatible) is a sibling assembler over the same transport — keep it that way.
 - **metro's home is `~/.metro`** (`config.metro_dir`, `METRO_DIR`), in Claude Code's layout: the
   sessions and logs, and the user-level setup — `METRO.md`, `settings.json` (the `hooks` tables,
   `enabledPlugins`, `env` as the API key's last resort), `mcp.json`, `skills/`, `plugins/`,
