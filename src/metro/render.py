@@ -115,6 +115,10 @@ def make_terminal_question(*, input_fn: Callable[..., str] = input) -> Any:
     `make_terminal_ask`'s prompt is. Scripts never hang on a prompt."""
 
     async def question(req: QuestionRequest) -> str | None:
+        for line in (req.spec.context or "").splitlines():
+            print(f"    {safe_text(line)}")
+        if req.spec.context:
+            print()
         print(f"  ? {safe_text(req.spec.question)}")
         for n, option in enumerate(req.spec.options, 1):
             mark = "● " if option.label == req.spec.default else "  "

@@ -248,11 +248,17 @@ def question_box(
     description's dim; the sub-agent menu's pick. `hint` is the bottom border's — the Repl knows the line under
     the box. Pure, like `answer_text`."""
     inner = max(20, width) - 4
-    text = wrap(spec.question, inner) or [""]
     cap = max(6, height - 12)  # the sentence's rows: a plan is a long one, and the box must leave the screen its input
+    context = wrap(spec.context, inner) if spec.context else []
+    if len(context) > cap // 2:  # the context gets at most half the sentence's room: the options must show
+        context = [*context[: cap // 2], f"… ({len(context) - cap // 2} more lines)"]
+    text = wrap(spec.question, inner) or [""]
     if len(text) > cap:
         text = [*text[:cap], f"… ({len(text) - cap} more lines)"]
-    rows: list[StyleAndTextTuples] = [[("bold", line)] for line in text]
+    rows: list[StyleAndTextTuples] = [[(dim, line)] for line in context]
+    if context:
+        rows.append([("", "")])  # a blank row between the context and the sentence, as in the chat's message
+    rows += [[("bold", line)] for line in text]
     start = question_first(spec, pick, first, width=width)
     budget, shown, last = QUESTION_ROWS - 1 - (1 if start > 0 else 0), 0, start
     if start > 0:

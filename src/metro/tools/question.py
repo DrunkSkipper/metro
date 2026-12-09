@@ -29,7 +29,10 @@ class Question:
 
     description = (
         "Ask the user one question with a menu of choices, at a fork the user's taste decides — which "
-        "design, which of two acceptable ways, a name or a wording you should not pick alone. Use it "
+        "design, which of two acceptable ways, a name or a wording you should not pick alone. `context` "
+        "is what makes the question answerable: the findings, the trade-offs, the numbers, a few short "
+        "paragraphs — shown in the question's own message, above the sentence, so the user reads it before "
+        "answering (never a separate message before or after). Use it "
         "when the next step depends on the answer; not to confirm what you were told to do, and not "
         "for a question with one reasonable answer. Once per step, and a step that asks carries "
         "nothing else that depends on the answer. The result is the chosen option's label, or the "
@@ -38,6 +41,10 @@ class Question:
 
     input_schema = schema(
         {
+            "context": {
+                "type": "string",
+                "description": "what the user needs to answer: the findings, the trade-offs, the numbers — shown above the question",
+            },
             "question": {"type": "string", "description": "the question, one sentence"},
             "options": {
                 "type": "array",

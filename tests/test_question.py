@@ -71,6 +71,19 @@ def test_the_box_keeps_the_sentence_whole_wraps_each_option_and_pages_them() -> 
     text = fragment_list_to_text(question_box(long, 0, 0, "", width=40))
     assert len({len(r) for r in text.split("\n")}) == 1 and "".join(text.split()).count("x") == 200 and "x" * 29 + "…" not in text
 
+    # the context above the sentence, dim, in the same box — a blank row between — and never more than half the
+    # sentence's room: the options must still show (2026-12-09)
+    with_context = QuestionSpec("Which?", [QuestionOption("a", ""), QuestionOption("b", "")], "", "Why: " + "fact " * 60)
+    rows = [r.strip(" │") for r in fragment_list_to_text(question_box(with_context, 0, 0, "dim-style", width=64)).split("\n")]
+    first_opt = rows.index("1 · a")
+    whole = fragment_list_to_text(question_box(with_context, 0, 0, "dim-style", width=64))
+    assert rows[1].startswith("Why: fact") and whole.split().count("fact") == 60  # the context first, whole over its rows
+    assert rows[rows.index("Which?") - 1] == "" and rows[first_opt - 1] == "Which?"  # a blank row, then the sentence, then the options
+    assert "0 · Type something" in rows and "more lines" not in whole  # under the cap: nothing cut
+    huge = QuestionSpec("Which?", [QuestionOption("a", ""), QuestionOption("b", "")], "", "fact " * 400)
+    text = fragment_list_to_text(question_box(huge, 0, 0, "dim-style", width=64))
+    assert text.count("more lines)") == 1 and "0 · Type something" in text  # over half the room: cut once, the options still shown
+
 
 def test_the_transcript_lists_what_was_offered_under_the_call_and_the_result_under_it() -> None:
     from metro.transcript import render_transcript_lines

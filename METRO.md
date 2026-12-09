@@ -388,7 +388,11 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   wrapped over as many rows as they take, the page counted in rows (`widgets.option_rows`, `question_first`;
   the user, 2026-12-08): nothing typed — ↑/↓ or a digit picks (`0` is `Type something`), Enter takes
   it, Esc skips; text typed is the answer and Enter sends it, leaving the line; a `/command` or `!
-  shell` on the line is never an answer. **The line's text is the user's draft only while the prompt is
+  shell` on the line is never an answer. **`context` travels in the question's own message, above the
+  sentence** (`QuestionSpec.context`, the tool's argument: the findings, the trade-offs, the numbers — in
+  the chat's message, the terminal's box, a one-shot's rows; 2026-12-09, the user: "first comes the
+  question, after it is answered comes an explanation of the question" — the context had been a separate
+  message sent before the menu, and at the phone the menu sat on top, answerable first). **The line's text is the user's draft only while the prompt is
   live** (`Repl._prompt_live`): after Enter the accepted prompt stays in the buffer an instant, and a
   question opening in it took it for a draft and put it back — five prompts concatenated into one (the
   pty scenario). Bash and `rg` are subprocesses (own process group,

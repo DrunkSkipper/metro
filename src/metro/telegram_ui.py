@@ -242,13 +242,16 @@ def unwrap_quote(text: str) -> str:
 def question_post(spec: QuestionSpec, call_id: str) -> tuple[str, list[tuple[str, str]]]:
     """The Question tool's menu in the chat (`TelegramFrontend._question`, the REPL's inbox): the
     sentence, the options under it (`●` the recommended one), and the keyboard — a button an option,
-    then `⌨ Type something` and `✕ Skip`. A tap's data is `<row>:<call id>`, the permission ask's
-    convention, so `_callback` finds the question by the same table."""
+    then `⌨ Type something` and `✕ Skip`. `spec.context`, when there is one, comes first in the same
+    message (2026-12-09: it used to be a separate message sent before the menu, and at the phone the menu
+    sat on top, answerable before its explanation was read). A tap's data is `<row>:<call id>`, the
+    permission ask's convention, so `_callback` finds the question by the same table."""
     body = "\n".join(
         f"{'●' if o.label == spec.default else '○'} {o.label}" + (f" — {o.description}" if o.description else "") for o in spec.options
     )
     buttons = [("● " + o.label if o.label == spec.default else o.label, f"{n}:{call_id}") for n, o in enumerate(spec.options)]
-    return f"❓ {spec.question}\n{body}", [*buttons, ("⌨ Type something", f"type:{call_id}"), ("✕ Skip", f"skip:{call_id}")]
+    head = (spec.context.strip() + "\n\n") if spec.context else ""
+    return f"{head}❓ {spec.question}\n{body}", [*buttons, ("⌨ Type something", f"type:{call_id}"), ("✕ Skip", f"skip:{call_id}")]
 
 
 def question_answer(spec: QuestionSpec, decision: str) -> str | None:

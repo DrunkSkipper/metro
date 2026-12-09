@@ -445,6 +445,15 @@ def test_the_question_s_chat_text_and_taps() -> None:
     assert question_done(spec, None) == "❓ Which design?\n→ skipped" and "nobody could be asked" in question_done(spec, "")
     bare = QuestionSpec("Which?", [QuestionOption("a", ""), QuestionOption("b", "")])
     assert question_post(bare, "c")[0] == "❓ Which?\n○ a\n○ b"  # no recommended one: no ● anywhere
+    # `context` travels in the question's own message, above the sentence — one message, in order (2026-12-09)
+    with_context = QuestionSpec.from_args(
+        {**QUESTION, "context": "Measured: a persistent container saves 0.09 s a call.\nIt shares /tmp between calls."}
+    )
+    assert with_context is not None and with_context.context.startswith("Measured:")
+    posted = question_post(with_context, "c1")[0]
+    assert posted.startswith("Measured: a persistent container saves 0.09 s a call.\nIt shares /tmp between calls.\n\n❓ ")
+    assert question_post(QuestionSpec.from_args(QUESTION), "c1")[0].startswith("❓ ")  # no context: as before, no blank head
+    assert QuestionSpec.from_args({**QUESTION, "context": 42}) is None  # a non-string context is no question
 
 
 async def test_commands_and_safety(tmp_path: Path) -> None:

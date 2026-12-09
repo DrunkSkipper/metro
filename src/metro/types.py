@@ -546,11 +546,16 @@ class QuestionOption:
 @dataclass(slots=True)
 class QuestionSpec:
     """What a `Question` call asks: the sentence, the options (a label and one line each) and the
-    recommended one's label, if any (`QuestionSpec.from_args`)."""
+    recommended one's label, if any (`QuestionSpec.from_args`). `context` is what makes the question
+    answerable — the findings, the trade-offs, the numbers — and travels *in the question's own message*
+    in every frontend, above the sentence (2026-12-09, the user: "first comes the question, after it is
+    answered comes an explanation of the question" — the context was a separate message sent before the
+    menu, and at the phone the menu sat on top, answerable before its explanation was read)."""
 
     question: str
     options: list[QuestionOption]
     default: str = ""
+    context: str = ""
 
     @classmethod
     def from_args(cls, args: dict[str, Any]) -> QuestionSpec | None:
@@ -568,7 +573,10 @@ class QuestionSpec:
         default = args.get("default")
         if default is not None and (not isinstance(default, str) or default not in {o.label for o in options}):
             return None
-        return cls(question.strip(), options, default or "")
+        context = args.get("context")
+        if context is not None and not isinstance(context, str):
+            return None
+        return cls(question.strip(), options, default or "", (context or "").strip())
 
     def result(self, answer: str | None) -> ToolOutput:
         """The call's result for an answer: an option's label or the text the user typed, verbatim —
