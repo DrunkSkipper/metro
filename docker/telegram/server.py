@@ -69,6 +69,8 @@ ROUTED_TIMEOUT_S = 120  # an update nobody claims for this long is answered in t
 LONG_POLL_S = 3
 MENU_ATTEMPTS = 5  # `setMyCommands` at start: retried with a backoff, in a task of its own
 MENU_RETRY_S = 2.0
+MENU_MAX_PROMPTS = 64  # Telegram keeps at most 100 commands a scope: the bot's eleven, then this many prompts
+MENU_MAX_CMDS = 100
 # The scopes an older bridge may have left its list in: a client reads the narrowest scope with a list
 # before the default one, so the old claude-tg menu (`/sessions — List running Claude sessions`) is what a
 # private chat showed while ours sat unseen in the default scope (2026-12-05). Dropped at start, and the
@@ -109,6 +111,27 @@ def help_text() -> str:
     lines = [f"`/{name}` {desc}" for name, desc, _ in BOT_COMMANDS]
     lines.append("anything else is a prompt to the instance")
     return "\n".join(lines)
+
+
+def menu_command(name: str, description: str) -> dict[str, str] | None:
+    """A bot-command entry as Telegram takes it: the name lowercase `a-z0-9_`, 1 to 32 characters; the
+    description on one line, 3 to 256. None for a name it would refuse: a command is lost, never the
+    list (`setMyCommands` rejects a whole list over one entry)."""
+    name = name.lstrip("/").lower()
+    if not 1 <= len(name) <= 32 or not all(c.isascii() and (c.isalnum() or c == "_") for c in name):
+        return None
+    desc = " ".join(description.split())[:256]
+    return {"command": name, "description": desc if len(desc) >= 3 else f"{desc} —".ljust(3)}
+
+
+def chat_menu(commands: tuple[tuple[str, str, bool], ...], prompts: list[tuple[str, str]]) -> list[dict[str, str]]:
+    """A chat's `/` menu: the bot's commands, then the default session's MCP prompts as commands
+    (`server_prompt`, `McpPrompt.flat`: the spelling Telegram's names are made of). The first
+    `MENU_MAX_PROMPTS` prompts, in the order the session listed them; a name Telegram would refuse is
+    left out, never the list. Empty `prompts`: the bot's alone, the default scope's list, unchanged."""
+    entries = [e for e in (menu_command(n, d) for n, d, _ in commands) if e is not None]
+    entries += [e for e in (menu_command(f"/{n}", d) for n, d in prompts[:MENU_MAX_PROMPTS]) if e is not None]
+    return entries
 
 
 class Store:
@@ -355,13 +378,16 @@ class Sessions:
         self.ttl = ttl
         self.table: dict[str, dict[str, Any]] = {}
 
-    def beat(self, session: str, name: str, chat_id: str, *, busy: bool = False) -> None:
+    def beat(self, session: str, name: str, chat_id: str, *, busy: bool = False, commands: list[tuple[str, str]] | None = None) -> None:
         row = self.table.get(session)
         self.table[session] = {
             "name": name,
             "chat_id": chat_id,
             "last_seen": time.monotonic(),
             "busy": busy or bool(row and row.get("busy")),
+            # the session's commands, as its instance reports them on every beat (`commands=`: an MCP
+            # prompt a `server_prompt`); None until it said — an older client, or one with none
+            "commands": list(commands) if commands is not None else (row or {}).get("commands"),
         }
 
     def idle(self, session: str) -> None:
@@ -379,11 +405,20 @@ class Sessions:
         return [(s, v) for s, v in self.table.items() if chat_id is None or v["chat_id"] == chat_id]
 
 
-def _touch(router: Router, sessions: Sessions, session: str, name: str, chat: str, *, busy: bool = False) -> None:
+def _touch(
+    router: Router,
+    sessions: Sessions,
+    session: str,
+    name: str,
+    chat: str,
+    *,
+    busy: bool = False,
+    commands: list[tuple[str, str]] | None = None,
+) -> None:
     """A session is live in a chat: its heartbeat, and — the first of a chat — its default (until
     `/sessions` says otherwise). What every tool with a `session` does first."""
     router.register(session, chat)
-    sessions.beat(session, name, chat, busy=busy)
+    sessions.beat(session, name, chat, busy=busy, commands=commands)
 
 
 class Daemon(TelegramState):
@@ -402,6 +437,7 @@ class Daemon(TelegramState):
         self.offset: int | None = store.read("offset.json", None)
         self.store = store
         self.busy_chats: dict[str, float] = {}  # chat → when `typing` was last sent there (a busy session's)
+        self.chat_menus: dict[str, str] = {}  # chat → the command list last pushed to its scope (as JSON): sent again only when it changes
 
     # -- the user -------------------------------------------------------------------------------
 
@@ -414,9 +450,10 @@ class Daemon(TelegramState):
             # its own command list dropped — the narrowest scope, where an older bridge left its list
             # (2026-12-05); from a sync caller with no loop (the tests) the next start's set_menu does it
             try:
-                task = asyncio.get_running_loop().create_task(self.drop_chat_menu(chat_id))
+                loop = asyncio.get_running_loop()
             except RuntimeError:
                 return  # no loop here (a sync caller, the tests): the next start's set_menu drops it
+            task = loop.create_task(self.drop_chat_menu(chat_id))
             self._fire.add(task)  # kept so none is collected mid-flight
             task.add_done_callback(self._fire.discard)
 
@@ -427,6 +464,43 @@ class Daemon(TelegramState):
             await self.api.delete_my_commands("chat", chat_id)
         except TelegramError:
             pass  # the next start's set_menu tries again
+        self.chat_menus.pop(chat_id, None)  # what Telegram holds there is unknown now: the next push sends
+
+    def chat_prompts(self, chat_id: str) -> list[tuple[str, str]]:
+        """The commands of a chat's default session — its MCP prompts, `server_prompt` — as its instance
+        reported them on its last beat; none without a default, or from an instance that said nothing
+        yet. The chat's menu follows `/sessions`: the default is the session new messages go to."""
+        default = self.router.defaults.get(chat_id)
+        row = self.sessions.table.get(default or "")
+        return list(row.get("commands") or []) if row else []
+
+    async def refresh_chat_menu(self, chat_id: str) -> bool:
+        """The chat's own command list (`scope: chat`, the narrowest — what a private chat reads before
+        every other): the bot's commands and its default session's prompts. Sent when it differs from
+        the last one pushed; with no prompts nothing is sent and the default scope's list is what the
+        chat reads. A failure forgets what was pushed: the next beat sends again."""
+        prompts = self.chat_prompts(chat_id)
+        if not prompts:
+            return True
+        commands = chat_menu(BOT_COMMANDS, prompts)
+        if len(commands) > MENU_MAX_CMDS:
+            commands = commands[:MENU_MAX_CMDS]
+        shown = json.dumps(commands, ensure_ascii=False, sort_keys=True)
+        if self.chat_menus.get(chat_id) == shown:
+            return True
+        if await self.api.set_my_commands(commands, "chat", chat_id):
+            self.chat_menus[chat_id] = shown
+            log.info("menu: %d command(s) for chat %s, %d of them the default session's prompts", len(commands), chat_id, len(prompts))
+            return True
+        self.chat_menus.pop(chat_id, None)
+        return False
+
+    async def drop_stale_chat_menu(self, chat_id: str) -> None:
+        """A chat whose default session has no prompts any more (a `/sessions` tap, the session gone): its
+        own list dropped, so the default scope's is what it reads again."""
+        if chat_id in self.chat_menus:
+            self.chat_menus.pop(chat_id, None)
+            await self.drop_chat_menu(chat_id)
 
     def current_chat_id(self) -> str | None:  # the write tools' "where to": the newest whitelisted user's chat
         return next(reversed(self.chats.values()), None)
@@ -580,9 +654,10 @@ class TelegramDaemon:
         own list, the narrowest scope of all (2026-12-05: the old claude-tg list lived exactly there
         after the first fix). Retried while the set fails — a task of its own, so it never holds the start."""
         for attempt in range(MENU_ATTEMPTS):
-            if await self.daemon.api.set_my_commands([{"command": n, "description": d} for n, d, _ in BOT_COMMANDS]):
+            if await self.daemon.api.set_my_commands([e for e in (menu_command(n, d) for n, d, _ in BOT_COMMANDS) if e]):
                 for scope in MENU_SCOPES:
                     await self.daemon.api.delete_my_commands(scope)
+                self.daemon.chat_menus.clear()  # what the chats' scopes hold is unknown after a restart: pushed again on the next beat
                 for chat_id in set(self.daemon.chats.values()):
                     await self.daemon.api.delete_my_commands("chat", chat_id)
                 return True
@@ -713,6 +788,9 @@ class TelegramDaemon:
         session = rec["data"][len("sess:") :]
         self.router.set_default(rec["chat_id"], session)
         self.store.write("sessions.json", self.router.defaults)
+        # the menu follows the default: the new one's prompts pushed, the old list dropped when it has none
+        if await self.daemon.refresh_chat_menu(rec["chat_id"]):
+            await self.daemon.drop_stale_chat_menu(rec["chat_id"])
         name = self.sessions.table.get(session, {}).get("name", session)
         await self.daemon.api.answer_callback_query(rec["callback_id"], f"→ {name}")
         await self.daemon.say(rec["chat_id"], f"New messages go to {code_span(name)}.")
@@ -773,13 +851,26 @@ class TelegramDaemon:
             return out
 
         @self.mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
-        async def poll_telegram(poll_seconds: int = 50, session: str = "", busy: bool = False, client: str = "") -> str:
+        async def poll_telegram(
+            poll_seconds: int = 50, session: str = "", busy: bool = False, client: str = "", commands: list[list[str]] | None = None
+        ) -> str:
             """`client`: the caller's own id, one per connection (a process that restarts is a new one) —
-            what a poll takes is kept until the same client asks again, and given to a new one."""
+            what a poll takes is kept until the same client asks again, and given to a new one.
+            `commands`: the session's commands for the chat's `/` menu, `[[name, description], …]` — its
+            MCP prompts as `server_prompt` — said on every poll; left out, the last said ones stand."""
             chat = daemon.current_chat_id() or ""
             if session:  # an empty session is a receiver before its first message: it claims unclaimed
                 # updates only (`Router.take`), registers no default, and binds itself on the first one
-                _touch(router, sessions, session, sessions.table.get(session, {}).get("name") or session, chat, busy=busy)
+                _touch(
+                    router, sessions, session, sessions.table.get(session, {}).get("name") or session, chat, busy=busy, commands=commands
+                )
+                # the chat's `/` menu follows its default session's prompts: pushed when they changed
+                # (`Daemon.refresh_chat_menu`); a failure is retried on a later beat, never said to the poller
+                if router.defaults.get(chat) == session:
+                    try:
+                        await daemon.refresh_chat_menu(chat)
+                    except TelegramError as e:
+                        log.warning("menu: %s", redact(str(e)))
             if busy:
                 # a heartbeat: the turn is not reading, its messages stay queued — but a tap on its own ask
                 # is taken now (the ask waits on it; until 2026-12-04 nothing came back before the turn

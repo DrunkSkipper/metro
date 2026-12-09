@@ -2051,10 +2051,21 @@ class Repl:
             on_callback=self._telegram_callback,
             on_record=self._telegram_record,
             on_message=self._telegram_reply,
+            commands=self._tg_commands,
         )
         self.telegram_bus = bus
         bus.session = self.rt.session.id
         self._tasks.add(asyncio.ensure_future(self._connect_inbox(bus)))  # the handshake in its own task; a failure is said, never fatal
+
+    def _tg_commands(self) -> list[tuple[str, str]]:
+        """The session's commands for the chat's `/` menu: its MCP prompts in Telegram's spelling
+        (`server_prompt` — `McpPrompt.flat`), the description its server declared. Read by the inbox on
+        every poll; the daemon sets the chat's list when they change (2026-12-09: typed in full they ran,
+        and the menu knew nothing of them)."""
+        mcp = self.rt.mcp
+        if mcp is None:
+            return []
+        return [(p.flat, p.description or f"the {p.server} server's {p.name} prompt") for p in mcp.all_prompts()]
 
     def _telegram_busy(self) -> bool:
         """The inbox's `busy`: a turn runs — or a taken message is not run yet. The turn a message starts
@@ -3505,6 +3516,8 @@ class Repl:
             return False
         for note in await self.rt.reload_mcp():
             self.printer.note(f"mcp: {safe_text(note)}")
+        if self.telegram is not None:
+            self.telegram.kick()  # the chat's `/` menu lists the session's prompts: the next beat carries the new ones
         self._refresh_mcp_status()
         self.printer.tool_names = frozenset(self.rt.loop.tools.names())
         self._invalidate()
@@ -3647,6 +3660,8 @@ class Repl:
             self.rt.trusted = True  # the marker is written: a `.mcp.json` added later is `/mcp reload`'s to connect
             return False
         said = await self.rt.load_project_config()
+        if self.telegram is not None:
+            self.telegram.kick()  # a project's `.mcp.json` may carry prompts: the chat's `/` menu learns them at the next beat
         self.printer.message(f"trusted {self.cwd} · the project's config is live in this session")
         for line in said:
             self.printer.message(f"  {safe_text(line)}")  # server names and paths: external text

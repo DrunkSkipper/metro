@@ -5112,6 +5112,7 @@ async def test_the_inbox_is_wired_to_hand_the_repl_records_whole(tmp_path: Path)
         await asyncio.sleep(0.02)
         assert repl.telegram is not None and repl.telegram._task is not None
         assert repl.telegram.on_record == repl._telegram_record
+        assert repl.telegram.commands == repl._tg_commands  # the chat's `/` menu: the session's prompts, said on every poll
     finally:
         if repl.telegram is not None:
             repl.telegram.stop()
@@ -5121,6 +5122,40 @@ async def test_the_inbox_is_wired_to_hand_the_repl_records_whole(tmp_path: Path)
     repl._telegram_record({"kind": "message", "text": "no id", "chat_id": "", "message_id": None})
     assert repl._telegram_taken == ["typed", "first", "no id"]
     assert repl._telegram_ids == [None, ("4242", 447), None]
+
+
+async def test_the_chat_s_menu_lists_the_session_s_mcp_prompts_in_telegram_s_spelling(tmp_path: Path) -> None:
+    """`Repl._tg_commands`: the MCP prompts as `server_prompt` (`McpPrompt.flat`) with the description the
+    server declared, a made one where there is none; none with no MCP, and a `/mcp reload` kicks the
+    inbox so the next beat carries the new list at once."""
+    from conftest import PromptMCP
+
+    from metro.mcp_client import McpPrompt
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    assert repl._tg_commands() == []  # no manager: no prompts to list
+    mcp = rt.mcp = PromptMCP()
+    mcp.prompts["echo"].append(McpPrompt("echo", "dialogue"))
+    mcp.prompts["gitlab"] = [McpPrompt("gitlab", "review_merge_request", "Review a merge request.", [("project_id", True)])]
+    assert repl._tg_commands() == [
+        ("echo_greet", "Greet someone by name."),
+        ("echo_dialogue", "the echo server's dialogue prompt"),
+        ("gitlab_review_merge_request", "Review a merge request."),
+    ]
+    repl.telegram = SimpleNamespace(kicks=0, kick=lambda: setattr(repl.telegram, "kicks", repl.telegram.kicks + 1))  # type: ignore[assignment]
+
+    async def reloaded() -> list[str]:  # `Runtime.reload_mcp`'s reconnects are `test_mcp`'s: here only what the REPL does after them
+        return []
+
+    monkey = pytest.MonkeyPatch()
+    monkey.setattr(rt, "reload_mcp", reloaded)
+    try:
+        await repl._mcp_reload()
+        assert repl.telegram.kicks == 1  # the reload's new prompts reach the menu on the next beat, not a pulse later
+    finally:
+        monkey.undo()
+        await rt.aclose()
 
 
 async def test_a_failed_first_handshake_is_retried_until_the_daemon_is_up(tmp_path: Path) -> None:

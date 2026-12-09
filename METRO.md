@@ -508,7 +508,14 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   daemon has no provider key, so the list is the session's own fetch, 2026-12-06). `/help` is
   the daemon's (`help_text`, and `setMyCommands` at its start — both from the one `BOT_COMMANDS`
   table, the instance's commands listed too, per chat: `scope: chat` + each known `chat_id`, a newly
-  remembered chat's at once, `Daemon.note_user`). `/oneshot <q>` is the front-end's: `loop.ask`, on
+  remembered chat's at once, `Daemon.note_user`). **The chat's `/` menu lists its default session's MCP
+  prompts** (2026-12-09): the REPL's inbox says the session's commands with every poll (`commands=`,
+  `Repl._tg_commands`: the prompts as `server_prompt`, read per poll — a `/mcp reload` or `/trust` kicks
+  the inbox, so the next beat carries them), and the daemon sets the chat's own list — `scope: chat`, the
+  narrowest, what a private chat reads before every other — to the bot's commands and the default
+  session's (`Daemon.refresh_chat_menu`, once and again only when it changes; `menu_command` drops a name
+  Telegram would refuse, never the list). A `/sessions` tap moves the menu; a default with no prompts
+  gets its list dropped. `/oneshot <q>` is the front-end's: `loop.ask`, on
   `turn_task` so `/stop` cancels it — a stopped one posts its partial answer `⏹ cancelled` — nothing kept; a
   REPL session takes `/oneshot` as `/btw`. A bare `/mode` is an inline keyboard over the
   four modes (the tap a `mode:<name>` callback, `_set_mode` applies it mid-turn too). Every way a
@@ -786,7 +793,13 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   happened.
 - A daemon rebuilt under a **running** REPL takes effect for it in two steps: the new daemon is live
   at once, the REPL's connections only when its sources reload (a restart) — a rebuild from a terminal
-  turn, never a Telegram one, whose answer would be lost with the old connection.
+  turn, never a Telegram one, whose answer would be lost with the old connection. **The rebuild can leave
+  the old REPL deaf for good** (2026-12-09, sixteen minutes and no socket): under an idle poll the dead
+  transport says nothing, the SDK's read waits out the manager's call timeout (minutes), and the inbox
+  reconnected only on a *failed* poll. A poll is bounded now (`TelegramInbox._poll_call`: what it asks
+  for, the daemon's cap, a grace), past it the daemon is marked dead (`MCPManager.mark_dead`) and the
+  stack reopened. A clean `docker stop` closes the socket and the old recovery fires at once — it is the
+  rebuild's replaced process that never says a word.
 - Ctrl-O's `suspend()` and its first `lines()` sit inside the `try` (`Repl._show_transcript`): a renderer
   fault there must still resume the Printer — else every later row is held for the rest of the session.
 

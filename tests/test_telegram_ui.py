@@ -927,6 +927,96 @@ async def test_the_inbox_hands_messages_and_callbacks_to_the_repl_and_takes_noth
         inbox.stop()
 
 
+async def test_the_inbox_says_the_session_s_commands_with_every_poll() -> None:
+    """`commands=`: the session's commands for the chat's `/` menu, read on every poll (the daemon sets the
+    chat's list when they change, so a `/mcp reload` reaches it at the next beat) and sent with each one,
+    the heartbeat's too. Without a callable nothing is said — and a callable that raises costs one beat,
+    never the poll."""
+    commands = [("gitlab_review_merge_request", "Review a merge request")]
+    mcp = FakeMCP([[]])
+    running = False
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: running, pulse_seconds=0.01)
+    inbox.start()
+    try:
+        async with asyncio.timeout(5):
+            while not mcp.calls:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert mcp.calls[0] == _poll(inbox, poll_seconds=40)  # no callable: no `commands` key, as before
+    finally:
+        inbox.stop()
+    mcp = FakeMCP([[], []])
+    inbox = TelegramInbox(
+        mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: running, pulse_seconds=0.01, commands=lambda: commands
+    )
+    inbox.start()
+    try:
+        async with asyncio.timeout(5):
+            while len(mcp.calls) < 1:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert mcp.calls[0] == _poll(inbox, poll_seconds=40, commands=[["gitlab_review_merge_request", "Review a merge request"]])
+        commands.append(("codegraph_start", "CodeGraph"))  # a reload under the inbox: read per poll
+        mcp.gate.set()
+        running = True
+        async with asyncio.timeout(5):
+            while len(mcp.calls) < 3:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert mcp.calls[2][1]["commands"][-1] == ["codegraph_start", "CodeGraph"] and mcp.calls[2][1]["busy"] is True
+    finally:
+        inbox.stop()
+
+
+async def test_an_unanswered_poll_means_the_daemon_is_gone_and_the_stack_is_reopened() -> None:
+    """2026-12-09, live: the daemon was rebuilt under the REPL's idle poll, and sixteen minutes later the
+    REPL had no connection to it. The transport says nothing when its server vanishes, the SDK's read waits
+    out the manager's call timeout (minutes), and the inbox reconnected only on a *failed* poll. A poll is
+    bounded now — what it asks for, the daemon's cap, and a grace — and past that the daemon is marked
+    dead (`MCPManager.mark_dead`), the stack reopened, the next poll answered."""
+    from metro.tools import ToolOutput
+
+    class Gone:
+        """A daemon rebuilt under its first idle poll: that call never comes back; reopened, the next one does."""
+
+        def __init__(self) -> None:
+            self.gone = True
+            self.connects = 0
+            self.polls = 0
+            self.dead: list[str] = []
+
+        async def connect_all(self) -> list:
+            self.connects += 1
+            if self.dead:
+                self.dead = []
+                self.gone = False
+            return []
+
+        def mark_dead(self, server: str, why: str = "") -> None:
+            if server not in self.dead:
+                self.dead.append(server)
+
+        async def call(self, server: str, tool: str, args: dict[str, Any]) -> Any:
+            if args.get("busy"):
+                return ToolOutput("[]")
+            self.polls += 1
+            if self.gone:
+                await asyncio.sleep(3600)
+            return ToolOutput("[]")
+
+    daemon = Gone()
+    inbox = TelegramInbox(daemon, "S", on_input=lambda t: None, on_callback=lambda r: None, pulse_seconds=0.01)  # type: ignore[arg-type]
+    inbox.poll_seconds = 1  # the shape under test, not the duration: the bound is `max(1, 0.1) + 0.1` seconds
+    inbox.daemon_poll_cap_s = 0.1
+    inbox.poll_grace_s = 0.1
+    inbox.start()
+    try:
+        async with asyncio.timeout(5):
+            while daemon.polls < 2:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+    finally:
+        inbox.stop()
+    assert daemon.dead == [] and daemon.connects == 1  # marked once the grace passed, reopened once
+    assert inbox.polls >= 1  # the second poll answered: the inbox is listening again
+
+
 async def test_the_inbox_hands_a_tap_to_the_repl_while_a_turn_runs() -> None:
     """A busy heartbeat brings back the turn's own tap — the ask waits on it; a message in that answer
     is the next input: never a prompt under the turn, and never lost. Until 2026-12-04 the inbox took

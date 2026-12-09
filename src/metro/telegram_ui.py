@@ -928,6 +928,7 @@ class TelegramInbox:
         on_message: Callable[[dict[str, Any]], bool] | None = None,
         busy: Callable[[], bool] = lambda: False,
         pulse_seconds: int = 30,
+        commands: Callable[[], list[tuple[str, str]]] | None = None,
     ) -> None:
         self.mcp = mcp  # the REPL's MCPManager
         self.session = session
@@ -937,8 +938,19 @@ class TelegramInbox:
         self.on_callback = on_callback
         self.on_message = on_message  # a message under a turn: the question's typed answer when it returns True, else the next input
         self.busy = busy  # a turn runs under the REPL, or a taken message is not run yet: the inbox must not take what nothing is reading
+        # the session's commands for the chat's `/` menu (`[[name, description], …]`: its MCP prompts as
+        # `server_prompt`), read on every poll and sent with it — the daemon sets the chat's list when they
+        # change, so a `/mcp reload` reaches the menu at the next beat. None: nothing is said, and the
+        # last ones the daemon heard stand.
+        self.commands = commands
         self.pulse_seconds = pulse_seconds  # the busy heartbeat's period: a quarter of the daemon's TTL
         self.poll_seconds = 40
+        # a poll the daemon may hold at most this long past what it is asked for (`poll_seconds`, its own
+        # cap `daemon_poll_cap_s`) before it is gone for good: rebuilt under an idle poll, the transport says
+        # nothing and the read would wait out the manager's call timeout — minutes — with the chat deaf
+        # (2026-12-09: sixteen minutes and no connection). Past it the daemon is marked dead and the stack reopened.
+        self.daemon_poll_cap_s = 50  # the daemon clamps `poll_seconds` to this (`poll_telegram`)
+        self.poll_grace_s = 15.0
         # one id per connection, told to the daemon with every poll: what this process took is kept
         # until it asks again, and a restart's successor — a new id — is handed what was taken and
         # not run ("you did not get last tg message because of restart", 2026-12-05)
@@ -980,11 +992,14 @@ class TelegramInbox:
                     # REPL's own ask waited for a tap that could not arrive before the turn ended
                     await self._heartbeat()
                     continue
-                out = await self.mcp.call(
-                    "telegram",
-                    "poll_telegram",
-                    {"session": self.session, "poll_seconds": self.poll_seconds, "client": self.client},
+                out = await self._poll_call(
+                    {"session": self.session, "poll_seconds": self.poll_seconds, "client": self.client, **self._commands_arg()}
                 )
+                if out is None:  # the daemon did not answer in time: it went under the poll — reopen, then ask again
+                    self.mcp.mark_dead("telegram", "no answer — reconnecting")
+                    await self.mcp.connect_all()
+                    backoff = 1.0
+                    continue
                 if out.is_error:
                     raise RuntimeError(out.content)
                 records = json.loads(out.content)
@@ -1044,6 +1059,27 @@ class TelegramInbox:
         if (photo := _picture(rec)) is not None:
             self.photos.setdefault(text, []).append(photo)
 
+    def _commands_arg(self) -> dict[str, list[list[str]]]:
+        """The poll's `commands`: the session's as its callable gives them now — a list even when empty
+        (the daemon forgets the last ones), nothing when no callable was given."""
+        if self.commands is None:
+            return {}
+        try:
+            return {"commands": [[str(n), str(d)] for n, d in self.commands()]}
+        except Exception:
+            return {}  # the menu is a convenience: a lookup that failed costs one beat, never the poll
+
+    async def _poll_call(self, args: dict[str, Any]) -> Any | None:
+        """One idle poll, bounded: `poll_seconds` and the daemon's own cap, plus `poll_grace_s`. None past
+        that — the daemon is gone, not slow: its call is left to end on its own (the stack is dropped with
+        it), and the caller marks it dead. A cancel is the inbox stopping: re-raised."""
+        limit = max(self.poll_seconds, self.daemon_poll_cap_s) + self.poll_grace_s
+        call = asyncio.ensure_future(self.mcp.call("telegram", "poll_telegram", args))
+        try:
+            return await asyncio.wait_for(asyncio.shield(call), limit)
+        except TimeoutError:
+            return None
+
     async def _heartbeat(self) -> None:
         """One busy heartbeat: a long poll for a tap on the turn's own ask — the call keeps the session in
         `/sessions` and the typing indicator going — raced against `kick`: a turn that ends under it sends
@@ -1055,7 +1091,7 @@ class TelegramInbox:
             self.mcp.call(
                 "telegram",
                 "poll_telegram",
-                {"session": self.session, "poll_seconds": self.pulse_seconds, "busy": True, "client": self.client},
+                {"session": self.session, "poll_seconds": self.pulse_seconds, "busy": True, "client": self.client, **self._commands_arg()},
             )
         )
         self._poll = poll

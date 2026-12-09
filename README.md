@@ -756,12 +756,13 @@ Where the work is, checked against the code and the records — `v0.1.0` is `bc1
 - MCP resources and prompts (2026-12-09): `ListMcpResources` + `ReadMcpResource`, and
   `/server:prompt args` — the echo fixture's, unit- and real-server-tested; your gitlab server's three
   resources and three prompts are listed by the live probe.
+- The Telegram `/` menu listing MCP prompts (2026-12-09): the chat's list is the bot's commands and its
+  default session's `server_prompt` commands, pushed when they change, moved by `/sessions`; the daemon
+  rebuilt with it, the list proven against it.
 
 **Wanted, not built:**
 
 - **metro's own API client** (the phase 3 item, above).
-- **The Telegram `/` menu listing MCP prompts**: the daemon learning each session's prompts. Typed in full
-  they run.
 - **Cost per turn — TBD** (the user, 2026-12-09: "Price table is unneeded, only rate limits, and they
   require web cookie"). `[prices.<model>]` in the config stays as it is — a table of one's own shows the
   cost — and without one every cost line is left out (a zero cost is never drawn), so nothing reads $0.00.
@@ -1017,6 +1018,8 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-09 | The REPL's first handshake to the Telegram daemon retries until it holds (`Repl._connect_inbox`, a backoff to 15 s, said once and said back) | it failed once under a daemon rebuild and the method returned with "the inbox retries in the background" — no loop, zero polls for the life of the process: the user's ten deaf minutes after a restart ("can't route messages w/o stating the session first"), two messages answered "no longer live" at the sweep. Found by experiment, the router and the idle park both cleared first (`notes/scratch/*_probe.py`) |
 | 2026-12-09 | A resume comes back on the prompt the session composed last: `Runtime.recompose_prompt` writes a `prompt` record (the prompt and its check), `session.latest_prompt` reads it — additive, as `model` | after `/trust` or `/reload` a resume came back on the header's prompt, without the declared `check`. The user's "go with recomposed prompt" |
 | 2026-12-09 | Cost per turn is TBD; no built-in price table | the user: "Price table is unneeded, only rate limits, and they require web cookie". `[prices.<model>]` stays for a table of one's own; a zero cost is never drawn (it was not before either — the README's "every cost line reads $0.00" was wrong) |
+| 2026-12-09 | The chat's `/` menu lists its default session's MCP prompts: the inbox says the session's commands with every poll, the daemon sets `scope: chat` to the bot's commands and the default's, once and again only when it changes; `/sessions` moves it | the user's "Go with telegram menu first": typed in full `/server_prompt` ran, and the menu knew nothing of it. A per-chat list, because Telegram reads it before every other scope (the reason the daemon drops those lists at start). The default session's, the user's pick: the menu follows `/sessions` |
+| 2026-12-09 | An unanswered poll means the daemon is gone: `TelegramInbox._poll_call` bounds a poll (the ask, the daemon's cap, a grace), past it `MCPManager.mark_dead` and the stack is reopened | live: the daemon rebuilt under this REPL's idle poll, and nineteen minutes later no socket to it — the transport says nothing when its process is replaced, the SDK's read waits out the call timeout, and the inbox reconnected only on a *failed* poll. A clean `docker stop` closes the socket and the old recovery fires at once (`notes/scratch/recover_live.py`): the rebuild is the case that never says a word |
 
 ## Home (`~/.metro`)
 

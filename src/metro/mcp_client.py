@@ -314,6 +314,15 @@ class MCPManager:
         """The servers whose transport died and wait for the next `connect_all`."""
         return sorted(self._dead)
 
+    def mark_dead(self, server: str, why: str = "no answer — reconnecting") -> None:
+        """A server is gone for good, on the caller's word: the next `connect_all` drops the stack and
+        reconnects everything (`_request` does it itself when the transport says `Connection closed`). For
+        a transport that says nothing: the daemon rebuilt under an idle poll, the poll held by a read
+        timeout of `call_timeout` minutes, and the inbox deaf for the rest of the process (2026-12-09)."""
+        if server in self._clients or server in {s.name for s in self.specs}:
+            self._dead.add(server)
+            self.status[server] = ServerStatus(server, "failed", error=why)
+
     async def _owned(self, fn: Callable[[], Awaitable[Any]]) -> Any:
         """Run `fn` in the owner task and return its result (its exception is re-raised here). An owner
         that died — anyio's `Attempted to exit cancel scope in a different task` when a dead HTTP

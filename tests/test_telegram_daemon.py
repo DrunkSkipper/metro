@@ -61,8 +61,8 @@ class FakeAPI:
         self.calls.append(("download", {"path": path}))
         return b"\xff\xd8jpeg-bytes"
 
-    async def set_my_commands(self, commands):
-        self.calls.append(("menu", {"commands": commands}))
+    async def set_my_commands(self, commands, scope="", chat_id=None):
+        self.calls.append(("menu", {"commands": commands, "scope": scope, "chat_id": chat_id}))
         return True
 
     async def delete_my_commands(self, scope, chat_id=None):
@@ -492,7 +492,7 @@ def test_the_menu_and_help_come_from_one_list_and_name_the_instances_commands(tm
     # scope, and the old claude-tg list there (`/sessions — List running Claude sessions`) is what the
     # client kept showing after our menu was set (2026-12-05)
     assert [c for c in api.calls if c[0] in ("menu", "unmenu")] == [
-        ("menu", {"commands": menu}),
+        ("menu", {"commands": menu, "scope": "", "chat_id": None}),
         *[("unmenu", {"scope": s, "chat_id": None}) for s in ("all_private_chats", "all_group_chats", "all_chat_administrators")],
     ]
     text = tg.help_text()
@@ -514,6 +514,71 @@ async def test_the_per_chat_command_lists_are_dropped_too(tmp_path: Path) -> Non
     d.daemon.note_user({"id": 5, "username": "v"}, "55")  # a new chat: its list dropped now, not at the next start
     await asyncio.sleep(0.01)  # the drop is fire-and-forget: one tick for the task
     assert api.calls[-1] == ("unmenu", {"scope": "chat", "chat_id": "55"})
+
+
+@pytest.mark.asyncio
+async def test_the_chat_s_menu_lists_the_default_session_s_prompts_and_follows_sessions(tmp_path: Path) -> None:
+    """2026-12-09: an MCP prompt is `/server_prompt` in Telegram — typed in full it ran, and the `/` menu
+    knew nothing of it. A session says its commands on every poll (`commands=`); the daemon sets the
+    chat's own list — `scope: chat`, the narrowest, what a private chat reads before every other — to
+    the bot's commands and its *default* session's prompts, once, and again only when they change. A
+    `/sessions` tap moves the menu to the new default; a default with no prompts gets its list dropped,
+    so the global one is what it reads."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    d.daemon.chats["1"] = "1"  # the whitelisted user's chat
+    gitlab = [("gitlab_review_merge_request", "Review a merge request"), ("gitlab_triage_pipeline_failure", "Triage a failed pipeline")]
+    for _ in range(2):  # the first poll pushes, the second says the same and sends nothing
+        await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "client": "c1", "commands": gitlab})
+    menus = [c[1] for c in api.calls if c[0] == "menu"]
+    assert len(menus) == 1 and menus[0]["scope"] == "chat" and menus[0]["chat_id"] == "1"
+    names = [c["command"] for c in menus[0]["commands"]]
+    assert names[-2:] == ["gitlab_review_merge_request", "gitlab_triage_pipeline_failure"] and names[:11] == [
+        c["command"] for c in tg.chat_menu(tg.BOT_COMMANDS, [])
+    ]
+    assert len(names) == 13  # the bot's eleven, then the prompts
+
+    # a second session of the chat, other prompts: not the default, its list is not the chat's
+    await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "B", "client": "c2", "commands": [("codegraph_start", "CodeGraph")]})
+    assert len([c for c in api.calls if c[0] == "menu"]) == 1
+    await d._command_or_queue(d.daemon.shape(callback(1, user=1, chat=1, data="sess:B"))[0])
+    menus = [c[1] for c in api.calls if c[0] == "menu"]
+    assert len(menus) == 2 and [c["command"] for c in menus[1]["commands"]][-1] == "codegraph_start"
+
+    # the default changes its prompts (`/mcp reload`): pushed on its next beat
+    await _tool(
+        d,
+        "poll_telegram",
+        {
+            "poll_seconds": 0,
+            "session": "B",
+            "client": "c2",
+            "commands": [("codegraph_start", "CodeGraph"), ("wiki_search", "Search the wiki")],
+        },
+    )
+    menus = [c[1] for c in api.calls if c[0] == "menu"]
+    assert len(menus) == 3 and [c["command"] for c in menus[2]["commands"]][-2:] == ["codegraph_start", "wiki_search"]
+
+    # a default that says no commands: its list dropped, the global menu is what the chat reads
+    await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "client": "c1", "commands": []})
+    await d._command_or_queue(d.daemon.shape(callback(2, user=1, chat=1, data="sess:A"))[0])
+    # the tap is answered and said too (`_pick_session`): the drop is among the calls it made, not the last
+    assert ("unmenu", {"scope": "chat", "chat_id": "1"}) in api.calls and "1" not in d.daemon.chat_menus
+    n = len(api.calls)
+    assert await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "client": "c1", "commands": []}) == "[]"
+    assert len(api.calls) == n  # nothing to push: no call
+
+
+def test_a_menu_entry_is_what_telegram_accepts_and_a_bad_name_is_dropped_never_the_list() -> None:
+    """A command is `a-z0-9_`, 1 to 32 characters, its description 3 to 256 on one line: `setMyCommands`
+    rejects a whole list over one entry, so one Telegram would refuse is left out."""
+    ok = tg.menu_command("/GitLab_Review", f"Review{chr(10)}it   now")
+    assert ok == {"command": "gitlab_review", "description": "Review it now"}
+    assert tg.menu_command("a:b", "x") is None and tg.menu_command("x" * 33, "x") is None and tg.menu_command("", "x") is None
+    assert tg.menu_command("ab", "x") == {"command": "ab", "description": "x —"}
+    assert tg.menu_command("ab", "y" * 400)["description"] == "y" * 256
+    long = tg.chat_menu(tg.BOT_COMMANDS, [(f"p{i}", "d") for i in range(200)])
+    assert len(long) == len(tg.BOT_COMMANDS) + tg.MENU_MAX_PROMPTS < tg.MENU_MAX_CMDS
 
 
 @pytest.mark.asyncio

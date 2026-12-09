@@ -290,11 +290,16 @@ class TelegramAPI:
             payload["text"] = text
         return bool(await self._call("answerCallbackQuery", payload))
 
-    async def set_my_commands(self, commands: list[dict[str, str]]) -> bool:
-        """The bot's menu (the `/` list in the client): one call at start, replaced whole. False on a
-        failure — the menu is a convenience, never worth a start."""
+    async def set_my_commands(self, commands: list[dict[str, str]], scope: str = "", chat_id: str | int | None = None) -> bool:
+        """The bot's menu (the `/` list in the client): the default scope when `scope` is empty, else that
+        scope's list — `chat` + `chat_id` is the narrowest, the one a private chat reads before every
+        other (`delete_my_commands`). Replaced whole. False on a failure — the menu is a convenience,
+        never worth a start."""
+        payload: dict[str, Any] = {"commands": commands}
+        if scope:
+            payload["scope"] = {"type": scope, **({"chat_id": chat_id} if chat_id is not None else {})}
         try:
-            return bool(await self._call("setMyCommands", {"commands": commands}))
+            return bool(await self._call("setMyCommands", payload))
         except TelegramError:
             return False
 

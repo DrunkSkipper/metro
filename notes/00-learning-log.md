@@ -3414,3 +3414,31 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   the file back, the same step as the diff check). End an anchor on the last line it changes.
 - next: uncommitted until the user says so; the API client is phase 3's one open item of its own.
 
+## 2026-12-09 (night) — the Telegram `/` menu; the deaf inbox after a daemon rebuild
+- did: the user's "Go with telegram menu first", then a menu on the default session's prompts (the user's
+  pick over all live sessions'). The REPL's inbox says the session's commands with every poll (`commands=`:
+  `Repl._tg_commands`, the prompts as `server_prompt`; `/mcp reload` and `/trust` kick the inbox), and the
+  daemon sets the chat's own list — `scope: chat`, what a private chat reads before every other — to the
+  bot's commands and the default's (`Daemon.refresh_chat_menu`: sent when it changes; `menu_command` drops
+  a name Telegram would refuse). `TelegramAPI.set_my_commands` takes a scope. A `/sessions` tap moves it.
+- did, found on the way: **the daemon rebuilt under this very turn left the REPL deaf** — sixteen minutes,
+  no socket, the user seeing `the inbox's poll failed — MCP server 'telegram' is not connected (retrying
+  in 60s)`. Under an idle poll the replaced process's transport says nothing; the SDK's read waits out the
+  call timeout; and the inbox reconnected only on a failed poll — which, once it came, retried into the
+  dead client forever. Fix: `TelegramInbox._poll_call` bounds a poll (the ask, the daemon's cap, a
+  grace), past it `MCPManager.mark_dead` and the stack is reopened. Proven against the real daemon
+  (`notes/scratch/recover_live.py`: a clean stop closes the socket and recovers at once; the rebuild is
+  the silent case) and by the test of the silent shape.
+- learned: **a bound is only a bound if every term of it is shortened in the test** — `max(poll_seconds,
+  cap) + grace` sat at 40 s while I shortened the cap, and the test timed out twice before the dump said
+  so. **`pgrep -f` from the Bash Tool does not see the REPL** (its own ancestry does): an empty result is
+  not a dead process. **My own multi-edit mangled a test twice** (a list duplicated after a dead anchor;
+  a newline inside the edit's string became a real one): a second pair on the same lines as a first is a
+  rewrite, not an edit — write the block whole. The classifier declined one scratch script as "probing a
+  live inbox": the proof went into the suite instead, which is where it belonged.
+- broke: a test file left with an `IndentationError` for two steps (repaired at once); two pytest
+  processes of the afternoon found four hours stuck and killed; the daemon was down for a few seconds
+  under the live probe, by design.
+- next: uncommitted until the user says so; the menu seen live only from the daemon's side (the user's
+  `/` in the chat is the real look); the API client is phase 3's one open item of its own.
+
