@@ -105,12 +105,15 @@ class Runtime:
         """The system prompt again, as `build_runtime` composes it — instructions, memory index, skills and
         the declared check as they are now — and the Bash tool's `check` with it; returns the check. In
         place: the next request carries it, so the cache prefix breaks once (`/reload`, `load_project_config`).
-        A resume still comes back on the header's, the prompt as the session began."""
+        A resume comes back on it too: the last `prompt` record (`session.scan_session`)."""
         check = project_check(self.cfg, self.cwd, trusted=self.trusted)
         self.system_prompt = self.loop.system = compose_prompt(self.cfg, self.cwd, skills=self.skills, frontend=self.frontend, check=check)
         bash = self.loop.tools.get("Bash")
         if isinstance(bash, Bash):
             bash.check = check
+        # said in the transcript, as a `/model` is: a resume — a restart's successor too — comes back on
+        # this prompt, with its check (until 2026-12-09 it came back on the header's, the one as the session began)
+        self.session.append("prompt", system_prompt=self.system_prompt, check=check)
         return check
 
     async def load_project_config(self) -> list[str]:
@@ -302,7 +305,12 @@ def build_runtime(
     on_activity: Callable[[str | None], None] | None = None,
     checkpoints: dict[str, list[Message]] | None = None,
     trusted: bool | None = None,
+    meta_check: str | None = None,
 ) -> Runtime:
+    """Build the session around an existing transcript and its frozen prompt: `messages` replayed, `session`
+    appended to, `system_prompt` as it was composed (a resume's: `meta_check` names the check it was
+    composed with — the prompt carries it and the Bash tool is given the same, whatever this directory's
+    trust says now)."""
     cwd = cwd.resolve()
     pc = cfg.active_provider()
     provider = provider or build_provider(cfg, pc)
@@ -311,6 +319,8 @@ def build_runtime(
     # only in a trusted dir; `trusted=` says so from outside (the Telegram front-end: an allowed dir is one)
     trusted = cwd_trusted(cwd) if trusted is None else trusted
     check = project_check(cfg, cwd, trusted=trusted)
+    if meta_check is not None and "- Check:" in (system_prompt or ""):
+        check = meta_check
     system_prompt = system_prompt or compose_prompt(cfg, cwd, skills=skills, frontend=frontend, check=check)
     session = session or SessionStore.create(
         cwd=cwd,
@@ -396,7 +406,8 @@ def resume_runtime(
     on_activity: Callable[[str | None], None] | None = None,
     trusted: bool | None = None,
 ) -> Runtime:
-    """Continue an existing transcript: same file (append), same frozen prompt, a repaired transcript
+    """Continue an existing transcript: same file (append), the prompt it ended on — the last one composed
+    (`prompt` record: `/trust`, `/reload`), else the header's — a repaired transcript
     (`session.repair_pairing`), and the read-before-write guard seeded from the transcript
     (`tools.files.seed_read_files`)."""
     cwd = (cwd or Path(meta.cwd)).resolve()
@@ -416,6 +427,7 @@ def resume_runtime(
         on_activity=on_activity,
         checkpoints=saved,
         trusted=trusted,
+        meta_check=None if reload_prompt else meta.check,
     )
     # what the next prompt will carry, and the session totals so far, from the transcript
     last = next((m for m in reversed(messages) if m.usage is not None), None)

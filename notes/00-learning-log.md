@@ -3399,3 +3399,18 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   rebuild is the scenario to see live once; the chat's `/` menu of MCP prompts (a daemon change); the
   price table has no `glm-5.4`.
 
+## 2026-12-09 (late) — the durable prompt; the price table to TBD
+- did: the user's "go with recomposed prompt". `Runtime.recompose_prompt` writes a `prompt` record (the
+  prompt and the check it was composed with; `/trust` and `/reload` both go through it, no caller changed),
+  `SessionMeta` carries the last one (`scan_session`, and `session.latest_prompt` for whoever holds the
+  records), and `resume_runtime` comes back on it — the Bash tool's `check` from the record, so a resume
+  in an untrusted checkout keeps the prompt the transcript ended on. Additive, as `model` is. Tested
+  through a real recompose and a resume: the wire's `system` is the composed prompt.
+- did: the price table to TBD on the user's word ("unneeded, only rate limits, and they require web
+  cookie"). Found while placing it: **the cost lines were never showing $0.00** — every one is `if
+  cost_usd:` — the README's line was stale; corrected there.
+- learned: **a multi-edit whose `old_string` runs past the lines it changes eats what follows** — one
+  pair took `from metro.types import (` with it and the test file stopped importing (caught by reading
+  the file back, the same step as the diff check). End an anchor on the last line it changes.
+- next: uncommitted until the user says so; the API client is phase 3's one open item of its own.
+

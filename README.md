@@ -759,9 +759,12 @@ Where the work is, checked against the code and the records — `v0.1.0` is `bc1
 
 **Wanted, not built:**
 
-- **A prompt recomposed in place is not durable.** After `/trust` or `/reload` a resume comes back on
-  the prompt as the session began — without the declared `check`. A `prompt` record would make it so; it
-  changes the session format (`session.py`), so it is your call.
+- **metro's own API client** (the phase 3 item, above).
+- **The Telegram `/` menu listing MCP prompts**: the daemon learning each session's prompts. Typed in full
+  they run.
+- **Cost per turn — TBD** (the user, 2026-12-09: "Price table is unneeded, only rate limits, and they
+  require web cookie"). `[prices.<model>]` in the config stays as it is — a table of one's own shows the
+  cost — and without one every cost line is left out (a zero cost is never drawn), so nothing reads $0.00.
 
 **Open questions:**
 
@@ -782,10 +785,12 @@ its evidence is in `notes/reviews/btw-2026-12-09.md`, its resolution at the end:
 - **A6** — `Popups` is one state (`current`, `index`); the three names are views over it.
 
 **Since `v0.1.0`:** `9f64aa5` — the `/tmp` rule and the push's question; `fdcc12d` — `/tg` (Ctrl-G) and
-the sweep's report; then the six fixes above.
+the sweep's report; `00be138` — the six fixes; `6a0dbb4` — MCP resources and prompts, a `/skill` from the
+chat, `Update`'s no-op skip, a restart no longer re-running a Telegram message; `8f8c976` — the first
+handshake retried; then the durable prompt (a `prompt` record).
 
-Also seen on the way, outside the block: the price table has no `glm-5.4` — every cost line reads $0.00
-(`prices_for` falls back to zeros).
+Also on the way, outside the block: a prompt recomposed in place (`/trust`, `/reload`) is durable since
+2026-12-09 — a resume comes back on the last `prompt` record, its check included.
 
 ## Decisions log
 
@@ -1010,6 +1015,8 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-09 | An MCP prompt is `/server_prompt` in Telegram (`McpPrompt.flat`, `MCPManager.by_command`): both spellings through the one resolver, a flat name that composes more than one prompt refused with the candidates; the terminal's completion offers the colon form alone | the user: "For telegram commands, go with server_resource convention" — Telegram's bot commands are lowercase letters, digits and underscores, so `/server:prompt` can never be one. Open: the chat's `/` menu lists them only once the daemon learns a session's prompts (it knows none today) |
 | 2026-12-09 | A restart's successor drops a Telegram message its predecessor already ran: the REPL keeps the last message id it ran per chat and carries it through the exec (`RESTART_TG_RUN_ENV`); a re-handed record at or below it is dropped with a row, one that had not run runs | the daemon acks a take only on the same client's next idle poll (`Router.take`), and a process that execs never polls — so every restart re-ran the last Telegram turn ("Go with both" three times: the session's turns counted against the daemon's arrivals). Open: the ten minutes after one restart when the successor's inbox took nothing (not explained by the records); the daemon-side alternative — `poll_telegram` acknowledging specific message ids — needs a daemon rebuild, a terminal turn's |
 | 2026-12-09 | The REPL's first handshake to the Telegram daemon retries until it holds (`Repl._connect_inbox`, a backoff to 15 s, said once and said back) | it failed once under a daemon rebuild and the method returned with "the inbox retries in the background" — no loop, zero polls for the life of the process: the user's ten deaf minutes after a restart ("can't route messages w/o stating the session first"), two messages answered "no longer live" at the sweep. Found by experiment, the router and the idle park both cleared first (`notes/scratch/*_probe.py`) |
+| 2026-12-09 | A resume comes back on the prompt the session composed last: `Runtime.recompose_prompt` writes a `prompt` record (the prompt and its check), `session.latest_prompt` reads it — additive, as `model` | after `/trust` or `/reload` a resume came back on the header's prompt, without the declared `check`. The user's "go with recomposed prompt" |
+| 2026-12-09 | Cost per turn is TBD; no built-in price table | the user: "Price table is unneeded, only rate limits, and they require web cookie". `[prices.<model>]` stays for a table of one's own; a zero cost is never drawn (it was not before either — the README's "every cost line reads $0.00" was wrong) |
 
 ## Home (`~/.metro`)
 

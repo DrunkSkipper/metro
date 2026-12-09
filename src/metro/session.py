@@ -183,6 +183,7 @@ class SessionMeta:
     model: str
     frontend: str
     system_prompt: str
+    check: str | None = None  # the declared check the last prompt was composed with (`prompt` record)
     turns: int = 0
     tokens_in: int = 0
     tokens_out: int = 0
@@ -226,6 +227,10 @@ def scan_session(path: Path) -> SessionMeta | None:
             meta.model = str(
                 r.get("model") or meta.model
             )  # the last `/model <id>`: what the session ended on, and what a resume comes back on
+        elif r.get("type") == "prompt":
+            # the last recomposed prompt (`/trust`, `/reload`): what a resume comes back on, with its check
+            meta.system_prompt = str(r.get("system_prompt") or meta.system_prompt)
+            meta.check = r.get("check")
         if r.get("ts"):
             meta.last_ts = str(r["ts"])
     return meta
@@ -311,6 +316,21 @@ def replay(records: list[dict[str, Any]], saved: dict[str, list[Message]] | None
                     if isinstance(picture, ImageBlock):
                         picture.path = images
     return messages
+
+
+def latest_prompt(records: list[dict[str, Any]]) -> tuple[str, str | None]:
+    """The prompt a transcript ends on: the last `prompt` record's text and check (`Runtime.recompose_prompt`:
+    `/trust`, `/reload`), else the header's (`session_start`). A `prompt` record without one — `check`
+    left out, `None` — means none; the header's is not looked into. (`scan_session` folds it; this is the
+    one reading for whoever holds the records already.)"""
+    start = next((r for r in records if r.get("type") == "session_start"), None)
+    text = str((start or {}).get("system_prompt") or "")
+    check = None
+    for rec in records:
+        if rec.get("type") == "prompt":
+            text = str(rec.get("system_prompt") or text)
+            check = rec.get("check")
+    return text, check
 
 
 REPAIR_LOOKAHEAD = 8  # how far below its tool_use message a results message may have landed

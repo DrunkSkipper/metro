@@ -19,6 +19,7 @@ from metro.session import (
     dump,
     find_session,
     format_usage,
+    latest_prompt,
     list_sessions,
     read_records,
     repair_pairing,
@@ -284,6 +285,44 @@ async def test_resume_runtime_appends_to_same_transcript(tmp_path: Path) -> None
     types = [r["type"] for r in read_records(rt2.session.path)]
     assert "session_resume" in types and types.count("turn_end") == 2
     assert find_session("latest", cwd=tmp_path).turns == 2
+
+
+async def test_a_resume_comes_back_on_the_prompt_the_session_composed_last(tmp_path: Path) -> None:
+    """A `prompt` record (`/trust`, `/reload`: `Runtime.recompose_prompt`) is what a resume comes back on,
+    with the check it was composed with — until 2026-12-09 a resume came back on the header's prompt, the
+    one as the session began, and the declared check was gone from it and from the Bash tool. A transcript
+    with no `prompt` record behaves as it always did: the header's."""
+    from metro.tools.bash import Bash
+
+    (tmp_path / ".metro").mkdir()
+    (tmp_path / ".metro" / "settings.json").write_text('{"check": "make fast"}')
+    rt = build_runtime(Config(no_mcp=True), tmp_path, provider=FakeProvider([Say("one")]))  # untrusted here: no check yet
+    await collect(rt.loop, "q1")
+    header_prompt = rt.system_prompt
+    assert "- Check:" not in header_prompt
+    rt.trusted = True
+    assert rt.recompose_prompt() == "make fast"
+    composed = rt.system_prompt
+    await rt.aclose()
+    records = read_records(rt.session.path)
+    prompts = [r for r in records if r["type"] == "prompt"]
+    assert [(r["check"], r["system_prompt"] == composed) for r in prompts] == [("make fast", True)]
+    meta = scan_session(rt.session.path)
+    assert meta is not None and meta.system_prompt == composed and meta.check == "make fast"
+    assert meta.system_prompt != header_prompt and records[0]["system_prompt"] == header_prompt  # the header as it began
+    assert latest_prompt(records) == (composed, "make fast")
+    assert latest_prompt(records[:1]) == (header_prompt, None)  # a transcript without one: the header's
+
+    fake = FakeProvider([Say("two")])
+    rt2 = resume_runtime(Config(no_mcp=True), meta, provider=fake, trusted=False)  # resumed somewhere untrusted: the prompt is kept whole
+    try:
+        assert rt2.system_prompt == composed and rt2.loop.system == composed
+        bash = rt2.loop.tools.get("Bash")
+        assert isinstance(bash, Bash) and bash.check == "make fast"  # the prompt names it: the tool runs it
+        await collect(rt2.loop, "q2")
+        assert fake.requests[0]["system"] == composed  # the wire carries the prompt the session ended on
+    finally:
+        await rt2.aclose()
 
 
 async def test_resume_seeds_the_read_before_write_guard_from_the_transcript(tmp_path: Path) -> None:

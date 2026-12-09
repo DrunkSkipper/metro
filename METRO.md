@@ -227,7 +227,8 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   `turn_start`, `message`, `tool_result`, `model` (`/model <id>`: what the session ended on and a resume comes back on), `turn_end`, `turn_error` (every `LoopError`: the audit
   log says why a turn ended), `hook_error`, `compaction`, `checkpoint`/`restore`, `session_resume`,
   `session_end`; since 2026-12-08 `check` (a run of the project's check), `progress` (a published plan),
-  `turn_kind` (what the turn was asked to be) and `auto_verdict`. A picture's bytes are a file beside the
+  `turn_kind` (what the turn was asked to be) and `auto_verdict`; since 2026-12-09 `prompt` (a recomposed
+  system prompt and its check: `/trust`, `/reload` — additive, as `model`). A picture's bytes are a file beside the
   transcript (`<id>.images/`), the record naming it. `metro.records` reads a transcript into its turns
   (`sessions`, `turns`, `read_turns`); `metro stats` is the turn-economy report over them.
   `replay()` rebuilds the message list (compaction and restore records applied);
@@ -273,8 +274,9 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   note at start). **`/trust` loads it in place** (`Runtime.load_project_config`: with a `.mcp.json` every
   server reconnected as `/mcp reload` does, the hooks loaded again with the project's files, the prompt
   composed again to name the declared `check` — `Runtime.recompose_prompt`, `/reload`'s too, so the cache
-  prefix breaks once): the transcript, the context and the session id stay; a resume still comes back on
-  the header's prompt, as after a `/reload`. **`/mcp reload`** (`Runtime.reload_mcp`): the specs re-read from the files as they
+  prefix breaks once): the transcript, the context and the session id stay; **a resume comes back on the
+  prompt the session composed last** (a `prompt` record, `session.latest_prompt` — until 2026-12-09 on the
+  header's, without the check). **`/mcp reload`** (`Runtime.reload_mcp`): the specs re-read from the files as they
   are now — every server reconnected with its new spec (the stack is one anyio scope: a single
   server cannot be closed alone; unchanged ones reconnect silently), the old `mcp__*` wrappers
   discarded, the tools re-registered, the trust re-seeded; what changed is said by name. Between
