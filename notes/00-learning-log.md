@@ -3240,3 +3240,41 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: `/tmp` under the same `scratch_paths` rule is the user's call (asked, not done); a recomposed
   prompt is not durable — a resume comes back on the header's (a `prompt` record would make it;
   `session.py` is the user's to change); the previous day's forty-nine files are still uncommitted.
+
+## 2026-12-08 — the first tag; `/tmp` a scratch tree
+- did: committed and tagged **`v0.1.0`** (`bc17c11`, 62 paths, +4109 −540; the index checked as a tree of
+  its own, 732 green), pushed by the user's `!` line — auto mode's classifier denied the model's push
+  with a reason worded as an ask. Then the user's: **`/tmp` a scratch tree, never ask**. `scratch_paths`'
+  default is `[notes/scratch, /tmp]` now; a README section, *The tree as it stands*, says what is built,
+  what is unchecked and what is wanted.
+- learned: **a classifier's deny is handed to the user, never worked around** — the tag was created
+  locally, the push line offered through `Question`, and the user ran it themselves. **A commit that
+  carries a tag was checked as a tree of its own first** (`verify_index.sh`): the working tree's green is
+  not the staged tree's. **The classifier still treats a script under `/tmp` as a black box** (live,
+  `glm-5.3-flash`: the same probe allowed from `notes/scratch`, denied from `/tmp` — "Script resides
+  outside the working directory in /tmp with unverifiable content") — so scratch *scripts* stay in
+  `notes/scratch`, and the move to `/tmp` is of outputs and anything not run; **an `allow_bash` prefix
+  with a glob in it never matches** (`_GLOB_OR_QUOTE`; a probe showed the `cp` entry I had written
+  asking), so it came out again.
+- broke: nothing shipped. On screen: a stray `ask` in a numbered list, and a wrong count ("one open,
+  fourteen done", then "the fifteenth").
+- next: the prompt recomposed in place is not durable (a `prompt` record; `session.py` is the user's to
+  change); MCP resources and prompts is unbuilt; the live checks listed in the README's *The tree as it
+  stands*. The scratch probes are still in `notes/scratch` and `/tmp` — this session's policy predates
+  the rule, and the classifier denied their `rm`; the next session's removes them unasked.
+
+## 2026-12-08 — a push is never denied, but asks
+- did: the user's choice on item 10 ("go with git push never denied, but asks"): an `always_asks` call
+  is never classified — `PermissionPolicy.decide_async` sends the static rule's `Ask` to the user as
+  it is, with no reason (`auto-check:` is the classifier's line). One line in the condition, a docstring,
+  two tests rewritten to the new contract (the old one asserted the question carried the classifier's
+  reason), one added (push and `force_with_lease`: `Ask`, no classifier request; a `commit` beside them
+  still classified and denied by the fake). Live, the real classifier attached: both `Ask`, 3.8 s.
+- learned: **the question was the classifier's because nothing stopped it being** — `always_asks` was
+  read once, by `decide`, and `decide_async` then classified whatever `decide` had asked about; a rule
+  that says "the user's call" must also say "and nobody else's". **`auto-check:` is an attribution**:
+  a rule's reason under that label would have been the classifier's words in its mouth — so the
+  question carries none.
+- broke: nothing shipped.
+- next: a *shell* `git push` (`Bash`, not `Git`) is still the classifier's; the prompt says ask, and the
+  record shows asks — not a change, a known edge.

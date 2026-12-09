@@ -264,7 +264,7 @@ DEFAULT_PERMISSIONS: dict[str, list[str]] = {
     "allow_paths": [f"{SCRATCH}/*"],
     # trees the session may empty without the ask — an `rm`/`mv` whole inside one (`permissions.scratch_write_targets`);
     # the checkout's `notes/scratch` joins per Config (`default_permissions`): the throwaway scripts' ground
-    "scratch_paths": [],
+    "scratch_paths": [str(SCRATCH)],
     "allow_bash": [
         "git status",
         "git diff",

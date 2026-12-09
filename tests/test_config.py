@@ -190,7 +190,7 @@ def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytes
     assert all(p.parent == other for p in metro_config_paths())  # the roots follow METRO_DIR too
     cfg = apply_toml(cfg, {"permissions": {"allow_paths": ["/x/*"]}})
     assert cfg.permissions["allow_paths"] == ["/x/*"]
-    assert cfg.permissions["scratch_paths"] == [f"{own}/notes/scratch"]  # an `rm`/`mv` whole inside never asks
+    assert cfg.permissions["scratch_paths"] == [f"{own}/notes/scratch", "/tmp"]  # an `rm`/`mv` whole inside never asks
     cfg = apply_toml(cfg, {"permissions": {"scratch_paths": ["/var/tmp/mine"]}})
     assert cfg.permissions["scratch_paths"] == ["/var/tmp/mine"]
 

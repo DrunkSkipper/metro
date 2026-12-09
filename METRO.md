@@ -190,10 +190,15 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   network; always requires explicit user confirmation" — and two pushes in one day ended `Permission
   denied` with no question raised; a first cut re-read such a reason as an ask, and live the same model
   kept writing deny with "user's call" for a force-push, which would have turned a refusal into a
-  question). The label is fixed in the model's prompt, not re-read from its prose: `CLASSIFIER_PROMPT`
+  question). **An `always_asks` call is never the classifier's** (2026-12-08: it denied, with a reason
+  worded as the question, the push the user had just asked for): the static rule's question goes to the
+  user as it is, with no reason (`auto-check:` is the classifier's line) — a `Git` `push` is never
+  denied by the classifier and never allowed by it. The label is fixed in the model's prompt, not
+  re-read from its prose: `CLASSIFIER_PROMPT`
   says deny means "must not run", never "the user should decide", and `git push` with or without
-  `--force` is ask (live, glm-5.3-flash: the push asks two of two; a force-push and a key are deny,
-  four of four; every verdict is an `auto_verdict` record with the model's reply as it came). Static
+  `--force` is ask (live, glm-5.3-flash, 2026-12-07: the push asks two of two; a force-push and a key
+  are deny, four of four; every verdict is an `auto_verdict` record with the model's reply as it came;
+  the `Git` tool's own `push` is never shown to it). Static
   rules always win. Write roots (`app.project_roots`: cwd,
   the memory dir, `/tmp`, `[tools] write_roots`, metro's config entries under its home
   (`config.METRO_CONFIG`) and its checkout) confine the write tools; `allow_paths`

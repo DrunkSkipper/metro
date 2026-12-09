@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import os
 from pathlib import Path
+from typing import Any
 
+from metro.auto_mode import AutoModeClassifier
 from metro.config import DEFAULT_PERMISSIONS
 from metro.permissions import PermissionPolicy, always_prefix, complexities, segments
 from metro.render import always_choice
@@ -13,7 +15,24 @@ from metro.tools import ToolContext
 from metro.tools.bash import Bash
 from metro.tools.files import ReadFile, WriteFile
 from metro.tools.git import Git
-from metro.types import Allow, Ask, Deny, ToolCall
+from metro.types import Allow, Ask, Deny, Message, Role, StopReason, TextBlock, ToolCall, Usage
+
+
+class _DenyingClassifier:
+    """Stands in for the provider on the classifier path: a deny, worded as the question (2026-12-08's)."""
+
+    def __init__(self) -> None:
+        self.requests: list[dict[str, Any]] = []
+
+    async def complete(self, *, model: str, system: str, messages: list[Message], max_tokens: int) -> Message:
+        self.requests.append({"model": model})
+        return Message(
+            role=Role.ASSISTANT,
+            content=[TextBlock('{"decision": "deny", "reason": "publishing is the user\'s call every time"}')],
+            stop_reason=StopReason.END_TURN,
+            usage=Usage(),
+        )
+
 
 bash = Bash()
 read = ReadFile()
@@ -413,3 +432,25 @@ def test_push_asks_in_every_mode_but_read_only_and_under_any_grant() -> None:
     assert isinstance(
         PermissionPolicy(mode="yolo").decide(call("Git", operation="status"), git, None), Allow
     )  # yolo still yolo for the rest
+
+
+async def test_a_push_is_never_denied_by_the_classifier_but_asks(tmp_path: Path) -> None:
+    """`Git`'s `push` is the user's call, every time: in auto mode the static rule's question goes to the
+    user as it is — the classifier is never asked, so it can neither allow nor deny it (2026-12-08: it
+    denied a push the user had just requested, with a reason worded as the question; the user: "git push
+    never denied, but asks"). A force-push is the same question. The rest of `Git` — `commit`, `checkout`
+    — is still the classifier's."""
+    git = Git()
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])  # the classifier's prompt names the root
+    push = call("Git", operation="push")
+    force = call("Git", operation="push", force_with_lease=True)
+    commit = call("Git", operation="commit", message="m")
+    provider = _DenyingClassifier()
+    p = PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS)
+    p.auto = AutoModeClassifier(provider, "c")
+    for asked in (push, force):
+        verdict = await p.decide_async(asked, git, ctx, "commit, push, tag v0.1.0, push it")
+        assert isinstance(verdict, Ask) and verdict.reason == "" and verdict.raw == "", asked.input
+    assert provider.requests == []  # the classifier was not consulted
+    assert isinstance(await p.decide_async(commit, git, ctx, "commit"), Deny)  # the rest is still classified
+    assert len(provider.requests) == 1

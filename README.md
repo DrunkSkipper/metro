@@ -731,6 +731,39 @@ each with its test, its decisions-log row below and its line in `METRO.md`:
 - [x] **Worktrees.** `--worktree[=NAME]`, `/worktree`; `/exit` asks keep / merge / drop.
 - [x] **Plan mode.** `/plan`, `-p plan`; `ExitPlanMode` presents the plan.
 - [x] **The question box, readable** (the user, mid-day): a label on a line of its own, its explanation under it.
+- [x] **`/trust` in place** (the user, after the tag's first list: "trust command should not clear the
+      session"). The marker written, and the project's servers, hooks and declared `check` loaded into the
+      running session — the transcript, the context and the id stay.
+- [x] **An unasked scratch tree** (the user: "add explicit permission to modify notes/scratch w/o user
+      permission"). `scratch_paths`: an `rm`/`mv` whole inside one runs unasked. `/tmp` joined it the same
+      day ("never ask").
+
+### The tree as it stands (2026-12-08)
+
+Where the work is, checked against the code and the records — `v0.1.0` is `bc17c11`.
+
+**Built and tested, not yet seen live:**
+
+- `Progress` and plan mode from Telegram (unit-tested, the terminal's pty scenarios written).
+- A real `--worktree` session end to end.
+- MCP over the streamable-HTTP transport under a real turn (the README's phase 6 accepts it by `metro
+  doctor`, which lists youtrack 23 tools and wiki 35).
+- `/trust` over a real `.mcp.json` from the REPL (unit-tested with the echo server, the pty scenario over
+  a settings file).
+
+**Wanted, not built:**
+
+- **MCP resources and prompts** — the record wanted them beside worktrees and plan mode; you picked
+  worktrees and plan mode.
+- **A prompt recomposed in place is not durable.** After `/trust` or `/reload` a resume comes back on
+  the prompt as the session began — without the declared `check`. A `prompt` record would make it so; it
+  changes the session format (`session.py`), so it is your call.
+
+**Open questions:**
+
+- Whether the phase 3 item *metro's own API client* is the next thing to build.
+
+**Not committed in `v0.1.0`:** this section, the `/tmp` rule and the push's question.
 
 ## Decisions log
 
@@ -945,6 +978,7 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-08 | The question box: a label on a line of its own, its explanation under it, both carried on over as many lines as they take; the page is counted in rows | the user: "long lines in question mode can't be read, variants should be able to span multiple lines, explanation of the options should be present" — both were one row, cut at the width |
 | 2026-12-08 | `/trust` loads the project's config in place (`Runtime.load_project_config`): a `.mcp.json`'s servers reconnected as `/mcp reload` does, the hooks loaded again, the prompt composed again with the declared `check` (`Runtime.recompose_prompt`, `/reload`'s too) | it swapped in a new session, and the conversation left the screen (the user: "trust command should not clear the session"); `/reload` composed without the `check` — the day the check was born — and so dropped it |
 | 2026-12-08 | A scratch tree is unasked ground (`scratch_paths`, the default the checkout's `notes/scratch`): an `rm`/`mv` whose every path resolves inside one runs unasked, `-rf`, a directory and a glob included (`scratch_write_targets`) | the plain-write rule covers a single file read this session; auto mode refused the `rm` of a scratch script as destructive in three sessions running, and the user cleared the directory by hand (the user: "add explicit permission to modify notes/scratch w/o user permission") |
+| 2026-12-08 | `/tmp` is a scratch tree too (`scratch_paths`: the checkout's `notes/scratch`, `/tmp`): an `rm`/`mv` whole inside it runs unasked | the user: "add /tmp scratch-tree rule, never ask" — `/tmp` was a write root with its `allow_paths` entry since 12-01; the deletion was the gap. Scripts stay in `notes/scratch`: the classifier still denies one run from `/tmp` (live, the same probe allowed there) || 2026-12-08 | An `always_asks` call is never the classifier's (`PermissionPolicy.decide_async`): a `Git` `push` in auto mode asks the user as it is — never denied, never allowed, no classifier reason on the question | it denied a push the user had just requested, with the reason worded as the question; the user: "go with git push never denied, but asks". Live, the real classifier attached: `push` and `force_with_lease` both `Ask`, no request made |
 
 ## Home (`~/.metro`)
 
@@ -971,7 +1005,7 @@ docs and build files) — with the file tools without the ask: they are write ro
 never sees. The `sessions/`, `history` and `logs/` under the same home are not roots (the transcript is
 the audit log), nor are `.git/`, `.venv/`, `uv.lock` in the checkout; Bash asks before a deletion there — but not for a plain `rm`/`mv` of a file the
 session read inside `allow_paths`, nor for any `rm`/`mv` whole inside a scratch tree (`scratch_paths`: the
-checkout's `notes/scratch`). Nothing of another tool's is read — not `~/.claude`, not a `CLAUDE.md`,
+checkout's `notes/scratch`, and `/tmp`). Nothing of another tool's is read — not `~/.claude`, not a `CLAUDE.md`,
 not its session registry (2026-12-05, the user: metro does not concern itself with Claude Code's
 files). In a project `config.project_dirs` is `[<cwd>/.metro]`: metro's own dir, and only it — a
 later source wins a skills clash, hooks concatenate in that order, each ancestor's instructions

@@ -332,9 +332,16 @@ class PermissionPolicy:
         to the user as an ask; live, the fast model kept writing deny with "user's call" for a
         force-push, and the rule would have turned that refusal into a question (2026-12-07). The
         model's label is fixed in its prompt (`CLASSIFIER_PROMPT`: deny means "must not run", never
-        "the user should decide"), not re-read from its prose."""
+        "the user should decide"), not re-read from its prose.
+
+        **An `always_asks` call is never classified** (the user, 2026-12-08: "git push never denied, but
+        asks"). The static rule already made it a question — the user's call, every time — and to send
+        that question on was to let a deny end what the rule had asked: a push the user had just
+        requested came back `auto mode: Push publishes commits to a remote; publishing is the user's
+        call every time`. The question goes to the user as it is, with no reason: `auto-check:` is the
+        classifier's line, and this is the rule's."""
         d = self.decide(call, tool, ctx)
-        if isinstance(d, Ask) and self.mode == "auto" and self.auto is not None:
+        if isinstance(d, Ask) and self.mode == "auto" and self.auto is not None and not always_asks(tool, call.input):
             verdict = await self.auto.classify(call, tool, ctx, request)
             if verdict.decision == "allow":
                 return Allow("auto", verdict.reason, verdict.raw)
@@ -347,7 +354,8 @@ class PermissionPolicy:
         if always_asks(tool, call.input) and self.mode not in ("read-only", "plan") and not _name_match(tool.name, self.allow_tools):
             # `Git`'s `push`: asks in every mode but read-only (which denies without prompting), under any
             # session grant — publishing is the user's call every time (their rule); only their own explicit
-            # `allow_tools` entry stands over it. Before the mode: yolo does not publish for them.
+            # `allow_tools` entry stands over it. Before the mode: yolo does not publish for them. In auto
+            # mode the question is not the classifier's to answer (`decide_async`).
             return Ask(preview_of(tool.name, call.input))
         if self.mode == "yolo":
             return Allow("yolo")
@@ -438,7 +446,7 @@ class PermissionPolicy:
         after session; the user: "add explicit permission to modify notes/scratch w/o user permission").
         Resolved first, so `..`, a symlink leading out or a glob's parent outside asks; one path outside and
         the whole command asks. A relative entry is under the working directory."""
-        if not self.scratch_paths:
+        if not self.scratch_paths or ctx is None:
             return False
         roots = []
         for entry in self.scratch_paths:

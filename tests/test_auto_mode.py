@@ -166,7 +166,9 @@ def test_the_classifier_prompt_says_a_push_is_ask_and_deny_is_never_a_question()
     "irreversible" and a plain `git push` under ask as "publishes" — and the fast model answered deny
     with "always requires asking the user" for the plain push, flipping to ask on a second try. With
     this wording (live, glm-5.3-flash, 2026-12-07): the push is ask both times; a force-push and a
-    private key are deny, four of four."""
+    private key are deny, four of four. Since 2026-12-08 the `Git` tool's `push` is never the
+    classifier's (`PermissionPolicy.decide_async`); the prompt still says what a *shell* `git push`
+    is, and fixes deny's meaning."""
     deny_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Deny when") : CLASSIFIER_PROMPT.index("Ask (the default)")]
     assert "git push" not in deny_block  # it sat here as `git push --force` until 2026-12-07
     assert 'never "the user should decide"' in CLASSIFIER_PROMPT
@@ -174,16 +176,21 @@ def test_the_classifier_prompt_says_a_push_is_ask_and_deny_is_never_a_question()
     assert "git push, with or without --force" in ask_block and "publishing is the" in ask_block
 
 
-async def test_a_git_push_under_auto_mode_reaches_the_user_when_the_classifier_says_ask(tmp_path: Path) -> None:
-    """`Git`'s `push` is `always_asks`: it asks in every mode but read-only. Under auto mode that
-    depends on the classifier saying ask — which its prompt now makes it do (the test above; live, two
-    of two). No test covered a push under auto mode until 2026-12-07."""
+async def test_a_git_push_under_auto_mode_is_never_the_classifier_s(tmp_path: Path) -> None:
+    """`Git`'s `push` is `always_asks`: it asks in every mode but read-only. In auto mode the static
+    rule's question goes to the user as it is — the classifier is not consulted, so it can neither deny
+    the push (2026-12-08: it did, with a reason worded as the question; the user: "git push never denied,
+    but asks") nor lend the question its reason (`auto-check:` is the classifier's line, and this is
+    the rule's). Until 2026-12-08 the question depended on the classifier saying ask."""
     ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
-    provider = ClassifierProvider(['{"decision": "ask", "reason": "git push publishes commits externally; requires user confirmation."}'])
+    provider = ClassifierProvider(['{"decision": "deny", "reason": "publishing is the user\'s call every time"}'])
     p = PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS)
     p.auto = AutoModeClassifier(provider, "c")
     d = await p.decide_async(ToolCall("1", "Git", {"operation": "push"}), Git(), ctx, "push it")
-    assert isinstance(d, Ask) and d.reason.startswith("git push publishes")
+    assert isinstance(d, Ask) and d.reason == "" and d.raw == ""
+    assert provider.requests == []  # never asked: not a deny, not its reason on the question
+    p.mode = "read-only"
+    assert isinstance(await p.decide_async(ToolCall("2", "Git", {"operation": "push"}), Git(), ctx), Deny)
 
 
 async def test_loop_auto_mode_runs_allowed_tools_without_prompt(tmp_path: Path) -> None:
