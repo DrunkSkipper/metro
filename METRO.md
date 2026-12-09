@@ -397,7 +397,10 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   2026-12-09, on a census of 11,078 real calls — seven binaries did 99 % of the work): one throwaway
   `docker run --rm --network none --read-only --user uid:gid` a call, the repo mounted at its own path,
   `HOME` of its own (`/home/metro`: the user's path is never named inside), `~/.metro` mounted, 0.15–0.5 s
-  a call. `permissions.py` still decides *whether* a command runs; the sandbox decides *where*. **The
+  a call — **one container a call, by measurement** (2026-12-09: a persistent one's `exec` is 0.06 s, so
+  0.09 s is saved a call, under 1 % of a turn; and call 2 read the file call 1 left in `/tmp` — the calls
+  stop being independent, the mounts and network freeze at `docker run`). The expensive parts persist
+  already: the image, the warmed venv, the uv cache. `permissions.py` still decides *whether* a command runs; the sandbox decides *where*. **The
   venv rule**: the project's `.venv` binds the host's interpreter, which the container cannot see — a plain
   `uv run` inside *deleted it* in the first proof — so the sandbox's own venv is mounted over `.venv`
   read-only (`metro sandbox warm`; the host's is byte-identical after). The cost is honest: `uv sync` is a
