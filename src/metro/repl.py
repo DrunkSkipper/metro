@@ -2074,15 +2074,29 @@ class Repl:
         return self.telegram.session if self.telegram is not None else self.rt.session.id
 
     async def _connect_inbox(self, bus: MCPBus) -> None:
-        """The inbox's own handshake to the daemon, then its loop. A daemon that is down is said once
-        and retried by the inbox's own backoff — never fatal to the REPL."""
-        try:
-            await bus.start()
-        except Exception as e:
-            self._say_now(f"telegram: the daemon is unreachable ({e}) — the inbox retries in the background")
-            return  # the inbox's own loop retries: its calls fail-and-backoff on their own from here
+        """The inbox's handshake to the daemon, then its loop. A daemon that is down — or restarting under
+        the handshake (a rebuild from a terminal turn, while a Telegram message was on its way) — is said
+        once and retried with a backoff, for as long as the REPL lives: until 2026-12-09 this returned after
+        one failure with "the inbox retries in the background", and nothing did — the successor of a
+        restart sat ten minutes deaf, its chat's messages answered "no longer live" at the sweep."""
+        backoff = 1.0
+        said = False
+        while True:
+            try:
+                await bus.start()
+                break
+            except asyncio.CancelledError:
+                raise  # the exit cancels `_tasks`: this is one of them
+            except Exception as e:
+                if not said:
+                    self._say_now(f"telegram: the daemon is unreachable ({e}) — retrying every few seconds")
+                    said = True
+                await asyncio.sleep(backoff)
+                backoff = min(backoff * 2, 15)
         if self.telegram is not None and not self.exiting:
             self.telegram.start()
+            if said:
+                self._say_now("telegram: the daemon is back — the inbox is listening")
 
     def _telegram_input(self, text: str, source: tuple[str, int] | None = None) -> None:
         """A Telegram message the inbox took: the next input, as if typed. It joins `_telegram_taken`,

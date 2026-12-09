@@ -5123,6 +5123,65 @@ async def test_the_inbox_is_wired_to_hand_the_repl_records_whole(tmp_path: Path)
     assert repl._telegram_ids == [None, ("4242", 447), None]
 
 
+async def test_a_failed_first_handshake_is_retried_until_the_daemon_is_up(tmp_path: Path) -> None:
+    """2026-12-09, ten deaf minutes after a restart: the daemon was being rebuilt under the successor's
+    first handshake, the handshake failed, and `_connect_inbox` said "the inbox retries in the background"
+    and returned — starting no loop: zero polls for the life of the process, the chat's messages answered
+    "no longer live" at the sweep. Now the handshake is retried with a backoff until it holds, said once
+    and then said back."""
+    from metro.telegram_ui import MCPBus
+    from metro.tools import ToolOutput
+
+    class Daemon:
+        def __init__(self, down: int) -> None:
+            self.dead: list[str] = []  # as the real manager's: the servers whose transport died
+            self.down = down  # handshakes still to fail
+            self.handshakes = 0
+            self.polls = 0
+
+        async def connect_all(self) -> list[Any]:
+            self.handshakes += 1
+            if self.handshakes <= self.down:
+                raise ConnectionError("Connection closed")
+            return [SimpleNamespace(name="mcp__telegram__poll_telegram")]  # `MCPBus.start` wants its poll tool
+
+        async def call(self, server: str, tool: str, args: dict[str, Any]) -> ToolOutput:
+            self.polls += 1
+            return ToolOutput("[]")
+
+        def summary(self) -> list[str]:
+            return []
+
+    daemon = Daemon(down=2)
+    cfg = Config()
+    cfg.telegram["url"] = "http://daemon.test"
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    assert rt.mcp is not None
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+
+    def bus_factory() -> MCPBus:
+        bus = MCPBus(url="http://daemon.test")
+        bus.manager = daemon  # type: ignore[assignment]
+        return bus
+
+    repl.inbox_bus_factory = bus_factory
+    said: list[str] = []
+    repl._say_now = said.append  # type: ignore[method-assign]
+    repl._start_inbox()
+    try:
+        async with asyncio.timeout(6):  # two backoffs (1 s + 2 s) before the handshake that holds
+            while daemon.polls < 1:  # noqa: ASYNC110  # the handshake held and the inbox's first poll went out
+                await asyncio.sleep(0.01)
+        assert daemon.handshakes == 3  # two failures, then the one that held
+        assert repl.telegram is not None and repl.telegram._task is not None
+    finally:
+        if repl.telegram is not None:
+            repl.telegram.stop()
+        await rt.aclose()
+    rows = [s for s in said if s.startswith("telegram:")]
+    assert len(rows) == 2 and "retrying every few seconds" in rows[0] and "the daemon is back" in rows[1]
+
+
 async def test_a_restart_s_successor_runs_only_what_its_predecessor_did_not(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """2026-12-09, one instruction run three times. The daemon acknowledges a take when the same client polls
     again (`Router.take`), and a process that restarts never does: its successor, a new client, is handed the

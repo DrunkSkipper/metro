@@ -3375,16 +3375,27 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   model's view. **After that first restart the successor's inbox took nothing for ten minutes**: two
   messages that arrived at 16:10Z were answered "no longer live" at 16:18:42Z, the session's TTL after
   its last touch, and the next was taken 9 s after the user's `/sessions` tap — one metro process, one
-  connection, nothing else polling. Not explained by any record: the sockets on both sides at the next
-  restart. Also found by reading: `_connect_inbox` promises "the inbox retries in the background" after a
-  failed handshake and starts no loop. **A scratch `METRO_DIR` under the repo makes a repo-wide search
-  match a transcript**: scope it to `src`, `tests`, `docker`.
+  connection, nothing else polling. **Found and fixed by experiment, not by reading** (`notes/scratch/`:
+  `route_probe`, `park_probe`, `handshake_probe`, `task_probe`): the router is innocent (a session's
+  poll claims the chat's unrouted messages in every case, a stale default included), and so is the idle
+  park (a message arriving under it is taken within one pulse). It was the **first handshake**
+  (`Repl._connect_inbox`): the daemon was being rebuilt under the successor's handshake, it failed, and
+  the method said "the inbox retries in the background" and returned — starting no loop. Zero polls,
+  for the life of the process; the `/sessions` tap did nothing, a later restart happened to catch the
+  daemon up. Now a backoff retry until it holds, said once and said back. **My first two accounts of this
+  were wrong** (a message dropped at a restart's few seconds; the tap re-routing the chat): say the
+  records, then run the experiment, then the cause. Also found by reading:
+  `_connect_inbox`'s promise is no longer one. **A scratch `METRO_DIR` under the repo makes a repo-wide
+  search match a transcript**: scope it to `src`, `tests`, `docker`. **A test's fake of `MCPBus`'s manager
+  must return the `poll_telegram` tool from `connect_all`** — `MCPBus.start` raises without it, and a
+  handshake that "never holds" reads as a hang in the code under test.
 - broke: nothing shipped. On paper: two multi-edit batches refused whole for a pasted no-op pair; the
   one-shot's resolver called and its result never handed to `run_turn` (the typed line went as the
   prompt — caught by its test); a conftest edit before its Read; the prompt path dispatched its fetched
   text a second time, as a typed line — found by reading for the skills fix, its test written with the fix;
   a doc edit whose anchor would have cut a line, refused only because the file wanted a Read first.
 - next: committed and pushed on the user's "Commit, push" (if the push's own question went unanswered,
-  `git push` is the one step left); the ten-minute silence after a restart (above) is the open one — a
-  terminal turn with the sockets watched; the price table has no `glm-5.4`.
+  `git push` is the one step left); the ten-minute silence is fixed above — a restart under a daemon
+  rebuild is the scenario to see live once; the chat's `/` menu of MCP prompts (a daemon change); the
+  price table has no `glm-5.4`.
 

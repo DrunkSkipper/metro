@@ -539,7 +539,11 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   hands its taps over when it returns (`_deliver_later`). After an empty idle poll the inbox waits
   for a kick, **never past one pulse** — unbounded (and `kick` without a caller) it parked for the
   rest of the process, no heartbeat went out, the daemon forgot the session after its TTL and swept
-  its tap. **A Telegram-originated turn's answer goes back to the chat** (`Repl._answer_to_chat`:
+  its tap. **The first handshake retries until it holds** (`_connect_inbox`: a backoff to 15 s, said once
+  and said back): a daemon restarting under it — a rebuild from a terminal turn — failed it once, and
+  until 2026-12-09 that ended with "the inbox retries in the background" and no loop started: the
+  successor of a restart sat ten minutes deaf, its chat's messages answered "no longer live".
+  **A Telegram-originated turn's answer goes back to the chat** (`Repl._answer_to_chat`:
   the text the model showed during the turn, then `✗ …` on an error or a cancel). **With the mirror on**
   (`/tg [on|off]`, Ctrl-G — the session's switch, named in the footer, kept across a restart by
   `RESTART_TG_ENV`) a typed turn's answer goes there too, and a `/btw` answer and a command's report:
