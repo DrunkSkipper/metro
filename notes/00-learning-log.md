@@ -3464,3 +3464,22 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: committed on the user's word; real Anthropic when a key exists; the OpenAI-compatible adapter
   is a sibling assembler now.
 
+## 2026-12-09 (night) — z.ai's cache, measured; doctor's probe tells the truth
+- did: the user's "Go with 3" — the stale "never reports cache reads" notes. They were wrong in both
+  directions: metro sends no marker on z.ai and this session reads 340k+ tokens a request from cache
+  (15 of 15 since the restart). `cache_probe.py` (7 pairs) and `cache_probe2.py` (12 calls on one identical
+  prompt): the marker changes nothing — hits and misses alike with and without it — and a 4k prompt sent
+  a handful of times hits at random (hit, miss, hit, miss; a once-seen prompt misses at +12 s, three
+  times running). `doctor`'s row counts repeats now (5, seconds apart, the marker on alternate calls) and
+  says how many were served, `info` on a miss, never a `warn`. Its three live runs: 1 of 5 (the hit on an
+  unmarked call), 0 of 5, 0 of 5. The user's pick: markers stay off for z.ai. Three notes corrected; the
+  2026-11-29 decision stands, its reason corrected beside it.
+- learned: **two probes of the same thing were wrong in opposite directions, and both were sure**. The
+  first read 0 once and said "ignored"; the second waited 12 s, read 0 once and said "no cache". A probe
+  of something intermittent must count over repeats and say its own limits — a single observation is
+  not a finding. **The live session was the control all along**: 15 of 15 served while the probes argued.
+  Read the system's own traffic before trusting a synthetic one. **A refused edit is not a re-run**: twice
+  the old probe ran under a label saying "the new probe, live" — the output carried the old wording, and
+  I nearly took it for the new one's. Read what a run *says* against what the edit *wrote*.
+- next: uncommitted until the user says so.
+

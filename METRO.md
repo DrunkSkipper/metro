@@ -447,7 +447,9 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
   `~/.metro/settings.json`'s `env`. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
   endpoint (bearer auth, `thinking={"type": "adaptive", …}` — without it reasoning leaks into the
-  text channel; `cache_control=False` — accepted but never reports cache reads) and **its own
+  text channel; `cache_control=False` — the endpoint caches automatically and reports the reads, the
+  marker changes nothing: `doctor`'s `cache` row counts repeats, since a small probe misses z.ai's
+  cache by nature while a live session is served from it) and **its own
   server-side tools** (`ProviderConfig.server_tools`, zai's default `web_fetch` + `web_search`: the
   endpoint runs them, and their blocks come back as a `mcp_tool_use`/`mcp_tool_result` pair in the
   same message — `RawBlock`s to metro, never answered by it, since `tool_uses()` sees no

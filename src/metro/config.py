@@ -168,7 +168,10 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
         model="glm-5.4",
         fast_model="glm-5.3-flash",
         context_limit=1_000_000,
-        # accepted by the endpoint but cache_read_input_tokens stays 0 (doctor, 2026-11-29)
+        # the endpoint caches automatically and reports the reads (a live session: 15 of 15 requests served,
+        # hundreds of thousands of tokens each) — the marker changes nothing there (doctor, 2026-12-09:
+        # hits and misses alike with and without it), so none is sent. `False` since 2026-11-29, on a probe
+        # that was wrong for another reason: it read 0 once and called the cache "ignored".
         cache_control=False,
         # without it GLM writes its reasoning into the text channel (doctor: accepted, signed)
         thinking={"type": "adaptive", "display": "summarized"},

@@ -306,27 +306,61 @@ async def probe_tool_use(provider: AnthropicProvider, wire: Wire, model: str) ->
     return rows
 
 
+CACHE_REPEATS = 5  # one prompt sent this many times, seconds apart: z.ai's cache is automatic but intermittent from a small probe
+CACHE_GAP_S = 3.0
+
+
 async def probe_cache(wire: Wire, model: str) -> list[Row]:
-    system = [{"type": "text", "text": FILLER, "cache_control": {"type": "ephemeral"}}]
+    """Whether the endpoint serves a repeat of one prompt from cache, and whether the marker has anything to
+    do with it — counted over repeats, never concluded from one call. The two probes before this were both
+    wrong in opposite directions. The first (2026-11-29) sent two one-shots a second apart, read 0 and
+    warned that `cache_control` was "ignored" for ten days. The second waited 12 s, read 0 once and said
+    "no prompt cache". A twelve-call sequence on one identical prompt (`cache_probe2.py`, 2026-12-09) read:
+    hit, miss, hit, miss — same bytes each time — while a live session read 15 of 15 requests from cache.
+    z.ai's cache is automatic (no marker needed: hits and misses alike with and without it) and intermittent
+    for a prompt seen a handful of times. So: the prompt repeated, the marker on alternating calls, and
+    the row says how many repeats were served, with that caveat — a miss is not evidence of anything."""
+    filler = FILLER + f" Session {time.monotonic_ns()}."
     msgs = [{"role": "user", "content": "Reply with one word: ready"}]
+
+    async def once(marker: bool) -> Usage:
+        system: dict[str, Any] = {"type": "text", "text": filler}
+        if marker:
+            system["cache_control"] = {"type": "ephemeral"}
+        return Usage.from_dict(
+            (await wire.one({"model": model, "max_tokens": 16, "system": [system], "messages": msgs})).get("usage") or {}
+        )
+
+    reads: list[tuple[bool, int]] = []  # (the marker was sent, tokens read from cache), a call
+    total = 0
     try:
-        first = await wire.one({"model": model, "max_tokens": 16, "system": system, "messages": msgs})
-        second = await wire.one({"model": model, "max_tokens": 16, "system": system, "messages": msgs})
-        u1 = Usage.from_dict(first.get("usage") or {})
-        u2 = Usage.from_dict(second.get("usage") or {})
-        if u2.cache_read_input_tokens > 0:
-            status, note = (
-                "ok",
-                f"cache_read={u2.cache_read_input_tokens} on the 2nd call (created {u1.cache_creation_input_tokens} on the 1st)",
-            )
-        else:
-            status, note = (
-                "warn",
-                "accepted, but cache_read_input_tokens stays 0 (ignored by the endpoint?)",
-            )
-        return [Row("cache_control", status, note)]
+        for i in range(CACHE_REPEATS):
+            u = await once(marker=i % 2 == 0)
+            total = max(total, u.input_tokens + u.cache_read_input_tokens)
+            reads.append((i % 2 == 0, u.cache_read_input_tokens))
+            if i + 1 < CACHE_REPEATS:
+                await asyncio.sleep(CACHE_GAP_S)
     except Exception as e:
-        return [Row("cache_control", "warn", "rejected: " + _err(e))]
+        return [Row("cache", "warn", "rejected: " + _err(e))]
+    served = [n for _, n in reads if n > 0]
+    marks = "".join("M" if m else "-" for m, _ in reads)
+    hits = "".join("#" if n > 0 else "." for _, n in reads)
+    shape = f"{len(served)} of {CACHE_REPEATS} repeats of a {total}-token prompt read from cache (marker {marks}, hits {hits}"
+    if not served:
+        return [
+            Row(
+                "cache",
+                "info",
+                shape + ") — a small probe misses z.ai's cache by nature: a live session is the evidence that counts",
+            )
+        ]
+    only_marker = all(n > 0 for m, n in reads if m) and not any(n > 0 for m, n in reads if not m)
+    note = (
+        shape
+        + f", up to {max(served)} tokens)"
+        + (" — only with the marker" if only_marker else " — with or without the marker: automatic")
+    )
+    return [Row("cache", "ok" if len(served) * 2 >= CACHE_REPEATS else "info", note)]
 
 
 async def probe_thinking(wire: Wire, model: str) -> list[Row]:
