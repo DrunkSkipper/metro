@@ -3668,3 +3668,25 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: back to the proofs list (a sub-agent, a cut step, a retry, `extra_volumes`/`packages`), then rate
   limits.
 
+## 2026-12-10 (afternoon) — the rest of the proofs; rate limits measured
+- did: the user's "Docs, then live proofs, then rate limits investigation", finished. A sub-agent under the
+  new client (a real one: asked to map where `doctor` and the client can reach response headers). The
+  client's failure paths in a real `metro` process — `notes/tools/client_failover.py`: the one-shot against a
+  local endpoint that misbehaves, no network beyond loopback, no key: a stream dying before any text is
+  retried and answered; dying after its text began, not retried and the partial text kept; a step cut at
+  `max_tokens` keeps its text. `[sandbox] extra_volumes` and `packages` against the daemon
+  (`notes/tools/sandbox_settings_proof.py`: a throwaway image with `procps`, a read-only volume, the write
+  refused). Rate limits measured (`notes/tools/rate_limit_headers.py`): z.ai sends nothing of them on a 200.
+- learned: **a misbehaving endpoint is a few dozen lines on loopback**: `--provider local`, an isolated
+  `METRO_DIR`, `--no-mcp --no-hooks` — three failure paths in a real process for the cost of one sandboxed
+  call. **"Maybe nothing" was the answer**: the limits sit behind the web cookie, as the user said; a
+  `doctor` row would be a constant, so none was built. **A proof can do two jobs**: the sub-agent that
+  proved the path also found `ApiError`'s stale docstring ("the headers — kept whole": it keeps `retry-after`
+  alone) and mapped `doctor`'s row pattern for the row that turned out not to be worth building. **Read the
+  import before the `!host` call**: `transport` is `metro.provider.transport`, and one question was spent
+  on an `ImportError`. **A Read beside its `mv`**: reads sent in the same step as the move saw the old
+  paths — a move and the reads that follow it are two steps.
+- broke: nothing.
+- next: nothing open from the list. `/compact` before the next long stretch (the burst's lesson); `v0.1.0`
+  is 21 commits behind.
+

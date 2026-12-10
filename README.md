@@ -798,9 +798,10 @@ called).
   call, proven before a line of the tool was written — the confinement, 0.15 s a call, the venv rule the
   proof's own accident taught — and in use through the 2026-12-10 sessions: this checkout's whole suite runs
   inside it (41 s). Tests against the real daemon: `test_sandbox.py`.
-- The docker gate in it (2026-12-10): `ps`, `logs`, `inspect`, `images` from a sandboxed call, every change
-  refused. Its first real use found one read refused by mistake — `docker image inspect <repo:tag>`: the
-  reference's colon is not in the gate's image id.
+- The docker gate in it (2026-12-10): `ps`, `logs`, `inspect`, `images`, `image inspect` by tag, `history`,
+  `top` from a sandboxed call, every change refused. Its first real use found one read refused by mistake —
+  `docker image inspect <repo:tag>` — and asking the real CLI named five more; the list is the CLI's own
+  word now.
 - `Progress` and `Question` from Telegram: of the 17 turns the records carry as asked from the chat since
   2026-12-08, 9 published a plan and 6 asked a question.
 - The Telegram `/` menu listing MCP prompts (2026-12-09): the chat's list is the bot's commands and its
@@ -811,6 +812,15 @@ called).
   2026-12-10).
 - metro's own API client, in its first fifteen hours (the census of 2026-12-10, 14:00): 18 turns, 492 steps
   and no turn error; one compaction and 7 resumes through it; 330 classifier verdicts.
+- The new client's failure paths in a real `metro` process (2026-12-10, `notes/tools/client_failover.py`: the
+  one-shot against a local endpoint that misbehaves — no network, no key): a stream dying before any text is
+  retried and answered; dying after its text began, not retried, the partial text kept and never duplicated;
+  a step cut at `max_tokens` keeps its text.
+- A sub-agent under the new client (one, 2026-12-10 — a reading of where `doctor` and the client can reach
+  response headers).
+- `[sandbox] extra_volumes` and `packages` (`notes/tools/sandbox_settings_proof.py`: a throwaway image with
+  `procps` built from a project's table, a volume mounted read-only, its write refused).
+- Rate limits on z.ai, measured (`notes/tools/rate_limit_headers.py`): a 200's headers say nothing of them.
 
 **Built and tested, not yet seen live:**
 
@@ -823,15 +833,13 @@ called).
 - MCP resources and prompts (2026-12-09): `ListMcpResources` + `ReadMcpResource`, and
   `/server:prompt args` — the echo fixture's, unit- and real-server-tested; your gitlab server's three
   resources and three prompts are listed by the live probe; never called inside a turn.
-- A sub-agent under the new client (11 ran under the SDK, none since).
-- The new client's failure paths in a real process: a step cut at `max_tokens`, a retry after a mid-stream
-  failure — no turn error since it landed, and so neither has happened.
-- `[sandbox] extra_volumes` and `packages`.
 
 **Wanted, not built:**
 
 - **Cost per turn — TBD** (the user, 2026-12-09: "Price table is unneeded, only rate limits, and they
-  require web cookie"). `[prices.<model>]` in the config stays as it is — a table of one's own shows the
+  require web cookie" — and the API agrees, measured 2026-12-10: a 200's headers on z.ai carry nothing of
+  limits, so `doctor` has no row to show; a refusal's `retry-after` is the one the client reads).
+  `[prices.<model>]` in the config stays as it is — a table of one's own shows the
   cost — and without one every cost line is left out (a zero cost is never drawn), so nothing reads $0.00.
 
 **Open questions:**
@@ -1106,6 +1114,7 @@ A row that cites a probe under `notes/scratch/` names a one-shot script, gone wi
 | 2026-12-10 | Docker in the sandbox is read-only through a gate inside the container (`docker/sandbox/relay.py`); on by default | the user picked "a filtered proxy that allows logs/ps but not run", then "On by default". The sandbox is `--network none`, so the gate is in the call's container: root for one act, the daemon's socket behind a directory root alone enters, the command at the user's uid with `DOCKER_HOST` on the gate. Measured: `Connection: close` is the only way a request meets Docker Desktop's socket (a half-close gets 500, a keep-alive never closes); +5 ms a call. An image built before the gate leaves the daemon out and says so |
 | 2026-12-10 | The burst cap cuts a response while it streams — at the start of its (cap + 1)-th call, the stream closed there — and a `tool_burst` record keeps the count, `distinct` and a sample | glm-5.4's response in this checkout held 1,134 tool calls; the cap, compared on the finished response, waited 8 minutes and ~65k tokens (the user: "why the degenerate guard fired?", then "Guard, then the gate"). The calls were never kept, so *which* calls is not on record — `distinct` (1 is the same one over and over) and a sample answer that the next time. A cut response reports no usage: the endpoint sends it with the response's end |
 | 2026-12-10 | The docker gate's list is the CLI's own word; an idle stream ends with its client; the gate reaps the orphans it inherits | the gate's first real use refused `docker image inspect <repo:tag>`; the real CLI against a fake daemon showed six read-only commands refused (`history`, `top`, `diff`, `stats`, `events`, `compose images`). An `events` stream left by a departed client was noticed only at its next byte. And under the rebuilt image two of the suite's own group-kill tests went red: as PID 1 the Python wrapper waited for its one child and left every orphan a zombie — `kill -0` answering for the gone; bash had reaped them |
+| 2026-12-10 | No rate-limit row in `doctor`: the endpoint sends nothing to read | measured through metro's own client (`notes/tools/rate_limit_headers.py`): on z.ai a 200's headers are `date`, `content-type`, `x-log-id`, `x-process-time`, `ga-traceid`, `set-cookie`, HSTS, `vary`, `alt-svc` — no `*ratelimit*`, no quota, on the message endpoint and the models list alike. The limits sit behind the web cookie (the user, 2026-12-09); only a refusal's `retry-after` reaches the client, and the retry already waits for it |
 
 ## Home (`~/.metro`)
 

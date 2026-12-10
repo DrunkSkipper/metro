@@ -27,8 +27,9 @@ RETRYABLE_ERROR_TYPES = {"overloaded_error", "api_error", "rate_limit_error", "t
 
 
 class ApiError(Exception):
-    """A response the endpoint refused (4xx, 5xx): its status, its body as it came, the headers -- kept
-    whole so `doctor` can quote them. Raised by the transport; the provider turns it into a `ProviderError`."""
+    """A response the endpoint refused (4xx, 5xx): its status, its body as it came, and `retry-after` when it
+    sent one — the one header of a refusal the client reads (`doctor` quotes it, the loop's retry waits for it).
+    Raised by the transport; the provider turns it into a `ProviderError`."""
 
     def __init__(self, status: int, body: Any, retry_after: str | None = None) -> None:
         super().__init__(f"HTTP {status}: {describe_body(body)}")
