@@ -3,7 +3,8 @@ the repository mounted at its own path, the network off, the root filesystem rea
 
 Why a container and not a rule (`permissions.py` decides *whether* a command runs; this decides *where*):
 a command that was allowed still ran on the host as the user, with the home directory, the SSH agent and
-every credential in reach. Here it gets the repo, `~/.metro` and `/tmp`; a write anywhere else is
+every credential in reach. Here it gets the repo and `/tmp` to write and `~/.metro` to read (its settings
+hold the hooks: a command inside could otherwise rewrite them); a write anywhere else is
 `Read-only file system` (proven, `notes/scratch/sandbox_proof.py`, 2026-12-09).
 
 What the proof taught, and the rules it left (measured, each one):
@@ -14,6 +15,9 @@ What the proof taught, and the rules it left (measured, each one):
   bring the sandbox's venv up to date.
 - **a Linux uv cache of its own**: the host's holds macOS wheels.
 - **`UV_OFFLINE=1`**: a `uv` that reaches for the network in here costs 25 s before it fails.
+- **`UV_NO_SYNC=1`, `PYTHONPATH=<repo>/src`**: the venv over `.venv` is read-only, so a sync can only
+  fail — `make check` inside died at `uv run` on 2026-12-10 — and the project is not installed in the
+  sandbox venv, so its sources are the path's.
 - **`docker` is not in the container**: with the socket mounted a command could run a container of its
   own with the home directory in it — the sandbox undone. Daemon commands are the host's.
 - a call costs 0.15 to 0.5 s off the local image (`--rm`, nothing kept).
@@ -233,7 +237,7 @@ def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bo
         f"{root}:{root}",  # the repository, at its own path: paths in output are the host's
         f"{venv}:{root / '.venv'}:ro",  # the rule: the project's venv is never exposed to the container
         f"{cache}:/uv-cache",
-        f"{Path.home() / '.metro'}:{SANDBOX_HOME / '.metro'}",  # sessions, config: what a `metro` command inside reads
+        f"{Path.home() / '.metro'}:{SANDBOX_HOME / '.metro'}:ro",  # sessions, config, to read: its settings hold the hooks
     ]
     mounts += settings.extra_volumes
     argv = [
@@ -261,6 +265,9 @@ def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bo
         "UV_LINK_MODE=copy",
         "-e",
         "UV_CACHE_DIR=/uv-cache",
+        "-e",
+        "UV_NO_SYNC=1",  # the venv over `.venv` is read-only: a sync can only fail (`metro sandbox warm` brings it up to date)
+        *(["-e", f"PYTHONPATH={root / 'src'}"] if (root / "src").is_dir() else []),  # the project is not installed in the sandbox venv
         "-e",
         "METRO_SANDBOX=1",
         "-e",

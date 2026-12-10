@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import codecs
 import copy
+import errno
 import fcntl
 import importlib.util
 import json
@@ -356,7 +357,12 @@ class _Pty:
         ready, _, _ = select.select([self.master], [], [], 0.05)
         if not ready:
             return False
-        data = os.read(self.master, 65536)
+        try:
+            data = os.read(self.master, 65536)
+        except OSError as e:
+            if e.errno != errno.EIO:
+                raise
+            return None  # Linux's word for EOF once the child and its slave end are gone; a Mac answers b""
         if not data:
             return None
         text = self._decode(data)
@@ -1203,7 +1209,10 @@ def run_metro_trust(width: int = 80, height: int = 18, *, timeout: float = 60.0)
     """`/trust` over the real path (`child(mode="trust")`; the work dir's `.metro/settings.json`, the
     parent's, carries a Stop hook and a `check`): the turn before is still in the window after it — under
     `scroll = metro` a swap showed the new session's empty transcript — with the rows that say what was
-    loaded under the turn; a second `/trust` says `already trusted`. Snapshots: startup, turn, trusted, again."""
+    loaded under the turn; a second `/trust` says `already trusted`. Snapshots: startup, turn, trusted, again.
+    The wait is the report's last row (`check: true`): its first carries the work dir's path, and where a
+    row wraps is the path's length — the sandbox's `/tmp` is 43 chars shorter than a Mac's tmp and split
+    `session` as `sess|ion` (2026-12-10)."""
     settings = {"check": "true", "hooks": {"Stop": [{"hooks": [{"type": "command", "command": "true"}]}]}}
     t = _Pty(width, height, mode="trust", project_settings=json.dumps(settings))
     try:
@@ -1211,7 +1220,7 @@ def run_metro_trust(width: int = 80, height: int = 18, *, timeout: float = 60.0)
         t.type(PROMPT)
         t.wait("turn", "api turn", timeout=timeout)
         t.type("/trust")
-        t.wait("trusted", "live in this session", timeout=timeout)
+        t.wait("trusted", "check: true", timeout=timeout)
         t.type("/trust")
         t.wait("again", "already trusted", timeout=timeout)
         t.type("/exit")

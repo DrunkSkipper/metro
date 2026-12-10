@@ -30,7 +30,7 @@ uv run pytest tests/test_loop.py -k pairing     # one file / one test by keyword
 uv run pytest -m "not slow"                     # skip tests that spawn real subprocesses/servers
 make lint                                       # ruff check + ruff format --check
 make format                                     # ruff format + ruff check --fix
-make check                                      # lint + test (~20 s: the pty scenarios in parallel) — once before done
+make check                                      # lint + test (~20 s: the pty scenarios in parallel; in the sandbox too, 41 s) — once before done
 metro sandbox build|warm|status                 # the Bash sandbox's image, this project's venv in it, the rows
 make build                                      # pyinstaller (metro.spec) → dist/metro, one file per OS/arch — only when asked for a binary; metro itself runs from the sources via uv
 make install [PREFIX=~/.local]                  # build + install -m755 into $(PREFIX)/bin (sudo … PREFIX=/usr/local)
@@ -41,9 +41,15 @@ make run P="prompt" | make repl | make doctor | make telegram
 error shapes, the pruned wire). Run it after any SDK, provider-endpoint or wire-format change; its
 findings are what the `[providers.*]` flags in `config.py` are based on.
 
-Tests need no keys or network: `tests/conftest.py` (autouse) points `METRO_DIR` — the sessions and
-the whole user-level setup — at a tmp dir, strips the key env vars, and makes the player a no-op
-(`silent_cues`; the pty child too): no test's turn end reaches a speaker.
+Tests need no keys or network — on a Mac, in the sandbox, on a Linux host: `tests/conftest.py` (autouse)
+points `METRO_DIR` — the sessions and the whole user-level setup — at a tmp dir, strips the real key env
+vars (and sets one that opens no door: a runtime resumed without a provider builds the real one, which wants
+a key and sends nothing), and makes the player a no-op (`silent_cues`; the pty child too): no test's turn
+end reaches a speaker. **The suite's world is off the machine** (2026-12-10, each rule born where it failed
+first — the sandbox): pytest's tmp goes to `/dev/shm` where the system tmp is the policy's scratch ground
+(Linux's `/tmp`: an `rm` under a `tmp_path` there never asks); the default cues get files of their own (a
+Mac's `/System/Library/Sounds` is nowhere else, and `play` rings the bell without naming them); the shell is
+`config.SHELL` (zsh on a Mac, bash on the image).
 
 ## Test harness (`tests/conftest.py`)
 
@@ -65,7 +71,10 @@ the whole user-level setup — at a tmp dir, strips the key env vars, and makes 
 - `fresh_rich_styles` (autouse) clears rich's style caches (`Style.parse`, `Style._add`,
   `text.rich_theme`) around every test: rich memoises a style's ANSI codes at its first render
   and shares `Style` objects by value, so one test's colour system would fix the next test's.
-  The pty fixture runs its child with `COLORTERM=truecolor`: the theme's hexes come out whole. Under a
+  The pty fixture runs its child with `COLORTERM=truecolor`: the theme's hexes come out whole. Linux answers
+  `EIO`, not EOF, on the master once the child is gone (`_pump`: the same "closed"); and where a row wraps is
+  the path's length (the sandbox's `/tmp` is 43 chars shorter than a Mac's tmp and split a word), so a
+  scenario waits on a path-free row and `_text` undoes a soft wrap (`test_pty`). Under a
   turn the block redraws every 0.25 s (`Repl._ticker`): a scenario's wait there needs `_Pty.settle = 0.1`,
   never the default 0.2 s of silence (measured 2026-12-07 over the suite's 147 waits: the screen's last
   change comes within 38 ms of the waited-for text — 0.4 s was ten times the need). **One scenario a
@@ -184,7 +193,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   > MCP trust > class default (`is_read_only` → allow, else ask — **per call** for a tool with mixed
   operations, `read_only_call`; a tool's local changes — `Git`'s `commit`, `checkout` — run unasked,
   `local_call`; and a tool's `always_asks` — `Git`'s `fetch`/`pull`/`push` — asks before any mode
-  but read-only and over any session grant, an explicit `allow_tools` entry aside). The trust table is the specs'
+  but read-only and over any session grant, an explicit `allow_tools` entry aside — and such a question
+  offers no `a`: `PermissionRequest.always` is False, a grant would cover nothing; the row, the key, both
+  keyboards and a one-shot's prompt read it, 2026-12-10). The trust table is the specs'
   (`app.trust_of`: metro's `[mcp.servers.*]` and `mcp.json`'s `trust` alike — it read metro's table
   alone, so a `trust` in `mcp.json` was ignored; the user, 2026-12-04), seeded into the policy at
   build and re-seeded by `/mcp reload`. Bash: an allow-prefix must
@@ -407,7 +418,8 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   stalls. **`Bash` runs in a sandbox container by default** (`sandbox.py`, `docker/sandbox/Dockerfile`;
   2026-12-09, on a census of 11,078 real calls — seven binaries did 99 % of the work): one throwaway
   `docker run --rm --network none --read-only --user uid:gid` a call, the repo mounted at its own path,
-  `HOME` of its own (`/home/metro`: the user's path is never named inside), `~/.metro` mounted, 0.15–0.5 s
+  `HOME` of its own (`/home/metro`: the user's path is never named inside), `~/.metro` mounted read-only
+  (its settings hold the hooks: a command inside could rewrite them), 0.15–0.5 s
   a call — **one container a call, by measurement** (2026-12-09: a persistent one's `exec` is 0.06 s, so
   0.09 s is saved a call, under 1 % of a turn; and call 2 read the file call 1 left in `/tmp` — the calls
   stop being independent, the mounts and network freeze at `docker run`). The expensive parts persist
@@ -415,7 +427,10 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   venv rule**: the project's `.venv` binds the host's interpreter, which the container cannot see — a plain
   `uv run` inside *deleted it* in the first proof — so the sandbox's own venv is mounted over `.venv`
   read-only (`metro sandbox warm`; the host's is byte-identical after). The cost is honest: `uv sync` is a
-  host operation. `docker` is not in the container (the socket would undo the sandbox). The way out:
+  host operation — and the plan's env says so to `uv` (`UV_NO_SYNC=1`) and puts a `src/` on the path
+  (`PYTHONPATH`; the project is not installed in the sandbox venv), so a project's check runs inside: this
+  suite does, 41 s with its pty scenarios, its six Docker tests skipped (no daemon in there). `docker` is not
+  in the container (the socket would undo the sandbox). The way out:
   `!host command`, `Bash(host=True)`, `--no-sandbox`, `[sandbox] enabled = false`; a missing image or
   venv falls back to the host and says why once a session (never the model's to act on). **The
   classifier's prompt says where each command runs** (`Bash.runs_where`, read by `tools.runs_where`):
@@ -666,7 +681,8 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   them — an index into the old list was clamped after the newest message, and later `cut - 1` messages
   late (2026-12-07). No ANSI cursor save/restore of our own. Ctrl-C cancels a running turn,
   clears a non-empty buffer, and on an empty prompt arms the quit guard (`_quit`, `_QUIT_AGAIN_S`).
-  Esc never denies a permission ask; y/n/a answer; Shift+Tab cycles `auto → ask → yolo` — `read-only`
+  Esc never denies a permission ask; y/n/a answer (`a` only where `PermissionRequest.always`: never on a
+  call that asks whatever the grants say); Shift+Tab cycles `auto → ask → yolo` — `read-only`
   (`-p`, the Telegram `/mode read-only`: only read-only tools run, the rest is denied without an
   ask) is never on the cycle. `/plan` is plan mode (above); from it Shift+Tab goes back to the mode it
   was entered from. `/worktree [name]` puts the rest of the session in a git worktree of its own

@@ -191,6 +191,11 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
 }
 
 SCRATCH = Path("/tmp")  # the system's scratch dir: a write root, allowed without asking
+# the shell `Bash` runs (`Config.shell`): zsh where the machine has it — a Mac, whose quirks the docs and
+# the user's habits assume — else bash, else sh. A fact of the machine, read once per process; until
+# 2026-12-10 it was `/bin/zsh` whoever ran it, and on the sandbox image (bash alone) every call was
+# "cannot start /bin/zsh"
+SHELL = next((s for s in ("/bin/zsh", "/bin/bash", "/bin/sh") if Path(s).is_file()), "/bin/zsh")
 DEFAULT_MAX_TURNS = 60  # steps a sub-agent (the Agent tool) may take before it must answer: `max_agent_turns`' default
 DEFAULT_MAX_TOOL_CALLS = 32  # `max_tool_calls`' default: `loop.DEFAULT_MAX_TOOL_CALLS` is the same number, a layer apart
 
@@ -362,7 +367,7 @@ class Config:
     keep_results_turns: int = DEFAULT_KEEP_RESULTS_TURNS  # …and the last N turns' tool results whole
     permissions: dict[str, list[str]] = field(default_factory=default_permissions)
     write_roots: list[Path] = field(default_factory=list)  # extra roots beyond cwd + memory dir
-    shell: str = "/bin/zsh"
+    shell: str = SHELL
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
     mcp_disabled: list[str] = field(default_factory=list)
     telegram: dict[str, Any] = field(default_factory=default_telegram)

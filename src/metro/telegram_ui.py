@@ -709,8 +709,9 @@ class TelegramFrontend:
         buttons = [
             ("Allow", f"allow:{req.call.id}"),
             ("Deny", f"deny:{req.call.id}"),
-            (f"Always {hint}… (session)" if hint else "Always (session)", f"always:{req.call.id}"),
         ]
+        if req.always:  # no "always" for a call that asks whatever the grants say (`!host`, a push): it would cover nothing
+            buttons.append((f"Always {hint}… (session)" if hint else "Always (session)", f"always:{req.call.id}"))
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[str] = loop.create_future()
         why = f"\n*auto-check: {req.reason}*" if req.reason else ""  # Markdown: the server converts

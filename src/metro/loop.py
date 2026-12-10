@@ -32,7 +32,17 @@ from metro.prompts import (
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
 from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS, wire_messages
 from metro.session import SessionSink
-from metro.tools import Tool, ToolContext, ToolRegistry, asks_question, exits_plan, read_only_call, summary_of, validate_args
+from metro.tools import (
+    Tool,
+    ToolContext,
+    ToolRegistry,
+    always_asks,
+    asks_question,
+    exits_plan,
+    read_only_call,
+    summary_of,
+    validate_args,
+)
 from metro.types import (
     Allow,
     Ask,
@@ -855,7 +865,7 @@ class AgentLoop:
                         for notice in self._hook_notices(outcome):
                             yield notice
                 try:
-                    yield PermissionRequest(call, d.preview, fut, d.reason)
+                    yield PermissionRequest(call, d.preview, fut, d.reason, always=not always_asks(tool, call.input))
                     allowed = await fut
                 finally:
                     self._activity(None)

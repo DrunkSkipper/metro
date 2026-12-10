@@ -270,6 +270,26 @@ async def test_always_grants_for_the_session(tmp_path: Path) -> None:
     await h.stop()
 
 
+async def test_a_call_that_asks_whatever_the_grants_say_offers_no_always(tmp_path: Path) -> None:
+    """`Always (session)` on `!host` or a push granted nothing that covered the next question (2026-12-10):
+    such a call's keyboard is Allow and Deny alone."""
+
+    class Host(FakeTool):
+        def always_asks(self, args: dict[str, Any]) -> bool:
+            return True
+
+    tool = Host("Bash", output="ran")
+    h = await Harness(tmp_path, [Call("Bash", {"text": "!host ls"}), Say("done")], tools=[tool]).start()
+    h.bus.push_message("go")
+    await wait_until(lambda: bool(h.bus.asks))
+    _, buttons = h.bus.asks[-1]
+    assert [b[0] for b in buttons] == ["Allow", "Deny"]
+    h.bus.push_callback("allow:" + buttons[0][1].split(":", 1)[1])
+    await wait_until(lambda: "done" in h.bus.texts())
+    assert tool.calls == [{"text": "!host ls"}]
+    await h.stop()
+
+
 async def test_stop_cancels_a_running_turn(tmp_path: Path) -> None:
     gate = asyncio.Event()
     slow = FakeTool("Bash", block=gate)

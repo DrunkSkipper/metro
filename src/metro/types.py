@@ -517,12 +517,15 @@ class ToolCallStarted:
 @dataclass(slots=True)
 class PermissionRequest:
     """The loop awaits `future` (True = allow); the frontend resolves it. `reason` is the
-    classifier's when its "ask" sent the call here (`Ask.reason`), shown with the question."""
+    classifier's when its "ask" sent the call here (`Ask.reason`), shown with the question. `always`:
+    whether `a` (always, this session) is offered — False for a call that asks whatever the grants say
+    (`tools.always_asks`: `!host`, a push), where a grant would cover nothing."""
 
     call: ToolCall
     preview: str
     future: asyncio.Future[bool]
     reason: str = ""
+    always: bool = True
 
 
 @dataclass(slots=True)

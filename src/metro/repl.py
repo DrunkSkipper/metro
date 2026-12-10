@@ -819,11 +819,16 @@ class Repl:
             buf.delete_before_cursor(event.arg)
             buf.start_completion()
 
-        # Esc is vim's normal-mode key, so a permission ask is answered with y / n / a only
+        # Esc is vim's normal-mode key, so a permission ask is answered with y / n / a only — and `a` only
+        # where it grants something: a call that asks whatever the grants say offers none (`PermissionRequest.always`)
         pending = Condition(lambda: self.pending is not None) & plain
+
+        def offered(key: str) -> Condition:
+            return pending & Condition(lambda: self.pending is not None and (key != "a" or self.pending.always))
+
         for key, value in (("y", "allow"), ("n", "deny"), ("a", "always")):
 
-            @kb.add(key, filter=pending)
+            @kb.add(key, filter=offered(key))
             def _answer(event: Any, value: str = value) -> None:
                 self._answer(value)
 
@@ -906,7 +911,8 @@ class Repl:
         if self.pending is not None:
             question = self.printer.theme.warn_style  # a prompt_toolkit style string, not ANSI
             policy = self.rt.loop.permissions
-            rows.append((question, f"  Allow? [y]es [n]o {always_choice(policy, self.pending.call)}\n"))
+            always = f" {always_choice(policy, self.pending.call)}" if self.pending.always else ""
+            rows.append((question, f"  Allow? [y]es [n]o{always}\n"))
         if self.question is not None:  # the Question tool's menu: a box of rows above the line, which is its answer field
             text = self.pt.default_buffer.text
             hint = TYPED_HINT if text else TYPING_HINT if self.question_typing else QUESTION_HINT
@@ -1696,14 +1702,17 @@ class Repl:
             self._btw_show_deferred()
 
     async def _post_telegram_ask(self, req: PermissionRequest) -> None:
-        """The ask to the chat: Allow / Deny / Always buttons, a tap's callback resolves it
-        (`_telegram_callback`). The message id is kept for `_close_telegram_ask`."""
+        """The ask to the chat: Allow / Deny, and Always where a grant would hold (a call that asks whatever
+        the grants say offers none), a tap's callback resolves it (`_telegram_callback`). The message id is
+        kept for `_close_telegram_ask`."""
         mcp = self.rt.mcp
         assert mcp is not None
         call_id = req.call.id
         why = f"\n*auto-check: {req.reason}*" if req.reason else ""  # Markdown: the server converts
         text = f"⚠ **{display_tool_name(req.call.name)}**\n{code_span(req.preview)}{why}"
-        buttons = [["Allow", f"allow:{call_id}"], ["Deny", f"deny:{call_id}"], ["Always (session)", f"always:{call_id}"]]
+        buttons = [["Allow", f"allow:{call_id}"], ["Deny", f"deny:{call_id}"]]
+        if req.always:  # no "always" for a call that asks whatever the grants say (`!host`, a push): it would cover nothing
+            buttons.append(["Always (session)", f"always:{call_id}"])
         self._telegram_ask = req  # what a tap's callback resolves
         if self.turn_origin == "telegram":
             self.model.set_activity(f"waiting · {display_tool_name(req.call.name)} — Telegram or here")

@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import io
 import json
+import os
+import tempfile
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -12,6 +14,7 @@ from typing import Any
 import pytest
 
 from metro import sound as snd
+from metro.config import SCRATCH
 from metro.loop import AgentLoop
 from metro.provider import RetryableProviderError
 from metro.session import SessionStore
@@ -36,6 +39,15 @@ from metro.types import (
     Usage,
 )
 
+# The suite's tmp is an ordinary directory on every machine. pytest's default is the system's, and on Linux
+# that is `/tmp` — the policy's scratch ground (`config.SCRATCH`: an `rm` under it never asks), so a
+# `tmp_path` there had its deletions allowed where six tests read an ask (2026-12-10: 19 more passed the
+# moment the tmp moved out of the sandbox's `/tmp`). `/dev/shm` is the tmpfs every Linux has (12 MB for the
+# whole suite); a Mac's own tmp (`/var/folders`) needs nothing. pytest numbers its runs under the root as
+# under the default, so two sessions testing one tree do not clobber each other.
+if Path(tempfile.gettempdir()).resolve().is_relative_to(SCRATCH.expanduser().resolve()) and os.access("/dev/shm", os.W_OK):
+    os.environ.setdefault("PYTEST_DEBUG_TEMPROOT", "/dev/shm")
+
 
 @pytest.fixture(autouse=True)
 def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -45,6 +57,11 @@ def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.delenv("ZAI_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
     monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+    # …and a key that opens no door: a runtime built without a provider makes the real one, and the real one
+    # wants a key (`ProviderConfig.resolve_key`); the tests that resume that way send no request. Until
+    # 2026-12-10 they passed on the developer's own `~/.zai_key` alone — and failed in the sandbox, where no
+    # home is mounted. A test of the missing-key error deletes it itself (`test_key_resolution_order`).
+    monkeypatch.setenv("ZAI_API_KEY", "test-key")
     monkeypatch.setenv(
         "METRO_NO_SANDBOX", "1"
     )  # no test starts a container: Bash runs on the host, as before the sandbox (the pty child inherits it)
@@ -52,12 +69,25 @@ def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.fixture(autouse=True)
-def silent_cues(monkeypatch: pytest.MonkeyPatch) -> None:
+def silent_cues(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPathFactory) -> None:
     """No test reaches a speaker: the player is a no-op, suite-wide. A Repl a test builds is unmuted
     and its last keystroke long ago, so every test turn's end was the real cue — 81 `afplay` runs in
     test_repl + test_pty alone (2026-12-06, the user at the machine: "a lot of prompt end sounds").
     A test that counts cues replaces the recorder with its own (`cues`, `home`); the pty child does
-    the same to itself (`_pty.child`)."""
+    the same to itself (`_pty.child`).
+
+    The default cues are a Mac's files. Elsewhere they are not on disk, and `play` rings the bell
+    without naming them — so the suite gives each default a file of its own under the test's tmp,
+    named as the Mac's (2026-12-10: the sandbox image has no `/System/Library/Sounds`) — under the session's
+    tmp, not the test's: a directory listed by a test shows what the test put there."""
+
+    files = {}
+    root = tmp_path_factory.mktemp("sounds")
+    for event, name in snd.DEFAULT_SOUNDS.items():
+        path = root / Path(name).name
+        path.touch()
+        files[event] = str(path)
+    monkeypatch.setattr(snd, "DEFAULT_SOUNDS", files)
 
     async def silent(name: str) -> None:
         return None

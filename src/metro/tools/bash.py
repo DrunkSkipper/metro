@@ -1,4 +1,5 @@
-"""bash tool: zsh -c in the working directory, own process group; timeout/cancel kill the group.
+"""bash tool: `<shell> -c` in the working directory (zsh on a Mac — `config.SHELL`), own process group;
+ timeout/cancel kill the group.
 
 Each call is independent (no persistent cwd or state) — the system prompt tells the model to chain
 with `cd x && ...`.
@@ -16,6 +17,7 @@ from collections import deque
 from typing import Any
 
 from metro import sandbox as sandbox_mod
+from metro.config import SHELL
 from metro.tools import ToolContext, ToolOutput, schema, summary_of, truncate
 
 DEFAULT_TIMEOUT = 120
@@ -27,6 +29,7 @@ GRACE = 2.0
 # what a check looks like where a project declares none: a test or lint runner, at the head of a shell segment
 CHECK_RE = re.compile(r"^(?:make\s+(?:check|test|lint|fast)|(?:uv run )?(?:python\s+-m\s+)?(?:pytest|ruff|py\.test))(?:\s|$)")
 HOST_PREFIX = re.compile(r"^!host\s+")  # the way out for one command: on the host, as before the sandbox
+SHELL_NAME = SHELL.rsplit("/", 1)[-1]  # the description's word for the shell: `zsh` on a Mac, `bash` on the sandbox image
 _said: set[str] = set()  # the sandbox's fallback reasons, said once a session each
 ON_HOST = "Runs on the host, outside the sandbox: the home directory, the credentials and the network are in reach"
 
@@ -147,7 +150,7 @@ class Bash:
     name = "Bash"
     is_read_only = False
     description = (
-        "Run a shell command with zsh in the working directory — a command starts there, so no "
+        f"Run a shell command with {SHELL_NAME} in the working directory — a command starts there, so no "
         "`cd` into it is needed — and return stdout, stderr and the exit code. Each call is "
         "independent (no persistent cwd or state): chain with && or `cd x && ...`. `timeout` is "
         "in seconds (max 600); the whole process group is killed on timeout or cancellation. For "
@@ -155,7 +158,7 @@ class Bash:
         "`grep`. A plain `rm` or `mv` of files you have read or written this session, inside the "
         "project's allowed paths, runs unasked; anything else about a deletion asks. The command runs in a "
         "sandbox container by default — the working directory mounted, the network off, nothing of the home "
-        "directory but `~/.metro`: a write outside the repo is refused. `host: true` runs it on the host "
+        "directory but a read-only `~/.metro`: a write outside the repo is refused. `host: true` runs it on the host "
         "instead, for what only the host has (the docker daemon, a system tool); it asks the user every time."
     )
     input_schema = schema(
@@ -197,7 +200,7 @@ class Bash:
         if plan.why is not None:
             return f"{ON_HOST} ({plan.why})"
         self._image_ready = True
-        reaches = "the working directory, `~/.metro` and `/tmp`"
+        reaches = "the working directory and `/tmp` to write, `~/.metro` read-only"
         if self.sandbox.extra_volumes:
             reaches += " and the extra volumes its settings declare"
         network = "the network on (this project's setting)" if self.sandbox.network else "the network off"
@@ -216,7 +219,7 @@ class Bash:
         if isinstance(timeout, bool) or not isinstance(timeout, int) or timeout < 1:
             return ToolOutput(f"timeout must be a positive integer (max {MAX_TIMEOUT})", True)
         timeout = min(timeout, MAX_TIMEOUT)
-        shell = str(ctx.env.get("shell") or "/bin/zsh")
+        shell = str(ctx.env.get("shell") or SHELL)
         command, on_host = host_command(command)
         argv, cwd, note = [shell, "-c", command], ctx.root, ""
         if self.sandbox is not None and not on_host and not args.get("host"):

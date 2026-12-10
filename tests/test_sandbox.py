@@ -69,7 +69,8 @@ def _bash(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Bash:
 async def test_a_command_in_the_sandbox_reaches_the_repo_and_nothing_else(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The repo is mounted at its own path and writable, as the user; a write anywhere else on the host's
     tree is `Read-only file system`; the network is off; the user's HOME is not so much as named in the
-    container — `~/.ssh`, `~/.aws`, the key file are absent, and `~/.metro` is there (sessions, config)."""
+    container — `~/.ssh`, `~/.aws`, the key file are absent, and `~/.metro` is there to read (sessions,
+    config) and not to write: its settings hold the hooks, and a command inside could rewrite them."""
     repo = _warmed(tmp_path, monkeypatch)
     os.environ["METRO_TEST_VENV"] = str(tmp_path / "home" / ".cache" / "metro-sandbox" / "venvs")
     os.environ["METRO_TEST_CACHE"] = str(tmp_path / "home" / ".cache" / "metro-sandbox" / "uv-cache")
@@ -99,6 +100,8 @@ async def test_a_command_in_the_sandbox_reaches_the_repo_and_nothing_else(tmp_pa
             "command": "; ".join(
                 [
                     'echo "HOME=$HOME"',
+                    "touch ~/.metro/probe 2>&1",
+                    "ls ~/.metro >/dev/null 2>&1 && echo 'metro-home: readable'",
                     'for p in ~/.ssh ~/.aws ~/.zai_key ~/.zsh_history /Users; do test -e "$p" && echo "FOUND $p" || echo "absent $p"; done',
                     "ls -d ~/.metro 2>&1",
                 ]
@@ -111,6 +114,8 @@ async def test_a_command_in_the_sandbox_reaches_the_repo_and_nothing_else(tmp_pa
         and "REACHABLE" not in out.content
         and "/Users" in [ln.split()[-1] for ln in out.content.splitlines() if ln.startswith("absent")]
     )
+    assert "Read-only file system" in out.content and "metro-home: readable" in out.content  # `~/.metro`: read, never write
+    assert not (Path.home() / ".metro" / "probe").exists()
     assert hashlib.sha256((repo / ".venv" / "pyvenv.cfg").read_bytes()).hexdigest() == before  # the venv rule
 
 
@@ -148,6 +153,24 @@ def test_the_plan_falls_back_to_the_host_with_its_reason(tmp_path: Path, monkeyp
     assert why is not None and "not warmed" in why
     assert plan("ls", tmp_path, SandboxSettings(enabled=False), image_ready=True).why == "the sandbox is off for this project"
     assert venv_dir(tmp_path).name == slug(tmp_path)
+
+
+def test_the_plan_tells_uv_not_to_sync_and_mounts_metro_s_home_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The env a project's check needs inside: `UV_NO_SYNC=1` (the venv over `.venv` is read-only — `make
+    check` died at `uv run` there, 2026-12-10) and `PYTHONPATH=<repo>/src` where there is one (the project
+    is not installed in the sandbox venv). `~/.metro` is mounted read-only: its settings hold the hooks."""
+    from metro import sandbox as mod
+
+    monkeypatch.setattr(mod, "venv_dir", lambda root: tmp_path / "venv")
+    (tmp_path / "venv").mkdir()
+    (tmp_path / "venv" / "pyvenv.cfg").write_text("home = /the/sandbox/python\n")
+    (tmp_path / "src").mkdir()
+    argv = plan("uv run pytest", tmp_path, SandboxSettings(), image_ready=True).argv
+    assert "UV_NO_SYNC=1" in argv and f"PYTHONPATH={tmp_path / 'src'}" in argv
+    assert f"{Path.home() / '.metro'}:{mod.SANDBOX_HOME / '.metro'}:ro" in argv
+    (tmp_path / "src").rmdir()
+    argv = plan("ls", tmp_path, SandboxSettings(), image_ready=True).argv
+    assert not any(a.startswith("PYTHONPATH=") for a in argv)  # no `src/`: nothing is put on the path
 
 
 async def test_the_fallback_is_said_once_and_the_host_prefix_runs_on_the_host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

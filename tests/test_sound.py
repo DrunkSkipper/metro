@@ -136,7 +136,7 @@ def test_the_bell_writes_a_bel_and_a_player_is_awaited(
         return Proc()
 
     monkeypatch.setattr(snd.asyncio, "create_subprocess_exec", spawn)
-    monkeypatch.setattr(snd.shutil, "which", lambda n: "/usr/bin/afplay" if n == "afplay" else None)
+    monkeypatch.setattr(snd.shutil, "which", lambda name: "/usr/bin/afplay")  # whichever player this platform asks for
 
     async def main() -> None:
         await snd._play("/sounds/a.aiff")

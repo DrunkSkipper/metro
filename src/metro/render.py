@@ -89,17 +89,20 @@ def always_choice(policy: Any, call: Any) -> str:
 
 
 def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = input) -> Any:
-    """y / n / a(always, this session) on a terminal; deny without one (scripts never hang)."""
+    """y / n / a(always, this session) on a terminal; deny without one (scripts never hang). `a` only
+    where `PermissionRequest.always` says a grant would hold: a call that asks whatever the grants say
+    offers none."""
 
     async def ask(req: PermissionRequest) -> bool:
         if not sys.stdin.isatty():
             return False  # the Printer explains; scripts must never hang on a prompt
-        choices = f"  Allow? [y]es [n]o {always_choice(policy, req.call)}: " if policy else "  Allow? [y]es [n]o: "
+        always = policy is not None and req.always
+        choices = f"  Allow? [y]es [n]o {always_choice(policy, req.call)}: " if always else "  Allow? [y]es [n]o: "
         try:
             answer = (await asyncio.to_thread(input_fn, choices)).strip().lower()
         except EOFError:
             answer = ""
-        if answer in ("a", "always") and policy is not None:
+        if answer in ("a", "always") and always:
             policy.grant(req.call)
             return True
         return answer in ("y", "yes")

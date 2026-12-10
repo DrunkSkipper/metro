@@ -3539,7 +3539,33 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   `~/.zai_key`, the real `~` — so `make check` is a `!host` call, a question every time.
 - broke: nothing; a first cut of the new prompt test read "Runs on the host" for a tool whose readiness
   it had just monkeypatched away — the test's order, not the code's.
-- next: `make fast` inside the sandbox needs two env vars in the plan (`UV_NO_SYNC=1`, `PYTHONPATH=<root>/src`)
-  — asked, not done; the `a` key is still offered on an `always_asks` question and grants nothing that
-  covers the next one; `~/.metro` is mounted read-write in the sandbox (settings, hooks), worth a look.
+- next: the three findings of this entry were done the same day — the entry below.
+
+## 2026-12-10 — the suite in the sandbox; no `a` where a grant holds nothing; `~/.metro` read-only
+- did: the three findings of the previous entry, on the user's "fix 1,2,3". (1) The suite in the sandbox:
+  two entries in `sandbox.plan`'s env (`UV_NO_SYNC=1`, `PYTHONPATH=<repo>/src` where there is one) and
+  `conftest`'s rules — pytest's root on `/dev/shm` where the system tmp is the policy's scratch ground
+  (`PYTEST_DEBUG_TEMPROOT`, pytest's own knob: numbered runs, no clobbering between two sessions), files
+  for the default cues, `ZAI_API_KEY` set to a value that opens no door, `config.SHELL` resolved (zsh →
+  bash → sh), the pty master's `EIO` read as EOF, and in the trust scenario a wait on a path-free row with
+  `_text` undoing a soft wrap. 46 → 2 → 0: 792 green in 41 s, the six Docker tests skipped (no daemon
+  inside). (2) `PermissionRequest.always` (the loop reads `tools.always_asks` where it builds the
+  request): the row, the `a` binding, the REPL's chat keyboard, the headless chat's and a one-shot's prompt
+  offer no "always" for `!host` or a push. (3) `~/.metro` mounted `:ro`.
+- learned: **one cause at a time, by count.** The first whole sandboxed run named 46; grouped by file and
+  by error text they were four causes — tmp under the scratch ground (19), `/bin/zsh` (19 pty + 9
+  shell), the Mac's sound files (4), the real `~/.zai_key` (6) — and each fell to one fix. **A location
+  is ordinary only by its ancestors**: pytest's tmp under HOME took `~/.metro/METRO.md` for an ancestor's
+  project doc (three instruction tests), under the repo it would take the repo's own, under `/tmp` it is
+  scratch ground; `/dev/shm` has no ancestor that says anything. **My own fixture bit a listing**: the
+  sound files under the test's `tmp_path` showed in `list_dir`'s output — they belong to the session's
+  tmp, not the test's. **A test can lean on the developer's machine without knowing it**: six built the
+  real provider and passed on the developer's key file alone. **`_answer("n")` allows** — the binding's
+  value for `n` is `"deny"`, and `"n" != "deny"`; an old test's `denier` is a misnomer (untouched,
+  noted). **Widening the terminal was the wrong fix for a wrap**: the startup note took one row fewer
+  and never scrolled off; the wrap is read through instead.
+- broke: nothing.
+- next: the headless chat's yolo shortcut (`telegram_ui._permission`: under `yolo` it sets the future
+  True) lets through exactly the calls that ask in every mode — found, not changed (asked); the docker
+  proxy in the sandbox, design first.
 

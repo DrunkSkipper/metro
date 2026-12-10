@@ -471,6 +471,19 @@ def _rows(shot: Any) -> list[str]:
     return [row.rstrip() for row in shot.display]
 
 
+def _text(rows: list[str], width: int = 80) -> str:
+    """The rows as one line, a soft wrap undone: a row that reaches the screen's last column ran into the
+    next one. A terminal splits words at the column, and the sandbox's shorter `/tmp` path split `session`
+    as `sess|ion` where a Mac's wrapped between words (2026-12-10)."""
+    out: list[str] = []
+    for row in rows:
+        if out and len(out[-1]) >= width:
+            out[-1] += row  # the row before ran to the last column: this one is its continuation
+        else:
+            out.append(row)
+    return " ".join(" ".join(out).split())
+
+
 @pytest.mark.slow
 def test_under_scroll_metro_the_conversation_is_a_window_and_metro_scrolls_it() -> None:
     """`scroll = metro` over the real path: the prompt asks for mouse reporting, the turn renders in the
@@ -513,7 +526,7 @@ def test_trust_loads_the_project_s_config_and_keeps_the_turn_on_screen() -> None
 
     assert block(turn)[1:3] == ["", "kept on screen"] and "1 api turn" in block(turn)[3]
     assert block(trusted) == block(turn) == block(again)  # the prompt, the answer, the usage line: where they were
-    said = " ".join(" ".join(trusted[trusted.index("> /trust") + 1 :]).split())
+    said = _text(trusted[trusted.index("> /trust") + 1 :])
     assert said.startswith("trusted ") and " · the project's config is live in this session" in said
     assert "hooks: loaded " in said and "/.metro/settings.json" in said and "check: true" in said
     assert "not trusted" not in " ".join(again) and "already trusted: " in " ".join(again)

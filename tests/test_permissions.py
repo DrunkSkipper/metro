@@ -7,6 +7,8 @@ import os
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from metro.auto_mode import AutoModeClassifier
 from metro.config import DEFAULT_PERMISSIONS
 from metro.permissions import PermissionPolicy, always_prefix, complexities, segments
@@ -491,3 +493,53 @@ async def test_a_shell_git_push_is_still_the_classifier_s(tmp_path: Path) -> Non
     p.auto = AutoModeClassifier(provider, "c")
     d = await p.decide_async(call("Bash", command="git push origin main"), bash, ToolContext(root=tmp_path))
     assert isinstance(d, Deny) and len(provider.requests) == 1
+
+
+async def test_an_always_asks_question_offers_no_always(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`a` on a question whose call asks whatever the grants say granted nothing that covered the next one
+    (`!host`, a push: the next one asks again, whatever was granted). The request says so
+    (`PermissionRequest.always`, read off the tool by the loop), and a one-shot's prompt offers the key only
+    where a grant holds (2026-12-10)."""
+    from conftest import Call, FakeProvider, FakeTool, Policy, Say, collect, make_loop
+
+    from metro.render import make_terminal_ask
+    from metro.types import PermissionRequest
+
+    # the loop: a call that always asks carries `always=False`; any other ask carries True
+    yolo = make_loop(
+        FakeProvider([Call("Bash", {"command": "!host ls"}), Say("done")]),
+        tmp_path,
+        tools=[Bash()],
+        permissions=PermissionPolicy(mode="yolo"),
+    )
+    events = await collect(yolo, "go", answer=False)
+
+    class _Asks(Policy):
+        def decide(self, call, tool, ctx):
+            return Ask("preview")
+
+    plain = make_loop(
+        FakeProvider([Call("t", {"text": "x"}), Say("ok")]),
+        tmp_path,
+        tools=[FakeTool("t")],
+        permissions=_Asks(),
+    )
+    events += await collect(plain, "go", answer=False)
+    assert [e.always for e in events if isinstance(e, PermissionRequest)] == [False, True]
+
+    # a one-shot's prompt
+    p = policy()
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    said: list[str] = []
+
+    def typed(choices: str) -> str:
+        said.append(choices)
+        return "a"
+
+    ask = make_terminal_ask(p, input_fn=typed)
+    running = asyncio.get_running_loop()
+    host = PermissionRequest(call("Bash", command="!host ls"), "!host ls", running.create_future(), always=False)
+    assert await ask(host) is False  # an `a` typed anyway: no grant, and not an allow
+    rm = PermissionRequest(call("Bash", command="rm x.py"), "rm x.py", running.create_future())
+    assert await ask(rm) is True and p.session_allow_bash == ["rm"]
+    assert said == ["  Allow? [y]es [n]o: ", "  Allow? [y]es [n]o [a]lways rm… this session: "]

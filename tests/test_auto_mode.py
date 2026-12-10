@@ -207,7 +207,7 @@ def test_the_prompt_says_where_this_command_runs(tmp_path: Path, monkeypatch: py
     (tmp_path / "nowhere").mkdir()
     (tmp_path / "nowhere" / "pyvenv.cfg").write_text("home = /the/sandbox/python\n")
     sandboxed = Bash(sandbox=SandboxSettings())
-    line = "Runs in the sandbox: a container reaching the working directory, `~/.metro` and `/tmp`, the network off"
+    line = "Runs in the sandbox: a container reaching the working directory and `/tmp` to write, `~/.metro` read-only, the network off"
     line += " — a write anywhere else is refused"
     assert line in AutoModeClassifier._prompt(look, sandboxed, ctx, "")
     assert sandboxed._image_ready is True  # asked of the daemon once: the next look costs no call

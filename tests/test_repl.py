@@ -1757,6 +1757,53 @@ async def test_allow_question_is_a_yellow_layout_row(tmp_path: Path, monkeypatch
     assert "Allow?" not in out.getvalue()  # the question is layout, not a printed line
 
 
+async def test_an_always_asks_question_offers_no_always(tmp_path: Path) -> None:
+    """`a` on a call that asks whatever the grants say (`!host`, a push) granted nothing that covered the next
+    question (2026-12-10): the row reads `[y]es [n]o`, the `a` key is not bound while it waits, and the chat's
+    keyboard has Allow and Deny alone. `PermissionRequest.always` says it, read off the tool by the loop
+    (`test_permissions`)."""
+    from metro.types import PermissionRequest, ToolCall, ToolOutput
+
+    class MCP:
+        def __init__(self) -> None:
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def call(self, server: str, name: str, args: dict[str, Any]) -> ToolOutput:
+            self.calls.append((name, args))
+            return ToolOutput("4242")
+
+    rt = build_runtime(replace(Config(), no_hooks=True), tmp_path, provider=FakeProvider([Say("unused")]))
+    rt.mcp = MCP()  # type: ignore[assignment]
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+
+    def bound(key: str) -> bool:  # our answer binding for the key, and whether it is live now
+        return any(
+            getattr(b.handler, "__name__", "") == "_answer" and b.filter() for b in repl.pt.app.key_bindings.get_bindings_for_keys(key)
+        )
+
+    async def ask(req: PermissionRequest) -> tuple[list[str], dict[str, bool], list[str]]:
+        repl.pending = req  # as `_ask` leaves it while the question waits
+        rows = [t[1] for t in repl._prompt_message()]
+        keys = {key: bound(key) for key in ("y", "n", "a")}
+        await repl._post_telegram_ask(req)
+        labels = [b[0] for b in rt.mcp.calls[-1][1]["buttons"]]  # the keyboard this ask posted
+        repl._answer("deny")  # the binding's value for the `n` key
+        return rows, keys, labels
+
+    running = asyncio.get_running_loop()
+    host = PermissionRequest(ToolCall("t1", "Bash", {"command": "!host ls"}), "!host ls", running.create_future(), always=False)
+    rows, keys, labels = await ask(host)
+    assert "  Allow? [y]es [n]o\n" in rows and not any("[a]lways" in r for r in rows)
+    assert keys == {"y": True, "n": True, "a": False}
+    assert labels == ["Allow", "Deny"] and host.future.result() is False
+
+    plain = PermissionRequest(ToolCall("t2", "Bash", {"command": "rm x.py"}), "rm x.py", running.create_future())
+    rows, keys, labels = await ask(plain)
+    assert any("[a]lways rm… this session" in r for r in rows)  # a grant holds for the next one: offered
+    assert keys == {"y": True, "n": True, "a": True}
+    assert labels == ["Allow", "Deny", "Always (session)"]
+
+
 async def test_a_bash_ask_spells_out_the_prefix_and_the_classifier_s_reason(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """`a` on a bash command grants its first plain word: the question says so (`always rm… this
     session`); and the classifier's own "ask" is explained under the call line (`auto-check: …`),

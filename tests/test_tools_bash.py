@@ -136,8 +136,13 @@ async def test_cancellation_kills_the_group(tmp_path: Path) -> None:
 
 
 async def test_env_inherits_path(ctx: ToolContext) -> None:
-    out = await Bash().run({"command": "which zsh"}, ctx)
-    assert out.content.startswith("/bin/zsh") or out.content.startswith("/usr/bin/zsh")
+    """PATH is the process's own: the shell is found through it — `/bin/zsh` on a Mac, `/usr/bin/bash` on
+    the sandbox image, whichever `config.SHELL` picked for this machine."""
+    from metro.config import SHELL
+
+    name = SHELL.rsplit("/", 1)[-1]
+    out = await Bash().run({"command": f"which {name}"}, ctx)
+    assert out.content.splitlines()[0].startswith("/") and out.content.splitlines()[0].endswith(f"/{name}"), out.content
 
 
 def test_kill_group_ignores_dead_processes() -> None:
