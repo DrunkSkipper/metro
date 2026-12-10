@@ -3600,3 +3600,25 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: `docker compose up` (the daemon's rebuild) stays `!host` — the user's old unasked grant for compose
   is not restored by this; the headless chat's yolo shortcut (above) is still an open question.
 
+## 2026-12-10 (afternoon) — what is live
+- did: the user's "Docs, then live proofs, then rate limits investigation". The docs first, on a census:
+  `notes/tools/live_census.py` over the records — each turn's origin from its `turn_kind`, the tools it
+  called, the record kinds since a moment. README's "the tree as it stands" re-sorted into *seen live* and
+  *not yet*; Phase 7's and Phase 8's unchecked lines (waiting on a bot token Telegram has had since
+  2026-12-03) closed with what ran; "Later:" lost what is built; the Usage section learned where `Bash`
+  runs and when `a` is offered.
+- learned: **a "what's live" list is a measurement, not a memory.** Five of the nine "not yet seen live"
+  items had run — `Progress` from the chat in 9 of 17 Telegram turns, the daemon's HTTP under every posted
+  answer, `/trust` here — and the list's own author (me, the day before) had written them as untested.
+  **A census counts calls, not keys**: my first table summed one per tool per turn (`for tool in counter`)
+  and read 18 `Progress` calls where 68 ran; the kept tool counts turns and calls both. **Its own instrument
+  bit**: `last[kind]` kept the last file's stamp, not the newest — files are read in name order. **The
+  gate's first real use found a gap**: `docker image inspect metro-sandbox:latest` is refused — the
+  reference's colon is not in the image id's class; a read the probes never ran (they listed images and
+  inspected containers, never an image by tag). **A compound command loses the scratch rule**: `… ; rm -f
+  notes/scratch/x; …` went to the classifier, which denied it — the rule is for a plain `rm`/`mv` whose
+  every path is inside; the denial stands, the two files stay for the sweep.
+- broke: nothing.
+- next: the proofs (a sub-agent, a cut step, a retry, the sandbox's `extra_volumes`/`packages`, the gate's
+  image inspect), then rate limits.
+

@@ -181,10 +181,21 @@ Permission modes (`-p`, config `permission_mode`):
   to asking. The model is `auto_mode_model` — top-level or `[providers.<name>]` — else the
   provider's `fast_model` (glm-5.3-flash on zai), else the main model; `--auto-mode-model` for a run.
 - `ask` — always prompt for risky calls. `a` (always) grants a tool for the session; a Bash
-  command exactly, and its first plain word as a session prefix (`always rm… this session`).
+  command exactly, and its first plain word as a session prefix (`always rm… this session`). Offered
+  only where a grant holds: a call that asks in every mode (`!host`, a `Git` `push`) offers none.
 - `yolo` — never ask.
 - `read-only` — only read-only tools run; everything else is denied without asking (never a
   prompt, never a button: the mode to leave running unattended).
+
+Where `Bash` runs (since 2026-12-09): in a sandbox container by default — `docker run --rm --network
+none --read-only`, one a call, the repo at its own path, nothing of the home directory but a read-only
+`~/.metro`, `git`/`rg`/`uv` in the image. Docker's read-only side (`ps`, `logs`, `inspect`, `images`)
+passes through a gate; `run`, `exec`, `compose up` are refused. `!host <command>` (or `host: true`) runs
+one command on the host and asks every time; `--no-sandbox` or `[sandbox] enabled = false` turns the
+sandbox off. `metro sandbox build` builds the image (`metro-sandbox:latest`), `metro sandbox warm` the
+project's venv, `metro sandbox status` says where things stand; `[sandbox]` takes `image`, `enabled`,
+`network`, `extra_volumes`, `packages`, `shell`, `docker = "read" | "off"` — in the config, or in a
+trusted project's `.metro/settings.json`.
 
 Telegram: `/start /new /cd <dir> /mode [auto|ask|yolo|read-only] /stop /status /usage /sessions /resume <id> /help`
 and `/skill args`; a message written as one `> ` quote block is unwrapped (the Claude-to-Claude
@@ -255,12 +266,14 @@ long-poller per token, so the old bridge and `metro telegram` cannot share a bot
       `> ` quote unwrapping; unknown chats ignored; reconnect with backoff
 - [x] server side: `post_status` and `ask_permission` (`--poll` only), `edit_telegram` tolerates
       "message is not modified"
-- [ ] live end-to-end (needs metro's own `METRO_BOT_TOKEN`; the old bridge still polls the current bot)
+- [x] live end-to-end: the headless front-end from 2026-12-03; the daemon (`docker/telegram/`) and the
+      REPL's inbox from 2026-12-04 — the private `--poll` child above is the fallback where no daemon is configured
 
-### Phase 8 — dogfood ✅ (terminal) / ⏳ (Telegram)
+### Phase 8 — dogfood ✅ (terminal and Telegram)
 - [x] metro reviewed its own README against `cli.py`/`repl.py` through the real loop (4 api turns,
       42k cached tokens) — its findings fixed the `/help` text and produced the Usage section above
-- [ ] the same from Telegram, once metro has its own bot token
+- [x] the same from Telegram: the records carry 17 turns asked from the chat since 2026-12-08 — the sandbox,
+      the docker gate, the classifier's prompt and `Git`'s classes among them
 
 ### Phase 9 — metro's own home, Claude Code's casing, the step's tokens, the pink `!` line ✅
 - [x] `~/.metro` is the one home (`METRO_DIR`): setup read there in Claude Code's layout, nothing under
@@ -271,8 +284,8 @@ long-poller per token, so the old bridge and `metro telegram` cannot share a bot
       step budget 60 and a config knob (`max_agent_turns`); metro's own config and sources writable
       without the ask (`METRO_CONFIG`, `OWN_SOURCE`)
 
-Later: subagents (`~/.metro/agents/*.md`), images, tool search, `metro telegram --daemon`, windowed
-compaction, markdown rendering.
+Later: subagent definition files (`~/.metro/agents/*.md`), tool search, windowed compaction (images, the
+markdown rendering and the Telegram daemon are built).
 
 ## Product phase 2 — the feature list
 
@@ -773,28 +786,47 @@ each with its test, its decisions-log row below and its line in `METRO.md`:
       permission"). `scratch_paths`: an `rm`/`mv` whole inside one runs unasked. `/tmp` joined it the same
       day ("never ask").
 
-### The tree as it stands (2026-12-09)
+### The tree as it stands (2026-12-10)
 
-Where the work is, checked against the code and the records — `v0.1.0` is `bc17c11`.
+Where the work is, checked against the code and the records — `v0.1.0` is `bc17c11`. "Seen live" means the
+sessions under `~/.metro/sessions` say so (`notes/tools/live_census.py`: each turn's origin and the tools it
+called).
+
+**Seen live:**
+
+- The Bash sandbox (2026-12-09, the user's "Go with 1 first — maybe use docker?"): one throwaway container a
+  call, proven before a line of the tool was written — the confinement, 0.15 s a call, the venv rule the
+  proof's own accident taught — and in use through the 2026-12-10 sessions: this checkout's whole suite runs
+  inside it (41 s). Tests against the real daemon: `test_sandbox.py`.
+- The docker gate in it (2026-12-10): `ps`, `logs`, `inspect`, `images` from a sandboxed call, every change
+  refused. Its first real use found one read refused by mistake — `docker image inspect <repo:tag>`: the
+  reference's colon is not in the gate's image id.
+- `Progress` and `Question` from Telegram: of the 17 turns the records carry as asked from the chat since
+  2026-12-08, 9 published a plan and 6 asked a question.
+- The Telegram `/` menu listing MCP prompts (2026-12-09): the chat's list is the bot's commands and its
+  default session's `server_prompt` commands — proven against the rebuilt daemon.
+- MCP over streamable HTTP under a real turn: the daemon's own server (loopback) — 61 `send_telegram` calls
+  inside turns since 2026-12-06.
+- `/trust` in the REPL over this checkout: trusted, its declared `check` loaded (9 `check` records on
+  2026-12-10).
+- metro's own API client, in its first fifteen hours (the census of 2026-12-10, 14:00): 18 turns, 492 steps
+  and no turn error; one compaction and 7 resumes through it; 330 classifier verdicts.
 
 **Built and tested, not yet seen live:**
 
-- `Progress` and plan mode from Telegram (unit-tested, the terminal's pty scenarios written).
+- Plan mode's `ExitPlanMode`: no call in any recorded turn since it was built (2026-12-08).
 - A real `--worktree` session end to end.
-- MCP over the streamable-HTTP transport under a real turn (the README's phase 6 accepts it by `metro
-  doctor`, which lists youtrack 23 tools and wiki 35).
-- `/trust` over a real `.mcp.json` from the REPL (unit-tested with the echo server, the pty scenario over
-  a settings file).
+- MCP over HTTP for youtrack and wiki under a real turn (`metro doctor` accepts it: youtrack 23 tools,
+  wiki 35).
+- `/trust` over a real project `.mcp.json` (unit-tested with the echo server, the pty scenario over a
+  settings file; no project has one yet).
 - MCP resources and prompts (2026-12-09): `ListMcpResources` + `ReadMcpResource`, and
   `/server:prompt args` — the echo fixture's, unit- and real-server-tested; your gitlab server's three
-  resources and three prompts are listed by the live probe.
-- The Telegram `/` menu listing MCP prompts (2026-12-09): the chat's list is the bot's commands and its
-  default session's `server_prompt` commands, pushed when they change, moved by `/sessions`; the daemon
-  rebuilt with it, the list proven against it.
-- The Bash sandbox (2026-12-09, the user's "Go with 1 first — maybe use docker?"): one throwaway
-  container a call, proven before a line of the tool was written (`notes/scratch/sandbox_proof.py`,
-  `sandbox_warm.py`) — the confinement, 0.15 s a call, and the venv rule the proof's own accident
-  taught. Five tests against the real daemon (`test_sandbox.py`).
+  resources and three prompts are listed by the live probe; never called inside a turn.
+- A sub-agent under the new client (11 ran under the SDK, none since).
+- The new client's failure paths in a real process: a step cut at `max_tokens`, a retry after a mid-stream
+  failure — no turn error since it landed, and so neither has happened.
+- `[sandbox] extra_volumes` and `packages`.
 
 **Wanted, not built:**
 
@@ -824,7 +856,10 @@ its evidence is in `notes/reviews/btw-2026-12-09.md`, its resolution at the end:
 **Since `v0.1.0`:** `9f64aa5` — the `/tmp` rule and the push's question; `fdcc12d` — `/tg` (Ctrl-G) and
 the sweep's report; `00be138` — the six fixes; `6a0dbb4` — MCP resources and prompts, a `/skill` from the
 chat, `Update`'s no-op skip, a restart no longer re-running a Telegram message; `8f8c976` — the first
-handshake retried; then the durable prompt (a `prompt` record).
+handshake retried; then the durable prompt (a `prompt` record); `28c080b` — `Bash` in the sandbox;
+`302a298` — a question's context; `62ba64a` — a Telegram message under a turn joins it, the bounded
+heartbeat, `!host` asks; `80ad954` — the classifier told where a command runs, `Git`'s local changes
+unasked; `58aaf3a` — the suite in the sandbox, no `a` where a grant holds nothing; `99a254a` — the docker gate.
 
 Also on the way, outside the block: a prompt recomposed in place (`/trust`, `/reload`) is durable since
 2026-12-09 — a resume comes back on the last `prompt` record, its check included.
