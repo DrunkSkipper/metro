@@ -21,6 +21,7 @@ What the assembler carries that the frames only imply (the wire recorded raw, `t
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import json
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -302,9 +303,12 @@ class AnthropicProvider:
         params = {**self._params(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens), "stream": True}
         asm = _Assembler()
         try:
-            async for frame in self._frames(params):
-                for ev in asm.feed(frame):
-                    yield ev
+            async with contextlib.aclosing(self._frames(params)) as frames:
+                # closed here when the loop leaves early (a degenerate loop, a burst cut), not when the collector
+                # comes for the generator: the response's connection is what keeps the endpoint generating
+                async for frame in frames:
+                    for ev in asm.feed(frame):
+                        yield ev
         except transport.ApiError as e:
             raise transport.to_provider_error(e) from e
         except httpx2.HTTPError as e:  # a transport that dropped, a read that timed out, SSEError: all retryable
@@ -339,10 +343,11 @@ class AnthropicProvider:
                 finally:
                     await resp.aclose()
             asm = _Assembler()
-            async for frame in self._frames({**params, "stream": True}):
-                for ev in asm.feed(frame):
-                    if isinstance(ev, TextDelta):
-                        on_text(ev.text)
+            async with contextlib.aclosing(self._frames({**params, "stream": True})) as frames:
+                async for frame in frames:
+                    for ev in asm.feed(frame):
+                        if isinstance(ev, TextDelta):
+                            on_text(ev.text)
             if not asm.stopped:
                 raise RetryableProviderError("stream closed without a message_stop")
             return asm.message()

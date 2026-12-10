@@ -56,7 +56,8 @@ Mac's `/System/Library/Sounds` is nowhere else, and `play` rings the bell withou
 - `FakeProvider(script)` — scripted provider, each `stream()` call consumes one step:
   `Say(text)`, `Call(name, input, text=…)`, `Calls(...)`, `Stop(reason, tool=…)`, `Fail(err)`,
   `FailAfter(text, err, think=…)` (fails after the deltas), `Hold(text, think=…)` (holds the stream
-  open until the turn is cancelled); `Say`/`Call`/`Calls` take `think="…"`
+  open until the turn is cancelled); `Burst(n, distinct=1)` (starts `n` tool calls and never ends its
+  response: the burst cap must cut it, and `closed` says it did); `Say`/`Call`/`Calls` take `think="…"`
   (streamed as `ThinkingDelta` before the text). Every request lands in `.requests`.
 - `make_loop(provider, tmp_path, tools=…, permissions=…)` builds a loop on a tmp session;
   `collect(loop, prompt)` runs a turn and auto-answers permission asks (`answer=False` denies).
@@ -166,7 +167,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`thin_vocabulary`, the 2026-12-07 runaway) — at its next look as `degenerate output`, the sound text
   before the loop kept (`StopReason.DEGENERATE`). A response with more tool calls than `max_tool_calls`
   (32; of 10,162 recorded responses the largest holds 12) ends the turn the same way, none run (`ToolBurst`).
-  No turn cap
+  **Cut while it streams** — at the start of its (cap + 1)-th call, the stream closed at once (its
+  connection is what keeps the endpoint generating): until 2026-12-10 the count was compared on the
+  finished response, and a 1,134-call one streamed for 8 minutes, ~65k tokens, first; a response that
+  arrives whole is still counted after the fact. A `tool_burst` record keeps the count, `distinct` (how
+  many different calls — 1 is the same one over and over) and a sample: the calls themselves are never
+  kept. No turn cap
   by default (`max_turns=None`; `--max-turns` opts in). A step that asks a question (`Question`,
   `ExitPlanMode`) carries nothing else. Tool step: permissions decided first in
   model order (so asks appear in order), then `is_read_only` tools run concurrently, everything
@@ -250,7 +256,8 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   log says why a turn ended), `hook_error`, `compaction`, `checkpoint`/`restore`, `session_resume`,
   `session_end`; since 2026-12-08 `check` (a run of the project's check), `progress` (a published plan),
   `turn_kind` (what the turn was asked to be) and `auto_verdict`; since 2026-12-09 `prompt` (a recomposed
-  system prompt and its check: `/trust`, `/reload` — additive, as `model`). A picture's bytes are a file beside the
+  system prompt and its check: `/trust`, `/reload` — additive, as `model`); since 2026-12-10 `tool_burst`
+  (a burst: the count, how many different calls, a sample of them). A picture's bytes are a file beside the
   transcript (`<id>.images/`), the record naming it. `metro.records` reads a transcript into its turns
   (`sessions`, `turns`, `read_turns`); `metro stats` is the turn-economy report over them.
   `replay()` rebuilds the message list (compaction and restore records applied);
@@ -434,9 +441,16 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   default"): the sandbox is `--network none`, so the gate lives in the call's own container — it starts as root
   for one act (`--cap-drop ALL`, `SETUID`/`SETGID`/`KILL`, `no-new-privileges`), the daemon's socket mounted
   at `/run/gate` in a directory root makes its own, the gate on `/run/metro-docker/proxy.sock`; it drops to
-  the user's uid, no groups, for the command, with `DOCKER_HOST` on the gate. `GET`/`HEAD` on the paths the
-  read-only commands were recorded sending (`ps`, `logs`, `inspect`, `images`, `info`, `version`, `network
-  ls`, `volume ls`, `system df`, `compose ps`/`logs`) pass; every change is a 403 naming `!host docker …`.
+  the user's uid, no groups, for the command, with `DOCKER_HOST` on the gate. **It reaps**: as PID 1 (a
+  subreaper, wherever it runs) every orphan of the command's tree is waited for — a wrapper that waits for
+  its one child alone leaves each a zombie, and `kill -0` answers for the gone (2026-12-10: the suite's own
+  group-kill tests, red under the gated image). `GET`/`HEAD` on the paths the
+  read-only commands send — **the CLI's own word**: `test_docker_relay.py` runs the real CLI against a fake
+  daemon, and every request of each read-only command must pass (`ps`, `logs`, `inspect` of a container or
+  of an image by tag or digest, `images`, `history`, `top`, `diff`, `stats`, `port`, `info`, `version`,
+  `network ls`, `volume ls`, `system df`, `compose ps`/`logs`/`images`; the first list, written from one
+  probe, refused six of them — 2026-12-10); every change is a 403 naming `!host docker …`. The gate watches
+  the client's socket while a stream runs: an idle one (`events`) ends with the client, not at its next byte.
   One request a connection, and nothing of the client's but the request head reaches the daemon — rewritten
   to `Connection: close`: Docker Desktop's socket answers 500 to a half-close and never closes a keep-alive.
   +5 ms a call. `[sandbox] docker = "off"`; an image built before the gate (no `metro.sandbox.gate` label)

@@ -3622,3 +3622,49 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the proofs (a sub-agent, a cut step, a retry, the sandbox's `extra_volumes`/`packages`, the gate's
   image inspect), then rate limits.
 
+## 2026-12-10 (afternoon) — the burst cap cuts while it streams
+- did: the user's "read the latest transcript - why the degenerate guard fired?", then "Guard, then the
+  gate". The transcript: turn 34 of `20261209T174001-29bd1e6b` ended `degenerate output: 1134 tool calls in
+  one response (more than 32) — stopped, none run` — 14:09:06 → 14:17:04, ~65k output tokens (144,056 for
+  the turn less 78,927 for its 50 recorded responses), at a ~305k-token context after 45 tool-only
+  responses. `AgentLoop._stream` counts the calls as they start and raises `ToolBurst` at the (cap + 1)-th,
+  the stream closed in a `finally` (`aclose`; the provider's `_frames` under `contextlib.aclosing`, so the
+  response closes with it); a `tool_burst` record carries the count, `cut`, `distinct` and a sample of five.
+  Tests: the stream that never ends (`Burst` in conftest: the turn ends under `wait_for`, `step.closed`),
+  the whole-arriving response still caught after the fact, the record's shape, the provider's response
+  closed at once.
+- learned: **a cap checked on the finished response is a cap on the record, not on the cost.** **"Why" has
+  two layers, and the transcript held one**: the count and the cost were on record, the calls were not
+  (`_keep_burst` keeps text only) — so the cause stayed an inference, and the fix makes the next one a
+  reading. **The model that burst has no memory of it**: nothing of that response reached the context but
+  `turn_error`; asked why, it can read, not recall. **A test's discrimination is an experiment**
+  (`notes/scratch/aclosing_check.py`): the provider's new test with `aclosing` swapped for a no-op leaves
+  the response open — the test would fail on the old code. **`ls tests/test_record*.py` in a pytest command
+  line is one word under zsh** when the glob matches nothing: the run said "no tests ran" and cost a step.
+- broke: nothing.
+- next: the gate's fix (the option's second half).
+
+## 2026-12-10 (afternoon) — the gate: the CLI's own list, a closed stream, reaped orphans
+- did: the option's second half. Instead of patching the one path the first real use tripped on, the real
+  docker CLI was asked: `tests/test_docker_relay.py` runs each read-only command against a fake daemon that
+  records every request line, and each must pass the gate's rule. It named six refused (`image inspect` by
+  tag or digest, `inspect <image>`, `history`, `top`, `diff`, `stats`, `events`, `compose images`); a
+  reference may now carry `:`, `/`, `@` (never `..`, never `%`). The gate watches the client's socket while
+  a stream runs (an idle `events` stream was released only at its next byte). And the full suite under the
+  rebuilt image showed two group-kill tests red: as PID 1 the wrapper waited for its one child alone — every
+  orphan a zombie, `kill -0` true for the gone (`/proc/<pid>/stat`: `Z 1`). `PR_SET_CHILD_SUBREAPER` and a
+  `waitpid(-1)` loop; a unit test runs the gate as a subreaper in an ordinary process.
+- learned: **ask the client, not the probe**: a list written from one probe holds what the probe ran. **A
+  wrapper that becomes PID 1 inherits init's jobs** — bash had been reaping the orphans unnoticed, and the
+  change showed only under the rebuilt image, three runs later. **A red test under a new image is a reading,
+  not a flake**: the two had passed five times that day; six repeats said "consistent", `/proc` said why.
+  **The Mac's oracle is the wrong one for the gate**: the gate serves the image's CLI; on a Mac
+  `DOCKER_CONFIG` set aside hides Desktop's compose and buildx plugins — such commands prove nothing there
+  and are skipped, while every read still has to be carried. **A read-only gate answers the suite's "is
+  there a daemon?"**: `test_sandbox.py` skipped on `docker info` and `image inspect`, both reads the widened
+  gate now passes — three real-daemon tests ran inside the sandbox and failed on `run`; the skip asks
+  `METRO_SANDBOX` first.
+- broke: nothing new; the image was rebuilt twice.
+- next: back to the proofs list (a sub-agent, a cut step, a retry, `extra_volumes`/`packages`), then rate
+  limits.
+

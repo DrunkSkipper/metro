@@ -7,10 +7,20 @@ at GATE, root makes that directory its own alone, opens the gate on PROXY and dr
 command, with `DOCKER_HOST` on PROXY and no groups left. The command never holds root (three capabilities,
 `no-new-privileges`) and cannot reach the socket behind the gate.
 
-What passes: `GET`/`HEAD`, with no body and no upgrade, on the paths the read-only commands were recorded
-sending (2026-12-10, `notes/tools/docker_gate_probe.py`: `ps`, `logs`, `inspect`, `images`, `info`,
-`version`, `network ls`, `volume ls`, `system df`, `compose ps` and `logs`). Everything else is a 403 whose
-message names the way out (`!host docker …`).
+As PID 1 the gate has the rest of init's one job that matters here: every orphan of the command's tree (a
+`cmd &` whose shell died) comes to it, and it waits for each — bash did the same when it was PID 1. A
+wrapper that waits for its one child alone leaves every orphan a zombie, and `kill -0` answers for a
+process that is gone (2026-12-10: the suite's own group-kill tests, red under the gated image).
+`PR_SET_CHILD_SUBREAPER` makes it so wherever the gate runs, not only at PID 1.
+
+What passes: `GET`/`HEAD`, with no body and no upgrade, on the paths the read-only commands send. The
+list is the docker CLI's own word for it: `tests/test_docker_relay.py` runs the real CLI against a fake
+daemon, and every request of each read-only command must pass `allowed()` (2026-12-10: the first list,
+written from one probe, refused `image inspect` by tag, `history`, `top`, `diff`, `stats`, `events` and
+`compose images` — commands the probe had never run; the gate's first real use found the first of them).
+A reference (`images/<repo:tag>/json`, a digest, a registry with a port) may carry `:`, `/` and `@`, never
+`..` and never a percent-escape. Everything else is a 403 whose message names the way out (`!host docker
+…`).
 
 How a request meets the daemon — each way measured against Docker Desktop 29.9:
 - the head, then a half-close: the daemon answers 500 to everything (Desktop's own socket proxy reads the
@@ -30,19 +40,21 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import ctypes
 import json
 import os
 import re
 import signal
 import sys
 
-ID = r"[A-Za-z0-9][A-Za-z0-9_.\-]*"
+REF = r"[A-Za-z0-9](?:[A-Za-z0-9_\-/:@]|\.(?!\.))*"  # a container's name or id, or an image reference: no `..`, no `%`
 READ = re.compile(
     "^/(?:v\\d+\\.\\d+/)?(?:"
-    "_ping|version|info|system/df"
-    f"|containers/json|containers/{ID}/json|containers/{ID}/logs"
-    f"|images/json|images/{ID}/json"
-    f"|networks|networks/{ID}|volumes|volumes/{ID}"
+    "_ping|version|info|system/df|events"
+    f"|containers/json|containers/{REF}/json|containers/{REF}/logs|containers/{REF}/top"
+    f"|containers/{REF}/stats|containers/{REF}/changes"
+    f"|images/json|images/{REF}/json|images/{REF}/history"
+    f"|networks|networks/{REF}|volumes|volumes/{REF}"
     ")$"
 )
 HEAD_ROOM = 64 * 1024
@@ -141,17 +153,44 @@ class Gate:
             return
         # only the head goes on: a GET has no body, and whatever the client queued behind its first request
         # never reaches the daemon. The response streams back until the daemon closes (a log follow included)
+        # or the client goes — watched on its own, because a stream can sit idle (`events`): unwatched, a
+        # client that left was noticed only at the next byte, which an idle stream never brings
         up_writer.write(closing(head))
         await up_writer.drain()
+        gone = asyncio.ensure_future(reader.read(1))
+        data = asyncio.ensure_future(up_reader.read(65536))
         try:
-            while data := await up_reader.read(65536):
-                writer.write(data)
+            while True:
+                await asyncio.wait({gone, data}, return_when=asyncio.FIRST_COMPLETED)
+                if gone.done():
+                    if gone.exception() is not None or not gone.result():
+                        break  # the client went
+                    gone = asyncio.ensure_future(reader.read(1))  # a byte of something queued behind: dropped, never forwarded
+                    continue
+                try:
+                    chunk = data.result()
+                except (OSError, asyncio.IncompleteReadError):
+                    break  # the daemon went
+                if not chunk:
+                    break  # the daemon closed: the response is over
+                writer.write(chunk)
                 await writer.drain()
+                data = asyncio.ensure_future(up_reader.read(65536))
         except OSError:
             pass  # the client went (a follow cut): the upstream closes with it
         finally:
+            for pending in (gone, data):
+                pending.cancel()
+            await asyncio.gather(gone, data, return_exceptions=True)
             with contextlib.suppress(OSError):
                 up_writer.close()
+
+
+def _subreaper() -> None:
+    """Orphans of the command's tree come to the gate, as they come to PID 1 in a container:
+    `PR_SET_CHILD_SUBREAPER` (Linux; nowhere else does the gate run as something other than PID 1)."""
+    with contextlib.suppress(AttributeError, OSError, ValueError):
+        ctypes.CDLL(None, use_errno=True).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER = 36
 
 
 async def main(argv: list[str]) -> int:
@@ -172,6 +211,7 @@ async def main(argv: list[str]) -> int:
     if not command:
         async with server:
             await server.serve_forever()
+    _subreaper()  # before the fork: the flag is the gate's alone (a child does not inherit it)
     pid = os.fork()
     if pid == 0:  # the command: the user's own uid, no groups left, the gate as its only daemon
         try:
@@ -191,8 +231,16 @@ async def main(argv: list[str]) -> int:
 
     for sig in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
         signal.signal(sig, forward)
-    status = await asyncio.get_running_loop().run_in_executor(None, lambda: os.waitpid(pid, 0)[1])
-    return os.waitstatus_to_exitcode(status)
+
+    def reap() -> int:
+        # any child, not the command alone: the orphans that came to the gate are waited for here too, as
+        # they die — left unwaited each is a zombie, and `kill -0` answers for it forever
+        while True:
+            done, status = os.waitpid(-1, 0)
+            if done == pid:
+                return os.waitstatus_to_exitcode(status)
+
+    return await asyncio.get_running_loop().run_in_executor(None, reap)
 
 
 if __name__ == "__main__":

@@ -817,12 +817,15 @@ async def test_a_text_that_thins_out_ends_the_turn_with_the_sound_part_kept(tmp_
 async def test_a_burst_of_tool_calls_ends_the_turn_with_none_run(tmp_path: Path) -> None:
     """One response with more tool calls than `max_tool_calls` (2026-12-05: 4,648 in one response; the
     largest of 10,162 recorded responses otherwise holds 12): the turn ends as a degenerate stream's does —
-    the response's text kept with the stop reason `degenerate` and its own usage, none of its calls run,
-    no results, one `turn_error` record; what it spent is still the turn's. The cap off: the calls run."""
+    cut as the (cap + 1)-th call starts (until 2026-12-10 the count was compared on the finished response,
+    and a 1,134-call one streamed for 8 minutes first), the response's text kept with the stop reason
+    `degenerate`, none of its calls run, no results, a `turn_error` record and a `tool_burst` one beside it:
+    the count, and how many different calls it held. A cut response brings no usage — the endpoint reports
+    it with the response's end. The cap off: the calls run."""
     from conftest import Calls
 
     from metro.config import DEFAULT_MAX_TOOL_CALLS as CAP
-    from metro.loop import ToolBurst
+    from metro.loop import BURST_SAMPLE, ToolBurst
 
     calls = [("echo", {"text": str(i)}) for i in range(CAP + 1)]
     tool = FakeTool("echo")
@@ -830,19 +833,81 @@ async def test_a_burst_of_tool_calls_ends_the_turn_with_none_run(tmp_path: Path)
     loop = make_loop(fake, tmp_path, tools=[tool])
     events = await collect(loop, "hi")
     (err,) = [e for e in events if isinstance(e, LoopError)]
-    assert err.kind is ToolBurst and f"{CAP + 1} tool calls in one response (more than {CAP})" in err.message
+    assert err.kind is ToolBurst and f"more than {CAP} tool calls in one response — the stream was cut at call {CAP + 1}" in err.message
     assert tool.calls == [] and len(fake.requests) == 1
     kept = loop.messages[-1]
-    assert kept.text == "Bursting." and kept.stop_reason is StopReason.DEGENERATE and kept.usage.output_tokens == 5
+    assert (
+        kept.text == "Bursting." and kept.stop_reason is StopReason.DEGENERATE and kept.usage.output_tokens == 0
+    )  # a cut response reports none
     assert [m.role for m in loop.messages] == [Role.USER, Role.ASSISTANT] and assert_pairing(loop.messages) is None
-    assert finished(events).usage.output_tokens == 5
-    errors = [r for r in read_records(loop.session.path) if r["type"] == "turn_error"]
+    assert finished(events).usage.output_tokens == 0
+    records = read_records(loop.session.path)
+    errors = [r for r in records if r["type"] == "turn_error"]
     assert len(errors) == 1 and "none run" in errors[0]["message"]
+    (burst,) = [r for r in records if r["type"] == "tool_burst"]
+    assert (burst["count"], burst["cap"], burst["cut"], burst["distinct"]) == (CAP + 1, CAP, True, CAP)
+    assert burst["sample"] == [["echo", f'{{"text": "{i}"}}'] for i in range(BURST_SAMPLE)]  # the first few, as they came
     loose = FakeTool("echo")
     uncapped = make_loop(FakeProvider([Calls(*calls, text="Bursting."), Say("done")]), tmp_path, tools=[loose])
     uncapped.max_tool_calls = 0
     events = await collect(uncapped, "hi")
     assert not any(isinstance(e, LoopError) for e in events) and len(loose.calls) == CAP + 1 and assert_pairing(uncapped.messages) is None
+    assert not [r for r in read_records(uncapped.session.path) if r["type"] == "tool_burst"]
+
+
+async def test_a_burst_is_cut_while_it_streams_and_the_stream_is_closed(tmp_path: Path) -> None:
+    """The regression of 2026-12-10: a response that started 1,134 tool calls streamed for 8 minutes, because
+    the cap was compared on the finished response. A stream that starts more calls than the cap and never
+    ends is cut at the (cap + 1)-th: the turn ends by itself, and the provider's stream is closed — its
+    connection is what keeps the endpoint generating. The record says what the burst was: the same call
+    over and over (`distinct: 1`)."""
+    from conftest import Burst
+
+    from metro.config import DEFAULT_MAX_TOOL_CALLS as CAP
+    from metro.loop import BURST_SAMPLE, ToolBurst
+
+    step = Burst(CAP + 1_101, text="Reading…")  # what the day's response held: 1,134 calls
+    tool = FakeTool("Read")
+    fake = FakeProvider([step])
+    loop = make_loop(fake, tmp_path, tools=[tool])
+    events = await asyncio.wait_for(collect(loop, "hi"), 5)  # nothing waits for the stream's end
+    (err,) = [e for e in events if isinstance(e, LoopError)]
+    assert err.kind is ToolBurst and f"more than {CAP} tool calls in one response — the stream was cut at call {CAP + 1}" in err.message
+    assert step.closed and tool.calls == [] and len(fake.requests) == 1
+    (burst,) = [r for r in read_records(loop.session.path) if r["type"] == "tool_burst"]
+    assert (burst["count"], burst["cap"], burst["cut"], burst["distinct"]) == (CAP + 1, CAP, True, 1)
+    assert burst["sample"] == [["Read", '{"offset": 397}']] * BURST_SAMPLE and burst["turn"] == 1
+    kept = loop.messages[-1]
+    assert kept.text == "Reading…" and kept.stop_reason is StopReason.DEGENERATE
+    assert [m.role for m in loop.messages] == [Role.USER, Role.ASSISTANT] and assert_pairing(loop.messages) is None
+
+
+async def test_a_burst_that_arrives_whole_is_still_caught_after_the_fact(tmp_path: Path) -> None:
+    """A provider that announces no call as it starts — the message arrives in one piece at its end — is caught
+    where it always was: the finished response is counted. The count is then the whole burst's, and the usage
+    is the endpoint's own."""
+    from metro.config import DEFAULT_MAX_TOOL_CALLS as CAP
+    from metro.loop import ToolBurst
+    from metro.types import ToolInputDelta, ToolUseStart
+
+    class Whole(FakeProvider):
+        async def stream(self, **kw):
+            events = [ev async for ev in super().stream(**kw)]
+            for ev in events:
+                if not isinstance(ev, (ToolUseStart, ToolInputDelta)):
+                    yield ev
+
+    calls = [("echo", {"text": str(i)}) for i in range(CAP + 8)]
+    tool = FakeTool("echo")
+    loop = make_loop(Whole([Calls(*calls, text="Bursting.")]), tmp_path, tools=[tool])
+    events = await collect(loop, "hi")
+    (err,) = [e for e in events if isinstance(e, LoopError)]
+    assert err.kind is ToolBurst and f"{CAP + 8} tool calls in one response (more than {CAP}) — stopped, none run" in err.message
+    assert tool.calls == []
+    kept = loop.messages[-1]
+    assert kept.text == "Bursting." and kept.usage.output_tokens == 5 and finished(events).usage.output_tokens == 5
+    (burst,) = [r for r in read_records(loop.session.path) if r["type"] == "tool_burst"]
+    assert (burst["count"], burst["cut"], burst["distinct"]) == (CAP + 8, False, CAP + 8)
 
 
 async def test_the_project_s_check_is_recorded_as_one(tmp_path: Path) -> None:

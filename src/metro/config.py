@@ -347,9 +347,11 @@ class Config:
     # record first (`guard_level`): the vocabulary rule fires on the 2026-12-07 runaway alone; the phrase
     # rule on one real text loop and on seven thoughts, all one session quoting fixtures.
     degenerate_guard: str = "both"
-    # A response with more tool calls than this ends the turn as degenerate output, none of them run: nothing
-    # a parallel batch does (of 10,162 recorded responses the largest holds 12) and what the one burst did
-    # (4,648 calls, 2026-12-05 — answered one by one, their errors on the session's next 815 steps). 0 = off.
+    # A response with more tool calls than this ends the turn as degenerate output, none of them run — cut as
+    # the (cap + 1)-th call starts: nothing a parallel batch does (of 10,162 recorded responses the largest
+    # holds 12) and what a burst does (4,648 calls, 2026-12-05 — answered one by one, their errors on the
+    # session's next 815 steps; 1,134, 2026-12-10 — 8 minutes in streaming before the finished response
+    # could be counted). 0 = off.
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     check: str | None = None  # a project's check command where its own settings name none (`project_check`)
     sandbox: dict[str, Any] = field(default_factory=dict)  # `[sandbox]`: the Bash container's image, network, volumes (`metro.sandbox`)

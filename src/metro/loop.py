@@ -11,8 +11,10 @@ asserted before every API call.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import dataclasses
 import itertools
+import json
 import re
 import time
 from collections.abc import AsyncIterator, Callable, Sequence
@@ -61,6 +63,7 @@ from metro.types import (
     PermissionRequest,
     Prices,
     ProgressUpdate,
+    ProviderEvent,
     QuestionRequest,
     RetryScheduled,
     Role,
@@ -76,6 +79,7 @@ from metro.types import (
     ToolOutput,
     ToolResultBlock,
     ToolSpec,
+    ToolUseStart,
     TurnFinished,
     TurnStarted,
     TurnStep,
@@ -144,6 +148,8 @@ GUARD_WINDOW = 600
 VOCAB_LINES = 200
 VOCAB_DISTINCT = 40
 DEFAULT_MAX_TOOL_CALLS = 32  # `Config.max_tool_calls`'s default: a response with more tool calls than this ends the turn
+BURST_SAMPLE = 5  # a `tool_burst` record keeps this many of a burst's calls: a name and an input
+BURST_SAMPLE_CHARS = 200  # …an input cut at this many characters
 
 
 def _has_word(s: str) -> bool:
@@ -263,13 +269,33 @@ class ToolBurst(Exception):
     """One response with more tool calls than `max_tool_calls`: nothing a parallel batch does (of 10,162
     recorded responses the largest holds 12) and what a model off the rails does (4,648 calls in one
     response, 2026-12-05 — answered one by one, and their errors rode on the session's next 815 steps).
-    The turn ends as a degenerate stream's does: the response's text kept, none of its calls run or kept."""
+    The turn ends as a degenerate stream's does: the response's text kept, none of its calls run or kept.
 
-    def __init__(self, count: int, cap: int, response: Message) -> None:
-        super().__init__(f"degenerate output: {count} tool calls in one response (more than {cap}) — stopped, none run")
+    Cut while it streams (`cut`): at the start of its (cap + 1)-th call, the stream closed there. Until
+    2026-12-10 the count was compared on the finished response alone — and a 1,134-call one streamed for
+    8 minutes, ~65k tokens, before the cap could act. A response that arrives whole, its calls never
+    announced one by one, is still caught after the fact. `distinct`: how many different calls the burst
+    held (1 is the same one over and over); `sample`: the first few, for the `tool_burst` record."""
+
+    def __init__(self, count: int, cap: int, response: Message, *, cut: bool = False, calls: Sequence[tuple[str, str]] = ()) -> None:
+        what = f"more than {cap} tool calls in one response — the stream was cut at call {count}, none run"
+        if not cut:
+            what = f"{count} tool calls in one response (more than {cap}) — stopped, none run"
+        super().__init__(f"degenerate output: {what}")
         self.count = count
         self.cap = cap
         self.response = response
+        self.cut = cut
+        whole = [(name, body) for name, body in calls if body]
+        self.distinct = len(set(whole))
+        self.sample = [[name, body[:BURST_SAMPLE_CHARS]] for name, body in whole[:BURST_SAMPLE]]
+
+
+def _cut_response(st: _TurnState) -> Message:
+    """What a burst's cut response holds for the transcript: the text it had written (the thinking is never
+    kept) and no usage — the endpoint reports a response's with its end, and this one never came."""
+    text = "".join(st.text)
+    return Message(role=Role.ASSISTANT, content=[TextBlock(text)] if text.strip() else [], usage=Usage())
 
 
 @dataclass
@@ -288,6 +314,7 @@ class _TurnState:
     text_line: str = ""  # the line still streaming
     text_offset: int = 0  # where it starts in the step's text
     unchecked: int = 0  # characters since the guard last looked
+    calls: list[list[str]] = field(default_factory=list)  # the current response's calls as they start: `[id, name, input json]`
     extra_usage: Usage = field(default_factory=Usage)  # not this loop's own requests:
     # compaction summaries, sub-agents (the Agent tool's `ToolOutput.usage`)
     extra_cost: float = 0.0
@@ -547,6 +574,15 @@ class AgentLoop:
         except ToolBurst as e:
             st.stop = StopReason.UNKNOWN
             self._keep_burst(st, e)
+            self.session.append(
+                "tool_burst",
+                turn=self.turn,
+                count=e.count,
+                cap=e.cap,
+                cut=e.cut,
+                distinct=e.distinct,
+                sample=e.sample,
+            )  # what the burst was: the `turn_error` line has the count alone, and the calls are not kept
             yield self._error(str(e), kind=ToolBurst)
         except ProviderError as e:
             st.stop = StopReason.UNKNOWN
@@ -676,12 +712,15 @@ class AgentLoop:
             calls = [ToolCall(b.id, b.name, b.input) for b in msg.tool_uses()]
             if self.max_tool_calls and len(calls) > self.max_tool_calls:
                 # a burst: nothing a parallel batch does. Answered call by call it is a transcript that never
-                # gets smaller (2026-12-05) — none of it runs, none of it is appended but the text
+                # gets smaller (2026-12-05) — none of it runs, none of it is appended but the text. `_stream` cuts
+                # one as it starts; this is the response that arrived whole, its calls never announced one by one
                 st.usage = st.usage + (msg.usage or Usage())
                 if msg.usage is not None:
                     self.context_used = msg.usage.next_context
                 st.text.clear()
-                raise ToolBurst(len(calls), self.max_tool_calls, msg)
+                raise ToolBurst(
+                    len(calls), self.max_tool_calls, msg, calls=[(b.name, json.dumps(b.input, ensure_ascii=False)) for b in msg.tool_uses()]
+                )
             self._append(msg)
             st.text.clear()  # in the list now: a later cancel has nothing of this step to keep
             st.usage = st.usage + (msg.usage or Usage())
@@ -764,16 +803,36 @@ class AgentLoop:
         st.unchecked = 0
         while True:
             shown = False
+            stream: AsyncIterator[ProviderEvent] | None = None
+            st.calls.clear()  # each attempt is a response of its own
             try:
                 if activity:
                     self._activity("thinking…")
-                async for ev in self.provider.stream(
+                stream = self.provider.stream(
                     model=self.model,
                     system=self.system if system is None else system,
                     messages=self.wire() if messages is None else messages,
                     tools=self.tools.specs() if tools is None else tools,
                     max_tokens=self.max_tokens,
-                ):
+                )
+                async for ev in stream:
+                    if isinstance(ev, ToolUseStart):
+                        st.calls.append([ev.id, ev.name, ""])
+                        if self.max_tool_calls and len(st.calls) > self.max_tool_calls:
+                            # a burst, cut as it starts (2026-12-10: 1,134 calls streamed for 8 minutes, ~65k tokens,
+                            # before the finished response could be counted). The tripping call has no input yet
+                            raise ToolBurst(
+                                len(st.calls),
+                                self.max_tool_calls,
+                                _cut_response(st),
+                                cut=True,
+                                calls=[(c[1], c[2]) for c in st.calls[:-1]],
+                            )
+                    elif isinstance(ev, ToolInputDelta):
+                        for call in reversed(st.calls):
+                            if call[0] == ev.id:
+                                call[2] += ev.partial_json
+                                break
                     if isinstance(ev, MessageStart):
                         yield StepUsage(ev.usage, done=False)
                     elif isinstance(ev, MessageDone):
@@ -809,6 +868,12 @@ class AgentLoop:
                 yield RetryScheduled(attempt, round(wait, 1), str(err))
                 await asyncio.sleep(wait)
             finally:
+                if stream is not None and (close := getattr(stream, "aclose", None)) is not None:
+                    # a stream the loop left early — a degenerate loop, a burst cut — is closed here, not left to
+                    # the collector: its connection is what keeps the endpoint generating. A finished or a
+                    # cancelled one is closed already, and this costs nothing there
+                    with contextlib.suppress(Exception):
+                        await close()
                 if activity:
                     self._activity(None)
 

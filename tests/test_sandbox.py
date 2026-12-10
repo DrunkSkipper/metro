@@ -34,6 +34,10 @@ pytestmark = pytest.mark.slow
 
 
 def _docker() -> bool:
+    """A daemon that starts containers. Not the one behind the sandbox's own gate: its reads pass, `run` is
+    refused — and since 2026-12-10, when `image inspect` began to pass, this said yes inside the sandbox."""
+    if os.environ.get("METRO_SANDBOX"):
+        return False
     try:
         return subprocess.run(["docker", "info"], capture_output=True, timeout=10).returncode == 0
     except (OSError, subprocess.SubprocessError):

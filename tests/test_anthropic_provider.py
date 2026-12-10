@@ -393,6 +393,54 @@ async def test_a_raw_read_timeout_inside_the_stream_body_is_retryable() -> None:
     assert isinstance(wrap_stream_error(exc.value, True), StreamInterrupted)
 
 
+class _EndlessBody(httpx2.AsyncByteStream):
+    """A response that keeps starting tool calls and never ends: a burst as the endpoint streams it."""
+
+    def __init__(self) -> None:
+        self.started = 0
+        self.closed = False
+
+    async def __aiter__(self):
+        yield sse(*text_events("")[:1])
+        for i in range(10_000):
+            self.started += 1
+            yield sse(
+                (
+                    "content_block_start",
+                    {
+                        "type": "content_block_start",
+                        "index": i,
+                        "content_block": {"type": "tool_use", "id": f"toolu_{i}", "name": "Read", "input": {}},
+                    },
+                )
+            )
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+async def test_a_stream_closed_early_closes_its_response() -> None:
+    """The loop cuts a burst as it starts (`AgentLoop._stream`: 1,134 calls streamed for 8 minutes before the
+    cap could act, 2026-12-10) and closes the stream there. The response under it closes with it — its
+    connection is what keeps the endpoint generating — and not when the collector comes for the generator."""
+    body = _EndlessBody()
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=body)
+
+    async with httpx2.AsyncClient(transport=httpx2.MockTransport(handler)) as client:
+        provider = AnthropicProvider(api_key="x", cache_control=False, http_client=client)
+        stream = provider.stream(model="m", system="s", messages=[user_message("hi")], tools=[], max_tokens=16)
+        seen: list[str] = []
+        async for ev in stream:
+            seen.append(type(ev).__name__)
+            if len(seen) == 3:
+                break
+        await stream.aclose()
+    assert seen == ["MessageStart", "ToolUseStart", "ToolUseStart"] and body.started == 2
+    assert body.closed
+
+
 async def test_complete_non_stream() -> None:
     rec = Recorder(json_message("Hi"))
     provider = make_provider(rec)

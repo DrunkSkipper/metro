@@ -171,7 +171,17 @@ class Hold:
         self.holding = asyncio.Event()
 
 
-Step = Say | Call | Calls | Stop | Fail | FailAfter | Hold
+class Burst:
+    """Starts `n` tool calls — the same one, or `distinct` different ones — and never ends its response: a
+    model off the rails (1,134 calls in one response, 2026-12-10). The burst cap must cut the stream at its
+    (cap + 1)-th call, not wait for an end that does not come; `closed` is set once the loop closed it."""
+
+    def __init__(self, n: int, *, name: str = "Read", text: str = "", distinct: int = 1) -> None:
+        self.n, self.name, self.text, self.distinct = n, name, text, distinct
+        self.closed = False
+
+
+Step = Say | Call | Calls | Stop | Fail | FailAfter | Hold | Burst
 
 
 class FakeProvider:
@@ -229,6 +239,16 @@ class FakeProvider:
         if isinstance(step, Hold):
             step.holding.set()
             await asyncio.Event().wait()  # the stream stays open until the turn is cancelled
+        if isinstance(step, Burst):
+            try:
+                for i in range(step.n):
+                    self._n += 1
+                    tid = f"toolu_{self._n}"
+                    yield ToolUseStart(tid, step.name)
+                    yield ToolInputDelta(tid, json.dumps({"offset": 397} if i % step.distinct == 0 else {"offset": 397 + i}))
+                await asyncio.Event().wait()  # the response never ends: the burst cap is what cuts it
+            finally:
+                step.closed = True
         blocks: list[Any] = []
         if think:
             blocks.append(ThinkingBlock(think))
