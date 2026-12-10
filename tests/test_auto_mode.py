@@ -191,7 +191,8 @@ def test_the_classifier_prompt_knows_where_a_command_runs() -> None:
 def test_the_prompt_says_where_this_command_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A `Bash` call's prompt carries one line from the tool — where *this* command will run, read from
     the plan and never assumed: a contained command may be allowed for what it reaches, and one that
-    falls back to the host (no image, no warmed venv) may not be told contained."""
+    falls back to the host (no image, no warmed venv) may not be told contained; and with a daemon's socket
+    to mount, the line says the docker daemon's read-only side is in reach."""
     from metro import sandbox as mod
     from metro.sandbox import SandboxSettings
 
@@ -201,6 +202,7 @@ def test_the_prompt_says_where_this_command_runs(tmp_path: Path, monkeypatch: py
     plain = AutoModeClassifier._prompt(look, Bash(), ctx, "")  # no sandbox: the tests', `--no-sandbox`
     assert host_line in plain and "Runs in the sandbox" not in plain
     monkeypatch.setattr(mod, "image_exists", lambda image: True)
+    monkeypatch.setattr(mod, "docker_socket", lambda: None)  # no daemon here: the line below is the same on every machine
     monkeypatch.setattr(mod, "venv_dir", lambda root: tmp_path / "nowhere")  # not warmed: the plan falls back
     fell = AutoModeClassifier._prompt(look, Bash(sandbox=SandboxSettings()), ctx, "")
     assert f"{host_line} (the sandbox venv is not warmed — `metro sandbox warm`)" in fell
@@ -217,6 +219,14 @@ def test_the_prompt_says_where_this_command_runs(tmp_path: Path, monkeypatch: py
     wide._image_ready = True  # as a first sandboxed call leaves it
     wider = AutoModeClassifier._prompt(look, wide, ctx, "")
     assert "the extra volumes its settings declare" in wider and "the network on (this project's setting)" in wider
+    monkeypatch.setattr(mod, "docker_socket", lambda: "/Users/x/.docker/run/docker.sock")  # a daemon to mount: behind the gate
+    monkeypatch.setattr(mod, "image_has_gate", lambda image: True)
+    gated = AutoModeClassifier._prompt(look, sandboxed, ctx, "")
+    docker = (
+        "the working directory and `/tmp` to write, `~/.metro` read-only, "
+        "and the docker daemon's read-only side (ps, logs, inspect, images)"
+    )
+    assert docker in gated and "Runs in the sandbox: a container reaching" in gated
     leaving = f"{host_line} (`!host` / `host: true`: the user is asked first, every time)"
     assert leaving in AutoModeClassifier._prompt(ToolCall("2", "Bash", {"command": "!host ls"}), wide, ctx, "")
     assert leaving in AutoModeClassifier._prompt(ToolCall("3", "Bash", {"command": "ls", "host": True}), wide, ctx, "")

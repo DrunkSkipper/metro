@@ -158,8 +158,11 @@ class Bash:
         "`grep`. A plain `rm` or `mv` of files you have read or written this session, inside the "
         "project's allowed paths, runs unasked; anything else about a deletion asks. The command runs in a "
         "sandbox container by default — the working directory mounted, the network off, nothing of the home "
-        "directory but a read-only `~/.metro`: a write outside the repo is refused. `host: true` runs it on the host "
-        "instead, for what only the host has (the docker daemon, a system tool); it asks the user every time."
+        "directory but a read-only `~/.metro`: a write outside the repo is refused. Docker is in there "
+        "read-only: `docker ps`, `logs`, `inspect`, `images` pass through a gate, and `run`, `exec`, `build`, "
+        "`compose up` are refused — those are `!host docker …`. `host: true` (or a `!host ` prefix) runs any "
+        "command on the host instead, for what only the host has (a system tool, a change to the daemon); it "
+        "asks the user every time."
     )
     input_schema = schema(
         {
@@ -196,11 +199,14 @@ class Bash:
             return ON_HOST
         if args.get("host") or host_command(command)[1]:
             return f"{ON_HOST} (`!host` / `host: true`: the user is asked first, every time)"
-        plan = sandbox_mod.plan(command, ctx.root, self.sandbox, image_ready=self._image_ready)
+        plan = sandbox_mod.plan(command, ctx.root, self.sandbox, image_ready=self._image_ready, image_gate=self._image_gate)
         if plan.why is not None:
             return f"{ON_HOST} ({plan.why})"
         self._image_ready = True
+        self._image_gate = plan.image_gate if plan.image_gate is not None else self._image_gate
         reaches = "the working directory and `/tmp` to write, `~/.metro` read-only"
+        if plan.docker:
+            reaches += ", and the docker daemon's read-only side (ps, logs, inspect, images)"
         if self.sandbox.extra_volumes:
             reaches += " and the extra volumes its settings declare"
         network = "the network on (this project's setting)" if self.sandbox.network else "the network off"
@@ -210,6 +216,7 @@ class Bash:
         self.check = check  # the project's check command (`config.project_check`): a run of it is recorded as one
         self.sandbox = sandbox  # None: no sandbox configured (the tests', `--no-sandbox`); else the settings in force
         self._image_ready: bool | None = None  # asked of the daemon once a process: a missing image does not cost a call
+        self._image_gate: bool | None = None  # …and whether that image carries the docker gate (its label)
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         command = str(args["command"])
@@ -225,10 +232,11 @@ class Bash:
         if self.sandbox is not None and not on_host and not args.get("host"):
             # the sandbox: one throwaway container a call (`metro.sandbox`). A plan that falls back to the
             # host says why — once a session: the user's to act on (`metro sandbox build` / `warm`), never the model's.
-            plan = sandbox_mod.plan(command, ctx.root, self.sandbox, image_ready=self._image_ready)
+            plan = sandbox_mod.plan(command, ctx.root, self.sandbox, image_ready=self._image_ready, image_gate=self._image_gate)
             if plan.why is None:
                 argv, cwd = plan.argv, None
                 self._image_ready = True
+                self._image_gate = plan.image_gate if plan.image_gate is not None else self._image_gate
                 note = "sandboxed"
             elif plan.why not in _said:
                 _said.add(plan.why)

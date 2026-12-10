@@ -3567,5 +3567,36 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - broke: nothing.
 - next: the headless chat's yolo shortcut (`telegram_ui._permission`: under `yolo` it sets the future
   True) lets through exactly the calls that ask in every mode — found, not changed (asked); the docker
-  proxy in the sandbox, design first.
+  proxy in the sandbox — done the same day, the entry below.
+
+## 2026-12-10 — the docker gate in the sandbox
+- did: the user's item 2 from the night before ("a filtered proxy that allows logs/ps but not run"), on
+  "then proceed with docker proxy" and the menu's "On by default". `docker/sandbox/relay.py` in the image
+  beside the docker CLI and its compose plugin (`docker:29-cli`, +63 MB); `sandbox.plan` starts a call as
+  root for one act when a daemon's socket is there (`--cap-drop ALL`, SETUID/SETGID/KILL,
+  `no-new-privileges`), mounts the socket at `/run/gate`, and `relay.py` is PID 1: it makes the gate's
+  directory its own, serves `/run/metro-docker/proxy.sock`, drops to the user's uid for the command.
+  `[sandbox] docker = "read" | "off"` (read by default; a project's typo is off; the user's own table is
+  checked at load), a `docker` row in `metro sandbox status`, the image's `metro.sandbox.gate` label so an
+  image built before the gate leaves the daemon out, the classifier's line naming the daemon's read-only
+  side. Tests: 39 over a fake daemon (the recorded reads, every change refused at its first request, a POST
+  queued behind a GET, an upgrade, a body on a GET, a follow cut by the client), the plan's argv, and one
+  against the real daemon.
+- learned: **two probes, and the second found the design's one hidden fact.** The first measured the socket
+  (`srw-rw---- root root` inside: the user's uid is refused, root gets through), the CLI's requests, the
+  caps, +5 ms — and every forwarded request came back 500. The relay half-closed the upstream after the
+  head; Docker Desktop's own socket proxy reads that FIN as a client gone. The second tried three ways:
+  half-close → 500; keep-alive → the daemon never closes (a timeout); `Connection: close` → everything
+  passes. **The HTTP detail is the design**: one request a connection holds on both sides only with `close`.
+  **The self-test caught my relay before Docker did**: the request line's trailing `HTTP/1.1` stayed on the
+  path, and `_ping` was refused. **A hang with no output**: the harness left its relay child alive holding
+  the pipes after a crash — a failed run must kill its children. **A cache must hold what it asked**:
+  `_image_gate` first remembered "no gate" from a call made when there was no socket; a test with a socket
+  later in the same process caught it — the Plan now hands back the answer it asked for, and nothing else
+  is cached. **An upgrade path is part of the feature**: the plan would have handed every call to a wrapper
+  the old image does not have — every sandboxed command dead after a pull; the label and the first line's
+  "its image predates the docker gate" close that.
+- broke: nothing.
+- next: `docker compose up` (the daemon's rebuild) stays `!host` — the user's old unasked grant for compose
+  is not restored by this; the headless chat's yolo shortcut (above) is still an open question.
 

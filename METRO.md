@@ -429,8 +429,18 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   read-only (`metro sandbox warm`; the host's is byte-identical after). The cost is honest: `uv sync` is a
   host operation — and the plan's env says so to `uv` (`UV_NO_SYNC=1`) and puts a `src/` on the path
   (`PYTHONPATH`; the project is not installed in the sandbox venv), so a project's check runs inside: this
-  suite does, 41 s with its pty scenarios, its six Docker tests skipped (no daemon in there). `docker` is not
-  in the container (the socket would undo the sandbox). The way out:
+  suite does, 41 s with its pty scenarios, its six Docker tests skipped (no daemon in there). **Docker is in
+  there read-only, behind a gate** (`docker/sandbox/relay.py`, 2026-12-10, two probes; the user: "On by
+  default"): the sandbox is `--network none`, so the gate lives in the call's own container — it starts as root
+  for one act (`--cap-drop ALL`, `SETUID`/`SETGID`/`KILL`, `no-new-privileges`), the daemon's socket mounted
+  at `/run/gate` in a directory root makes its own, the gate on `/run/metro-docker/proxy.sock`; it drops to
+  the user's uid, no groups, for the command, with `DOCKER_HOST` on the gate. `GET`/`HEAD` on the paths the
+  read-only commands were recorded sending (`ps`, `logs`, `inspect`, `images`, `info`, `version`, `network
+  ls`, `volume ls`, `system df`, `compose ps`/`logs`) pass; every change is a 403 naming `!host docker …`.
+  One request a connection, and nothing of the client's but the request head reaches the daemon — rewritten
+  to `Connection: close`: Docker Desktop's socket answers 500 to a half-close and never closes a keep-alive.
+  +5 ms a call. `[sandbox] docker = "off"`; an image built before the gate (no `metro.sandbox.gate` label)
+  leaves the daemon out and says so at the session's start. The way out:
   `!host command`, `Bash(host=True)`, `--no-sandbox`, `[sandbox] enabled = false`; a missing image or
   venv falls back to the host and says why once a session (never the model's to act on). **The
   classifier's prompt says where each command runs** (`Bash.runs_where`, read by `tools.runs_where`):
@@ -443,7 +453,9 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   read-only, under any grant — not an `a` (a `!host` line is no plain command for the prefix rules), not
   `allow_bash`, not even `allow_tools` (`Bash`'s decisions are its command's). No test starts
   a container: `METRO_NO_SANDBOX=1` (conftest's autouse fixture, inherited by the pty child), lifted in
-  `test_sandbox.py` alone. `Write`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`) and
+  `test_sandbox.py` alone. The gate's HTTP rule is tested without Docker (`test_docker_relay.py`: a fake
+  daemon, and the shapes a hostile client could send — a POST queued behind a GET, an upgrade, a body on a
+  GET, a follow cut by the client). `Write`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`) and
   the hunks' line ranges — the model wrote the text; the hunks (`_changed`, cut at
   `MAX_DIFF_LINES`) ride `ToolOutput.summary`/`.diff` to the frontends and the record, never the
   wire. `Update` takes one pair or `edits: [{old_string, new_string}, …]` — every change to a file

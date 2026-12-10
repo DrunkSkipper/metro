@@ -523,6 +523,8 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         table = data["sandbox"]
         if not isinstance(table, dict):
             raise ConfigError("[sandbox] must be a table")
+        if table.get("docker", "read") not in ("read", "off"):
+            raise ConfigError("[sandbox] docker must be `read` (the daemon behind the gate) or `off`")
         cfg = replace(cfg, sandbox={**cfg.sandbox, **table})
     providers = dict(cfg.providers)
     for name, pdata in (data.get("providers") or {}).items():

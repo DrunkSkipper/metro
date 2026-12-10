@@ -18,8 +18,12 @@ What the proof taught, and the rules it left (measured, each one):
 - **`UV_NO_SYNC=1`, `PYTHONPATH=<repo>/src`**: the venv over `.venv` is read-only, so a sync can only
   fail — `make check` inside died at `uv run` on 2026-12-10 — and the project is not installed in the
   sandbox venv, so its sources are the path's.
-- **`docker` is not in the container**: with the socket mounted a command could run a container of its
-  own with the home directory in it — the sandbox undone. Daemon commands are the host's.
+- **`docker` is in the container, read-only, behind a gate** (`relay.py`, 2026-12-10): with the daemon's
+  socket mounted as it is, a command could run a container of its own with the home directory in it — the
+  sandbox undone. So a call starts as root for one act: the gate makes the socket's directory its own alone,
+  opens a proxy that passes `GET` on the read-only paths and drops to the user's uid for the command.
+  `ps`, `logs`, `inspect`, `images` work; `run`, `exec`, `build`, `compose up` are the host's (`!host docker
+  …`). Costs 5 ms a call; `[sandbox] docker = "off"` leaves the socket out altogether.
 - a call costs 0.15 to 0.5 s off the local image (`--rm`, nothing kept).
 
 Settings (`[sandbox]` in `~/.metro/config.toml`, a project's `.metro/settings.json` may override): `image`,
@@ -38,11 +42,28 @@ from pathlib import Path
 from typing import Any
 
 DEFAULT_IMAGE = "metro-sandbox:latest"
-DOCKERFILE = Path(__file__).resolve().parents[3] / "docker" / "sandbox" / "Dockerfile"
+DOCKERFILE = (
+    Path(__file__).resolve().parents[2] / "docker" / "sandbox" / "Dockerfile"
+)  # the checkout's; `parents[3]` until 2026-12-10 looked one too high, and the build raised
 HOME_CACHE = Path.home() / ".cache" / "metro-sandbox"
 SANDBOX_HOME = Path("/home/metro")  # HOME inside the container: never the user's path — `~/.ssh` and the rest are not so much as named
 BUILD_TIMEOUT = 900.0
 WARM_TIMEOUT = 900.0
+GATE_DIR = "/run/gate"  # the daemon's socket is mounted here; the gate makes the directory root's alone
+PROXY_SOCK = "/run/metro-docker/proxy.sock"  # what the command's `DOCKER_HOST` names
+RELAY = "/opt/metro-sandbox/relay.py"  # in the image, beside the docker CLI
+WRAP_CAPS = (
+    "--cap-drop",
+    "ALL",
+    "--cap-add",
+    "SETUID",
+    "--cap-add",
+    "SETGID",
+    "--cap-add",
+    "KILL",
+    "--security-opt",
+    "no-new-privileges",
+)  # all the gate's root needs: to drop, and to stop the command (measured, the probe of 2026-12-10)
 
 
 def slug(path: Path) -> str:
@@ -58,6 +79,7 @@ class SandboxSettings:
     extra_volumes: list[str] = field(default_factory=list)  # `host:container[:ro]`
     packages: list[str] = field(default_factory=list)  # apt packages for `metro sandbox build`
     shell: str = "/bin/bash"  # the image's; the host's zsh is not in it
+    docker: str = "read"  # `read`: the daemon behind the gate; `off`: no socket in the container at all
 
 
 def _from_mapping(data: dict | None) -> SandboxSettings:
@@ -70,6 +92,7 @@ def _from_mapping(data: dict | None) -> SandboxSettings:
         extra_volumes=[str(v) for v in vols],
         packages=[str(p) for p in (data.get("packages") or [])],
         shell=str(data.get("shell") or "/bin/bash"),
+        docker="read" if data.get("docker", "read") == "read" else "off",  # a project's typo fails closed
     )
 
 
@@ -77,7 +100,7 @@ def settings_of(user: dict | None, project: dict | None) -> SandboxSettings:
     """The project's table over the user's, key by key (a list replaces, never appends)."""
     base = _from_mapping(user)
     over = _from_mapping(project)
-    for name in ("image", "enabled", "network", "extra_volumes", "packages", "shell"):
+    for name in ("image", "enabled", "network", "extra_volumes", "packages", "shell", "docker"):
         src = project or {}
         if name in src:
             setattr(base, name, getattr(over, name))
@@ -90,6 +113,20 @@ def venv_dir(root: Path) -> Path:
 
 def cache_dir() -> Path:
     return HOME_CACHE / "uv-cache"
+
+
+def docker_socket() -> str | None:
+    """The daemon's socket the gate is mounted from: `DOCKER_HOST` when it names a unix socket, else Docker
+    Desktop's (`~/.docker/run/docker.sock`), else the system's. None when there is none to mount — no daemon
+    here, or a tcp/ssh endpoint (`DOCKER_HOST=tcp://…`, a non-default `docker context`): then the sandbox's
+    `docker` has nothing to ask, and `metro sandbox status` says so."""
+    explicit = os.environ.get("DOCKER_HOST", "")
+    if explicit:
+        return explicit[len("unix://") :] if explicit.startswith("unix://") else None
+    for path in (Path.home() / ".docker" / "run" / "docker.sock", Path("/var/run/docker.sock")):
+        if path.exists():
+            return str(path)
+    return None
 
 
 def docker_available() -> str | None:
@@ -111,6 +148,29 @@ def image_exists(image: str) -> bool:
     except (FileNotFoundError, subprocess.TimeoutExpired):
         return False
     return p.returncode == 0
+
+
+def image_has_gate(image: str) -> bool:
+    """Does the image carry the docker gate (`relay.py`, the CLI)? An image built before 2026-12-10 does
+    not: the plan then leaves the daemon out rather than start a wrapper that is not there, and the session's
+    first line and `metro sandbox status` say to build again."""
+    try:
+        p = subprocess.run(
+            [
+                "docker",
+                "image",
+                "inspect",
+                "--format",
+                '{{index .Config.Labels "metro.sandbox.gate"}}',
+                image,
+            ],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return False
+    return p.returncode == 0 and p.stdout.strip() == "1"
 
 
 def build(settings: SandboxSettings, *, log: Any = print) -> int:
@@ -219,12 +279,15 @@ class Plan:
 
     argv: list[str] = field(default_factory=list)
     why: str | None = None
+    docker: bool = False  # the daemon is mounted behind the gate: the container starts as root and drops
+    image_gate: bool | None = None  # what was asked of the daemon about the image's gate, when it was asked (a cache for the caller)
 
 
-def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bool | None = None) -> Plan:
+def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bool | None = None, image_gate: bool | None = None) -> Plan:
     """The `docker run …` argv for a command, or a fallback to the host with the reason. A missing image
     is not an error to the model (it cannot build it): the call says so, once, and runs on the host as
-    before — the note is the user's to act on."""
+    before — the note is the user's to act on. With the daemon's socket and `[sandbox] docker = "read"`,
+    the container starts as the gate's root (`relay.py` is PID 1) and the command is its child."""
     if not settings.enabled:
         return Plan(why="the sandbox is off for this project")
     if not (image_ready if image_ready is not None else image_exists(settings.image)):
@@ -233,12 +296,18 @@ def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bo
     venv, cache = venv_dir(root), cache_dir()
     if not (venv / "pyvenv.cfg").is_file():
         return Plan(why="the sandbox venv is not warmed — `metro sandbox warm`")
+    socket = docker_socket() if settings.docker == "read" else None
+    asked: bool | None = None  # `image_gate` given: not asked; else asked once here and handed back for the caller's cache
+    if socket and not (image_gate if image_gate is not None else (asked := image_has_gate(settings.image))):
+        socket = None  # an image built before the gate has no wrapper to start: the daemon is left out
     mounts = [
         f"{root}:{root}",  # the repository, at its own path: paths in output are the host's
         f"{venv}:{root / '.venv'}:ro",  # the rule: the project's venv is never exposed to the container
         f"{cache}:/uv-cache",
         f"{Path.home() / '.metro'}:{SANDBOX_HOME / '.metro'}:ro",  # sessions, config, to read: its settings hold the hooks
     ]
+    if socket:
+        mounts.append(f"{socket}:{GATE_DIR}/docker.sock")  # behind the gate: root alone can enter its directory
     mounts += settings.extra_volumes
     argv = [
         "docker",
@@ -247,10 +316,12 @@ def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bo
         "--network",
         "default" if settings.network else "none",
         "--user",
-        f"{uid}:{gid}",
+        "0:0" if socket else f"{uid}:{gid}",  # the gate's root: it drops to the user before the command runs
+        *(WRAP_CAPS if socket else []),
         "--read-only",
         "--tmpfs",
         "/tmp:rw,size=1g,mode=1777",
+        *(["--tmpfs", "/run:rw,size=16m,mode=755"] if socket else []),  # the gate's own directories
         "--tmpfs",
         f"{SANDBOX_HOME}:rw,size=64m,uid={uid},gid={gid}",  # HOME of its own: the user's path is never named in here
         "-w",
@@ -275,8 +346,32 @@ def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bo
     ]
     for m in mounts:
         argv += ["-v", m]
+    if socket:
+        # the gate is PID 1 (`relay.py`): root, it serves the proxy and waits; the command is its child, the
+        # user's own uid with `DOCKER_HOST` on the proxy
+        return Plan(
+            [
+                *argv,
+                "--entrypoint",
+                "python3",
+                settings.image,
+                RELAY,
+                "filter",
+                f"{GATE_DIR}/docker.sock",
+                GATE_DIR,
+                PROXY_SOCK,
+                str(uid),
+                str(gid),
+                "--",
+                settings.shell,
+                "-c",
+                command,
+            ],
+            docker=True,
+            image_gate=asked,
+        )
     argv += ["--entrypoint", settings.shell, settings.image, "-c", command]
-    return Plan(argv=argv)
+    return Plan(argv=argv, image_gate=asked)
 
 
 def status(settings: SandboxSettings, root: Path) -> list[tuple[str, str, str]]:
@@ -292,6 +387,15 @@ def status(settings: SandboxSettings, root: Path) -> list[tuple[str, str, str]]:
     rows.append(
         ("settings", "info", f"enabled={settings.enabled} · network={settings.network} · extra volumes {len(settings.extra_volumes)}")
     )
+    if settings.docker != "read":
+        row = ("docker", "off", "[sandbox] docker is off")
+    elif not docker_socket():
+        row = ("docker", "off", "no daemon socket to mount (DOCKER_HOST, ~/.docker/run/docker.sock, /var/run/docker.sock)")
+    elif not image_has_gate(settings.image):
+        row = ("docker", "off", "the image predates the docker gate — `metro sandbox build`")
+    else:
+        row = ("docker", "read", "read-only through the gate (ps, logs, inspect, images); `run` and the rest are the host's")
+    rows.append(row)
     return rows
 
 
@@ -306,7 +410,10 @@ def startup_note(settings: SandboxSettings | None) -> str | None:
         return f"Bash runs on the host: {why}"
     if not image_exists(settings.image):
         return f"Bash runs on the host until `metro sandbox build` ({settings.image})"
-    return f"Bash runs in the sandbox ({settings.image}{', network on' if settings.network else ', network off'})"
+    where = f"Bash runs in the sandbox ({settings.image}{', network on' if settings.network else ', network off'})"
+    if settings.docker == "read" and docker_socket() and not image_has_gate(settings.image):
+        return f"{where} — its image predates the docker gate: `metro sandbox build`"
+    return where
 
 
 __all__ = [
@@ -316,7 +423,9 @@ __all__ = [
     "build",
     "cache_dir",
     "docker_available",
+    "docker_socket",
     "image_exists",
+    "image_has_gate",
     "plan",
     "settings_of",
     "slug",
