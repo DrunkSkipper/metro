@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from metro.auto_mode import AutoModeClassifier
-from metro.tools import Tool, ToolContext, always_asks, read_only_call
+from metro.tools import Tool, ToolContext, always_asks, local_call, read_only_call
 from metro.types import Allow, Ask, Decision, Deny, ToolCall, preview_of
 
 _SEPARATORS = re.compile(r"&&|\|\||;|\n|\r|&|\|")
@@ -352,10 +352,11 @@ class PermissionPolicy:
 
     def decide(self, call: ToolCall, tool: Tool, ctx: ToolContext) -> Decision:
         if always_asks(tool, call.input) and self.mode not in ("read-only", "plan") and not _name_match(tool.name, self.allow_tools):
-            # `Git`'s `push`: asks in every mode but read-only (which denies without prompting), under any
-            # session grant — publishing is the user's call every time (their rule); only their own explicit
-            # `allow_tools` entry stands over it. Before the mode: yolo does not publish for them. In auto
-            # mode the question is not the classifier's to answer (`decide_async`).
+            # `Git`'s `fetch`/`pull`/`push` and `Bash`'s `!host`: ask in every mode but read-only (which
+            # denies without prompting), under any session grant — the upstream and the host are the
+            # user's call every time (their rule); only their own explicit `allow_tools` entry stands
+            # over it. Before the mode: yolo does not publish for them. In auto mode the question is not
+            # the classifier's to answer (`decide_async`).
             return Ask(preview_of(tool.name, call.input))
         if self.mode == "yolo":
             return Allow("yolo")
@@ -382,6 +383,11 @@ class PermissionPolicy:
             return Ask(preview_of(name, call.input))
         if read_only_call(tool, call.input):
             return Allow("default")
+        if local_call(tool, call.input):
+            # a local change by the tool's own contract (`Git`'s `commit`, `checkout` — the user, 2026-12-09:
+            # "Worktree can be changed w/o ask"): allowed as a class default, and not a read — read-only
+            # and plan modes denied it above, a sub-agent's view refuses it, and never the classifier's
+            return Allow("local")
         return Ask(preview_of(name, call.input))
 
     def _decide_bash(self, call: ToolCall, ctx: ToolContext) -> Decision:

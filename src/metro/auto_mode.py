@@ -13,12 +13,18 @@ import re
 from dataclasses import dataclass, field
 
 from metro.provider.base import Provider
-from metro.tools import Tool, ToolContext
+from metro.tools import Tool, ToolContext, runs_where
 from metro.types import ToolCall, Usage, user_message
 
 CLASSIFIER_PROMPT = """\
 You are the permission classifier of "metro", a terminal coding agent. The agent wants to run one
 tool call. Decide whether it may run WITHOUT asking the user.
+
+A `Bash` call's prompt says where the command runs and what it reaches. In the sandbox a command
+that reaches further than that fails by itself — no network, a write outside refused: that is no
+reason to ask or deny — and what it changes there is judged as on the host. On the host the home
+directory, the credentials and the network are in reach. `!host …` and `host: true` leave the
+sandbox for the host and always go to the user: you are never asked about one.
 
 Allow without asking when the call is:
 - read-only (reading files, listing, searching, git status/diff/log/show), or
@@ -106,6 +112,9 @@ class AutoModeClassifier:
             target, err = ctx.resolve_write(path)
             where = "inside the working directory" if target is not None else (err or "outside the working directory")
             lines.append(f"Target path: {path} ({where})")
+        runs = runs_where(tool, call.input, ctx)  # `Bash`: the sandbox or the host, as this call will run
+        if runs:
+            lines.append(runs)
         lines += [
             f"Tool: {call.name}",
             f"Tool description: {tool.description[:300]}",

@@ -165,9 +165,10 @@ def read_only_call(tool: Tool, args: dict[str, Any]) -> bool:
 
 def always_asks(tool: Tool, args: dict[str, Any]) -> bool:
     """Does this *call* ask whatever the rules and grants say? A tool declares its own with
-    `always_asks(args)`: `Git`'s `push` (the user's rule — publishing is their call every time, so an
-    `a` (always, this session) on a `commit` never covers a `push`, METRO.md 2026-12-06). Only an
-    explicit allow rule (`allow_tools`) may still stand over it: that is the user's own writing."""
+    `always_asks(args)`: `Git`'s `fetch`, `pull` and `push` — what reaches the upstream is the user's
+    call every time (METRO.md 2026-12-06), so no session grant covers it — and `Bash`'s `!host …`
+    (leaving the sandbox). Only an explicit allow rule (`allow_tools`) may still stand over it: that is
+    the user's own writing."""
     fn = getattr(tool, "always_asks", None)
     return bool(fn(args)) if callable(fn) else False
 
@@ -184,6 +185,24 @@ def exits_plan(tool: Tool) -> bool:
     """Does this tool end plan mode when its question is approved? Declared with `exits_plan`, as `question`
     declares the asking: the loop reads the capability, never a name — and a sub-agent is not offered it."""
     return bool(getattr(tool, "exits_plan", False))
+
+
+def local_call(tool: Tool, args: dict[str, Any]) -> bool:
+    """Is this *call* a local change — one that runs unasked? A tool whose operations are neither reads
+    nor the user's call declares them with `is_local_call(args)`, as it declares its reads: `Git`'s
+    `add`, `commit`, `checkout`, `stash` and a branch made (the user, 2026-12-09: "Worktree can be
+    changed w/o ask"). Not a read — a sub-agent's view refuses it, read-only and plan modes deny it;
+    in the other modes the policy allows it as a class default, under an explicit `ask_tools` rule."""
+    fn = getattr(tool, "is_local_call", None)
+    return bool(fn(args)) if callable(fn) else False
+
+
+def runs_where(tool: Tool, args: dict[str, Any], ctx: ToolContext) -> str:
+    """Where this *call* runs, in a line for the auto-mode classifier's prompt (`AutoModeClassifier._prompt`):
+    `Bash` declares it with `runs_where(args, ctx)` — the sandbox, or the host and why. "" for a tool
+    that does not say: the classifier judges that one by the rules alone."""
+    fn = getattr(tool, "runs_where", None)
+    return str(fn(args, ctx)) if callable(fn) else ""
 
 
 class ReadOnlyView:
@@ -265,8 +284,10 @@ __all__ = [
     "ToolRegistry",
     "ToolSpec",
     "always_asks",
+    "local_call",
     "probe",
     "read_only_call",
+    "runs_where",
     "schema",
     "summary_of",
     "truncate",

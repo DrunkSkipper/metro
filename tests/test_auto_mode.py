@@ -176,6 +176,54 @@ def test_the_classifier_prompt_says_a_push_is_ask_and_deny_is_never_a_question()
     assert "git push, with or without --force" in ask_block and "publishing is the" in ask_block
 
 
+def test_the_classifier_prompt_knows_where_a_command_runs() -> None:
+    """The recorded verdicts of 2026-12-09: 48 on `!host` calls in one session, 41 of them allowed —
+    "read-only inspection", "local docker benchmark" — with the home directory and the daemon in reach;
+    the classifier judged the line alone (the user: "Auto check does not understand commands with !host
+    prefix. Its prompt should accommodate it"). Such a call is the user's question now (`Bash.always_asks`)
+    and never the classifier's; the prompt says what the prefix is, and that each call's own prompt says
+    where the command runs."""
+    intro = CLASSIFIER_PROMPT[: CLASSIFIER_PROMPT.index("Allow without asking")]
+    assert "`!host …` and `host: true` leave" in intro and "always go to the user" in intro
+    assert "prompt says where the command runs" in intro and "fails by itself" in intro
+
+
+def test_the_prompt_says_where_this_command_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A `Bash` call's prompt carries one line from the tool — where *this* command will run, read from
+    the plan and never assumed: a contained command may be allowed for what it reaches, and one that
+    falls back to the host (no image, no warmed venv) may not be told contained."""
+    from metro import sandbox as mod
+    from metro.sandbox import SandboxSettings
+
+    ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+    look = ToolCall("1", "Bash", {"command": "ls"})
+    host_line = "Runs on the host, outside the sandbox: the home directory, the credentials and the network are in reach"
+    plain = AutoModeClassifier._prompt(look, Bash(), ctx, "")  # no sandbox: the tests', `--no-sandbox`
+    assert host_line in plain and "Runs in the sandbox" not in plain
+    monkeypatch.setattr(mod, "image_exists", lambda image: True)
+    monkeypatch.setattr(mod, "venv_dir", lambda root: tmp_path / "nowhere")  # not warmed: the plan falls back
+    fell = AutoModeClassifier._prompt(look, Bash(sandbox=SandboxSettings()), ctx, "")
+    assert f"{host_line} (the sandbox venv is not warmed — `metro sandbox warm`)" in fell
+    (tmp_path / "nowhere").mkdir()
+    (tmp_path / "nowhere" / "pyvenv.cfg").write_text("home = /the/sandbox/python\n")
+    sandboxed = Bash(sandbox=SandboxSettings())
+    line = "Runs in the sandbox: a container reaching the working directory, `~/.metro` and `/tmp`, the network off"
+    line += " — a write anywhere else is refused"
+    assert line in AutoModeClassifier._prompt(look, sandboxed, ctx, "")
+    assert sandboxed._image_ready is True  # asked of the daemon once: the next look costs no call
+    monkeypatch.setattr(mod, "image_exists", lambda image: False)  # would fall back now — but it is known ready
+    assert line in AutoModeClassifier._prompt(look, sandboxed, ctx, "")
+    wide = Bash(sandbox=SandboxSettings(network=True, extra_volumes=["/a:/b:ro"]))
+    wide._image_ready = True  # as a first sandboxed call leaves it
+    wider = AutoModeClassifier._prompt(look, wide, ctx, "")
+    assert "the extra volumes its settings declare" in wider and "the network on (this project's setting)" in wider
+    leaving = f"{host_line} (`!host` / `host: true`: the user is asked first, every time)"
+    assert leaving in AutoModeClassifier._prompt(ToolCall("2", "Bash", {"command": "!host ls"}), wide, ctx, "")
+    assert leaving in AutoModeClassifier._prompt(ToolCall("3", "Bash", {"command": "ls", "host": True}), wide, ctx, "")
+    quiet = AutoModeClassifier._prompt(ToolCall("4", "Read", {"path": "x"}), ReadFile(), ctx, "")
+    assert host_line not in quiet and line not in quiet  # a tool that does not say: the rules alone
+
+
 async def test_a_git_push_under_auto_mode_is_never_the_classifier_s(tmp_path: Path) -> None:
     """`Git`'s `push` is `always_asks`: it asks in every mode but read-only. In auto mode the static
     rule's question goes to the user as it is — the classifier is not consulted, so it can neither deny

@@ -182,7 +182,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   ends with nothing on screen.
 - **Permissions are pure rules** (`permissions.py`): deny rules > allow rules > session grants
   > MCP trust > class default (`is_read_only` → allow, else ask — **per call** for a tool with mixed
-  operations, `read_only_call`; and a tool's `always_asks` — `Git`'s `push` — asks before any mode
+  operations, `read_only_call`; a tool's local changes — `Git`'s `commit`, `checkout` — run unasked,
+  `local_call`; and a tool's `always_asks` — `Git`'s `fetch`/`pull`/`push` — asks before any mode
   but read-only and over any session grant, an explicit `allow_tools` entry aside). The trust table is the specs'
   (`app.trust_of`: metro's `[mcp.servers.*]` and `mcp.json`'s `trust` alike — it read metro's table
   alone, so a `trust` in `mcp.json` was ignored; the user, 2026-12-04), seeded into the policy at
@@ -362,12 +363,18 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   wraps it) and lives in the README's log, not here. The tools are `Read`, `Write`, `Update`, `list_dir`,
   `glob`, `Grep`, `Bash`, `Git`, `Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode` (Claude Code's casing, so its hook matchers apply; the
   permission lists use the same names). **A tool's risk is per call** (`is_read_only_call(args)`,
-  `always_asks(args)`; `tools.read_only_call` / `tools.always_asks` are the one answer the policy, the
+  `is_local_call(args)`, `always_asks(args)`; `tools.read_only_call` / `local_call` / `always_asks` are
+  the one answer the policy, the
   loop's grouping and a sub-agent's `ReadOnlyView` share — never three readings of `is_read_only`
   drifting apart, 2026-12-06): `Git` (`tools/git.py`) is a fixed operation list, each a vetted argv
   (no flag string, no option, no shell from the model; `commit`'s message a parameter) — its reads are
-  free and parallel-safe, its writes ask, and `push` asks in every mode but read-only and under any
-  session grant. **A fork the user's taste decides is `Question`** (`tools/question.py`, 2026-12-07): a
+  free and parallel-safe, its local changes (`add`, `commit`, `checkout`, `stash`, a branch made) run
+  unasked (`is_local_call`, `Allow("local")`: the worktree is the agent's to change — the user,
+  2026-12-09; not a read: read-only and plan modes deny them, a sub-agent's view refuses them), and
+  `fetch`, `pull` and `push` ask in every mode but read-only and under any session grant (the user:
+  "Only git actions that can affect branch or upstream should be asked"). `checkout` is `git switch`:
+  its argument is a revision, a branch *or a path*, and `git checkout a.txt` restores a file — unasked
+  since 2026-12-09, it may not be a pathspec. **A fork the user's taste decides is `Question`** (`tools/question.py`, 2026-12-07): a
   read-only tool whose call the loop answers before anything else of the step runs — one at a time, in
   model order, by the capability the tool declares (`tools.asks_question`, as `is_read_only_call`; never
   by name) — and the answer is the call's result: an option's label or the typed text, an error when the
@@ -410,8 +417,14 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   read-only (`metro sandbox warm`; the host's is byte-identical after). The cost is honest: `uv sync` is a
   host operation. `docker` is not in the container (the socket would undo the sandbox). The way out:
   `!host command`, `Bash(host=True)`, `--no-sandbox`, `[sandbox] enabled = false`; a missing image or
-  venv falls back to the host and says why once a session (never the model's to act on). **Leaving the
-  sandbox asks the user every time** (`Bash.always_asks`, as `Git`'s `push`): in every mode but
+  venv falls back to the host and says why once a session (never the model's to act on). **The
+  classifier's prompt says where each command runs** (`Bash.runs_where`, read by `tools.runs_where`):
+  in the sandbox and what it reaches, or on the host and why — a plan that falls back is told so, never
+  assumed contained; `!host` is named in `CLASSIFIER_PROMPT` and never shown to it (2026-12-10: 48
+  recorded verdicts on `!host` lines in one session, 41 allowed as "read-only inspection" — it judged
+  the line alone; the user: "Auto check does not understand commands with !host prefix"). **Leaving the
+  sandbox asks the user every time** (`Bash.always_asks`, as `Git`'s `fetch`/`pull`/`push`): in every
+  mode but
   read-only, under any grant — not an `a` (a `!host` line is no plain command for the prefix rules), not
   `allow_bash`, not even `allow_tools` (`Bash`'s decisions are its command's). No test starts
   a container: `METRO_NO_SANDBOX=1` (conftest's autouse fixture, inherited by the pty child), lifted in

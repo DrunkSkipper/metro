@@ -11,7 +11,7 @@ from typing import Any
 
 from metro.config import Config
 from metro.permissions import PermissionPolicy
-from metro.tools import ReadOnlyView, ToolContext, read_only_call
+from metro.tools import ReadOnlyView, ToolContext, local_call, read_only_call
 from metro.tools.git import Git
 from metro.types import Allow, Ask, Deny, ToolCall
 
@@ -32,30 +32,56 @@ def run(git: Git, ctx: ToolContext, **args: Any):
     return asyncio.run(git.run(args, ctx))
 
 
-def test_status_is_free_and_the_rest_ask_per_call(tmp_path: Path) -> None:
+def test_reads_are_free_local_changes_run_unasked_and_the_upstream_asks(tmp_path: Path) -> None:
     """The measured point of the tool: `git status --short` was the most frequent shell command in a
     week (4,346 calls, 2026-12-06) and every one asked. The read operations are read-only per call —
-    unasked, and parallel-safe — and the writes ask; `push` asks whatever the mode (the user's rule)."""
+    unasked, and parallel-safe. The local changes run unasked too (the user, 2026-12-09: "Worktree can
+    be changed w/o ask") and are not reads: read-only and plan modes deny them, a sub-agent's view
+    refuses them. What reaches the upstream asks in every mode (the user: "Only git actions that can
+    affect branch or upstream should be asked")."""
     git, ctx = repo(tmp_path)
     policy = PermissionPolicy()
     for op in ("status", "diff", "log", "show"):
         call = ToolCall("c", "Git", {"operation": op})
         assert read_only_call(git, call.input) and isinstance(policy.decide(call, git, ctx), Allow)
-    assert not read_only_call(git, {"operation": "branch", "branch": "x"})  # a branch made is a write
     assert read_only_call(git, {"operation": "branch"})  # the list is a read
-    for op, extra in (("add", {}), ("commit", {"message": "m"}), ("checkout", {"branch": "x"}), ("fetch", {}), ("pull", {}), ("push", {})):
+    assert not read_only_call(git, {"operation": "branch", "branch": "x"})  # a branch made is a change
+    local = [("add", {}), ("commit", {"message": "m"}), ("checkout", {"branch": "x"}), ("stash", {}), ("branch", {"branch": "x"})]
+    for op, extra in local:
         call = ToolCall("c", "Git", {"operation": op, **extra})
-        assert not read_only_call(git, call.input), op
+        assert local_call(git, call.input), op
         decision = policy.decide(call, git, ctx)
-        assert isinstance(decision, Ask), op
+        assert isinstance(decision, Allow) and decision.source == "local", op
+    for mode in ("read-only", "plan"):
+        denied = PermissionPolicy(mode=mode).decide(ToolCall("c", "Git", {"operation": "commit", "message": "m"}), git, ctx)
+        assert isinstance(denied, Deny), mode
+    asked = PermissionPolicy(ask_tools=["Git"]).decide(ToolCall("c", "Git", {"operation": "commit", "message": "m"}), git, ctx)
+    assert isinstance(asked, Ask)  # the user's own rule stands over the class default
+    for op in ("fetch", "pull", "push"):
+        call = ToolCall("c", "Git", {"operation": op})
+        assert not read_only_call(git, call.input) and not local_call(git, call.input), op
+        assert isinstance(PermissionPolicy().decide(call, git, ctx), Ask), op
+        assert isinstance(PermissionPolicy(mode="yolo").decide(call, git, ctx), Ask), op
     assert isinstance(PermissionPolicy(mode="read-only").decide(ToolCall("c", "Git", {"operation": "push"}), git, ctx), Deny)
     assert isinstance(PermissionPolicy(mode="read-only").decide(ToolCall("c", "Git", {"operation": "status"}), git, ctx), Allow)
-    # `a` (always, this session) on a `commit` grants the tool by name — and `push` must ask still:
-    # the user's rule is that publishing is their call every time (METRO.md, 2026-12-06)
-    policy.session_grants.add("Git")
-    assert isinstance(policy.decide(ToolCall("c", "Git", {"operation": "commit", "message": "m"}), git, ctx), Allow)
-    push = policy.decide(ToolCall("c", "Git", {"operation": "push"}), git, ctx)
-    assert isinstance(push, Ask), "a session grant never covers `push`"
+
+
+def test_checkout_switches_branches_and_never_restores_paths(tmp_path: Path) -> None:
+    """`checkout` runs unasked since 2026-12-09, so its argument can no longer be a pathspec: `git
+    checkout a.txt` restores the file from the index — an uncommitted change gone, with nobody asked —
+    and `_REF` is a revision, a branch *or a path*. `git switch` takes a branch and nothing else: a
+    path is refused by git itself, and the change stays."""
+    git, ctx = repo(tmp_path)
+    assert git.build("checkout", {"branch": "feature"}) == (["switch", "feature"], "git switch <branch>")
+    before = (tmp_path / "a.txt").read_text()
+    out = run(git, ctx, operation="checkout", branch="a.txt")  # a tracked path
+    assert out.is_error and (tmp_path / "a.txt").read_text() == before, out.content
+    out = run(git, ctx, operation="checkout", branch=".")  # the pathspec for everything
+    assert out.is_error and (tmp_path / "a.txt").read_text() == before, out.content
+    out = run(git, ctx, operation="branch", branch="feature")
+    assert not out.is_error
+    out = run(git, ctx, operation="checkout", branch="feature")
+    assert not out.is_error and "feature" in run(git, ctx, operation="branch").content
 
 
 def test_the_operations_on_a_real_repository(tmp_path: Path) -> None:

@@ -3512,3 +3512,34 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   classifier still judges the *command*, not what the sandbox makes of it (a sandboxed write outside the
   repo is refused by the container, and asked of the user first: a double gate, safe but redundant).
 
+## 2026-12-10 — the classifier told where a command runs; `Git`'s local changes unasked
+- did: the user's two Telegram notes of the night before, both agreed in a menu and built in one turn.
+  (1) "Auto check does not understand commands with !host prefix. Its prompt should accommodate it":
+  `CLASSIFIER_PROMPT` says a `Bash` call's prompt tells where the command runs and what it reaches, that
+  reaching further fails by itself, and that `!host` / `host: true` always go to the user; each call's
+  prompt carries that line from the tool (`Bash.runs_where` through `tools.runs_where`), read from the
+  plan — the sandbox and what it reaches (the network, the extra volumes as configured), or the host
+  and why (no sandbox, `!host`, a plan that falls back). (2) "Only git actions that can affect branch or
+  upstream should be asked. Worktree can be changed w/o ask": `Git`'s third per-call class
+  `is_local_call` (`add`, `commit`, `checkout`, `stash`, a branch made → `Allow("local")`), `fetch` and
+  `pull` join `push` in `always_asks`, and `checkout` runs `git switch`.
+- learned: **read the verdicts before the prompt.** `notes/scratch/host_verdicts.py` over the session's
+  records: 48 verdicts on `!host` lines, 41 allowed — "read-only inspection", "local docker benchmark" —
+  with the home directory and the daemon in reach; 7 asked, one of them the `!host git add … commit`
+  the user objected to. The prompt never knew the prefix existed. **A line that is never assumed**: the
+  first design was a static paragraph ("a command runs in the sandbox"); a plan that falls back — the
+  image not built, the venv not warmed, `--no-sandbox` — runs on the host, and a classifier told
+  "contained" would have allowed an out-of-repo `rm` there. So the tool says, per call. **Unasking a
+  call exposes its argument**: `checkout` takes `_REF` — "a revision, a branch or a path" — and `git
+  checkout a.txt` restores the file from the index; asked, the user saw the path; unasked, it is a silent
+  revert. `git switch` takes a branch and nothing else (a path is refused by git). **The suite's world is
+  the host's**: in the container `make fast` fails at `uv run` (it tries to install the project into the
+  read-only venv); 727 tests pass with `UV_NO_SYNC=1 PYTHONPATH=src` and pytest's tmp off `/tmp` (there
+  `/tmp` is scratch ground and `scratch_paths` allows every `rm`), and 32 more want `/bin/zsh`, `afplay`,
+  `~/.zai_key`, the real `~` — so `make check` is a `!host` call, a question every time.
+- broke: nothing; a first cut of the new prompt test read "Runs on the host" for a tool whose readiness
+  it had just monkeypatched away — the test's order, not the code's.
+- next: `make fast` inside the sandbox needs two env vars in the plan (`UV_NO_SYNC=1`, `PYTHONPATH=<root>/src`)
+  — asked, not done; the `a` key is still offered on an `always_asks` question and grants nothing that
+  covers the next one; `~/.metro` is mounted read-write in the sandbox (settings, hooks), worth a look.
+

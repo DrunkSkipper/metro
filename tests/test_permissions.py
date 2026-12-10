@@ -415,20 +415,20 @@ def test_docker_s_read_only_queries_are_allowed_and_the_rest_of_docker_asks(tmp_
         assert not isinstance(decision, Allow), cmd
 
 
-def test_push_asks_in_every_mode_but_read_only_and_under_any_grant() -> None:
-    """`Git`'s `push` is the user's call every time (their rule, METRO.md 2026-12-06): an `a` (always,
-    this session) on a `commit` grants the tool by name and still leaves `push` asking — in yolo too.
-    `read-only` denies without prompting, as it does everything; an explicit `allow_tools` entry is
-    the user's own writing and stands ("tools.always_asks")."""
+def test_the_upstream_asks_in_every_mode_but_read_only_and_under_any_grant() -> None:
+    """`Git`'s `fetch`, `pull` and `push` are the user's call every time (their rules, METRO.md 2026-12-06
+    and 2026-12-09): an `a` (always, this session) on a `fetch` grants the tool by name and still leaves
+    the three asking — in yolo too. `read-only` denies without prompting, as it does everything; an
+    explicit `allow_tools` entry is the user's own writing and stands ("tools.always_asks")."""
     git = Git()
-    push = call("Git", operation="push")
     grant = PermissionPolicy()
-    grant.session_grants.add("Git")
-    assert isinstance(grant.decide(call("Git", operation="commit", message="m"), git, None), Allow)  # the grant covers the rest
-    assert isinstance(grant.decide(push, git, None), Ask)
-    assert isinstance(PermissionPolicy(mode="yolo").decide(push, git, None), Ask)
-    assert isinstance(PermissionPolicy(mode="read-only").decide(push, git, None), Deny)
-    assert isinstance(PermissionPolicy(allow_tools=["Git"]).decide(push, git, None), Allow)
+    grant.grant(call("Git", operation="fetch"))  # an `a` on a `fetch`: the tool by name, as live
+    for op in ("fetch", "pull", "push"):
+        asked = call("Git", operation=op)
+        assert isinstance(grant.decide(asked, git, None), Ask), op
+        assert isinstance(PermissionPolicy(mode="yolo").decide(asked, git, None), Ask), op
+        assert isinstance(PermissionPolicy(mode="read-only").decide(asked, git, None), Deny), op
+        assert isinstance(PermissionPolicy(allow_tools=["Git"]).decide(asked, git, None), Allow), op
     assert isinstance(
         PermissionPolicy(mode="yolo").decide(call("Git", operation="status"), git, None), Allow
     )  # yolo still yolo for the rest
@@ -457,23 +457,37 @@ def test_leaving_the_sandbox_asks_in_every_mode_but_read_only_and_under_any_gran
     )  # a leading prefix only
 
 
-async def test_a_push_is_never_denied_by_the_classifier_but_asks(tmp_path: Path) -> None:
-    """`Git`'s `push` is the user's call, every time: in auto mode the static rule's question goes to the
-    user as it is — the classifier is never asked, so it can neither allow nor deny it (2026-12-08: it
-    denied a push the user had just requested, with a reason worded as the question; the user: "git push
-    never denied, but asks"). A force-push is the same question. The rest of `Git` — `commit`, `checkout`
-    — is still the classifier's."""
+async def test_the_upstream_is_never_the_classifier_s_but_asks(tmp_path: Path) -> None:
+    """`Git`'s `fetch`, `pull` and `push` are the user's call, every time: in auto mode the static rule's
+    question goes to the user as it is — the classifier is never asked, so it can neither allow nor deny
+    it (2026-12-08: it denied a push the user had just requested, with a reason worded as the question;
+    the user: "git push never denied, but asks"). A force-push is the same question. The local changes
+    are not classified either: they run unasked (`Allow("local")`, the user, 2026-12-09)."""
     git = Git()
     ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])  # the classifier's prompt names the root
-    push = call("Git", operation="push")
-    force = call("Git", operation="push", force_with_lease=True)
-    commit = call("Git", operation="commit", message="m")
+    upstream = (
+        call("Git", operation="push"),
+        call("Git", operation="push", force_with_lease=True),
+        call("Git", operation="fetch"),
+        call("Git", operation="pull"),
+    )
     provider = _DenyingClassifier()
     p = PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS)
     p.auto = AutoModeClassifier(provider, "c")
-    for asked in (push, force):
+    for asked in upstream:
         verdict = await p.decide_async(asked, git, ctx, "commit, push, tag v0.1.0, push it")
         assert isinstance(verdict, Ask) and verdict.reason == "" and verdict.raw == "", asked.input
-    assert provider.requests == []  # the classifier was not consulted
-    assert isinstance(await p.decide_async(commit, git, ctx, "commit"), Deny)  # the rest is still classified
-    assert len(provider.requests) == 1
+    for local in ("add", "checkout", "stash", "commit"):
+        d = await p.decide_async(call("Git", operation=local, **({"message": "m"} if local == "commit" else {})), git, ctx, "commit")
+        assert isinstance(d, Allow) and d.source == "local", local
+    assert provider.requests == []  # nothing of `Git` is the classifier's any more
+
+
+async def test_a_shell_git_push_is_still_the_classifier_s(tmp_path: Path) -> None:
+    """The rule is the tool's: a `git push` typed as a shell command still reaches the classifier — the
+    model should use the tool, whose question is the designed one."""
+    provider = _DenyingClassifier()
+    p = PermissionPolicy(mode="auto", allow_bash=[])
+    p.auto = AutoModeClassifier(provider, "c")
+    d = await p.decide_async(call("Bash", command="git push origin main"), bash, ToolContext(root=tmp_path))
+    assert isinstance(d, Deny) and len(provider.requests) == 1

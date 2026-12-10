@@ -28,6 +28,7 @@ GRACE = 2.0
 CHECK_RE = re.compile(r"^(?:make\s+(?:check|test|lint|fast)|(?:uv run )?(?:python\s+-m\s+)?(?:pytest|ruff|py\.test))(?:\s|$)")
 HOST_PREFIX = re.compile(r"^!host\s+")  # the way out for one command: on the host, as before the sandbox
 _said: set[str] = set()  # the sandbox's fallback reasons, said once a session each
+ON_HOST = "Runs on the host, outside the sandbox: the home directory, the credentials and the network are in reach"
 
 
 def host_command(command: str) -> tuple[str, bool]:
@@ -179,6 +180,28 @@ class Bash:
         daemon in reach, and until now went through the classifier on the line alone, under any `a`
         grant. Leaving the container is the user's call every time."""
         return bool(args.get("host")) or host_command(str(args.get("command") or ""))[1]
+
+    def runs_where(self, args: dict[str, Any], ctx: ToolContext) -> str:
+        """The line the auto-mode classifier's prompt gets on where this command runs (`tools.runs_where`).
+        Read per call from what `run` will do, never assumed: a command told to be contained is allowed
+        more freely than one on the host — and a plan that falls back (no image, no warmed venv) does run
+        on the host. The recorded verdicts of 2026-12-09 allowed `!host` lines as "read-only inspection":
+        the classifier judged the line alone (the user: "Auto check does not understand commands with
+        !host prefix. Its prompt should accommodate it")."""
+        command = str(args.get("command") or "")
+        if self.sandbox is None:
+            return ON_HOST
+        if args.get("host") or host_command(command)[1]:
+            return f"{ON_HOST} (`!host` / `host: true`: the user is asked first, every time)"
+        plan = sandbox_mod.plan(command, ctx.root, self.sandbox, image_ready=self._image_ready)
+        if plan.why is not None:
+            return f"{ON_HOST} ({plan.why})"
+        self._image_ready = True
+        reaches = "the working directory, `~/.metro` and `/tmp`"
+        if self.sandbox.extra_volumes:
+            reaches += " and the extra volumes its settings declare"
+        network = "the network on (this project's setting)" if self.sandbox.network else "the network off"
+        return f"Runs in the sandbox: a container reaching {reaches}, {network} — a write anywhere else is refused"
 
     def __init__(self, check: str | None = None, sandbox: sandbox_mod.SandboxSettings | None = None) -> None:
         self.check = check  # the project's check command (`config.project_check`): a run of it is recorded as one

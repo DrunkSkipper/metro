@@ -7,11 +7,12 @@ command in a week of sessions (4,346 calls — 46 % of the 9,487 Bash calls that
 those read-only by subcommand, and every one asked, or spent a classifier call). Those are
 read-only *per call* (`is_read_only_call`) and run unasked, beside their siblings.
 
-The risk classes (`is_read_only_call` — the one the policy, the loop's grouping and the sub-agent's
-view share):
+The risk classes, each declared by the call (`is_read_only_call`, `is_local_call`, `always_asks` — the
+ones the policy, the loop's grouping and the sub-agent's view share):
   read     status, diff, log, show, branch (the list)  — free
-  write    add, commit, checkout, stash, fetch, pull    — ask as a write does
-  remote   push                                          — asks always, whatever the mode (the user's rule)
+  local    add, commit, checkout, stash, branch <name>  — run unasked: the worktree and the local
+           history are the agent's to change (the user, 2026-12-09)
+  remote   fetch, pull, push                             — ask always, whatever the mode
 A sub-agent gets the read operations alone (`ReadOnlyView`).
 """
 
@@ -35,8 +36,9 @@ _NAME = re.compile(r"^(?!-)[A-Za-z0-9._\-]{1,80}$")  # a remote's name
 _OWN_DIFF = ("--no-ext-diff", "--no-textconv")
 
 READ = frozenset({"status", "diff", "log", "show", "branch"})
-WRITE = frozenset({"add", "commit", "checkout", "stash", "fetch", "pull"})
-OPERATIONS = READ | WRITE | {"push"}
+LOCAL = frozenset({"add", "commit", "checkout", "stash", "branch"})  # `branch` with a name: one made
+REMOTE = frozenset({"fetch", "pull", "push"})
+OPERATIONS = READ | LOCAL | REMOTE
 
 
 def _ref(value: Any, what: str) -> str | None:
@@ -85,8 +87,9 @@ class Git:
     description = (
         "Git operations on the working directory's repository — a fixed operation with named "
         "arguments, never a raw git command line. `status`, `diff`, `log`, `show` and `branch` are "
-        "read-only and run without asking; `add`, `commit`, `checkout`, `stash`, `fetch` and `pull` "
-        "ask as a write does; `push` always asks. For anything outside this list use the `Bash` "
+        "read-only and run without asking; `add`, `commit`, `checkout`, `stash` and a branch made run "
+        "without asking too — they change the worktree and the local history only; `fetch`, `pull` and "
+        "`push` always ask: they reach the upstream. For anything outside this list use the `Bash` "
         "tool with a `git …` command."
     )
 
@@ -124,10 +127,19 @@ class Git:
         op = str(args.get("operation") or "")
         return op in READ and (op != "branch" or not args.get("branch"))
 
+    def is_local_call(self, args: dict[str, Any]) -> bool:
+        """A change to the worktree or the local history, which runs unasked (`PermissionPolicy.decide`):
+        the worktree can be changed without an ask (the user, 2026-12-09), and a branch made is one more
+        of those. Not a read — never a sub-agent's, and read-only mode denies it."""
+        op = str(args.get("operation") or "")
+        return op in LOCAL and (op != "branch" or bool(args.get("branch")))
+
     def always_asks(self, args: dict[str, Any]) -> bool:
-        """`push` asks in every mode and under any session grant: publishing is the user's call every
-        time (their rule, METRO.md 2026-12-06) — only an explicit `allow_tools` entry stands over it."""
-        return str(args.get("operation") or "") == "push"
+        """What can affect a branch or the upstream asks in every mode and under any session grant:
+        `push` (the user's rule, METRO.md 2026-12-06), and `fetch` and `pull` with it (the user,
+        2026-12-09: "Only git actions that can affect branch or upstream should be asked") — only their
+        own explicit `allow_tools` entry stands over it."""
+        return str(args.get("operation") or "") in REMOTE
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         try:
@@ -186,7 +198,9 @@ class Git:
         if op == "checkout":
             if not branch:
                 raise ValueError("Git: `checkout` needs a `branch`")
-            return ["checkout", branch], "git checkout <branch>"
+            # `switch`, never `checkout`: the argument is a revision, a branch *or a path* (`_REF`), and
+            # `git checkout a.txt` restores the file from the index — uncommitted work gone, unasked
+            return ["switch", branch], "git switch <branch>"
         if op == "stash":
             action = str(extra.get("action") or "list")
             if action not in ("list", "pop", "apply", "drop"):
