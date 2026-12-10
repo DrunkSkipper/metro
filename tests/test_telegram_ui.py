@@ -1141,6 +1141,57 @@ async def test_the_turn_s_end_kicks_the_inbox_off_a_heartbeat_in_flight() -> Non
         inbox.stop()
 
 
+async def test_a_heartbeat_the_daemon_never_answers_is_bounded_and_the_stack_reopened() -> None:
+    """2026-12-09, 23:50:26: a turn's heartbeat whose transport died silently never returned — no beat went
+    out again, the daemon aged the session past its TTL, and a message the user sent under the turn was
+    answered "its session is no longer live" 3 ms after arriving. The heartbeat is bounded as the idle
+    poll is: past the deadline the daemon is marked dead, the stack reopened, and the beat goes on."""
+    import asyncio
+
+    from metro.types import ToolOutput
+
+    class Gone:
+        """The first heartbeat's transport dies under it: that call never answers. The stack reopened, the
+        next call answers at once."""
+
+        def __init__(self) -> None:
+            self.dead: list[str] = []
+            self.beats = 0
+            self.connects = 0
+            self.gone = True
+
+        async def connect_all(self) -> list:
+            self.connects += 1
+            self.dead = []  # as the real manager: the dead stack dropped, a fresh one opened
+            self.gone = False
+            return []
+
+        def mark_dead(self, server: str, why: str = "") -> None:
+            if server not in self.dead:
+                self.dead.append(server)
+
+        async def call(self, server: str, tool: str, args: dict[str, Any]) -> ToolOutput:
+            if args.get("busy"):
+                self.beats += 1
+                if self.gone:
+                    await asyncio.sleep(3600)  # the dead transport: nothing comes back
+            return ToolOutput("[]")
+
+    daemon = Gone()
+    inbox = TelegramInbox(daemon, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: True, pulse_seconds=1)  # type: ignore[arg-type]
+    inbox.daemon_poll_cap_s = 0.2
+    inbox.poll_grace_s = 0.2
+    inbox.start()
+    try:
+        async with asyncio.timeout(5):
+            while daemon.beats < 2:  # noqa: ASYNC110  # the second beat only goes out once the first was abandoned
+                await asyncio.sleep(0.01)
+    finally:
+        inbox.stop()
+    assert daemon.connects == 1 and daemon.dead == []  # marked once, reopened once: the beat goes on
+    assert inbox.polls == 0  # a busy inbox beats, it never idle-polls
+
+
 async def test_an_inbox_parked_after_an_empty_poll_heartbeats_once_a_turn_starts() -> None:
     """The 2026-12-05 "No metro instance took a button press": the idle poll came back empty and the
     inbox parked on its wake event — `kick` had no caller, so for the rest of the process. A turn

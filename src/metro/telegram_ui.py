@@ -1088,7 +1088,10 @@ class TelegramInbox:
         `/sessions` and the typing indicator going — raced against `kick`: a turn that ends under it sends
         the loop to the idle poll at once, and the call in flight finishes on its own, its taps still handed
         over. Until 2026-12-05 the heartbeat returned at once and the inbox slept a pulse (30 s) between
-        them: a tap on the turn's ask waited up to 30 s."""
+        them: a tap on the turn's ask waited up to 30 s.
+        Bounded too, as the idle poll is (2026-12-09): a call whose transport died silently never returned,
+        the beat stopped, the daemon aged the session out and answered the chat "its session is no longer
+        live" while the turn ran on."""
         started = asyncio.get_running_loop().time()
         poll = asyncio.ensure_future(
             self.mcp.call(
@@ -1099,17 +1102,32 @@ class TelegramInbox:
         )
         self._poll = poll
         woken = asyncio.ensure_future(self._wake.wait())
+        # bounded as the idle poll is (2026-12-09, 23:50:26: a turn's heartbeat whose transport died
+        # silently never returned, the session's last beat aged past the daemon's TTL, the sweep answered
+        # the chat "its session is no longer live" in 3 ms — all while the turn ran on)
+        deadline = asyncio.get_running_loop().time() + max(self.pulse_seconds, self.daemon_poll_cap_s) + self.poll_grace_s
         try:
-            await asyncio.wait({poll, woken}, return_when=asyncio.FIRST_COMPLETED)
+            await asyncio.wait(
+                {poll, woken}, return_when=asyncio.FIRST_COMPLETED, timeout=max(0.0, deadline - asyncio.get_running_loop().time())
+            )
         except asyncio.CancelledError:
             poll.cancel()  # the inbox is stopped: the call goes with it
             raise
         finally:
             woken.cancel()
-            self._poll = None
         if not poll.done():
-            poll.add_done_callback(self._deliver_later)  # its taps are the ask's: handed over when it returns
+            if woken.done() and self._wake.is_set():
+                poll.add_done_callback(self._deliver_later)  # the turn ended under it: its taps handed over when it returns
+            else:
+                # past the deadline: the daemon went under the call and said nothing — marked dead, and
+                # the stack reopened here, before the next beat (the loop's `continue` would race ahead of
+                # its own dead-check at the top: 2026-12-09, the test caught it — two beats, zero reconnects)
+                poll.cancel()
+                self.mcp.mark_dead("telegram", "no answer to the heartbeat — reconnecting")
+                await self.mcp.connect_all()
+            self._poll = None
             return
+        self._poll = None
         out = poll.result()
         if out.is_error:
             raise RuntimeError(out.content)

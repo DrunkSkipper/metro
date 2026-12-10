@@ -2119,12 +2119,34 @@ class Repl:
         prompt is up and no turn runs under it; between prompts, or under a turn, it waits — the top of
         the loop dispatches it when no turn runs, `_turn_over` ends the prompt with it once the turn
         under way is over. Never queued behind an Enter: at an idle prompt it *is* the next turn; never
-        a second turn on one loop (2026-12-06)."""
+        a second turn on one loop (2026-12-06).
+
+        **A plain message under a running turn joins the turn**, as a typed prompt does (`inject`: with the
+        next tool results, marked `INJECTED_NOTE`) — not the turn after it. Until 2026-12-09 it waited
+        there (the pairing rule above, read too widely), and the user watched a 36-minute turn end before
+        the clarification reached the model. A `/command` or `! shell` still waits: nothing of them can be
+        injected. Its Telegram mark travels with it; its id is marked run, so a restart's successor is
+        not handed it again. A photo waits for the next turn with its caption, as before: the loop's
+        injection carries words, and a picture rides a turn's prompt."""
         if self.exiting:
+            return
+        if self._running() and text and not text.startswith(("/", "!")) and not (self.telegram and self.telegram.photos.get(text)):
+            marked = from_telegram(text)  # a prompt on the wire: it carries the mark
+            self._echo(telegram_echo(marked) or marked, self._injection_note())
+            self.rt.loop.inject(marked)
+            self._injected_raw[marked] = telegram_echo(marked) or marked
+            self._tg_ran_one(source)
             return
         self._telegram_taken.append(text)
         self._telegram_ids.append(source)
         self._telegram_end_prompt()
+
+    def _tg_ran_one(self, source: tuple[str, int] | None) -> None:
+        """One Telegram message ran (an injected one, outside any turn of its own): its id kept for the
+        restart's successor, as `_tg_ran` keeps the running turn's."""
+        if source is not None:
+            chat, mid = source
+            self._tg_run[chat] = max(self._tg_run.get(chat, 0), mid)
 
     def _telegram_record(self, rec: dict[str, Any]) -> None:
         """A message the inbox took, whole: its words are the next input, and its chat and message id go beside

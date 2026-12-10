@@ -434,6 +434,29 @@ def test_push_asks_in_every_mode_but_read_only_and_under_any_grant() -> None:
     )  # yolo still yolo for the rest
 
 
+def test_leaving_the_sandbox_asks_in_every_mode_but_read_only_and_under_any_grant() -> None:
+    """`!host command` and `host: true` run on the host — the home directory, the credentials, the daemon
+    in reach — and asked nobody: the classifier saw the line alone, under any `a` grant (2026-12-09, the
+    user: "Why is !host necessary?" — then "go with 1"). As `Git`'s `push`: the user's call every time."""
+    bash = Bash()
+    on_host = call("Bash", command="!host docker logs metro-telegram")
+    grant = PermissionPolicy()
+    grant.grant(call("Bash", command="ls"))  # an `a` on a Bash command grants its prefix (`always_prefix`), as live
+    assert isinstance(grant.decide(call("Bash", command="ls"), bash, None), Allow)  # the grant covers the rest
+    assert isinstance(grant.decide(on_host, bash, None), Ask)
+    assert isinstance(grant.decide(call("Bash", command="ls", host=True), bash, None), Ask)
+    assert isinstance(PermissionPolicy(mode="yolo").decide(on_host, bash, None), Ask)
+    assert isinstance(PermissionPolicy(mode="read-only").decide(on_host, bash, None), Deny)
+    # no grant covers leaving the sandbox: not an `a` (its prefix is the host command's, and a `!host`
+    # line is no plain command for the prefix rules), not `allow_bash`, not even `allow_tools` — `Bash`'s
+    # decisions are its command's, and a grant that named the tool would name every command in it
+    assert isinstance(PermissionPolicy(allow_bash=["docker"]).decide(on_host, bash, None), Ask)
+    assert isinstance(PermissionPolicy(allow_tools=["Bash"]).decide(on_host, bash, None), Ask)
+    assert isinstance(
+        PermissionPolicy(mode="yolo").decide(call("Bash", command="echo !host is a word here"), bash, None), Allow
+    )  # a leading prefix only
+
+
 async def test_a_push_is_never_denied_by_the_classifier_but_asks(tmp_path: Path) -> None:
     """`Git`'s `push` is the user's call, every time: in auto mode the static rule's question goes to the
     user as it is — the classifier is never asked, so it can neither allow nor deny it (2026-12-08: it

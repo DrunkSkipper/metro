@@ -155,7 +155,7 @@ class Bash:
         "project's allowed paths, runs unasked; anything else about a deletion asks. The command runs in a "
         "sandbox container by default — the working directory mounted, the network off, nothing of the home "
         "directory but `~/.metro`: a write outside the repo is refused. `host: true` runs it on the host "
-        "instead, for what only the host has (the docker daemon, a system tool)."
+        "instead, for what only the host has (the docker daemon, a system tool); it asks the user every time."
     )
     input_schema = schema(
         {
@@ -166,11 +166,19 @@ class Bash:
             },
             "host": {
                 "type": "boolean",
-                "description": "run on the host, outside the sandbox (default false) — for what only the host has",
+                "description": "run on the host, outside the sandbox — for what only the host has; asks the user every time",
             },
         },
         ["command"],
     )
+
+    def always_asks(self, args: dict[str, Any]) -> bool:
+        """A command that leaves the sandbox asks the user in every mode and under any session grant, as
+        `Git`'s `push` does (2026-12-09, the user: "Why is !host necessary?" — then "go with 1"): `!host
+        command` and `host: true` run on the host, with the home directory, the credentials and the
+        daemon in reach, and until now went through the classifier on the line alone, under any `a`
+        grant. Leaving the container is the user's call every time."""
+        return bool(args.get("host")) or host_command(str(args.get("command") or ""))[1]
 
     def __init__(self, check: str | None = None, sandbox: sandbox_mod.SandboxSettings | None = None) -> None:
         self.check = check  # the project's check command (`config.project_check`): a run of it is recorded as one

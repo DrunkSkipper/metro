@@ -3407,13 +3407,16 @@ async def test_a_telegram_message_at_an_idle_prompt_runs_as_the_next_turn_and_it
     assert sent == [{"text": "done", "session": rt.session.id}]
 
 
-async def test_a_telegram_message_taken_under_a_running_turn_is_the_next_turn_never_a_second_one(tmp_path: Path) -> None:
+async def test_a_telegram_message_under_a_running_turn_joins_it_and_a_command_waits(tmp_path: Path) -> None:
     """2026-12-06, a day's session lost: the idle poll in flight when a turn began came back under it with
     a message, the inbox ended the prompt with `_InputSignal` — and the branch started a second turn on
     the running loop. Its prompt landed between the first turn's tool_use message and its results; both
     turns failed the pairing check, and every later turn of that session failed it before its first
-    request. A message taken under a turn waits for it (`_telegram_taken`): the turn's end ends the
-    prompt with it, and it runs as the next turn."""
+    request. Since 2026-12-09 a plain message taken under a turn *joins* it — the loop's `inject`, with
+    the tool's results, marked — and never a second turn on the loop (the user: "tg messages from user are
+    queued, instead of being injected mid-prompt like repl does"). A `/command` or `! shell` still waits
+    in `_telegram_taken` for the turn's end: nothing of them can be injected. The pairing holds: one
+    injection, one turn, the transcript valid throughout."""
     import metro.repl as repl_mod
 
     class PromptUp:
@@ -3453,6 +3456,7 @@ async def test_a_telegram_message_taken_under_a_running_turn_is_the_next_turn_ne
                     while not tool.calls:  # noqa: ASYNC110 — nothing to await but the tool's record
                         await asyncio.sleep(0.01)
                     self._telegram_input("second")  # the idle poll in flight came back under the turn
+                    self._telegram_input("/usage")  # a command cannot be injected: it waits for the turn's end
                     asyncio.get_running_loop().call_later(0.05, gate.set)  # the turn goes on under the message
                     signal = await app.exited.get()
                 raise signal
@@ -3465,11 +3469,14 @@ async def test_a_telegram_message_taken_under_a_running_turn_is_the_next_turn_ne
     repl.serialize_prompts = False  # as the REPL runs: the prompt is live under a turn
     repl.pt.app = app  # type: ignore[method-assign]
     await repl.run()
-    assert [m.role for m in rt.loop.messages] == [Role.USER, Role.ASSISTANT, Role.USER, Role.ASSISTANT, Role.USER, Role.ASSISTANT]
-    assert [m.text for m in rt.loop.messages if m.text] == ["first", "first done", "[from telegram] second", "second done"]
-    assert rt.loop.turn == 2 and repl._telegram_taken == []
-    assert len(fake.requests) == 3 and all("second" not in m.text for m in fake.requests[1]["messages"])
-    assert "↘ from telegram" in out.getvalue() and "transcript invariant" not in out.getvalue()
+    # the message joined the running turn — delivered with the tool's result, marked — and was not run
+    # again: one turn for it. The command waited, and the prompt's end with it starts the next turn.
+    users = [m for m in rt.loop.messages if m.role is Role.USER]
+    assert any("The user sent this while you were working: [from telegram] second" in (m.text or "") for m in users)
+    assert "first done" in [m.text for m in rt.loop.messages if m.text]
+    assert rt.loop.turn == 1 and repl._telegram_taken == []  # the command ran inline: nothing left to run
+    assert len(fake.requests) == 2 and "second" in fake.requests[1]["messages"][-1].text  # the step after the tool's result
+    assert "transcript invariant" not in out.getvalue()  # the pairing held: one injection inside one turn
 
 
 async def test_a_taken_telegram_message_keeps_the_inbox_on_the_heartbeat_until_the_loop_runs_it(
@@ -5156,6 +5163,38 @@ async def test_the_chat_s_menu_lists_the_session_s_mcp_prompts_in_telegram_s_spe
     finally:
         monkey.undo()
         await rt.aclose()
+
+
+async def test_a_telegram_message_under_a_turn_is_injected_marked_and_not_queued_to_run_twice(tmp_path: Path) -> None:
+    """2026-12-09, the user: "tg messages from user are queued, instead of being injected mid-prompt like
+    repl does". A plain message under a turn is injected — the loop's `inject`, marked `INJECTED_NOTE`,
+    delivered with the next tool results, as a typed prompt is — and does not wait in `_telegram_taken`
+    to run again as the next turn (until today it did both: the user watched a 36-minute turn end before
+    the clarification reached the model, then read it twice). A `/command` and `! shell` still wait:
+    nothing of them can be injected. A photo waits with its caption: the loop's injection carries words."""
+    gate = asyncio.Event()
+    fake = FakeProvider([Call("slow", {"text": "x"}), Say("done")])
+    rt = build_runtime(replace(Config(), permission_mode="yolo"), tmp_path, provider=fake)
+    rt.loop.tools.add(FakeTool("slow", block=gate))
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    repl._start_turn("first")
+    async with asyncio.timeout(5):
+        while rt.loop._active_tools == 0:  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    repl._telegram_input("a clarification", ("4242", 447))
+    assert repl._telegram_taken == [] and repl._telegram_ids == []  # not queued: joined
+    assert rt.loop.pending_injections == ["[from telegram] a clarification"]  # the mark rides the wire
+    assert repl._tg_run == {"4242": 447}  # marked run: a restart's successor is not handed it again
+    repl._telegram_input("/usage")
+    repl._telegram_input("! echo shell")
+    assert repl._telegram_taken == ["/usage", "! echo shell"]  # commands wait for the turn's end, as before
+    gate.set()
+    await repl._wait_idle()
+    results = [b for m in rt.loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+    users = [m.text for m in rt.loop.messages if m.role is Role.USER and m.text]
+    assert results and any("The user sent this while you were working: [from telegram] a clarification" in t for t in users)
+    assert rt.loop.turn == 1 and fake.requests[-1]["messages"][-1].role.name == "USER"  # one turn: the message joined it
+    assert repl._telegram_taken == ["/usage", "! echo shell"]  # and only the commands are left for after
 
 
 async def test_a_failed_first_handshake_is_retried_until_the_daemon_is_up(tmp_path: Path) -> None:
