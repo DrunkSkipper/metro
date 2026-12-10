@@ -410,7 +410,10 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   read-only (`metro sandbox warm`; the host's is byte-identical after). The cost is honest: `uv sync` is a
   host operation. `docker` is not in the container (the socket would undo the sandbox). The way out:
   `!host command`, `Bash(host=True)`, `--no-sandbox`, `[sandbox] enabled = false`; a missing image or
-  venv falls back to the host and says why once a session (never the model's to act on). No test starts
+  venv falls back to the host and says why once a session (never the model's to act on). **Leaving the
+  sandbox asks the user every time** (`Bash.always_asks`, as `Git`'s `push`): in every mode but
+  read-only, under any grant — not an `a` (a `!host` line is no plain command for the prefix rules), not
+  `allow_bash`, not even `allow_tools` (`Bash`'s decisions are its command's). No test starts
   a container: `METRO_NO_SANDBOX=1` (conftest's autouse fixture, inherited by the pty child), lifted in
   `test_sandbox.py` alone. `Write`/`Update` answer with a summary line (`Created …` / `Updated path (+N -M)`) and
   the hunks' line ranges — the model wrote the text; the hunks (`_changed`, cut at
@@ -576,7 +579,12 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   **long poll**: the daemon's `wait_callbacks` holds it up to `poll_seconds` (a pulse, 30) for a
   tap, and the inbox races it against `kick`, called from the turn task's done callback
   (`Repl._turn_over`, by then `busy` is false): the loop polls as idle at once, the call in flight
-  hands its taps over when it returns (`_deliver_later`). After an empty idle poll the inbox waits
+  hands its taps over when it returns (`_deliver_later`). **The heartbeat is bounded too** (as the idle
+  poll: the ask and the daemon's cap, plus a grace; 2026-12-09 23:50:26 — a heartbeat whose transport
+  died silently never returned, no beat went out again, the daemon aged the session past its TTL and
+  answered a message sent under the turn "its session is no longer live" in 3 ms): past the deadline
+  the daemon is marked dead and the stack reopened *inside* the heartbeat, before the next beat. After
+  an empty idle poll the inbox waits
   for a kick, **never past one pulse** — unbounded (and `kick` without a caller) it parked for the
   rest of the process, no heartbeat went out, the daemon forgot the session after its TTL and swept
   its tap. **The first handshake retries until it holds** (`_connect_inbox`: a backoff to 15 s, said once
@@ -596,9 +604,13 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   lasts the turn it names: reset at `_turn`'s end, and in the prompt loop after a Telegram
   `/command` that ran no turn. A taken record waits in `_telegram_taken`; its first ends the idle prompt
   with `_InputSignal` (`app.exit`) and runs as the next turn with a `↘ from telegram` row and
-  `turn_origin = "telegram"` — **one taken under a turn is the turn after it, never a second turn on
-  the loop** (the idle poll in flight when the turn began can come back with it; while one waits, the
-  inbox heartbeats); a callback resolves the pending ask. **The prompt is marked for the
+  `turn_origin = "telegram"` — **a plain message taken under a turn joins the turn** (since 2026-12-09:
+  the loop's `inject`, marked `INJECTED_NOTE`, delivered with the next tool results as a typed prompt's
+  is — never a second turn on the loop, and not the turn after it either; until then it waited in
+  `_telegram_taken` *and* was queued, so the user watched a 36-minute turn end before the clarification
+  reached the model, then read it twice. A `/command` or `! shell` under a turn still waits there: nothing
+  of them can be injected; a photo waits with its caption — the injection carries words); a callback
+  resolves the pending ask. **The prompt is marked for the
   model** (`prompts.TELEGRAM_MARK`, `[from telegram]` on its first line — the user is at a phone:
   short answers, the answer goes back to the chat; the user, 2026-12-06): on the wire and in the
   record, never in the echo — the window shows the typed words (`commands.telegram_echo`); a
