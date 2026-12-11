@@ -6,6 +6,9 @@ Risk classes drive permission defaults: read-only tools run without asking and m
 from __future__ import annotations
 
 import asyncio
+import fnmatch
+import json
+import os
 import re
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -120,6 +123,7 @@ class ToolContext:
     read_texts: dict[Path, str] = field(default_factory=dict)  # …and the text as read: a refusal says what changed
     skills: Any = None  # SkillRegistry
     env: dict[str, Any] = field(default_factory=dict)
+    deny_paths: tuple[str, ...] = ()  # `permissions.deny_paths`, resolved: paths kept from the model — a sweep leaves them out (`denied`)
 
     def resolve_read(self, arg: str) -> Path:
         p = Path(arg).expanduser()
@@ -142,6 +146,28 @@ class ToolContext:
             except OSError:
                 continue
         return None, f"path escapes the write roots: {arg}"
+
+    def denied(self, arg: str) -> str | None:
+        """The pattern a path — as a tool's argument names it — is kept from the model by, if any."""
+        return denied_path(self.resolve_read(arg), self.deny_paths) if self.deny_paths else None
+
+
+def glob_head(path: str) -> str:
+    """What precedes the first glob character in a path or a pattern (the whole of it without one)."""
+    m = re.search(r"[*?\[]", path)
+    return path[: m.start() if m else len(path)]
+
+
+def denied_path(target: Path | str, patterns: Sequence[str]) -> str | None:
+    """The pattern a path is kept from the model by (`permissions.deny_paths`), or None. A pattern names a file
+    or a directory — a directory its whole tree — and the path is resolved first, so a symlink is followed:
+    `/tmp/k` → `~/.ssh/id_rsa` is the key. The patterns come resolved as `allow_paths`' do."""
+    real = os.path.realpath(str(target))
+    for pattern in patterns:
+        head = pattern.rstrip("/")
+        if fnmatch.fnmatch(real, head) or fnmatch.fnmatch(real, f"{head}/*"):
+            return pattern
+    return None
 
 
 @runtime_checkable
@@ -203,6 +229,14 @@ def runs_where(tool: Tool, args: dict[str, Any], ctx: ToolContext) -> str:
     that does not say: the classifier judges that one by the rules alone."""
     fn = getattr(tool, "runs_where", None)
     return str(fn(args, ctx)) if callable(fn) else ""
+
+
+DEFERRED_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}, "required": []}  # a deferred tool's, on the wire
+
+
+def schema_chars(tool: Tool) -> int:
+    """A tool's input schema as the request carries it, in chars: what `[mcp] defer_tools` defers by."""
+    return len(json.dumps(tool.input_schema, separators=(",", ":")))
 
 
 class ReadOnlyView:
@@ -267,7 +301,24 @@ class ToolRegistry:
 
     def specs(self) -> list[ToolSpec]:
         # sorted by name: a deterministic tool order keeps the cached prefix stable
-        return [ToolSpec(t.name, t.description, t.input_schema) for _, t in sorted(self._tools.items())]
+        return [
+            ToolSpec(t.name, t.description, DEFERRED_SCHEMA if getattr(t, "deferred", False) else t.input_schema)
+            for _, t in sorted(self._tools.items())
+        ]
+
+    def deferred(self) -> list[str]:
+        """The tools on the wire without their arguments (`deferred` on the tool — `app.Runtime._register_mcp`), by name."""
+        return sorted(n for n, t in self._tools.items() if getattr(t, "deferred", False))
+
+    def weight(self) -> dict[str, int]:
+        """What the wire's list weighs, for the `tool_weight` record: how many tools, their chars as sent
+        (`to_sdk_tools`' shape: name, description, schema), and how many ride deferred."""
+        specs = self.specs()
+        return {
+            "tools": len(specs),
+            "chars": sum(len(s.name) + len(s.description) + len(json.dumps(s.input_schema, separators=(",", ":"))) for s in specs),
+            "deferred": sum(1 for t in self._tools.values() if getattr(t, "deferred", False)),
+        }
 
     def __len__(self) -> int:
         return len(self._tools)
@@ -277,6 +328,7 @@ class ToolRegistry:
 
 
 __all__ = [
+    "DEFERRED_SCHEMA",
     "Probe",
     "ReadOnlyView",
     "Tool",
@@ -284,11 +336,14 @@ __all__ = [
     "ToolRegistry",
     "ToolSpec",
     "always_asks",
+    "denied_path",
+    "glob_head",
     "local_call",
     "probe",
     "read_only_call",
     "runs_where",
     "schema",
+    "schema_chars",
     "summary_of",
     "truncate",
     "validate_args",

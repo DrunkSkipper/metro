@@ -496,6 +496,8 @@ class TelegramFrontend:
             elif name == "cd":
                 target = expand_path(args or ".").resolve()
                 if any(target.is_relative_to(d) for d in self.allowed_dirs):
+                    if state.runtime is not None and state.runtime.hooks is not None:  # CwdChanged (metro's own)
+                        await state.runtime.hooks.run("CwdChanged", {"old_cwd": str(state.cwd), "new_cwd": str(target)})
                     state.cwd = target
                     if state.runtime is not None:
                         await state.runtime.aclose(reason="/cd")
@@ -615,8 +617,10 @@ class TelegramFrontend:
                 elif isinstance(ev, TextDelta):
                     pieces.append(ev.text)
                 elif isinstance(ev, PermissionRequest):
+                    await self._lead(state, pieces)
                     await self._permission(state, ev)
                 elif isinstance(ev, QuestionRequest):
+                    await self._lead(state, pieces)
                     await self._question(state, ev)
                 elif isinstance(ev, ModeChanged):
                     state.mode = ev.mode  # a plan approved: the mode it was entered from is back
@@ -696,6 +700,16 @@ class TelegramFrontend:
             await self._swallow(lambda: self.bus.send(f"✗ {result.failure}"))
         if status_id:
             await self._swallow(lambda: self.bus.edit(status_id, f"✅ oneshot{' · ⏹ ' + result.failure if result.failure else ''}"))
+
+    async def _lead(self, state: ChatState, pieces: list[str]) -> None:
+        """The text shown before an ask goes to the chat before it: the answer is one message at the turn's
+        end (`_turn`), an ask goes out the moment it is raised — a lead-in sent with the answer landed after
+        the question it led into (the REPL's inbox had it too, 2026-12-10). What is sent is taken: the
+        answer holds what came after."""
+        text = "".join(pieces).strip()
+        pieces.clear()
+        if text:
+            await self._swallow(lambda: self.bus.send(text))
 
     async def _permission(self, state: ChatState, req: PermissionRequest) -> None:
         assert state.runtime is not None

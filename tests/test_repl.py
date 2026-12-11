@@ -149,11 +149,12 @@ async def test_bang_cancel_is_130_and_a_tool_fault_is_a_line(tmp_path: Path) -> 
 
 
 class ScriptedRepl(Repl):
-    def __init__(self, *args, script: list[str], scroll: str = "terminal", **kw) -> None:
+    def __init__(self, *args, script: list[str], scroll: str = "terminal", collapse: bool = False, **kw) -> None:
         # the scripted tests read printed rows (`out`): they run the terminal's scroll unless a test
-        # says `scroll="metro"` (the default) and reads the conversation window instead
+        # says `scroll="metro"` (the default) and reads the conversation window instead — and a finished
+        # turn keeps its tool rows unless a test says `collapse=True` (the live default folds them)
         if args and isinstance(args[0], Config):
-            args = (replace(args[0], scroll=scroll), *args[1:])
+            args = (replace(args[0], scroll=scroll, collapse_tools=collapse), *args[1:])
         super().__init__(*args, **kw)
         self._script = list(script)
         self.serialize_prompts = True
@@ -193,7 +194,7 @@ async def test_repl_session(tmp_path: Path) -> None:
     code = await repl.run()
     text = out.getvalue()
     assert code == 0 and repl.prompts == 8  # 7 inputs + the exiting prompt
-    assert "metro 0.1.0" in text and "/help" in text
+    assert f"metro {__version__}" in text and "/help" in text
     assert "commands:" in text and "turns 0" in text
     assert "no skills found" in text
     assert "unknown command or skill: /nope" in text
@@ -1168,7 +1169,10 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         assert all(f.bottom == 0 and f.left == 0 and f.right == 0 for f in block.floats)
         inner = block.content
         assert isinstance(inner, ConditionalContainer)  # hidden until the rows below are known
-        main, lower_rule, *toolbars = inner.content.children
+        reserve, *own = inner.content.children  # the block's first child: the rows it keeps for an open float
+        assert isinstance(reserve, Window) and reserve.preferred_height(80, 24).max == 0  # nothing open: none
+        main = next(c for c in own if isinstance(c, ConditionalContainer))  # by kind, not by index
+        lower_rule, *toolbars = [c for c in own if c is not main]
         rows = main.alternative_content.content.children  # prompt rows, popup, rule, input, search
         assert isinstance(rows[1], ConditionalContainer) and rows[1] is repl.pt.menu
         assert isinstance(rows[2], Window) and rows[2].char == "─"  # hugs the input row
@@ -1558,6 +1562,44 @@ async def test_worktree_moves_the_session_into_a_worktree_of_its_own_and_asks_be
         await repl.rt.aclose("exit")
 
 
+async def test_cwd_changed_fires_when_the_session_moves_to_a_worktree(tmp_path: Path) -> None:
+    """`CwdChanged` (metro's own, 2026-12-10): the session leaves its tree — here into a worktree — and the
+    hooks of the runtime that is about to close are told first, with both directories; a hook's trouble is a
+    dim row, the move goes on. The chat's `/cd` fires it the same way."""
+    import subprocess
+
+    from metro.hooks import Hook, HookGroup, Hooks
+
+    repo = tmp_path / "repo"  # a directory of its own: metro's home in the tests is tmp_path/metro
+    repo.mkdir()
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@x", *args], capture_output=True, check=True)
+
+    git("init", "-q")
+    (repo / "a.txt").write_text("one\n")
+    git("add", "a.txt")
+    git("commit", "-q", "-m", "one")
+    log = tmp_path / "moved.json"
+    cfg = replace(Config(), no_hooks=True, no_mcp=True)
+    first = build_runtime(cfg, repo, provider=FakeProvider([]))
+    first.hooks = Hooks(
+        {"CwdChanged": (HookGroup(None, (Hook(f"sh -c 'cat >{log}; exit 7'", 5.0),)),)},
+        cwd=repo,
+        session_id="s",
+        transcript_path=tmp_path / "t.jsonl",
+    )
+    repl = ScriptedRepl(cfg, repo, script=[], runtime=first, out=io.StringIO(), history=None)
+    try:
+        assert await repl._cmd_worktree("feat") is False and repl.worktree is not None
+        payload = json.loads(log.read_text())
+        assert payload["hook_event_name"] == "CwdChanged" and payload["old_cwd"] == str(repo)
+        assert payload["new_cwd"] == str(repl.cwd) and repl.cwd != repo
+        assert "CwdChanged hook:" in repl.out.getvalue()  # the exit 7: said once, the move went on
+    finally:
+        await repl.rt.aclose("exit")
+
+
 async def test_the_running_turn_s_row_sits_above_the_thinking_line(tmp_path: Path) -> None:
     """While a turn runs, the prompt block's first row is what the turn is doing with the step's
     tokens: `… thinking…` as soon as the API takes the request — its uncached input counted, the
@@ -1643,7 +1685,7 @@ async def test_the_input_line_turns_the_shell_colour_with_a_leading_bang(tmp_pat
     try:
         # the block's main container: its alternative (the input, not the done-frame) holds the rows;
         # the input is the Window whose BufferControl shows the default buffer, wherever it sits
-        main = repl.pt.app.layout.container.children[1].content.content.children[0]
+        main = next(c for c in repl.pt.app.layout.container.children[1].content.content.children if isinstance(c, ConditionalContainer))
         window = next(
             c.content
             for c in main.alternative_content.content.children
@@ -2789,6 +2831,23 @@ async def test_btw_is_cancel_safe(tmp_path: Path) -> None:
     assert repl.popups.btw and repl.btw_cancelled  # the partial answer is shown, its title marked `⏹`
 
 
+async def test_the_btw_box_takes_half_the_screen(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`/btw`'s box is half the terminal's rows, less its frame (the user, 2026-12-10: a fixed twelve rows
+    was a slit on a tall terminal and most of a small one) — four at the least; PgDn pages by the same number."""
+    from prompt_toolkit.data_structures import Size
+
+    repl = ScriptedRepl(
+        Config(), tmp_path, script=[], runtime=build_runtime(Config(), tmp_path, provider=FakeProvider([])), out=io.StringIO(), history=None
+    )
+    try:
+        monkeypatch.setattr(repl.pt.app.output, "get_size", lambda: Size(rows=40, columns=80))
+        assert repl._btw_rows() == 17  # half of forty, less the frame's three rows
+        monkeypatch.setattr(repl.pt.app.output, "get_size", lambda: Size(rows=8, columns=80))
+        assert repl._btw_rows() == 4
+    finally:
+        await repl.rt.aclose("exit")
+
+
 async def test_the_btw_box_scrolls_a_long_answer_and_closes_like_the_other_popups(tmp_path: Path) -> None:
     """A long side answer is a window of `ANSWER_ROWS` rows: `j`/`k` move it (never above the top),
     the box closes with Esc (`_close_btw`, what the binding does), and opening the effort slider
@@ -3294,6 +3353,143 @@ async def test_a_restart_carries_the_live_effort_and_the_successor_starts_there(
     assert repl2.cfg.active_provider().effort == default  # the file is not rewritten: the carry is per restart
 
 
+async def test_a_restart_carries_the_live_permission_mode_and_the_successor_starts_there(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The user, 2026-12-11: "yolo mode still asks". A mode picked live (Shift+Tab) lived on the policy in memory,
+    and the auto-restart that follows a turn which changed the sources brought the session back in the startup
+    mode — the record shows `permission: yolo` right before a resume and `auto` after it, and the classifier
+    asked again. The live mode goes along through the environment, as the effort does; the successor starts
+    in it, and a value that is not a mode is ignored."""
+    import metro.repl as repl_mod
+
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(os, "execve", lambda p, a, e: calls.append((p, list(a), dict(e))))
+    monkeypatch.setattr(sys, "argv", ["metro", "--no-mcp"])
+    monkeypatch.setattr(repl_mod, "startable", lambda root: None)
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("one")]))
+    rt.mcp = FakeMCP()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    assert repl.model.mode == "auto"  # the fixture's premise: the startup mode is not yolo
+    repl._cycle_permission_mode()  # auto → ask
+    repl._cycle_permission_mode()  # ask → yolo
+    assert repl.model.mode == "yolo" and rt.loop.permissions.mode == "yolo"
+    await repl._restart("test")
+    assert calls[0][2][repl_mod.RESTART_MODE_ENV] == "yolo"
+    # the successor: the carried mode is applied at its start, and the marker is consumed
+    monkeypatch.setenv(repl_mod.RESTART_MODE_ENV, "yolo")
+    monkeypatch.setenv(repl_mod.RESTART_ENV, "1")
+    repl2 = ScriptedRepl(
+        cfg, tmp_path, script=[], runtime=build_runtime(cfg, tmp_path, provider=FakeProvider([])), out=io.StringIO(), history=None
+    )
+    assert repl2.model.mode == "yolo" and repl2.rt.loop.permissions.mode == "yolo" and repl2.cfg.permission_mode == "yolo"
+    assert repl_mod.RESTART_MODE_ENV not in os.environ
+    monkeypatch.setenv(repl_mod.RESTART_MODE_ENV, "yolo-ish")  # not a mode: the startup mode stands
+    repl3 = ScriptedRepl(
+        cfg, tmp_path, script=[], runtime=build_runtime(cfg, tmp_path, provider=FakeProvider([])), out=io.StringIO(), history=None
+    )
+    assert repl3.model.mode == "auto" and repl_mod.RESTART_MODE_ENV not in os.environ
+
+
+async def test_a_folder_new_to_metro_is_offered_init_and_trust_at_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user, 2026-12-10: "add prompt to init & trust folder, if run from new project". A folder with no
+    instructions file — metro's or another tool's, here or above it — is offered once: the menu is a task of
+    its own over the first prompt, as `/exit`'s worktree menu (nothing waits on a future with no prompt up:
+    the `/init` freeze's lesson). `Trust only` trusts and writes no file. No offer for a folder that has a
+    `METRO.md`, a restart's successor, the switch off, or a terminal nobody can ask on; another tool's file
+    alone is no instructions file to metro, so a folder with only that one is offered (pt-ngfw's case)."""
+    from metro.config import cwd_trusted
+
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    cfg = replace(Config(), no_hooks=True, no_mcp=True)
+
+    def fresh(folder: Path, c: Config = cfg) -> ScriptedRepl:
+        return ScriptedRepl(
+            c, folder, script=[], runtime=build_runtime(c, folder, provider=FakeProvider([])), out=io.StringIO(), history=None
+        )
+
+    repo = tmp_path / "new"
+    repo.mkdir()
+    repl = fresh(repo)
+    others: list[ScriptedRepl] = []
+    try:
+        repl._offer_startup()
+        async with asyncio.timeout(5):
+            while repl.question is None:  # noqa: ASYNC110 — the menu opens once the task has run
+                await asyncio.sleep(0.01)
+        labels = [o.label for o in repl.question.spec.options]
+        assert labels == ["Init + trust", "Trust only", "Init only", "Not now"]
+        assert repl.question.spec.default == "Init + trust" and "Trust lets" in repl.question.spec.context
+        repl.question.future.set_result("Trust only")
+        await asyncio.gather(*repl._tasks)
+        assert cwd_trusted(repo) and repl.rt.trusted and not (repo / "METRO.md").exists()  # trusted, no file
+
+        has, succ, off, pipe, theirs = (tmp_path / n for n in ("has", "succ", "off", "pipe", "theirs"))
+        for d in (has, succ, off, pipe, theirs):
+            d.mkdir()
+        (has / "METRO.md").write_text("# metro's own\n")
+        made = [fresh(has)]
+        successor = fresh(succ)
+        successor.restarted = True
+        made.append(successor)
+        made.append(fresh(off, replace(cfg, startup_offer=False)))
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+        made.append(fresh(pipe))
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+        made.append(fresh(pipe))
+        others += made
+        for r in made[:3]:
+            r._offer_startup()
+        made[3]._offer_startup()  # built and asked while no terminal could answer
+        monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+        assert all(not r._tasks and r.question is None for r in made)
+        # another tool's file alone: metro reads none of it, so the folder is new to metro (pt-ngfw's case)
+        other = fresh(theirs)
+        others.append(other)
+        (theirs / "CLAUDE.md").write_text("# another tool's\n")
+        other._offer_startup()
+        async with asyncio.timeout(5):
+            while other.question is None:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        other.question.future.set_result("Not now")
+        await asyncio.gather(*other._tasks)
+        assert not (theirs / "METRO.md").exists() and not cwd_trusted(theirs)  # `Not now` changes nothing
+    finally:
+        await repl.rt.aclose("exit")
+        for r in others:
+            await r.rt.aclose("exit")
+
+
+async def test_under_scroll_metro_a_finished_turn_folds_its_tool_rows_into_one_line(tmp_path: Path) -> None:
+    """The user, 2026-12-11: "after the answer is complete, collapse all tool outputs in repl to single line
+    with files read, tools used" (`[repl] collapse_tools`, the live default; a scripted test says
+    `collapse=True`). A finished turn with an answer shows no call row in the window: its recap's count row
+    says what they were. The viewer's renderer is never folded — Ctrl-O has every row."""
+    from metro.recap import turn_recaps
+    from metro.transcript import answered_turns, render_transcript_lines
+
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo")
+    (tmp_path / "a.py").write_text("a = 1\n")
+    provider = FakeProvider(
+        [Call("Read", {"path": "a.py"}), Call("Read", {"path": "b.py"}), Call("Bash", {"command": "echo ok"}), Say("all fixed.")]
+    )
+    rt = build_runtime(cfg, tmp_path, provider=provider)
+    repl = ScriptedRepl(
+        cfg, tmp_path, script=["fix it", "/exit"], scroll="metro", collapse=True, runtime=rt, out=io.StringIO(), history=None
+    )
+    await repl.run()
+    rows = [fragment_list_to_text(line) for line in repl._conversation_lines()]
+    text = "\n".join(rows)
+    assert "> fix it" in rows and "all fixed." in rows
+    assert "● Read (a.py)" not in text and "● Bash (echo ok)" not in text and "⎿" not in text  # folded
+    assert "3 tool calls · 1 failed · Read 2 (a.py, b.py) · Bash 1" in text  # what they were: a missing file is the failure
+    assert answered_turns(rt.loop.messages, turn_recaps(rt.loop.messages)) == frozenset(range(len(rt.loop.messages)))
+    viewer = "\n".join(fragment_list_to_text(line) for line in render_transcript_lines(rt.loop.messages, thinking=False))
+    assert "● Read (a.py)" in viewer and "● Bash (echo ok)" in viewer  # Ctrl-O: every row
+
+
 async def test_under_scroll_metro_the_stream_stays_empty_and_the_window_holds_the_transcript(tmp_path: Path) -> None:
     """`scroll = metro`: the Printer is silent — the stream gets nothing, not the banner — and the
     conversation window's text is the transcript as the viewer renders it (the `> ` prompt, the call,
@@ -3307,7 +3503,7 @@ async def test_under_scroll_metro_the_stream_stays_empty_and_the_window_holds_th
     await repl.run()
     assert out.getvalue() == ""
     rows = "\n".join(fragment_list_to_text(line) for line in repl._conversation_lines()).split("\n")
-    assert rows[0].startswith("metro 0.1.0") and rows[1].startswith(" yolo mode") and repl._convo_head == 2
+    assert rows[0].startswith(f"metro {__version__}") and rows[1].startswith(" yolo mode") and repl._convo_head == 2
     assert "> hi" in rows and "● Bash (echo hi)" in rows and "hello there" in rows and any(r.startswith("in ") for r in rows)
     assert repl.scroll.following and repl._cursor_line() == len(repl._convo_lines) - 1
     resumed = build_runtime(cfg, tmp_path, provider=FakeProvider([]), messages=rt.loop.messages)
@@ -3852,6 +4048,74 @@ async def test_tg_without_an_inbox_is_not_there_to_flip(tmp_path: Path) -> None:
     assert "Ctrl-G" not in " ".join(fragment[1] for fragment in repl._footer())
 
 
+async def test_mcp_off_and_on_in_the_repl_are_the_session_s_and_go_along_through_a_restart(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/mcp off <server>` at an idle prompt: the server's tools leave the list, `/mcp` says what is off,
+    `/mcp on` lists them again from the live client; under a turn it waits, as a reload does; a restart's
+    successor starts without them (`RESTART_MCP_ENV`, as the Telegram mirror does). The tool list is the
+    largest part of a request (2026-12-10), and a server nobody calls in this directory need not ride
+    every step."""
+    import metro.repl as repl_mod
+
+    class _Tool:
+        name = "mcp__echo__echo"
+
+    class _Manager(FakeMCP):
+        """The manager as `/mcp off|on` reads it: one connected server with one listed tool."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.connected = True
+            self.specs = [SimpleNamespace(name="echo")]
+            self.status = {"echo": SimpleNamespace(name="echo", state="ok")}
+            self.offered: list[Any] = []
+
+        def report(self) -> list[str]:
+            return ["echo: ok · 1 tool(s)"]
+
+        async def tools_of(self, name: str) -> list[Any]:
+            return list(self.offered)
+
+    calls: list[tuple[str, list[str], dict[str, str]]] = []
+    monkeypatch.setattr(os, "execve", lambda p, a, e: calls.append((p, list(a), dict(e))))
+    monkeypatch.setattr(sys, "argv", ["metro", "--no-mcp"])
+    monkeypatch.setattr(repl_mod, "startable", lambda root: None)
+    cfg = replace(Config(), no_hooks=True)
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    mcp = rt.mcp = _Manager()  # type: ignore[assignment]
+    tool = _Tool()
+    mcp.offered = [tool]
+    rt.loop.tools.add(tool)  # type: ignore[arg-type]
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    assert await repl._cmd_mcp("off echo") is False
+    out = repl.out.getvalue()
+    assert "echo is off for this session · 1 tool(s) off the list" in out
+    assert rt.loop.tools.get("mcp__echo__echo") is None and rt.mcp_off == {"echo"}
+    await repl._cmd_mcp("off nope")
+    await repl._cmd_mcp("")
+    out = repl.out.getvalue()
+    assert "no such server: nope" in out and "off this session: echo" in out and "echo: ok · 1 tool(s)" in out
+    repl.turn_task = asyncio.ensure_future(asyncio.sleep(30))  # type: ignore[attr-defined]
+    try:
+        await repl._cmd_mcp("on echo")  # under a turn: it waits, as a reload does
+        assert "a turn is running — /mcp on waits for it" in repl.out.getvalue()
+    finally:
+        repl.turn_task.cancel()
+    repl.turn_task = None  # type: ignore[assignment]
+    await repl._cmd_mcp("on echo")
+    assert rt.loop.tools.get("mcp__echo__echo") is tool and not rt.mcp_off
+    assert "echo is on · 1 tool(s) on the list" in repl.out.getvalue()
+    await repl._cmd_mcp("off echo")  # again, for the restart to carry
+    await repl._restart("test")
+    assert calls[0][2][repl_mod.RESTART_MCP_ENV] == "echo"
+    monkeypatch.setenv(repl_mod.RESTART_MCP_ENV, "echo,wiki")
+    rt2 = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    rt2.mcp = _Manager()  # type: ignore[assignment]
+    repl2 = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt2, out=io.StringIO(), history=None)
+    assert repl2.restart_mcp_off == ["echo", "wiki"] and repl_mod.RESTART_MCP_ENV not in os.environ
+
+
 async def test_the_telegram_mirror_goes_along_through_a_restart(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The mirror is the session's, not the process's: a restart's successor starts as the predecessor
     stood (`RESTART_TG_ENV`), as the live effort does — off, nothing is carried."""
@@ -3960,7 +4224,7 @@ async def test_under_scroll_metro_a_new_transcript_anchors_the_head(tmp_path: Pa
     # the banner, then the kept `> /clear` row (a slash command never becomes a message) and its line;
     # `/exit` is kept after the transcript, as the tail note it is
     assert head == 4 and len(repl.printer.lines) == 5 and rows[head - 1] == "started a new session" and rows[head - 2] == "> /clear"
-    assert rows[0].startswith("metro 0.1.0") and "> again" in rows[head:] and "hello again" in rows[head:]
+    assert rows[0].startswith(f"metro {__version__}") and "> again" in rows[head:] and "hello again" in rows[head:]
     assert "> hi" not in rows and "hello there" not in rows
 
     # /resume <id>: the other session's transcript is under the `resumed` line, as the head's last row
@@ -4924,7 +5188,15 @@ class _InboxMCP:
         return ToolOutput(json.dumps(out))
 
 
-def _phone_repl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mcp: _ChatMCP, inbox: _InboxMCP) -> tuple[ScriptedRepl, list[Any]]:
+def _phone_repl(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mcp: _ChatMCP,
+    inbox: _InboxMCP,
+    *,
+    script: list[Any] | None = None,
+    typed: bool = False,
+) -> tuple[ScriptedRepl, list[Any]]:
     """A REPL on a terminal with the inbox on, whose first prompt comes from the phone (`go`, through the
     inbox: the turn is Telegram's) and whose turn asks `SPEC`. The return's list is the actor's notes."""
     import metro.repl as repl_mod
@@ -4937,6 +5209,8 @@ def _phone_repl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mcp: _ChatMCP, 
             # the loop runs the phone's message when no turn runs — after this prompt returns (the inbox
             # took it meanwhile), or before the prompt was ever called (the inbox was quicker than the
             # run's first `to_thread`): the turn's result says the question was answered either way
+            if typed:
+                return "go"  # typed here, the mirror on: the chat gets this turn's answer too
             async with asyncio.timeout(5):
                 while not self._telegram_taken and not _answered(self):  # noqa: ASYNC110 — nothing to await but the loop's record
                     await asyncio.sleep(0.01)
@@ -4947,11 +5221,14 @@ def _phone_repl(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, mcp: _ChatMCP, 
         cfg,
         tmp_path,
         script=[],
-        runtime=build_runtime(cfg, tmp_path, provider=FakeProvider([Call("Question", SPEC), Say("done")])),
+        runtime=build_runtime(
+            cfg, tmp_path, provider=FakeProvider(script if script is not None else [Call("Question", SPEC), Say("done")])
+        ),
         out=io.StringIO(),
         history=None,
     )
     repl.rt.mcp = mcp  # type: ignore[assignment]
+    repl.tg_mirror = typed  # a typed turn's answer goes to the chat too (`/tg`)
     monkeypatch.setattr(repl_mod, "telegram_daemon_url", lambda c, d: "http://127.0.0.1:8765/mcp")
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     repl.inbox_bus_factory = lambda: SimpleNamespace(manager=inbox, start=_noop, stop=_noop, session="")  # type: ignore[assignment]
@@ -4997,6 +5274,34 @@ async def test_a_phone_turn_s_question_is_the_chat_s_keyboard_and_a_tap_there_an
     assert [a["text"] for n, a in mcp.calls if n == "answer_callback"] == ["Bounded"]  # the toast: the button's own text
     assert "Bounded via Telegram" in repl.out.getvalue()  # the terminal says what answered its question, as a tap on an ask does
     assert repl.question is None and repl._telegram_question is None
+
+
+@pytest.mark.parametrize("typed", [False, True])
+async def test_the_lead_in_reaches_the_chat_before_the_question_it_leads_into(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, typed: bool
+) -> None:
+    """The text the model showed before its question is sent to the chat before the question's menu: the
+    turn's answer is one message at its end, and until 2026-12-10 the lead-in waited in it — "Reading go
+    as…" landed after the compaction question it led into (the user). What is sent is taken: the answer
+    holds what came after. A typed turn with the mirror on (`typed`): its note rides the first message."""
+    mcp = _ChatMCP()
+    inbox = _InboxMCP() if typed else _InboxMCP({"kind": "message", "text": "go"})
+    script = [Call("Question", SPEC, text="Reading go as…"), Say("done")]
+    repl, _ = _phone_repl(tmp_path, monkeypatch, mcp, inbox, script=script, typed=typed)
+
+    async def tap() -> None:
+        async with asyncio.timeout(5):
+            while not _asks(mcp) or repl.question is None:  # noqa: ASYNC110 — the turn is waiting on the menu
+                await asyncio.sleep(0.01)
+        inbox.records.append({"kind": "callback", "data": _asks(mcp)[0]["buttons"][1][1], "callback_id": "cb7", "message_id": 101})
+
+    tapping = asyncio.ensure_future(tap())
+    await repl.run()
+    await tapping
+    order = [n for n, _ in mcp.calls if n in ("send_telegram", "ask_permission", "edit_telegram")]
+    assert order == ["send_telegram", "ask_permission", "edit_telegram", "send_telegram"]  # the lead-in, the menu, its answer, the rest
+    note = "*↖ from the terminal*\n\n" if typed else ""
+    assert [a["text"] for n, a in mcp.calls if n == "send_telegram"] == [note + "Reading go as…", "done"]
 
 
 async def test_type_something_in_the_chat_awaits_a_reply_and_the_inbox_brings_it_under_the_turn(

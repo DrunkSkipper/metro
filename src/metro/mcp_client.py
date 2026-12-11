@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from metro import __version__
-from metro.config import Config, expand_vars, metro_dir
+from metro.config import Config, expand_vars, metro_dir, project_mcp_disabled
 from metro.tools import ToolContext, ToolOutput, truncate
 from metro.types import MAX_IMAGE_B64, ImageBlock
 
@@ -267,6 +267,7 @@ class MCPTool:
         self.input_schema = sanitize_schema(getattr(tool, "input_schema", None))
         ann = getattr(tool, "annotations", None)
         self.is_read_only = bool(ann is not None and getattr(ann, "read_only_hint", False))
+        self.deferred = False  # on the wire without its arguments (`app.Runtime._register_mcp` marks it; LoadArguments brings them)
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         return await self.manager.call(self.server, self.tool_name, args)
@@ -360,6 +361,17 @@ class MCPManager:
         if self._dead:
             await self._drop_dead()
         return await self._owned(self._connect_all)
+
+    async def tools_of(self, server: str) -> list[MCPTool]:
+        """One connected server's tools, listed again from its live client (`/mcp on` after an `off`: the
+        wrappers come back without a reconnect — the stack is one scope, a single server cannot be connected
+        alone). Empty for a server that is not connected."""
+        client = self._clients.get(server)
+        if client is None:
+            return []
+        listed = await self._list_all(client)
+        self.status[server].tools = len(listed)
+        return [MCPTool(self, server, t) for t in listed]
 
     DEAD_CLOSE_S = 3.0  # a dead transport's close may hang in the SDK's terminate_session: bounded per attempt
 
@@ -697,7 +709,8 @@ def load_server_specs(
     """metro `[mcp.servers.*]` wins by name; otherwise the JSON files: `~/.metro/mcp.json` — user
     scope `mcpServers`, and `projects/<cwd>.mcpServers` (Claude Code's local scope, same shape) —
     then `<cwd>/.mcp.json`, only in a trusted directory (`config.cwd_trusted`): a cloned repo can
-    carry one, and a server is a process metro starts before any permission check."""
+    carry one, and a server is a process metro starts before any permission check). `[mcp] disabled`
+    is the user's; a project's `mcp.disabled` (`config.project_mcp_disabled`, trusted) adds to it."""
     notes = notes if notes is not None else []
     raw: dict[str, tuple[dict[str, Any], str]] = {}
     config_file = (home or metro_dir()) / "mcp.json"
@@ -715,16 +728,17 @@ def load_server_specs(
             _absorb(raw, notes, servers, "project")
         elif servers:
             notes.append(f"{project_file}: skipped, the directory is not trusted (/trust)")
+    disabled = set(cfg.mcp_disabled) | set(project_mcp_disabled(cwd, trusted=trusted))
     specs: dict[str, ServerSpec] = {}
     for name, (s, scope) in raw.items():
-        if name in cfg.mcp_disabled:
+        if name in disabled:
             notes.append(f"{name}: disabled")
             continue
         if name in cfg.mcp_servers:
             continue
         specs[name] = _spec(name, s, scope)
     for name, s in cfg.mcp_servers.items():
-        if name in cfg.mcp_disabled:
+        if name in disabled:
             notes.append(f"{name}: disabled")
             continue
         specs[name] = _spec(name, s, "metro")

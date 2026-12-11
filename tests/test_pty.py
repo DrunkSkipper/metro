@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from metro import __version__
 from metro.theme import MONOKAI
 
 FIXTURE = Path(__file__).parent / "fixtures" / "_pty.py"
@@ -471,6 +472,11 @@ def _rows(shot: Any) -> list[str]:
     return [row.rstrip() for row in shot.display]
 
 
+def _frame_rows(rows: list[str]) -> int:
+    """How many rows a box's frame spans on a snapshot: its sides and borders (`│`, `╭`, `╰`)."""
+    return sum(1 for row in rows if "│" in row or "╭" in row or "╰" in row)
+
+
 def _text(rows: list[str], width: int = 80) -> str:
     """The rows as one line, a soft wrap undone: a row that reaches the screen's last column ran into the
     next one. A terminal splits words at the column, and the sandbox's shorter `/tmp` path split `session`
@@ -499,12 +505,18 @@ def test_under_scroll_metro_the_conversation_is_a_window_and_metro_scrolls_it() 
     assert turn[-1].startswith("  ⏵ yolo mode") and turn[-4] == "›"  # noqa: RUF001 — the prompt glyph; the block at the bottom: rule, input, rule, toolbar, footer
     assert " x = 1" in turn and "in 300" in "\n".join(turn) and "⎿ ok" not in turn  # the end, following
     scrolled = _rows(r["shots"]["scrolled"])
-    assert scrolled[0].startswith("metro 0.1.0") and "↑ scrolled · q to follow" in scrolled[-1]  # three notches up: the banner is back
+    assert (
+        scrolled[0].startswith(f"metro {__version__}") and "↑ scrolled · q to follow" in scrolled[-1]
+    )  # three notches up: the banner is back
     assert "> run the command" in scrolled and any(
         row.startswith("● Bash (echo ok") for row in scrolled
     )  # the call line, by its head: its sleep is the fixture's to tune
     down = _rows(r["shots"]["down"])  # one notch down: three lines down, still scrolled
-    assert not any(row.startswith("metro 0.1.0") for row in down) and "> run the command" in down and "↑ scrolled · q to follow" in down[-1]
+    assert (
+        not any(row.startswith(f"metro {__version__}") for row in down)
+        and "> run the command" in down
+        and "↑ scrolled · q to follow" in down[-1]
+    )
     followed = _rows(r["shots"]["followed"])
     assert followed[:-1] == turn[:-1] and "scrolled" not in followed[-1]  # the end again, the hint gone
     assert " x = 1" in followed
@@ -530,6 +542,49 @@ def test_trust_loads_the_project_s_config_and_keeps_the_turn_on_screen() -> None
     assert said.startswith("trusted ") and " · the project's config is live in this session" in said
     assert "hooks: loaded " in said and "/.metro/settings.json" in said and "check: true" in said
     assert "not trusted" not in " ".join(again) and "already trusted: " in " ".join(again)
+
+
+@pytest.mark.slow
+def test_init_reads_writes_at_once_and_shows_its_draft_in_a_half_screen_box() -> None:
+    """`/init` typed at the prompt (`child(mode="init")`: a read, then the draft): the work is the turn task, so
+    the prompt stays live — until 2026-12-10 the handler awaited the model inside itself and the REPL froze
+    (the user). The reader's step is a row with its result under it, kept for the window (the reader's
+    messages are not the session's): one bullet, the call's arguments. The file is written at once (the
+    user, 2026-12-11: no confirm menu) and the draft opens in the `/btw` box, as tall as the block reserved
+    for it: on 40 rows the frame spans 19 — until that day a float could not leave the block, and every box
+    was cut to its five rows (measured; the user: "it is 3 lines box")."""
+    shots, written = _fixture().run_init(80, 40)
+    read, box, said = (" ".join(_rows(shots[name])) for name in ("read", "box", "written"))
+    assert "● Read (README.md)" in read and "⎿ 1  # work" in read and "●●" not in read  # the reader's step
+    assert " btw " in box and "A project with one command" in box  # the whole draft, in its box
+    assert _frame_rows(_rows(shots["box"])) == 19  # half the screen, frame included
+    assert "wrote METRO.md" in said and written.startswith("# work\n") and "## Layout" in written
+
+
+@pytest.mark.slow
+def test_a_folder_new_to_metro_is_offered_init_and_trust_on_its_first_prompt() -> None:
+    """Startup in a folder with no instructions file and no trust (`child(mode="offer")`): the menu sits on the
+    first prompt (the user, 2026-12-10: "add prompt to init & trust folder, if run from new project"). Enter
+    takes `Init + trust`: `/trust`'s marker, `/init`'s read, the file written at once (2026-12-11) and its draft
+    in the `/btw` box. Every other scenario starts in a fresh folder too, with the offer off."""
+    shots, written, trusted = _fixture().run_offer(80, 24)
+    menu, box, said = (" ".join(_rows(shots[name])) for name in ("menu", "box", "written"))
+    assert "new to metro" in menu and "Init + trust" in menu and "Trust only" in menu and "Not now" in menu
+    assert trusted and " btw " in box and "A project with one command" in box  # `/trust` wrote its marker; `/init` wrote the file
+    assert "wrote METRO.md" in said and written.startswith("# work\n")
+
+
+@pytest.mark.slow
+def test_a_finished_turn_folds_its_tool_rows_into_one_line() -> None:
+    """A turn with calls under the live default (`child(mode="collapse")`): while it runs the call's row and its
+    result are in the window; when the answer lands the turn's tool rows fold (the user, 2026-12-11: "after
+    the answer is complete, collapse all tool outputs in repl to single line with files read, tools used")
+    and the count row under the usage line says what they were."""
+    shots = _fixture().run_collapse(80, 22)
+    live, folded = (" ".join(_rows(shots[name])) for name in ("live", "folded"))
+    assert "● Bash (sleep 0.6)" in live  # the rows are live while the turn runs
+    assert "2 tool calls · Bash 1 · Read 1 (README.md)" in folded and "done here" in folded  # the answer, its one line
+    assert "● Bash (" not in folded and "● Read (" not in folded and "⎿" not in folded  # folded
 
 
 @pytest.mark.slow
@@ -584,10 +639,12 @@ def test_under_scroll_metro_a_restart_s_successor_shows_the_transcript_and_the_r
     assert not any(row.strip() for row in restarted["scrolled_rows"])
     again = _rows(restarted["shots"]["restarted"])
     assert "> edit the sources" in again and "● Bash (mkdir" in "\n".join(again)
-    assert any(row.startswith("restarted metro 0.1.0 · session ") for row in again) and "the sources changed" not in "\n".join(again)
+    assert any(row.startswith(f"restarted metro {__version__} · session ") for row in again) and "the sources changed" not in "\n".join(
+        again
+    )
     # the line is after the resumed transcript — the last row before the prompt block, where the eye
     # lands; as a head note it scrolled away above it (the user, 2026-12-03)
-    at = next(i for i, row in enumerate(again) if row.startswith("restarted metro 0.1.0 · session "))
+    at = next(i for i, row in enumerate(again) if row.startswith(f"restarted metro {__version__} · session "))
     assert (
         again[at - 4].startswith("in 300")
         and again[at - 3 : at] == ["  ↳ asked: edit the sources", "  ↳ 1 tool call", "  ↳ done"]  # the question, the count, the opening
@@ -607,7 +664,9 @@ def test_prompts_typed_while_a_restart_is_under_way_run_in_the_successor() -> No
     joined = "\n".join(rows_)
     assert "> first after" in rows_ and "> second after" in rows_
     assert "first after the restart" in joined and "second after the restart" in joined
-    assert joined.index("restarted metro 0.1.0 · session ") < joined.index("> first after")  # the successor's own turns, under its line
+    assert joined.index(f"restarted metro {__version__} · session ") < joined.index(
+        "> first after"
+    )  # the successor's own turns, under its line
     assert not any(row.strip() for row in r["scrolled_rows"])
 
 
@@ -695,15 +754,17 @@ def test_a_turn_that_changed_the_sources_restarts_the_repl_keeping_the_session()
     """`auto_restart` over the real path: a turn whose Bash call touched "metro's sources" (the
     fixture's stand-in dir) ends on `restarting metro (the sources changed) · session …`, the process
     `os.execve`s itself away, and the successor keeps the predecessor's screen — nothing is cleared
-    or redrawn, the turn's rows are the context — and says `restarted metro 0.1.0 · session …` under
+    or redrawn, the turn's rows are the context — and says `restarted metro <version> · session …` under
     the note: the prompt is in the scrollback never and on screen once; `/exit` leaves it."""
     r: dict[str, Any] = _fixture().run_restart(80, 24)
     every = "\n".join([*r["scrolled"], *r["shots"]["restarted"].display])
     assert "restarting metro (the sources changed) · session" in every and "done" in every
     rows = [row.rstrip() for row in r["shots"]["restarted"].display]
-    assert any(row.startswith("restarted metro 0.1.0 · session ") and "1 turns · 4 messages" in row for row in rows)
+    assert any(row.startswith(f"restarted metro {__version__} · session ") and "1 turns · 4 messages" in row for row in rows)
     assert "> edit the sources" in rows and "● Bash (mkdir" in "\n".join(rows)  # the predecessor's page, kept on screen
-    assert "> edit the sources" not in "\n".join(r["scrolled"]) and every.count("metro 0.1.0 · glm") == 1  # no clear, no second banner
+    assert (
+        "> edit the sources" not in "\n".join(r["scrolled"]) and every.count(f"metro {__version__} · glm") == 1
+    )  # no clear, no second banner
     assert "resumed session" not in every and every.count("> edit the sources") == 1
 
 
@@ -857,7 +918,7 @@ def test_the_window_scrolls_over_wrapped_rows_and_follows_again() -> None:
     up reach the banner, ten down follow again with the usage line in view — `Scroll`'s notch and
     at-end counted in rows over the last render (until 2026-12-07 in lines)."""
     shots = _fixture().run_wide_scroll(80, 14)
-    assert any(row.startswith("metro 0.1.0") for row in shots["scrolled"].display)
+    assert any(row.startswith(f"metro {__version__}") for row in shots["scrolled"].display)
     assert "scrolled · q to follow" not in "\n".join(str(row) for row in shots["followed"].display)
 
 

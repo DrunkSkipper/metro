@@ -12,8 +12,9 @@ from metro.tools.search import MAX_CONTEXT, Glob, Grep
 
 
 def test_tool_names() -> None:
-    """`Grep` in Claude Code's casing (hook matchers, habits); `glob` as before."""
-    assert Grep.name == "Grep" and Glob.name == "glob"
+    """`Grep` in Claude Code's casing (hook matchers, habits); `Glob` since 2026-12-11 — a tool's name starts
+    with a capital (`List_dir` too; the user's rule), where `glob` was lowercase until then."""
+    assert Grep.name == "Grep" and Glob.name == "Glob"
 
 
 @pytest.fixture

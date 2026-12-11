@@ -43,6 +43,7 @@ from metro.text import (
 )
 from metro.theme import ERROR, WARN, Theme, default_theme
 from metro.tools import summary_of
+from metro.transcript import CALL, CALL_ERROR
 from metro.types import (
     SUMMARY_OPEN,
     CompactionFinished,
@@ -758,6 +759,26 @@ class Printer:
         self._diff_block(safe_text(r.diff))
         if r.duration_ms is not None:
             self._duration_row(r.duration_ms)
+
+    def side_call(self, ev: ToolCallFinished, args: str) -> None:
+        """A finished call of a loop whose messages are not the session's (`/init`'s reader, 2026-12-10):
+        `● name (args)` in its outcome's colour, the result's rows under it, the duration — a turn's rows,
+        kept. Under the window (`silent`) they are kept lines filed where they happen, as a `!` command's
+        output is: the transcript is drawn from the session's messages, and these are not in them (until
+        2026-12-10 the call's `●` printed through `handle` and its result never came). `args` is the call's
+        own preview (`ToolCallStarted.preview`): the finished event carries the result's. Until 2026-12-11
+        a coloured terminal read `●● Read (1  <the file's first line>` — the bullet coloured twice, the
+        result passed for the arguments (the user, in pt-ngfw) — and no test saw it: colour off drops the
+        stray bullet, and a substring match finds one ● in two."""
+        code = self.theme.ok_code if not ev.is_error else self.theme.error_code
+        lines = [safe_text(ln) for ln in ev.preview.split("\n")]
+        self._keep(self._call_line(ev.name, safe_text(args), code), dim=False, kind=CALL_ERROR if ev.is_error else CALL)
+        mark = "✗" if ev.is_error else "⎿"
+        self._keep(f"  {mark} {lines[0]}" + (" · truncated" if ev.truncated else ""), dim=False, kind=ERROR if ev.is_error else "")
+        for ln in lines[1:]:
+            self._keep(f"    {ln}", dim=False)
+        self._keep(f"    {ev.duration_ms / 1000:.1f}s", dim=True)
+        self._keep("", dim=True)  # the pair stands alone: a printed blank row (the window keeps no empty row)
 
     # -- finished calls: the ● in place ------------------------------------------------
 

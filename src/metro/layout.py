@@ -21,7 +21,7 @@ from prompt_toolkit.filters import Condition, renderer_height_is_known, to_filte
 from prompt_toolkit.formatted_text import StyleAndTextTuples
 from prompt_toolkit.history import FileHistory
 from prompt_toolkit.key_binding.vi_state import InputMode
-from prompt_toolkit.layout import ConditionalContainer, Float, FloatContainer, HSplit, Layout, Window
+from prompt_toolkit.layout import ConditionalContainer, Dimension, Float, FloatContainer, HSplit, Layout, Window
 from prompt_toolkit.layout.containers import AnyContainer
 from prompt_toolkit.layout.controls import FormattedTextControl, UIContent, UIControl
 from prompt_toolkit.layout.menus import CompletionsMenu, MultiColumnCompletionsMenu
@@ -106,6 +106,7 @@ class BottomPromptSession[T](PromptSession[T]):
         label: Any = None,
         conversation: Callable[[], Sequence[StyleAndTextTuples]] | None = None,
         conversation_cursor: Callable[[], Point] | None = None,
+        popup_height: Callable[[], int] | None = None,
         **kwargs: Any,
     ) -> None:
         self.rule_style = rule_style  # read by _create_layout, which PromptSession.__init__ runs
@@ -117,6 +118,7 @@ class BottomPromptSession[T](PromptSession[T]):
         self.conversation = conversation  # `scroll = metro`: the rows above the block, read per frame
         self.conversation_cursor = conversation_cursor  # the line kept visible: a Window scrolls to its cursor
         self.conversation_window: Window | None = None  # that region's Window: the REPL reads what it shows
+        self.popup_height = popup_height  # the rows the open float wants, frame included (0 = none): the block reserves them
         super().__init__(*args, **kwargs)
         self.app.timeoutlen, self.app.ttimeoutlen = KEY_PREFIX_TIMEOUT, KEY_FLUSH_TIMEOUT
 
@@ -133,6 +135,24 @@ class BottomPromptSession[T](PromptSession[T]):
         with `!`, the bare `!` that prints the usage line included), so the line is pink for
         everything Enter would hand to the shell."""
         return f"{BLOCK} {SHELL}" if self.default_buffer.text.startswith("!") else BLOCK
+
+    def _reserve(self, own: AnyContainer) -> Window:
+        """The rows the block adds above its own for an open float (`popup_height`: what the box wants, frame
+        included). A float cannot leave the block's container, so the `/btw` box — asked at twelve rows, then
+        at half the screen — was cut to the block's own five in every real terminal (2026-12-11, measured on
+        a 40-row one: 5 rows, its bottom border gone; the user: "it is 3 lines box"). The box gets its height
+        and covers the block, as a short one always did; the conversation gives the rows up (`filler_rows`
+        reads the block's preferred height, this included)."""
+
+        def reserve() -> Dimension:
+            wanted = self.popup_height() if self.popup_height is not None else 0
+            if wanted <= 0:
+                return Dimension(min=0, max=0)
+            size = get_app().output.get_size()
+            inner = own.preferred_height(size.columns, size.rows).preferred or 0
+            return Dimension(min=0, max=wanted, preferred=max(0, wanted - inner))
+
+        return Window(height=reserve, style=BLOCK, dont_extend_height=True)
 
     def _create_layout(self) -> Layout:
         layout = super()._create_layout()
@@ -170,6 +190,8 @@ class BottomPromptSession[T](PromptSession[T]):
             rows.append(footer)
         if self.agents_bar is not None:
             rows.append(self.agents_bar)  # under the hint row: the mode row, then the sub-agents
+        if self.popup_height is not None:
+            rows.insert(0, self._reserve(HSplit(rows)))  # the block makes room for its open float
         block = ConditionalContainer(HSplit(rows), visible)
 
         def filler_rows() -> int:

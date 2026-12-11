@@ -155,6 +155,7 @@ class ProviderConfig:
 
 
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")  # the API's own set
+PERMISSION_MODES = ("auto", "ask", "yolo", "read-only", "plan")  # `permission_mode`'s and `-p`'s; a restart carries the live one
 
 
 DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
@@ -265,9 +266,13 @@ def default_permissions() -> dict[str, list[str]]:
 
 
 DEFAULT_PERMISSIONS: dict[str, list[str]] = {
-    "allow_tools": ["Read", "list_dir", "glob", "Grep", "Skill"],
+    "allow_tools": ["Read", "List_dir", "Glob", "Grep", "Skill"],
     "ask_tools": ["Write", "Update", "Bash", "mcp__*"],
     "deny_tools": [],
+    # paths kept from the model — refused before the mode, a sweep leaves them out (`permissions.denied_path`).
+    # Empty by default: a guard is built on a recorded sample, and of 4,650 recorded reads none named a key file
+    # (2026-12-10); `~/.ssh`, `~/.aws/credentials`, a configured key file are the user's to name
+    "deny_paths": [],
     # the memory dir and /tmp never ask: notes and scratch files (both write roots, `app.project_roots`);
     # the memory dir's pattern depends on `METRO_DIR`, so `default_permissions` adds it per Config
     "allow_paths": [f"{SCRATCH}/*"],
@@ -372,6 +377,9 @@ class Config:
     shell: str = SHELL
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
     mcp_disabled: list[str] = field(default_factory=list)
+    mcp_defer: bool = False  # `[mcp] defer_tools`: a heavy MCP tool's input schema waits for `LoadArguments`
+    mcp_defer_floor: int = 300  # …a tool whose whole schema is lighter than this (chars) is never deferred
+    mcp_full: list[str] = field(default_factory=list)  # …and a server named here keeps every tool whole
     telegram: dict[str, Any] = field(default_factory=default_telegram)
     status: StatusTheme = field(default_factory=StatusTheme)  # REPL toolbar colours
     theme: Theme = field(default_factory=default_theme)  # the colours ([ui] theme, [themes.*])
@@ -384,6 +392,12 @@ class Config:
     clear_screen: bool = True  # REPL: the shell's page into the scrollback at start, the screen metro's
     auto_restart: bool = True  # REPL: restart itself (`--resume`, the session kept) after a turn that changed its own sources
     scroll: str = "metro"  # REPL: who scrolls the conversation — metro (a window over the message list), or the terminal's scrollback
+    startup_offer: bool = (
+        True  # REPL: a folder with no instructions file is offered, once, `/init` and `/trust` (a menu on the first prompt)
+    )
+    collapse_tools: bool = (
+        True  # REPL (`scroll = metro`): a finished turn's tool rows fold into one line under its usage line; Ctrl-O keeps every row
+    )
     config_paths: list[Path] = field(default_factory=list)
 
     def active_provider(self) -> ProviderConfig:
@@ -429,23 +443,34 @@ def _merge_provider(pc: ProviderConfig, data: dict[str, Any]) -> ProviderConfig:
     return replace(pc, **kwargs)
 
 
+def _settings_tables(cwd: Path, *, trusted: bool) -> list[dict[str, Any]]:
+    """The project's settings files as objects, in the hooks' order (`<dir>/.metro/settings.json`, then
+    `settings.local.json`): nothing from an untrusted directory, an unreadable file skipped. The readers below
+    each take the last word among them."""
+    if not trusted:
+        return []
+    project = project_dirs(cwd)
+    tables: list[dict[str, Any]] = []
+    for path in [*(d / "settings.json" for d in project), *(d / "settings.local.json" for d in project)]:
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if isinstance(data, dict):
+            tables.append(data)
+    return tables
+
+
 def project_check(cfg: Config, cwd: Path, *, trusted: bool) -> str | None:
     """What "a check" is in this project: the last `check` among its settings files (`<dir>/.metro/settings.json`,
     then `settings.local.json` — the hooks' files, in the hooks' order), else `cfg.check`. Read only in a trusted
     directory, as the hooks are: the name goes into the system prompt, and a cloned repo can carry the file
     (the user's choice, 2026-12-08)."""
-    project = project_dirs(cwd)
-    files = [*(d / "settings.json" for d in project), *(d / "settings.local.json" for d in project)]
     declared = None
-    if trusted:
-        for path in files:
-            try:
-                data = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            named = data.get("check") if isinstance(data, dict) else None
-            if isinstance(named, str) and named.strip():
-                declared = " ".join(named.split())  # the last one wins: a local file over the shared one
+    for data in _settings_tables(cwd, trusted=trusted):
+        named = data.get("check")
+        if isinstance(named, str) and named.strip():
+            declared = " ".join(named.split())  # the last one wins: a local file over the shared one
     return declared or (" ".join(cfg.check.split()) if cfg.check and cfg.check.strip() else None)
 
 
@@ -453,18 +478,39 @@ def project_sandbox(cfg: Config, cwd: Path, *, trusted: bool) -> dict[str, Any]:
     """The project's `[sandbox]` table as a mapping (`settings_of` merges it over `cfg.sandbox`): the last
     one among its settings files, read as the `check` is — only in a trusted directory, since it names
     volumes and the network (a cloned repo must not mount the home directory into the container)."""
-    project = project_dirs(cwd)
-    files = [*(d / "settings.json" for d in project), *(d / "settings.local.json" for d in project)]
     found: dict[str, Any] = {}
-    if trusted:
-        for path in files:
-            try:
-                data = json.loads(path.read_text())
-            except (OSError, ValueError):
-                continue
-            table = data.get("sandbox") if isinstance(data, dict) else None
-            if isinstance(table, dict):
-                found = {**found, **table}
+    for data in _settings_tables(cwd, trusted=trusted):
+        table = data.get("sandbox")
+        if isinstance(table, dict):
+            found = {**found, **table}
+    return found
+
+
+def project_mcp_disabled(cwd: Path, *, trusted: bool) -> list[str]:
+    """The servers a project switches off: the last `mcp.disabled` among its settings files, read as the
+    `check` is — only in a trusted directory, since a project file must not silence the user's servers (a
+    cloned repo could carry it). `cfg.mcp_disabled` is the user's, for every directory; the two add up. Why a
+    project has a say: the tool list is the largest part of a request (2026-12-10, measured: 98 GitLab tools
+    rode every step of a checkout that never called one)."""
+    found: list[str] = []
+    for data in _settings_tables(cwd, trusted=trusted):
+        table = data.get("mcp")
+        named = table.get("disabled") if isinstance(table, dict) else None
+        if isinstance(named, list):
+            found = [str(x) for x in named]  # the last one wins: a local file over the shared one
+    return found
+
+
+def project_deny_paths(cwd: Path, *, trusted: bool) -> list[str]:
+    """The paths a project keeps from the model, beside the user's own (`[permissions] deny_paths`): its
+    settings files' `permissions.deny_paths`, only in a trusted directory — and only ever to deny more: a
+    project file cannot allow what the user denied."""
+    found: list[str] = []
+    for data in _settings_tables(cwd, trusted=trusted):
+        table = data.get("permissions")
+        named = table.get("deny_paths") if isinstance(table, dict) else None
+        if isinstance(named, list):
+            found += [str(x) for x in named]
     return found
 
 
@@ -565,6 +611,9 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
             cfg,
             mcp_servers={**cfg.mcp_servers, **(mcp.get("servers") or {})},
             mcp_disabled=[str(x) for x in mcp.get("disabled", cfg.mcp_disabled)],
+            mcp_defer=bool(mcp.get("defer_tools", cfg.mcp_defer)),
+            mcp_defer_floor=int(mcp.get("defer_floor", cfg.mcp_defer_floor)),
+            mcp_full=[str(x) for x in mcp.get("full", cfg.mcp_full)],
         )
     if "telegram" in data:
         cfg = replace(cfg, telegram={**cfg.telegram, **(data["telegram"] or {})})
@@ -605,7 +654,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         repl = data["repl"] or {}
         if not isinstance(repl, dict):
             raise ConfigError("[repl] must be a table")
-        if unknown := set(repl) - {"editing_mode", "clear_screen", "auto_restart", "scroll"}:
+        if unknown := set(repl) - {"editing_mode", "clear_screen", "auto_restart", "scroll", "startup_offer", "collapse_tools"}:
             raise ConfigError(f"[repl] unknown keys: {', '.join(sorted(unknown))}")
         mode = repl.get("editing_mode", cfg.editing_mode)
         if mode not in ("vi", "emacs"):
@@ -619,7 +668,21 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         scroll = repl.get("scroll", cfg.scroll)
         if scroll not in ("metro", "terminal"):
             raise ConfigError("[repl] scroll must be metro or terminal")
-        cfg = replace(cfg, editing_mode=str(mode), clear_screen=clear, auto_restart=auto, scroll=str(scroll))
+        offer = repl.get("startup_offer", cfg.startup_offer)
+        if not isinstance(offer, bool):
+            raise ConfigError("[repl] startup_offer must be true or false")
+        collapse = repl.get("collapse_tools", cfg.collapse_tools)
+        if not isinstance(collapse, bool):
+            raise ConfigError("[repl] collapse_tools must be true or false")
+        cfg = replace(
+            cfg,
+            editing_mode=str(mode),
+            clear_screen=clear,
+            auto_restart=auto,
+            scroll=str(scroll),
+            startup_offer=offer,
+            collapse_tools=collapse,
+        )
     if "sound" in data:
         section = data["sound"] or {}
         if not isinstance(section, dict):

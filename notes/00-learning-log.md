@@ -3690,3 +3690,116 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: nothing open from the list. `/compact` before the next long stretch (the burst's lesson); `v0.1.0`
   is 21 commits behind.
 
+## 2026-12-10 (evening) — the gaps document; the lead-in before an ask
+- did: "what else harness might need" read as the tree and its record
+  (`notes/reviews/harness-gaps-2026-12-10.md`: the overview, G1–G7, the smaller ones, the experiments; every
+  number from `notes/tools/harness_gaps.py`). Then the user, from the phone: a lead-in ("Reading go as…")
+  landed after the compaction question it led into. Both front-ends kept the turn's text for one message at
+  the end and posted an ask the moment it was raised (`_turn`'s `said`, `pieces`). `Repl._lead_to_chat` and
+  `TelegramFrontend._lead` send what was shown before the ask and take it: the answer holds the rest, the
+  mirror's note rides the turn's first message.
+- learned: a list aliased by a local (`said = self._tg_said`) is cleared in place — a first cut rebound the
+  attribute and the turn's end said the lead-in twice; the end-to-end test saw it at once.
+- broke: nothing beyond that (caught before a check passed on it).
+- next: the plan's status line (`Progress`) still posts above the prose that preceded it. G2 first when the
+  work goes on; `/compact` before it — the context was at 268k as the stretch was about to start.
+
+## 2026-12-10 (evening) — the tool-weight sweep and what it built; the sandbox's mounts
+- did: the architecture sweep over tool weight (`notes/reviews/tool-weight-2026-12-10.md`: the map by hand,
+  three traces by sub-agents, every lead re-read). Measured with `notes/tools/tool_chars.py`: 162 tools,
+  150,175 chars from four servers, 75 % of it schema. On the user's word ("A, then B in this run"): the
+  project's `mcp.disabled` and `/mcp off|on`; `[mcp] defer_tools` with `LoadArguments` (default off) and the
+  `tool_weight` record; the printed path's tool names after the connect; `Runtime.reconnect_mcp`. Then G2a:
+  the sandbox mounts `HOME_MOUNTS`, the safe parts of `~/.metro`, not the whole home.
+- learned: z.ai's cache is not keyed hard on the tools list (2 of 5 first sights read from cache) — weaker
+  than Anthropic's prefix; the stable-wire design stays as the portable one. Without a loader glm-5.4 sends
+  `{}` to an empty-schema tool again and again: the loader is the protocol, not an optimisation. A record
+  at `session_start` saved every REPL that ran no turn — `SessionStore.stage` rides with the first record.
+  One anchor retyped twice with the same slip (`)."""` for `."""`): copy the line, never retype it. The echo
+  fixture has five tools, not one — an assertion written from memory failed where the code was right.
+- broke: nothing beyond those two, each caught by a test before a check passed on it.
+- next: G2b (`deny_paths`), G2c (known secrets redacted), G4 (hooks), `/init` — after a `/compact`: the
+  context was at 345k when the stretch was cut. The Docker tests of G2a are the host's to run.
+
+## 2026-12-10 (night) — G2 whole, G4 whole, /init
+- did: `deny_paths` (before the mode, yolo included; the file tools' `path` and every word of a shell
+  command; the sweeps leave a kept path out; a trusted project may add, never remove — the list ships
+  empty, on the user's rule about guards: of 4,650 recorded reads none named a key file). `redact.py`: the
+  declared secrets named in a tool result before it is recorded, sent or shown (live on the host: 4 declared,
+  none in any transcript before today's checks). The hooks reordered — the rules, then the hooks, then the
+  user — with `ask` a real question, `allow` a bypass, `updatedInput` a rewrite validated again,
+  `PostToolUse`'s two answers, and `SubagentStart` (a veto stops the spawn), `CwdChanged`,
+  `PostToolUseFailure`. `/init`: the inventory by a script, the prose by one side question, a confirm
+  before the write, never over an existing file.
+- learned: a hook's `ask` is `blocked` *and* `ask` in the outcome — a loop that reads `blocked` alone
+  turns the question into a denial (two tests and a hand-run probe found it; the probe was faster than the
+  reading). A side question has no tools: a prompt that said "explore the repository" was a lie — the
+  inventory is the model's eyes, and the prompt says so. `Makefile` in a manifest list made a Makefile-only
+  repo report its build file as its manifest. `Fail` takes an exception; `Say` strips an answer's trailing
+  whitespace; a test's expected text is the harness's output, not the script's. A test that passes alone
+  and fails in the full suite (the inbox's parked heartbeat) is timing under load: repeated 6 of 6 alone
+  before it was called innocent.
+- broke: nothing that reached a green check. Three edits landed half-shaped and were caught by the next
+  test run: an eaten `pre, pre_notices = …` line, a mangled `check` record, a missing `finished` for a
+  hook-denied call.
+- next: the plan's whole list is built. Open from the sweep: W3 (`discover_tools` from a turn) and the
+  cache row in `doctor` (W4); `/init` live on a real repo is the user's to try; a week of `tool_weight`
+  records decides `defer_tools`' default.
+
+## 2026-12-10 (late) — `/init`'s freeze; the `/btw` box's height
+- did: the user's "init command makes repl freeze". A command handler runs while the prompt is not live,
+  and `/init` awaited the model inside the handler — the one loop that redraws and reads keys was held,
+  and the confirm menu then waited on a future nobody could answer. Its work is the turn task now
+  (`_like_a_turn`, as `/btw`'s is), with the ticker and the block's row while the model drafts;
+  `run_init` is the pty scenario. The `/btw` box takes half the screen (`Repl._btw_rows`), not a fixed
+  twelve rows.
+- learned: a scripted test that calls a handler directly proves the handler's logic and nothing about the
+  prompt loop — "the REPL froze" is a pty's question; anything that waits on the model or on the user goes
+  through `_like_a_turn` from its first line. A test written in a hurry with leftover scaffolding (an
+  unused helper, a self-referential quoting) was rewritten whole before it ran. `Fail` takes an exception.
+- broke: nothing beyond the freeze itself, shipped hours earlier and caught by the user, not by the suite.
+- next (after a `/compact`, the context at 315k): the sweep over the `/init` prompt; the startup offer
+  (init and trust in a new folder); a finished turn's tool outputs collapsed to a line (a renderer change,
+  its design to be agreed first).
+
+## 2026-12-11 — `/init` reads; yolo across a restart
+- did: the sweep (`notes/reviews/init-prompt-2026-12-10.md`), then the reading `/init` (the user's "A"): a
+  bounded turn with the read-only tools, the inventory fixed, three live drafts on `~/git/pt-ngfw` against
+  its `CLAUDE.md`. "yolo mode still asks" read off the record: the auto-restart dropped the live mode;
+  `RESTART_MODE_ENV` carries it.
+- learned: a claim about live behaviour is answered by the session's record first (`tool_result`'s
+  `permission` says which rule let a call through; a `session_resume` between `yolo` and `auto` names the
+  culprit) — the pt-ngfw session had run no turn at all. A loop whose messages are not the session's is
+  invisible to the window unless it keeps its rows (`Printer.side_call`): the scripted test saw the printed
+  path and passed while the real terminal showed a `●` with no result. A live probe is not the command: the
+  first one resolved 21 of 62 reads against metro's checkout (the reader's root is the project now) and
+  spent its first calls outside the repository. Four multi-edit batches were refused whole on one anchor
+  each (the formatter had re-wrapped a line, a retyped comma): anchor on one short line.
+- broke: a syntax error in `init.py` (a doubled quote) sat in the live tree for one step; an `append` with
+  41 arguments; a tautological assertion written in a hurry and rewritten before it was believed. Worst:
+  `Repl._reader` — my `/init` helper shadowed the window's adapter by name, and every wheel scroll in a
+  real terminal crashed for an afternoon while `make fast` stayed green: only the pty scenarios saw it.
+  `make check` is the check before "done"; a new name on `Repl` is searched for first.
+- did (later): the startup offer (`_offer_startup`): a folder with no `METRO.md` gets the Question menu on its
+  first prompt — `Init + trust`, `Trust only`, `Init only`, `Not now` — a task of its own, as `/exit`'s
+  worktree menu; proved in a real terminal (`run_offer`).
+- did (last): the fold (`[repl] collapse_tools`, the user's "One line per turn"): a turn that ended with an
+  answer shows no call row in the window and its count row says what they were; proved in a real terminal
+  (`run_collapse`). `tests/test_source.py` guards a class defining one method twice.
+
+## 2026-12-11 (evening) — what the user saw in pt-ngfw
+- did: `●● Read (1` — `Printer.side_call` coloured its bullet twice and showed the result's preview as the
+  call's arguments (colour off drops a stray bullet: the scripted tests could not see it, and the pty
+  scenario matched `● Read (` inside `●● Read (`). `/init` writes at once (the user) and its draft opens
+  in the `/btw` box. The box gets its rows: a float cannot leave the prompt block and the block reserved
+  nothing — every `/btw` box was cut to the block's own five rows in a real terminal, whatever the code
+  asked (measured with `notes/scratch/btw_height.py`: 5 rows on a 40-row screen asking 17; now 19).
+  `list_dir` → `List_dir`, `glob` → `Glob`.
+- learned: measure a box's height on the real terminal before believing a layout change — the number a
+  function returns (`_btw_rows`) is what the code asks for, not what the screen gives; a pty assertion on
+  a substring is blind to a doubled glyph, and colour off in the scripted tests hides stray SGR strings.
+  The pty fixture's draft was shorter than the cap, so the scenario passed at 13 rows: a scenario that
+  proves a cap needs content past it.
+- next: `.metro/` in a project holds what is the project's — notes, scratch, memos; the global stays in
+  `~/.metro` (the user, 2026-12-11).
+

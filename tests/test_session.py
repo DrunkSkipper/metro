@@ -511,3 +511,23 @@ async def test_resume_runtime_keeps_the_saved_contexts(tmp_path: Path) -> None:
     assert [m.text for m in rt2.loop.checkpoints["a"]] == ["one", "first"]
     assert rt2.loop.resume_context("a") and not rt2.loop.resume_context("b")
     await rt2.aclose()
+
+
+async def test_a_staged_record_rides_with_the_first_one_written(tmp_path: Path) -> None:
+    """`stage`: a record kept in memory until the next one is written — a session that never starts keeps
+    nothing on disk (`tool_weight` is staged at every start, 2026-12-10), and a transcript already on disk
+    takes it at once."""
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    await rt.session_start()
+    assert not rt.session.path.exists()  # staged, not written: nothing ran
+    await collect(rt.loop, "one")
+    lines = [json.loads(line) for line in rt.session.path.read_text().splitlines()]
+    assert [line["type"] for line in lines[:3]] == ["session_start", "tool_weight", "turn_start"]
+    assert lines[1]["tools"] == len(rt.loop.tools) and lines[1]["deferred"] == 0
+    rt.session.stage("tool_weight", tools=1, chars=2, deferred=0)  # an open transcript takes it at once
+    assert json.loads(rt.session.path.read_text().splitlines()[-1])["chars"] == 2
+    await rt.aclose()
+    idle = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    await idle.session_start()
+    await idle.aclose("exit")
+    assert not idle.session.path.exists()  # the end of a session that never started keeps nothing, staged or not

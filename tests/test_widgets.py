@@ -90,6 +90,23 @@ def test_menu_box_frames_its_rows_with_the_title_and_the_hint() -> None:
     assert "(none in flight)" in fragment_list_to_text(empty.content.text())
 
 
+def test_the_answer_box_is_as_tall_as_its_height_says() -> None:
+    """Half the screen where the REPL sizes it (`Repl._btw_rows`; the user, 2026-12-10: a fixed twelve rows
+    was a slit on a tall terminal): the box shows `height` answer rows, the last a `…` while more remain —
+    and a caller that names no height keeps `ANSWER_ROWS`."""
+    from metro.widgets import ANSWER_ROWS, answer_box
+
+    rows = [[("", f"row {i}")] for i in range(30)]
+
+    def body(text: str) -> list[str]:
+        return [line.strip(" │") for line in text.split("\n")[1:-1]]
+
+    half = body(fragment_list_to_text(answer_text(rows, 0, "", height=6)))
+    assert len(half) == 6 and half[0] == "row 0" and half[-1] == "…" and "row 5" not in half
+    assert body(fragment_list_to_text(answer_box(lambda: rows, lambda: 0, "", height=lambda: 6).content.text())) == half
+    assert len(body(fragment_list_to_text(answer_box(lambda: rows, lambda: 0, "").content.text()))) == ANSWER_ROWS
+
+
 def test_answer_box_shows_a_window_of_the_rows_with_dots_where_they_are_cut() -> None:
     """The /btw box: at most `ANSWER_ROWS` rows of the answer at a time — `…` below while more
     remain, `…` above once scrolled; a short answer is the whole of it; the title is `⏹ btw` for

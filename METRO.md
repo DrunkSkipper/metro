@@ -245,7 +245,21 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   named (`PLAN_NOTE`), and `ExitPlanMode` — asked as `Question` is — ends it on `Go ahead`, back in the
   mode it was entered from (`PermissionPolicy.mode`'s setter remembers it; `ModeChanged` to the
   frontends); a sub-agent is never offered it. The loop takes a `PermissionPolicy` as it is
-  (`decide_async`, `.auto`); the classifier's spend rides the turn's `extra_usage`.
+  (`decide_async`, `.auto`); the classifier's spend rides the turn's `extra_usage`. **Kept paths**
+  (`[permissions] deny_paths`, a trusted project's `permissions.deny_paths` beside them — it can only add):
+  a pattern names a file or a directory, a directory its whole tree, the path resolved first so a symlink is
+  followed; a call naming one is refused **before the mode** — yolo and read-only included — by the file
+  tools' `path` or by a word of a shell command (`~`, `$VAR` expanded, a `cd` followed, a glob by its literal
+  head), and a sweep — Grep, Glob, List_dir — leaves what a kept path holds out of its answer
+  (`tools.denied_path`, `permissions.denied_in_command`); an MCP server's `path` is its own to judge. The list
+  ships **empty** — a guard is built on a recorded sample, and of 4,650 recorded reads none named a key file
+  (2026-12-10); `~/.ssh`, `~/.aws/credentials`, a configured key file are the user's to name. **Declared
+  secrets are named in a result, never shown** (`redact.py`): the values metro itself resolves — a provider's
+  key, a secret-named value of the environment or of settings.json's `env`, an MCP server's auth headers and
+  secret-named env, the daemon's URL — are replaced by their names in every tool result before it is
+  recorded, sent or shown (`AgentLoop._redacted`, the one place a result is formed; a sub-agent's redactor is
+  the parent's). An exact match, twelve characters or more: nothing nobody declared is seen — the sandbox,
+  `deny_paths` and the modes are the other layers.
 - **Cache-prefix stability is a design constraint.** The system prompt is composed once per
   session (no timestamps) and tools are sorted by name everywhere (`ToolRegistry.specs`,
   `to_sdk_tools`) because tools render before the system prompt. Don't introduce per-request
@@ -257,7 +271,9 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   `session_end`; since 2026-12-08 `check` (a run of the project's check), `progress` (a published plan),
   `turn_kind` (what the turn was asked to be) and `auto_verdict`; since 2026-12-09 `prompt` (a recomposed
   system prompt and its check: `/trust`, `/reload` — additive, as `model`); since 2026-12-10 `tool_burst`
-  (a burst: the count, how many different calls, a sample of them). A picture's bytes are a file beside the
+  (a burst: the count, how many different calls, a sample of them) and `tool_weight` (what the tool list
+  weighed at a start: tools, chars, deferred — **staged**, `SessionStore.stage`: it rides with the first record
+  written, so a session that never starts still saves nothing). A picture's bytes are a file beside the
   transcript (`<id>.images/`), the record naming it. `metro.records` reads a transcript into its turns
   (`sessions`, `turns`, `read_turns`); `metro stats` is the turn-economy report over them.
   `replay()` rebuilds the message list (compaction and restore records applied);
@@ -296,7 +312,20 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   a flat name that composes more than one prompt is refused with the candidates; the terminal's completion
   offers the colon form alone): its bot commands are lowercase letters, digits and underscores, 32 at most.
   The chat's `/` menu cannot carry the colon form, and listing the flat ones there is the daemon's to learn
-  — open (2026-12-09). Server specs: metro's
+  — open (2026-12-09). **Where the work is says what rides**: the tool list is the largest part of a request
+  (measured 2026-12-10: 162 tools, 150k chars, 75 % of it schema — `notes/tools/tool_chars.py`). A project
+  switches servers off: `mcp.disabled` in its settings files (trusted, the last file's word —
+  `config.project_mcp_disabled`), and so does the session: `/mcp off|on <server>` (`Runtime.mcp_switch`): the
+  wrappers leave the list or are listed again from the live client, the connection kept; the session's, carried
+  through a restart (`RESTART_MCP_ENV`) and re-applied by a reload and by a dead manager's recovery
+  (`Runtime.reconnect_mcp`: until 2026-12-10 the bare `connect_all()` re-registered nothing). **`[mcp]
+  defer_tools`** (default off; `defer_floor`, `full = [servers]`): a heavy MCP tool rides the wire as its name
+  and description over an empty schema, marked on the wrapper (`MCPTool.deferred`), so a sub-agent inherits the
+  view; `LoadArguments` — offered only while something is deferred — returns the whole schema as its result, a
+  message, so the wire's list never changes; a call with arguments runs against the whole schema, and the
+  refusal of an empty one carries it. Probes the same day (glm-5.4): with the loader the model loads, then
+  calls, right; without one it sends `{}` again and again; a changed tools list still read from z.ai's cache on
+  2 of 5 first sights. Server specs: metro's
   `[mcp.servers.*]` wins by name over `~/.metro/mcp.json` and `<cwd>/.mcp.json` — the project file
   only in a trusted directory (`config.cwd_trusted`; `/trust` writes the marker
   `projects/<slug>/trusted` under `~/.metro`, outside `allow_paths`; untrusted: read, skipped, a
@@ -332,18 +361,27 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   startup). `Hooks.run(event, data, tool_name=)` fires the matching commands (`matcher`, `async`)
   with Claude Code's JSON + newline on stdin, bounded by `timeout`, in the hook's own process
   group, and returns a `HookOutcome`: all hooks run, the **first** block (exit 2) is kept,
-  exits 0 give `context` and a JSON decision (`_decide`: PreToolUse's
-  `hookSpecificOutput.permissionDecision` — `ask` reads as deny, metro cannot ask after its rules
-  — and Stop/SubagentStop's top-level `decision: block`), the rest are `errors` → `HookNotice`
-  events. The loop's moments: UserPromptSubmit at the top of `run_turn` (a block → `LoopError`,
+  exits 0 give `context` and a JSON decision (`_decide`), the rest are `errors` → `HookNotice`
+  events. **The rules, then the hooks, then the user** (2026-12-10 — until then the hooks ran after the
+  asks and a hook's `ask` could only be a deny): a call the rules deny never reaches a hook; a PreToolUse
+  hook's `deny` is final (an error output with permission `"hook"` in the record, so the pairing holds);
+  its `ask` is the user's question whatever the rules said, offering no `always`; its `allow` a bypass of
+  the rules' question; its `updatedInput` the call as it will run, validated again first — a rewrite that
+  breaks the schema is refused before anything runs. PostToolUse answers too: `decision: block` (its
+  `reason`, or an exit 2's stderr) and `additionalContext` are appended as `[PostToolUse hook]`; and
+  `PostToolUseFailure` (metro's own) sees a failed call's error. The loop's moments: UserPromptSubmit at
+  the top of `run_turn` (a block → `LoopError`,
   nothing appended; context → `HOOK_CONTEXT_NOTE` under the prompt), PreToolUse after the
-  permission decisions — one run per call, in parallel, the answers in model order (a denial is
-  an error output with permission `"hook"` in the record, so the pairing holds), PostToolUse in
-  `one(i)` (a block appended as `[PostToolUse hook]`), PermissionRequest + Notification before a
+  rules' decisions and before the asks — one run per call, in parallel, the answers in model order,
+  PostToolUse in
+  `one(i)`, PermissionRequest + Notification before a
   `PermissionRequest` is yielded, Stop after `_steps` ended with END_TURN (`block` →
   `STOP_HOOK_NOTE` as the next user message, `STOP_HOOK_CONTINUATIONS` = 5 per turn), PreCompact
-  in `_compact`; the Agent tool fires SubagentStop with the parent's hooks (sub-loops have
-  `hooks=None`); the frontends call `rt.session_start()` (stdout → `loop.hook_context`, the first
+  in `_compact`; the Agent tool fires SubagentStart and SubagentStop with the parent's hooks
+  (sub-loops have
+  `hooks=None`) — an exit 2 on the start vetoes the spawn: no loop is built, no request made;
+  `CwdChanged` (metro's own) when a session changes its tree (`Repl._move_session`, the chat's `/cd`),
+  fired from the runtime about to close; the frontends call `rt.session_start()` (stdout → `loop.hook_context`, the first
   turn only) and `rt.session_end()`. `--no-hooks` → `Runtime.hooks is None`.
 - **Sub-agents** (`tools/agent.py`): the `Agent` tool spawns a fresh `AgentLoop` (session prompt +
   `SUBAGENT_PROMPT`, read-only tools only, `NullSession`, the parent's provider/prices/policy,
@@ -378,8 +416,8 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   architecture map is a script, `notes/archmap.py` (inventory, fan-in/out, cycles, hotspots,
   co-change), kept by the orchestrator; sub-agents get one finite question each with a step budget
   (`~/.metro/skills/architecture-review`). Every rule's number is `metro stats`' (`notes/turn-stats.py`
-  wraps it) and lives in the README's log, not here. The tools are `Read`, `Write`, `Update`, `list_dir`,
-  `glob`, `Grep`, `Bash`, `Git`, `Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode` (Claude Code's casing, so its hook matchers apply; the
+  wraps it) and lives in the README's log, not here. The tools are `Read`, `Write`, `Update`, `List_dir`,
+  `Glob`, `Grep`, `Bash`, `Git`, `Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode` (Claude Code's casing, so its hook matchers apply; the
   permission lists use the same names). **A tool's risk is per call** (`is_read_only_call(args)`,
   `is_local_call(args)`, `always_asks(args)`; `tools.read_only_call` / `local_call` / `always_asks` are
   the one answer the policy, the
@@ -425,8 +463,9 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   stalls. **`Bash` runs in a sandbox container by default** (`sandbox.py`, `docker/sandbox/Dockerfile`;
   2026-12-09, on a census of 11,078 real calls — seven binaries did 99 % of the work): one throwaway
   `docker run --rm --network none --read-only --user uid:gid` a call, the repo mounted at its own path,
-  `HOME` of its own (`/home/metro`: the user's path is never named inside), `~/.metro` mounted read-only
-  (its settings hold the hooks: a command inside could rewrite them), 0.15–0.5 s
+  `HOME` of its own (`/home/metro`: the user's path is never named inside), **the safe parts of `~/.metro`
+  mounted read-only** (`sandbox.HOME_MOUNTS`: `config.toml`, `METRO.md`, `skills`, `sessions`… — never
+  `settings.json`, `mcp.json`, `mcp/`: three live tokens were a plain `cat` inside until 2026-12-10), 0.15–0.5 s
   a call — **one container a call, by measurement** (2026-12-09: a persistent one's `exec` is 0.06 s, so
   0.09 s is saved a call, under 1 % of a turn; and call 2 read the file call 1 left in `/tmp` — the calls
   stop being independent, the mounts and network freeze at `docker run`). The expensive parts persist
@@ -646,7 +685,11 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   until 2026-12-09 that ended with "the inbox retries in the background" and no loop started: the
   successor of a restart sat ten minutes deaf, its chat's messages answered "no longer live".
   **A Telegram-originated turn's answer goes back to the chat** (`Repl._answer_to_chat`:
-  the text the model showed during the turn, then `✗ …` on an error or a cancel). **With the mirror on**
+  the text the model showed during the turn, then `✗ …` on an error or a cancel). **The text shown before
+  an ask goes to the chat before the ask** (`Repl._lead_to_chat`, from the post of a question or a permission
+  ask; `TelegramFrontend._lead` in the headless front-end): what is sent is taken — the answer at the turn's
+  end holds what came after, and the mirror's note rides the turn's first message — until 2026-12-10 a
+  lead-in landed after the question it led into (the user, from the phone). **With the mirror on**
   (`/tg [on|off]`, Ctrl-G — the session's switch, named in the footer, kept across a restart by
   `RESTART_TG_ENV`) a typed turn's answer goes there too, and a `/btw` answer and a command's report:
   `Repl._reply_goes_to_chat` is the one question — where a reply goes, and its first line in the chat
@@ -742,7 +785,13 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   drained on the way out (`_drain_recap`: a `/exit` right after a turn must not lose it). A `-`, a
   provider down or a hang past `RECAP_TIMEOUT_S` leaves no line and no record: the row falls back to
   the answer's own opening, as it was before (`summary_lines`, up to three lines of the first
-  paragraph). A Telegram prompt's mark never reaches the `asked:` row. The old opening was the recap
+  paragraph). A Telegram prompt's mark never reaches the `asked:` row. **A finished turn's tool rows fold** (`[repl]
+  collapse_tools`, the default; the user, 2026-12-11: "after the answer is complete, collapse all tool outputs
+  … single line with files read, tools used"): under `metro` a turn that ended with an answer shows no call
+  row in the window, and its recap's count row says what they were (`recap.breakdown_line`:
+  `14 tool calls · 1 failed · Read 5 (a.py, b.py) · Bash 4`) — the rows are live while the turn runs, a turn
+  that ended without an answer keeps them, and Ctrl-O has every row (`transcript.answered_turns`,
+  `render_transcript_lines(fold=)`). The old opening was the recap
   until 2026-12-06 — measured on the day's 21 turns (a scan of the session records), it was the status opener, not the result.
   It **sits on the turn's *answer***
   (the assistant message without a tool use), so an open turn shows none; a turn with no tool calls
@@ -804,8 +853,11 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   a longer one); both timers are Vim's and low (`layout.KEY_FLUSH_TIMEOUT`, `KEY_PREFIX_TIMEOUT`).
   Sub-agents in flight get a row under the footer and a menu over the input block (Ctrl-A,
   `/agents`, ↓ on an empty prompt: `j`/`k`, `p` pause, `x` cancel, Enter the history). The `/btw`
-  answer is the third float over the block (`widgets.answer_box`, `ANSWER_ROWS` 12, `⏹ btw` when
-  Ctrl-C cut it); both `/btw` paths buffer the answer and end in `Repl._show_btw`, so a side answer
+  answer is the third float over the block (`widgets.answer_box`, half the screen tall — `Repl._btw_rows`,
+  `ANSWER_ROWS` 12 only where no terminal says its size; the user, 2026-12-10 — `⏹ btw` when
+  Ctrl-C cut it; **and the block reserves the rows** — `popup_height`, `layout._reserve`: a float cannot
+  leave the block, and until 2026-12-11 every box was cut to the block's own five rows in a real terminal,
+  whatever it asked for — measured 5 on a 40-row screen asking 17); both `/btw` paths buffer the answer and end in `Repl._show_btw`, so a side answer
   never moves the conversation window. `/btw` is `AgentLoop.ask` — the session prompt plus
   `SIDE_QUESTION_PROMPT`, no tools, nothing recorded; its answer goes to the chat when the question
   came from there or the mirror is on (`_reply_goes_to_chat("btw")`).
@@ -839,8 +891,10 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   `/restart` replaces the process by `metro --resume <id>` (`restart_argv`) between prompts only: the
   sources import-checked first (`startable`), the runtime closed as an exit closes it, `os.execve`
   with `RESTART_ENV`; the successor clears nothing, prints no banner, carries the draft over
-  (`RESTART_DRAFT_ENV`) and the live effort (`RESTART_EFFORT_ENV`, when it differs from the
-  provider's default), and **the exit holds the terminal** (`_hold_terminal`: no canonical lines, no
+  (`RESTART_DRAFT_ENV`), the live effort (`RESTART_EFFORT_ENV`, when it differs from the provider's
+  default) and the live permission mode (`RESTART_MODE_ENV`, when it differs from the startup one — until
+  2026-12-11 a restart put yolo back and the classifier asked again: the user's "yolo mode still asks"),
+  and **the exit holds the terminal** (`_hold_terminal`: no canonical lines, no
   echo, Enter kept until the exec — cooked mode turns an Enter into a newline, and a prompt typed in
   that second reached the successor as an unsubmitted draft, 2026-12-07; an exit under the hold
   releases it). A Telegram message taken under the turn is the daemon's to hand the successor: its
@@ -850,7 +904,30 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   restart each other on every turn. A refused restart (the tree does not import) is a kept row.
   `/help` is generated from `COMMANDS` in `commands.py`: add a command there — the name (with its
   `ARG_HINTS` entry), its `COMMAND_HELP` line and `Repl._cmd_<name>` in `_HANDLERS`; the import-time
-  check and `test_help_lists_every_command` fail on a name missing. The one in-place rewrite of a
+  check and `test_help_lists_every_command` fail on a name missing. **`/init [local]`** (`init.py`,
+  2026-12-10): this project's `METRO.md` written by the model from the repository — **a bounded turn of its
+  own with the read-only tools** (`Repl._init_reader`, a sub-agent's construction: no shell, no writes, no
+  classifier, `init.MAX_STEPS` API steps; nothing of the project is built or run), started from what a script
+  reads
+  (`inventory`: the build's own usage block, the Make targets, the formatter's settings, the recent commit
+  subjects, the README by structure). One request with no tools wrote an honest thin file — a listing cannot
+  see a thread model or a rule somebody wrote down (`notes/reviews/init-prompt-2026-12-10.md`). **The file
+  is written as soon as the reading ends** (the user, 2026-12-11: no confirmation — confirmed before writing
+  until that day), the draft shown in the `/btw` box, `/reload` right after. **The
+  work is the turn task** (`_like_a_turn`, as `/btw`'s is): a command handler runs while the prompt is not
+  live, and one that awaits the model inside itself holds the only loop that redraws and reads keys — the
+  first `/init` froze the REPL, and its menu then waited on a future nobody could answer (the user,
+  2026-12-10; `run_init` is the pty scenario, a scripted test that calls the handler directly cannot see
+  it). **A loop whose messages are not the session's keeps its rows** (`Printer.side_call`: `● name (args)`
+  from the started event, the result under it — the finished event carries the result's preview alone, and a
+  row built from it read `●● Read (1  <the file's first line>` in pt-ngfw, 2026-12-11): the window draws the
+  transcript from the session's messages, so the reader's calls printed their `●` and never
+  their result. An existing file is never written over; `local` writes `.metro/METRO.md`. **A folder new
+  to metro is offered, once, at start** (`_offer_startup`, `[repl] startup_offer`; the user, 2026-12-10): no
+  `METRO.md` found for it — another tool's file is not read, so a folder with only that one is new too.
+  The Question menu on the first prompt, a task of its own as `/exit`'s worktree menu (nothing waits on a
+  future with no prompt up): `Init + trust` (the default) runs `/trust`, then `/init`; `Trust only`, `Init
+  only`, `Not now`. Never for a restart's successor, a resumed session or a terminal nobody can ask on. The one in-place rewrite of a
   printed row is `Printer._recolor`. `tests/fixtures/_pty.py` + `test_pty.py` run the real
   prompt_toolkit path in a pty — use them for anything `ScriptedRepl` cannot see.
 ## Things that have bitten
@@ -916,3 +993,6 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   file between two); `notes/reviews/` keeps a sweep's report whole, with its JSON block.
 - Secrets policy: keys only via `${VAR}` / key files; `~/.metro/config.toml` is
   user-local and never committed.
+- `tests/test_source.py` guards what the interpreter accepts silently: no class defines one method twice
+  (`Repl._reader` was shadowed for an afternoon, 2026-12-11). Before a method is added to `Repl`, its name
+  is searched for.

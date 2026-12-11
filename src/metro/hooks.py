@@ -35,10 +35,13 @@ EVENTS = (
     "Notification",
     "PermissionRequest",
     "Stop",
+    "SubagentStart",
     "SubagentStop",
     "PreCompact",
     "SessionStart",
     "SessionEnd",
+    "PostToolUseFailure",  # metro's own: a call that failed, its error to the hook (a denial is not a failure)
+    "CwdChanged",  # metro's own: the session's directory changed (the chat's /cd, /worktree) — a project's hooks may want reloading
 )
 DEFAULT_TIMEOUT = 60.0
 MAX_OUTPUT_CHARS = 10_000  # what a hook may say into the model or the terminal
@@ -95,6 +98,7 @@ class HookOutcome:
     context: str = ""  # stdout of the exits 0: context for the user prompt / the session start
     decision: str | None = None  # PreToolUse: deny | allow | ask; Stop / SubagentStop: block
     reason: str = ""  # the structured decision's reason
+    updated_input: dict[str, Any] | None = None  # PreToolUse: the call's input as the hook rewrote it (`updatedInput`)
     errors: list[str] = field(default_factory=list)
     ran: int = 0
 
@@ -271,18 +275,31 @@ class Hooks:
 
 def _decide(outcome: HookOutcome, event: str, output: dict[str, Any]) -> None:
     """Claude Code's structured answers: PreToolUse's `hookSpecificOutput.permissionDecision`
-    (deny / allow / ask — metro cannot ask after its rules, so ask reads as deny with the reason);
-    Stop's and SubagentStop's top-level `decision: block` with its `reason`."""
+    (deny / allow / ask — ask is the user's question, read where the asks are made: the hooks run after the
+    rules and before them, since 2026-12-10; `updatedInput` the call's input rewritten), PostToolUse's
+    top-level `decision: block` with its reason and its `additionalContext`; Stop's and SubagentStop's
+    top-level `decision: block` with its `reason`."""
     if event == "PreToolUse":
         specific = output.get("hookSpecificOutput")
         specific = specific if isinstance(specific, dict) else {}
         decision = specific.get("permissionDecision")
         if decision in ("deny", "ask"):
             outcome.blocked = True
-            outcome.decision = "deny"
+            outcome.decision = decision
             outcome.reason = str(specific.get("permissionDecisionReason") or f"{decision} by a hook")
         elif decision == "allow":
             outcome.decision = "allow"
+        updated = specific.get("updatedInput")
+        if isinstance(updated, dict):
+            outcome.updated_input = updated
+    elif event == "PostToolUse":
+        if output.get("decision") == "block":
+            outcome.blocked = True
+            outcome.decision = "block"
+            outcome.reason = str(output.get("reason") or "blocked by a PostToolUse hook")
+        extra = output.get("additionalContext")
+        if isinstance(extra, str) and extra.strip():
+            outcome.context = extra.strip()
     elif event in ("Stop", "SubagentStop") and output.get("decision") == "block":
         outcome.blocked = True
         outcome.decision = "block"

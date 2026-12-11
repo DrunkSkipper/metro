@@ -77,6 +77,15 @@ def test_a_typed_prompt_with_a_newline_is_rows_never_a_raw_control_character() -
     assert not any("\n" in fragment_list_to_text([f]) for line in rows + kept for f in line)
 
 
+def test_a_kept_call_row_is_coloured_as_a_call_in_the_window() -> None:
+    """`note_lines` on a kept call row (`Printer.side_call`, kind `call` / `call-error`): its ● by the outcome and
+    its name in the tool colour, as a turn's call row is. The class names are the renderer's own."""
+    ok = note_lines([("● Read (a.py)", False, -1, "call")])[0]
+    err = note_lines([("● Bash (x)", False, -1, "call-error")])[0]
+    assert [(f[0], f[1]) for f in ok] == [("class:transcript.ok", "● "), ("class:transcript.tool", "Read"), ("", " (a.py)")]
+    assert [(f[0], f[1]) for f in err] == [("class:transcript.error", "● "), ("class:transcript.tool", "Bash"), ("", " (x)")]
+
+
 def _style_of(
     markdown: str, theme: Theme, *, color: str = "truecolor", needle: str = "x", tool_names: frozenset[str] = frozenset()
 ) -> set[str]:

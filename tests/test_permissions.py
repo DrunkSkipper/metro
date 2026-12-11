@@ -3,21 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 from pathlib import Path
 from typing import Any
 
 import pytest
+from conftest import Call, FakeProvider, Say, collect, make_loop
 
+from metro.app import build_permissions
 from metro.auto_mode import AutoModeClassifier
-from metro.config import DEFAULT_PERMISSIONS
+from metro.config import DEFAULT_PERMISSIONS, Config
 from metro.permissions import PermissionPolicy, always_prefix, complexities, segments
 from metro.render import always_choice
 from metro.tools import ToolContext
 from metro.tools.bash import Bash
-from metro.tools.files import ReadFile, WriteFile
+from metro.tools.files import ListDir, ReadFile, WriteFile
 from metro.tools.git import Git
-from metro.types import Allow, Ask, Deny, Message, Role, StopReason, TextBlock, ToolCall, Usage
+from metro.tools.search import Glob, Grep
+from metro.types import Allow, Ask, Deny, Message, Role, StopReason, TextBlock, ToolCall, ToolResultBlock, Usage
 
 
 class _DenyingClassifier:
@@ -47,6 +51,86 @@ def call(name: str, **inp) -> ToolCall:
 
 def policy(**kw) -> PermissionPolicy:
     return PermissionPolicy(**{**DEFAULT_PERMISSIONS, **kw})
+
+
+async def test_a_kept_path_is_refused_before_the_mode_and_a_sweep_leaves_it_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`deny_paths`: a pattern names a file or a directory — a directory its whole tree, a symlink followed —
+    and a call naming one is refused in every mode, yolo and read-only included (before the mode, as
+    `always_asks` is): the file tools' `path`, or a word of a shell command, `~` and `$VAR` expanded, a `cd`
+    followed, a glob by its literal head. A sweep over a parent — Grep, glob, list_dir — leaves what a kept
+    path holds out of its answer; an MCP server's `path` is its own to judge. The list ships empty (2026-12-10:
+    of 4,650 recorded reads none named a key file) — this is the rule switched on."""
+    keys = tmp_path / "keys"
+    keys.mkdir()
+    (keys / "id_rsa").write_text("KEY MATERIAL\n")
+    (tmp_path / "notes.txt").write_text("KEY MATERIAL too\n")
+    (tmp_path / "link").symlink_to(keys / "id_rsa")
+    ctx = ToolContext(root=tmp_path)
+    for mode in ("ask", "auto", "yolo", "read-only", "plan"):
+        kept = policy(mode=mode, deny_paths=[str(keys), "~/*.pem"])
+        for named in (str(keys / "id_rsa"), "keys/id_rsa", "link", str(keys)):
+            denied = kept.decide(call("Read", path=named), read, ctx)
+            assert isinstance(denied, Deny) and "denied by rule (path)" in denied.reason, (mode, named)
+        assert isinstance(kept.decide(call("Write", path="keys/new", content="x"), write, ctx), Deny)
+        assert isinstance(kept.decide(call("Read", path=str(Path.home() / "cert.pem")), read, ctx), Deny)  # a pattern of the list
+        assert not isinstance(kept.decide(call("Read", path="notes.txt"), read, ctx), Deny)
+        other = kept.decide(call("mcp__fs__read_file", path=str(keys / "id_rsa")), read, ctx)
+        assert "(path)" not in getattr(other, "reason", "")
+
+    monkeypatch.setenv("KEYS", str(keys))
+    kept = policy(mode="yolo", deny_paths=[str(keys)])
+    for command in (
+        f"cat {keys / 'id_rsa'}",
+        "cd keys && cat id_rsa",
+        "cat keys/*",
+        f"cat {tmp_path}/key*",  # a glob's head is a prefix of the kept path's own
+        f"echo $(cat {keys / 'id_rsa'})",
+        "cat $KEYS/id_rsa",
+    ):
+        denied = kept.decide(call("Bash", command=command), bash, ctx)
+        assert isinstance(denied, Deny) and "(path)" in denied.reason, command
+    for command in ("cat notes.txt", f"ls {tmp_path}", "cat keys-not/id_rsa"):
+        assert not isinstance(kept.decide(call("Bash", command=command), bash, ctx), Deny), command
+
+    ctx.deny_paths = tuple(kept.deny_paths)
+    found = await Grep().run({"pattern": "KEY MATERIAL"}, ctx)
+    assert "notes.txt:1:" in found.content and "keys/" not in found.content
+    names = await Grep().run({"pattern": "KEY", "output_mode": "files_with_matches"}, ctx)
+    assert names.content == "notes.txt"
+    assert (await Glob().run({"pattern": "**/*"}, ctx)).content == "notes.txt"  # the symlink to the key too
+    assert (await ListDir().run({}, ctx)).content == "notes.txt"
+
+
+async def test_through_the_loop_a_kept_read_never_reaches_the_tool_and_the_transcript_says_why(tmp_path: Path) -> None:
+    """The loop asks the policy first, as for any call: a kept path never reaches the tool, and the transcript
+    carries the refusal as the call's result (a call the rules deny writes no `tool_result` record of its own)."""
+    (tmp_path / "keys").mkdir()
+    (tmp_path / "keys" / "id_rsa").write_text("KEY\n")
+    loop = make_loop(
+        FakeProvider([Call("Read", {"path": "keys/id_rsa"}), Say("done")]),
+        tmp_path,
+        tools=[read],
+        permissions=policy(mode="yolo", deny_paths=[str(tmp_path / "keys")]),
+    )
+    await collect(loop, "go")
+    results = [b for m in loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+    assert results[0].is_error and "denied by rule (path)" in results[0].content
+    assert "Permission denied: denied by rule (path)" in loop.session.path.read_text()
+
+
+def test_a_trusted_project_may_keep_more_paths_and_never_fewer(tmp_path: Path) -> None:
+    """A project's settings files add to the user's `deny_paths` — only in a trusted directory, and only ever to
+    deny more; a relative pattern, the user's own included, is taken from the directory the runtime is built in."""
+    (tmp_path / ".metro").mkdir()
+    (tmp_path / ".metro" / "settings.json").write_text(json.dumps({"permissions": {"deny_paths": ["secrets/*", "~/keys"]}}))
+    cfg = Config()
+    assert build_permissions(cfg, tmp_path, trusted=False).deny_paths == []
+    assert build_permissions(cfg, tmp_path, trusted=True).deny_paths == [
+        f"{tmp_path.resolve()}/secrets/*",
+        os.path.realpath(os.path.expanduser("~/keys")),
+    ]
+    cfg.permissions = {**cfg.permissions, "deny_paths": ["private"]}
+    assert build_permissions(cfg, tmp_path, trusted=False).deny_paths == [f"{tmp_path.resolve()}/private"]
 
 
 def test_segments_normalizes_and_strips_assignments() -> None:
@@ -311,7 +395,7 @@ def test_metro_config_and_sources_never_ask(tmp_path: Path) -> None:
     from metro.prompts import own_checkout
 
     ctx = build_context(Config(), tmp_path / "work")  # a cwd outside the home (METRO_DIR sits under tmp_path here)
-    p = build_permissions(Config())
+    p = build_permissions(Config(), tmp_path / "work")
     home = Path(os.environ["METRO_DIR"])
     for rel in ("settings.json", "mcp.json", "METRO.md", "skills/review/SKILL.md", "hooks/x.sh", "plugins/cache/a/b.md"):
         assert p.decide(call("Write", path=str(home / rel), content="x"), write, ctx).source == "rule"

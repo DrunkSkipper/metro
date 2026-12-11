@@ -118,6 +118,8 @@ async def test_a_command_in_the_sandbox_reaches_the_repo_and_nothing_else(tmp_pa
                     "touch ~/.metro/probe 2>&1",
                     "ls ~/.metro >/dev/null 2>&1 && echo 'metro-home: readable'",
                     'for p in ~/.ssh ~/.aws ~/.zai_key ~/.zsh_history /Users; do test -e "$p" && echo "FOUND $p" || echo "absent $p"; done',
+                    "for p in ~/.metro/settings.json ~/.metro/mcp.json ~/.metro/mcp ~/.metro/history; "
+                    'do test -e "$p" && echo "FOUND $p" || echo "absent $p"; done',
                     "ls -d ~/.metro 2>&1",
                 ]
             )
@@ -129,7 +131,9 @@ async def test_a_command_in_the_sandbox_reaches_the_repo_and_nothing_else(tmp_pa
         and "REACHABLE" not in out.content
         and "/Users" in [ln.split()[-1] for ln in out.content.splitlines() if ln.startswith("absent")]
     )
-    assert "Read-only file system" in out.content and "metro-home: readable" in out.content  # `~/.metro`: read, never write
+    # `~/.metro`: read, never write — a bind mount says `Read-only file system`, the tmpfs's own directory `Permission denied`
+    assert ("Read-only file system" in out.content or "Permission denied" in out.content) and "metro-home: readable" in out.content
+    assert "FOUND ~/.metro" not in out.content  # …its safe parts alone (`HOME_MOUNTS`): the credentials stay on the host
     assert not (Path.home() / ".metro" / "probe").exists()
     assert hashlib.sha256((repo / ".venv" / "pyvenv.cfg").read_bytes()).hexdigest() == before  # the venv rule
 
@@ -231,7 +235,9 @@ def test_the_plan_falls_back_to_the_host_with_its_reason(tmp_path: Path, monkeyp
 def test_the_plan_tells_uv_not_to_sync_and_mounts_metro_s_home_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The env a project's check needs inside: `UV_NO_SYNC=1` (the venv over `.venv` is read-only — `make
     check` died at `uv run` there, 2026-12-10) and `PYTHONPATH=<repo>/src` where there is one (the project
-    is not installed in the sandbox venv). `~/.metro` is mounted read-only: its settings hold the hooks."""
+    is not installed in the sandbox venv). Of `~/.metro` only its safe parts are mounted (`HOME_MOUNTS`): the
+    sessions, the config, the skills — never `settings.json`, `mcp.json` or `mcp/`, the credentials (a `cat` of
+    settings.json was a static allow inside, 2026-12-10)."""
     from metro import sandbox as mod
 
     monkeypatch.setattr(mod, "venv_dir", lambda root: tmp_path / "venv")
@@ -240,7 +246,10 @@ def test_the_plan_tells_uv_not_to_sync_and_mounts_metro_s_home_read_only(tmp_pat
     (tmp_path / "src").mkdir()
     argv = plan("uv run pytest", tmp_path, SandboxSettings(), image_ready=True).argv
     assert "UV_NO_SYNC=1" in argv and f"PYTHONPATH={tmp_path / 'src'}" in argv
-    assert f"{Path.home() / '.metro'}:{mod.SANDBOX_HOME / '.metro'}:ro" in argv
+    metro_mounts = [a for a in argv if f":{mod.SANDBOX_HOME / '.metro'}" in a]
+    assert metro_mounts
+    assert all(a.removeprefix(f"{Path.home() / '.metro'}/").split(":")[0] in mod.HOME_MOUNTS for a in metro_mounts)
+    assert not any("settings.json" in a or "mcp.json" in a or "/mcp:" in a for a in metro_mounts)
     (tmp_path / "src").rmdir()
     argv = plan("ls", tmp_path, SandboxSettings(), image_ready=True).argv
     assert not any(a.startswith("PYTHONPATH=") for a in argv)  # no `src/`: nothing is put on the path

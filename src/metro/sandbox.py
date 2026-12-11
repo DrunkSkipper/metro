@@ -47,6 +47,11 @@ DOCKERFILE = (
 )  # the checkout's; `parents[3]` until 2026-12-10 looked one too high, and the build raised
 HOME_CACHE = Path.home() / ".cache" / "metro-sandbox"
 SANDBOX_HOME = Path("/home/metro")  # HOME inside the container: never the user's path — `~/.ssh` and the rest are not so much as named
+# what of metro's home a command inside may read, each its own mount (`plan`): the sessions, the config, the
+# skills — never the credentials. `settings.json` holds the provider key in its `env` (and the hooks — the
+# reason the whole home was mounted read-only until 2026-12-10, when a `cat` of it was a static allow inside),
+# `mcp.json` the servers' tokens in its headers, `mcp/` the Telegram daemon's
+HOME_MOUNTS = ("config.toml", "METRO.md", "skills", "plugins", "projects", "themes", "sessions", "hooks")
 BUILD_TIMEOUT = 900.0
 WARM_TIMEOUT = 900.0
 GATE_DIR = "/run/gate"  # the daemon's socket is mounted here; the gate makes the directory root's alone
@@ -304,7 +309,12 @@ def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bo
         f"{root}:{root}",  # the repository, at its own path: paths in output are the host's
         f"{venv}:{root / '.venv'}:ro",  # the rule: the project's venv is never exposed to the container
         f"{cache}:/uv-cache",
-        f"{Path.home() / '.metro'}:{SANDBOX_HOME / '.metro'}:ro",  # sessions, config, to read: its settings hold the hooks
+        # metro's home by its safe parts (`HOME_MOUNTS`), read-only: the credentials stay on the host
+        *(
+            f"{Path.home() / '.metro' / name}:{SANDBOX_HOME / '.metro' / name}:ro"
+            for name in HOME_MOUNTS
+            if (Path.home() / ".metro" / name).exists()
+        ),
     ]
     if socket:
         mounts.append(f"{socket}:{GATE_DIR}/docker.sock")  # behind the gate: root alone can enter its directory

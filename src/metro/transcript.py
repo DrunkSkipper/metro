@@ -18,7 +18,7 @@ from __future__ import annotations
 import io
 import re
 import shutil
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from functools import lru_cache
 
 from prompt_toolkit.formatted_text import (
@@ -45,6 +45,7 @@ from metro.types import (
     ThinkingBlock,
     ToolResultBlock,
     ToolUseBlock,
+    is_prompt,
     is_summary,
     preview_of,
 )
@@ -55,6 +56,7 @@ QUIT = " q / Ctrl-O closes · / search "  # the footer's one row: the title, the
 USER, THINK, TOOL, RESULT, ERROR, NOTE, HOOK = "user", "thinking", "tool", "result", "error", "note", "hook"
 WARN = "warn"  # a kept row the Printer coloured as a warning (⟳ retry, ⚠ hook, ⚡ auto-denied): yellow in Monokai
 OK = "ok"  # a finished call's ● that succeeded — green, as a failed one is red (the user, 2026-12-05)
+CALL, CALL_ERROR = "call", "call-error"  # a kept call row (`Printer.side_call`): its ● by the outcome, its name in the tool colour
 # an OSC sequence (BEL- or ST-terminated): rich's hyperlinks, dropped before prompt_toolkit's lexer
 _OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
 # a write tool's diff (`diff_box`): the frame, the code block's ground, a `-` and a `+` row, and
@@ -335,6 +337,19 @@ def _result_rows(r: ToolResultBlock, *, paths: dict[str, str], code_theme: str =
     return [*head, *out]
 
 
+def answered_turns(messages: Sequence[Message], ends: Iterable[int]) -> frozenset[int]:
+    """The indices of the turns that end at one of `ends` (a recap's key: its answer's message) — from the
+    prompt that opened the turn to that answer. What the conversation window folds (`collapse_tools`): a
+    finished turn with an answer; one that ended without one (cancelled, a failure) keeps its rows."""
+    start, out = 0, set()
+    for i, m in enumerate(messages):
+        if is_prompt(m):
+            start = i
+        if i in ends:
+            out.update(range(start, i + 1))
+    return frozenset(out)
+
+
 def server_tool_rows(b: RawBlock, result: ToolResultBlock | None) -> list[StyleAndTextTuples]:
     """The endpoint's own tool call — `web_search`, `web_fetch`, `web_reader`, run server-side by the
     provider, their blocks in the answer as `mcp_tool_use` / `mcp_tool_result` — as the rows metro's own
@@ -373,6 +388,7 @@ def render_transcript_lines(
     paths: dict[str, str] | None = None,
     outcomes: dict[str, bool] | None = None,
     blocks: dict[str, ToolResultBlock] | None = None,
+    fold: bool = False,  # the conversation window's finished turn (`collapse_tools`): no call row, no result, no endpoint tool
 ) -> list[StyleAndTextTuples]:
     """The transcript as fragment lines; `live_*` is the turn in progress, `color` rich's colour
     system for the markdown (None = structure without colour), `theme` the one its rules wear;
@@ -451,7 +467,7 @@ def render_transcript_lines(
                 out.append([("", "")])  # the thought entry stands alone
             elif isinstance(b, TextBlock) and b.text.strip():
                 out += md(b.text, color=color, code_theme=code_theme, questions=True, theme=theme, tool_names=names)
-                if any(isinstance(x, ToolUseBlock) for x in m.content[m.content.index(b) + 1 :]):
+                if not fold and any(isinstance(x, ToolUseBlock) for x in m.content[m.content.index(b) + 1 :]):
                     out.append([("", "")])  # the answer stands apart from the call it leads into
             elif isinstance(b, ToolUseBlock) and burst is not None:
                 # drawn one by one, the burst of 2026-12-05 (4,648 calls in one step) is 9,296 rows; the
@@ -459,7 +475,7 @@ def render_transcript_lines(
                 if b is burst:
                     out.append([(_class(ERROR), f"✂ {len(cut)} tool calls cut at max_tokens — none ran")])
                     out.append([("", "")])
-            elif isinstance(b, ToolUseBlock):
+            elif isinstance(b, ToolUseBlock) and not fold:
                 # the bullet carries the outcome — green when the call succeeded, red when it failed, the
                 # tool colour while it runs — as the printed REPL recolours it in place (`Printer._recolor`);
                 # the window draws a finished call finished (the user, 2026-12-05). The name stays `TOOL`.
@@ -481,7 +497,7 @@ def render_transcript_lines(
                 if res is not None:
                     out += _result_rows(res, paths=paths, code_theme=code_theme)
                     out.append([("", "")])  # the pair stands alone; the next call starts clean
-            elif isinstance(b, RawBlock) and b.type in ("mcp_tool_use", "server_tool_use"):
+            elif isinstance(b, RawBlock) and not fold and b.type in ("mcp_tool_use", "server_tool_use"):
                 # the endpoint's own call, its result beside it in the same message: the rows of a call
                 use_id = str(b.data.get("id") or "")
                 res = next(
@@ -541,6 +557,10 @@ def note_lines(notes: Sequence[tuple[str, ...]]) -> list[StyleAndTextTuples]:
         kind = row[3] if len(row) > 3 else ""
         if kind in (WARN, ERROR):
             rows.append([(_class(kind), text)])
+        elif kind in (CALL, CALL_ERROR) and text.startswith("● "):
+            # a kept call row (`Printer.side_call`): its ● by the outcome, its name in the tool colour — a turn's
+            name, _, rest = text[2:].partition(" (")
+            rows.append([(_class(OK if kind == CALL else ERROR), "● "), (_class(TOOL), name), ("", f" ({rest}")])
         elif dim:
             rows.append([(_class(NOTE), text)])
         elif text.startswith("> "):

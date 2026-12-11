@@ -436,6 +436,21 @@ async def test_a_photo_from_the_chat_is_the_prompt_s_picture(tmp_path: Path) -> 
     await h.stop()
 
 
+async def test_the_text_before_a_question_is_sent_to_the_chat_before_it(tmp_path: Path) -> None:
+    """The lead-in first: the turn's answer is one message at its end and the question's menu goes out the
+    moment it is raised — until 2026-12-10 the text the model showed before its question landed after the
+    question (the REPL's inbox had it too). What is sent is taken: the answer holds what came after."""
+    script = [Call("Question", QUESTION, text="Reading go as…"), Say("done")]
+    h = await Harness(tmp_path, script).start()
+    h.bus.push_message("go")
+    await wait_until(lambda: len(h.bus.asks) == 1)
+    assert "Reading go as…" in h.bus.texts()  # out before the menu it led into: the turn is still waiting on it
+    h.bus.push_callback(f"1:{_cid(h)}")
+    await wait_until(lambda: "done" in h.bus.texts())
+    assert h.bus.texts().count("Reading go as…") == 1  # taken: not sent again with the answer
+    await h.stop()
+
+
 async def test_stop_under_an_open_question_cancels_it_and_leaves_nothing_waiting(tmp_path: Path) -> None:
     """`/stop` cancels the turn the question waits in — typed into the reply bar too, a command is a
     command, never the answer — and the question's tables are empty after it."""

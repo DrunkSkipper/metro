@@ -22,11 +22,13 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Protocol
 
 from metro.prompts import RECAP_PROMPT
+from metro.text import display_tool_name
 from metro.types import Message, RawBlock, Role, ToolResultBlock, ToolUseBlock, is_prompt, user_message
 
 _SUMMARY_LINES = 3  # the answer's opening: this many lines, the first paragraph at most
@@ -59,6 +61,41 @@ def count_line(messages: Sequence[Message]) -> str | None:
     failed = sum(1 for _, res in pairs if res is not None and res.is_error)
     calls = f"{len(pairs)} tool call{'s' if len(pairs) != 1 else ''}"
     return f"{calls} · {failed} failed" if failed else calls
+
+
+_FILE_KEYS = ("path", "file_path", "notebook_path")  # a call's file arguments, whichever a tool names
+_SEARCH = ("Grep", "Glob", "glob")  # the old name too (a recorded turn); their `path` is a directory searched, not a file read
+_MAX_TOOLS, _MAX_FILES = 5, 3  # the breakdown's: the rest is `…` and `+2`
+
+
+def breakdown_line(messages: Sequence[Message]) -> str | None:
+    """The count row as the conversation window draws it for a turn whose tool rows it folded (the user,
+    2026-12-11: "collapse all tool outputs … single line with files read, tools used"): the count, then the
+    tools by how often, each with the files its calls named — `14 tool calls · 1 failed · Read 5 (a.py,
+    b.py, c.py +2) · Bash 4 · Update 1 (d.py)`. None for a turn that made none, as `count_line`."""
+    line = count_line(messages)
+    if line is None:
+        return None
+    counts: dict[str, int] = {}  # a tool and how often, in order of first appearance
+    files: dict[str, list[str]] = {}
+    for call, _ in _pairs(messages):
+        counts[call.name] = counts.get(call.name, 0) + 1
+        named = files.setdefault(call.name, [])
+        arg = call.input if isinstance(call.input, dict) else {}
+        if call.name not in _SEARCH:
+            for key in _FILE_KEYS:
+                if isinstance(arg.get(key), str) and (name := Path(arg[key]).name) and name not in named:
+                    named.append(name)
+    order = list(counts)
+    parts = []
+    for name in sorted(order, key=lambda n: -counts[n])[:_MAX_TOOLS]:
+        part = f"{display_tool_name(name)} {counts[name]}"
+        if files[name]:
+            part += (
+                f" ({', '.join(files[name][:_MAX_FILES])}{f' +{len(files[name]) - _MAX_FILES}' if len(files[name]) > _MAX_FILES else ''})"
+            )
+        parts.append(part)
+    return line + " · " + " · ".join(parts) + (" · …" if len(order) > _MAX_TOOLS else "")
 
 
 def summary_lines(answer: str) -> list[str]:
@@ -210,23 +247,25 @@ def parse_kind(text: str) -> tuple[str, str] | None:
     return str(data["kind"]), str(size) if size in SIZES else "medium"
 
 
-def recap_lines(messages: Sequence[Message], prompt: str = "") -> list[str]:
+def recap_lines(
+    messages: Sequence[Message], prompt: str = "", *, count: Callable[[Sequence[Message]], str | None] = count_line
+) -> list[str]:
     """A finished turn's recap rows: the question asked, the count, then the summary — the fast model's
     line when the answer carries one, else the answer's own opening (`summary_rows`). A turn that only
     talked has none; a turn whose only tools were the endpoint's own (a server-side `web_search`: a
     `RawBlock`, not a `ToolUseBlock`) has the question and the summary and no count — it did work, and
     the answer is worth its line (2026-12-05)."""
-    count = count_line(messages)
+    row = count(messages)  # the plain count; the conversation window's folded turn says what the calls were
     answer = _answer_of(messages)
     asked = [q] if (q := question_line(prompt)) else []
     summary = summary_rows(answer) if answer is not None else []
-    if count is None:
+    if row is None:
         worked = any(isinstance(b, RawBlock) for m in messages for b in m.content)
         return [*asked, *summary] if worked else []  # the endpoint's tools alone: no count
-    return [*asked, count, *summary]
+    return [*asked, row, *summary]
 
 
-def turn_recaps(messages: Sequence[Message]) -> dict[int, list[str]]:
+def turn_recaps(messages: Sequence[Message], *, count: Callable[[Sequence[Message]], str | None] = count_line) -> dict[int, list[str]]:
     """Each turn's recap by the index of its last assistant message — the usage line's key, so the
     renderers draw the two together. A turn is prompt-to-prompt (`is_prompt`, the renderers'
     boundary); a turn that only talked has no entry."""
@@ -237,7 +276,7 @@ def turn_recaps(messages: Sequence[Message]) -> dict[int, list[str]]:
     for i, m in enumerate(messages):
         if is_prompt(m):
             if last_i is not None:
-                lines = recap_lines(turn, question)
+                lines = recap_lines(turn, question, count=count)
                 if lines:
                     out[last_i] = lines
             turn, last_i = [], None
@@ -247,7 +286,7 @@ def turn_recaps(messages: Sequence[Message]) -> dict[int, list[str]]:
         if m.role is Role.ASSISTANT and not any(isinstance(b, ToolUseBlock) for b in m.content):
             last_i = i  # the turn's answer, never a call: a call's message is the recap of nothing yet
     if last_i is not None:
-        lines = recap_lines(turn, question)
+        lines = recap_lines(turn, question, count=count)
         if lines:
             out[last_i] = lines
     return out

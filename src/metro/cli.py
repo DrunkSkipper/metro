@@ -13,7 +13,7 @@ from pathlib import Path
 
 from metro import __version__
 from metro.app import Runtime, build_runtime, expand_slash, resume_runtime
-from metro.config import EFFORT_LEVELS, Config, ConfigError, cwd_trusted, load_config, repo_home
+from metro.config import EFFORT_LEVELS, PERMISSION_MODES, Config, ConfigError, cwd_trusted, load_config, repo_home
 from metro.render import Printer, make_terminal_ask, make_terminal_question
 from metro.session import SessionError, find_session
 from metro.types import LoopError, TurnFinished
@@ -75,7 +75,7 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument(
         "-p",
         "--permission-mode",
-        choices=("auto", "ask", "yolo", "read-only", "plan"),
+        choices=PERMISSION_MODES,
         help=(
             "auto: a classifier model approves safe calls (default); ask: always prompt; yolo: never ask; "
             "read-only: only read-only tools run; plan: nothing changes until the model's plan is approved"
@@ -166,6 +166,7 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
     try:
         for note in await rt.connect_mcp():
             print(f"metro: {note}", file=sys.stderr)
+        printer.tool_names = frozenset(rt.loop.tools.names())  # the servers' names too: a tool named in prose wears the tool colour
         # a `/skill` or an MCP `/server:prompt` as the prompt: resolved once the servers are up (it may ask one)
         expanded = await expand_slash(rt, prompt)
         if expanded is None:

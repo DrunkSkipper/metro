@@ -7,12 +7,13 @@ import contextlib
 import json
 import sys
 import time
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from conftest import FakeProvider
+from conftest import Call, FakeProvider, Say
 
 from metro.app import build_runtime
 from metro.config import Config
@@ -24,8 +25,9 @@ from metro.mcp_client import (
     sanitize_schema,
 )
 from metro.permissions import Allow, Ask
-from metro.tools import ToolContext
-from metro.types import ToolCall
+from metro.tools import DEFERRED_SCHEMA, ToolContext, ToolRegistry
+from metro.tools.deferred import LoadArguments
+from metro.types import ToolCall, ToolResultBlock
 
 FIXTURE = Path(__file__).parent / "fixtures" / "echo_mcp_server.py"
 
@@ -441,3 +443,124 @@ async def test_trust_in_mcp_json_reaches_the_policy_and_mcp_reload_makes_an_edit
         assert rt.loop.tools.get("mcp__echo__echo") is not None  # re-registered
     finally:
         await rt.aclose("test")
+
+
+def test_a_project_s_settings_switch_servers_off_where_the_work_is(tmp_path: Path) -> None:
+    """`mcp.disabled` in a project's `.metro/settings.json` drops servers in that directory alone — the tool
+    list is the largest part of a request (2026-12-10: ≈45k tokens, three of four servers never called), so
+    where the work is says what it needs. Read only in a trusted directory, the last file's word, and the
+    user's `[mcp] disabled` still applies beside it."""
+    home, cwd = tmp_path / "metro", tmp_path / "proj"
+    home.mkdir()
+    (cwd / ".metro").mkdir(parents=True)
+    (home / "mcp.json").write_text(
+        json.dumps({"mcpServers": {"a": {"command": "true"}, "b": {"command": "true"}, "c": {"command": "true"}}})
+    )
+    (cwd / ".metro" / "settings.json").write_text(json.dumps({"mcp": {"disabled": ["b"]}}))
+    (cwd / ".metro" / "settings.local.json").write_text(json.dumps({"mcp": {"disabled": ["a", "c"]}}))
+    cfg = Config()
+    cfg.mcp_disabled = ["c"]
+    notes: list[str] = []
+    specs = load_server_specs(cfg, cwd, home, notes, trusted=True)
+    assert [s.name for s in specs] == ["b"]  # the local file's word over the shared one's; the user's beside them
+    assert "a: disabled" in notes and "c: disabled" in notes and not any(n.startswith("b:") for n in notes)
+    untrusted = load_server_specs(cfg, cwd, home, notes, trusted=False)
+    assert [s.name for s in untrusted] == ["a", "b"]  # not trusted: only the user's list is read
+
+
+@pytest.mark.slow
+async def test_mcp_off_and_on_take_a_server_s_tools_off_the_list_and_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`/mcp off <server>` (`Runtime.mcp_switch`): the wrappers leave the registry, the connection stays;
+    `/mcp on` lists them again from the live client. The switch is the session's — a `/mcp reload`
+    re-registers everything and takes them off again — and a dead manager's recovery re-registers too
+    (`reconnect_mcp`): until 2026-12-10 the bare reconnect left the registry as it was. The tool list is
+    the largest part of a request (2026-12-10): a server nobody calls need not ride every step."""
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
+    home, cwd = tmp_path / "metro", tmp_path / "proj"
+
+    def write_spec() -> None:  # pathlib in a thread: the test is async (ASYNC240)
+        home.mkdir(exist_ok=True)
+        cwd.mkdir(exist_ok=True)
+        server = {"command": sys.executable, "args": [str(FIXTURE)]}
+        (home / "mcp.json").write_text(json.dumps({"mcpServers": {"echo": server}}))
+
+    await asyncio.to_thread(write_spec)
+    rt = build_runtime(Config(no_hooks=True), cwd, provider=FakeProvider([]))
+    await rt.connect_mcp()
+    try:
+        assert rt.loop.tools.get("mcp__echo__echo") is not None
+        assert "no such server" in await rt.mcp_switch("nope", on=False)
+        assert "off for this session" in await rt.mcp_switch("echo", on=False)
+        assert rt.loop.tools.get("mcp__echo__echo") is None and rt.mcp_off == {"echo"}
+        await rt.reload_mcp()  # everything re-registered — and the session's switch stands over it
+        assert rt.loop.tools.get("mcp__echo__echo") is None
+        assert "is on" in await rt.mcp_switch("echo", on=True)
+        assert rt.loop.tools.get("mcp__echo__echo") is not None and not rt.mcp_off
+        rt.loop.tools.discard("mcp__echo__echo")  # what a stale registry looks like after a daemon restart
+        rt.mcp.mark_dead("echo", "test")
+        await rt.reconnect_mcp()
+        assert rt.loop.tools.get("mcp__echo__echo") is not None and not rt.mcp.dead
+    finally:
+        await rt.aclose("test")
+
+
+async def test_a_deferred_tool_rides_the_wire_as_its_name_description_and_an_empty_schema(tmp_path: Path) -> None:
+    """`deferred` on a tool (the runtime's mark, `[mcp] defer_tools`): its spec keeps the name and the
+    description and carries an empty schema — the list is 75 % schema (2026-12-10) — while the tool's own
+    schema stays whole, so a call is validated against it. `LoadArguments` returns that whole schema; the
+    `tool_weight` figures count what the wire carries."""
+    whole = {"type": "object", "properties": {"a": {"type": "string", "description": "x" * 400}}, "required": ["a"]}
+    heavy = SimpleNamespace(name="mcp__x__heavy", description="Heavy.", input_schema=whole, is_read_only=True, server="x", deferred=True)
+    light = SimpleNamespace(
+        name="mcp__x__light", description="Light.", input_schema={"type": "object", "properties": {}}, is_read_only=True, server="x"
+    )
+    reg = ToolRegistry([heavy, light])
+    specs = {s.name: s for s in reg.specs()}
+    assert specs["mcp__x__heavy"].input_schema == DEFERRED_SCHEMA and specs["mcp__x__heavy"].description == "Heavy."
+    assert specs["mcp__x__light"].input_schema == light.input_schema and heavy.input_schema is whole
+    assert reg.deferred() == ["mcp__x__heavy"]
+    sent = sum(len(s.name) + len(s.description) + len(json.dumps(s.input_schema, separators=(",", ":"))) for s in specs.values())
+    assert reg.weight() == {"tools": 2, "chars": sent, "deferred": 1}
+    out = await LoadArguments(reg).run({"tool": "mcp__x__heavy"}, ToolContext(root=tmp_path))
+    assert not out.is_error and json.loads(out.content) == {"name": "mcp__x__heavy", "input_schema": whole}
+    assert (await LoadArguments(reg).run({"tool": "nope"}, ToolContext(root=tmp_path))).is_error
+
+
+@pytest.mark.slow
+async def test_defer_tools_keeps_a_heavy_tool_s_arguments_behind_loadarguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`[mcp] defer_tools`: a heavy MCP tool is on the wire as its name, its description and an empty schema;
+    `LoadArguments` — offered only while something is deferred — answers with the whole schema, and the call
+    that follows runs against it. The wire's list never changes, so the cached prefix holds; the `tool_weight`
+    record says what the list weighs. A server named `full` is never deferred and gets no loader."""
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
+    home, cwd = tmp_path / "metro", tmp_path / "proj"
+
+    def write_spec() -> None:  # pathlib in a thread: the test is async (ASYNC240)
+        home.mkdir(exist_ok=True)
+        cwd.mkdir(exist_ok=True)
+        (home / "mcp.json").write_text(json.dumps({"mcpServers": {"echo": {"command": sys.executable, "args": [str(FIXTURE)]}}}))
+
+    await asyncio.to_thread(write_spec)
+    fake = FakeProvider([Call("LoadArguments", {"tool": "mcp__echo__echo"}), Call("mcp__echo__echo", {"text": "x"}), Say("done")])
+    cfg = replace(Config(no_hooks=True), permission_mode="yolo", mcp_defer=True, mcp_defer_floor=10)
+    rt = build_runtime(cfg, cwd, provider=fake)
+    notes = await rt.connect_mcp()
+    try:
+        assert any("5 tool(s) deferred" in n for n in notes) and rt.loop.tools.get("LoadArguments") is not None
+        async for _ in rt.loop.run_turn("go"):
+            pass
+        wire = {t.name: t.input_schema for t in fake.requests[-1]["tools"]}
+        assert wire["mcp__echo__echo"] == DEFERRED_SCHEMA and "LoadArguments" in wire  # the same list at every step
+        results = [b.content for m in rt.loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+        assert json.loads(results[0]) == {"name": "mcp__echo__echo", "input_schema": rt.loop.tools.get("mcp__echo__echo").input_schema}
+        assert "x" in results[1]  # the call ran, validated against the whole schema
+        await rt.session_start()
+        assert '"tool_weight"' in await asyncio.to_thread(rt.session.path.read_text)
+    finally:
+        await rt.aclose("test")
+    rt2 = build_runtime(replace(cfg, mcp_full=["echo"]), cwd, provider=FakeProvider([]))
+    try:
+        assert not any("deferred" in n for n in await rt2.connect_mcp())
+        assert rt2.loop.tools.get("LoadArguments") is None and not rt2.loop.tools.deferred()
+    finally:
+        await rt2.aclose("test")

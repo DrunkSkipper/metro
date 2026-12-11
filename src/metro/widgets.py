@@ -19,7 +19,7 @@ from textwrap import wrap
 from typing import Any
 
 from prompt_toolkit.application import get_app
-from prompt_toolkit.formatted_text import StyleAndTextTuples
+from prompt_toolkit.formatted_text import StyleAndTextTuples, fragment_list_to_text
 from prompt_toolkit.layout.containers import AnyContainer, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 
@@ -30,7 +30,9 @@ TRACK = 37  # track cells: the first and the last stop sit at its ends, 9 apart 
 WIDTH = TRACK + 4  # the box: track, one cell of padding and a border on each side
 ROWS = 4  # the input block without its upper rule (and all of it under --no-status)
 HINT = "←/→ move · enter set · esc cancel"
-ANSWER_ROWS = 12  # a /btw answer's box: as tall as its rows, at most this — the rest scrolls with j/k
+# a /btw answer's box when no terminal says its size; on a live prompt half the screen (`Repl._btw_rows`) —
+# the rest scrolls with j/k
+ANSWER_ROWS = 12
 QUESTION_ROWS = 12  # a question's box: the sentence, then at most this many option rows — the rest scrolls with ↑/↓
 QUESTION_HINT = " ↑/↓ or 1-9 pick · enter choose · esc skip "
 TYPING_HINT = " type on the line below · enter send · esc back "
@@ -190,10 +192,13 @@ def paged(rows: Sequence[StyleAndTextTuples], first: int, limit: int) -> list[li
     return shown
 
 
-def answer_text(rows: Sequence[StyleAndTextTuples], first: int, dim: str, *, cancelled: bool = False) -> StyleAndTextTuples:
-    """The `/btw` box for the rows from `first` on: at most `ANSWER_ROWS` rows (`paged`), `⏹ btw` the
-    title of an answer Ctrl-C cut. Pure, like `slider_text`: the geometry is tested without a terminal."""
-    return menu_box("⏹ btw" if cancelled else "btw", paged(rows, first, ANSWER_ROWS), ANSWER_HINT, dim)
+def answer_text(
+    rows: Sequence[StyleAndTextTuples], first: int, dim: str, *, cancelled: bool = False, height: int = ANSWER_ROWS
+) -> StyleAndTextTuples:
+    """The `/btw` box for the rows from `first` on: at most `height` rows (`paged`; half the screen where the
+    REPL sizes it, `ANSWER_ROWS` by default), `⏹ btw` the title of an answer Ctrl-C cut. Pure, like
+    `slider_text`: the geometry is tested without a terminal."""
+    return menu_box("⏹ btw" if cancelled else "btw", paged(rows, first, height), ANSWER_HINT, dim)
 
 
 def option_rows(n: int, o: QuestionOption, default: bool, inner: int) -> list[tuple[str, str]]:
@@ -278,16 +283,28 @@ def question_box(
     return menu_box("?", rows, hint, dim)
 
 
+def answer_height(rows: Sequence[StyleAndTextTuples], first: int, *, cancelled: bool = False, height: int = ANSWER_ROWS) -> int:
+    """The rows `answer_box` draws for these, frame included — what the prompt block reserves for it
+    (`BottomPromptSession(popup_height=)`): a float cannot leave the block, and until 2026-12-11 a box
+    taller than the block was cut to its five rows in every real terminal."""
+    shown = answer_text(list(rows), first, "", cancelled=cancelled, height=height)
+    return fragment_list_to_text(shown).count("\n") + 1
+
+
 def answer_box(
-    lines: Callable[[], Sequence[StyleAndTextTuples]], scroll: Callable[[], int], dim: str, cancelled: Callable[[], bool] = lambda: False
+    lines: Callable[[], Sequence[StyleAndTextTuples]],
+    scroll: Callable[[], int],
+    dim: str,
+    cancelled: Callable[[], bool] = lambda: False,
+    height: Callable[[], int] = lambda: ANSWER_ROWS,
 ) -> AnyContainer:
     """A `/btw` answer as a box over the input block: the markdown rows in a `menu_box` frame, at
-    most `ANSWER_ROWS` of them at a time — `scroll()` is the first row shown (`j`/`k` move it in
-    the REPL), the box says `…` where rows are cut above or below, `⏹ btw` when Ctrl-C cut the
-    answer. A read-only Window over a control with no cursor: the block behind it keeps its own
-    text; the conversation never moves."""
+    most `height()` of them at a time (the REPL passes half the screen) — `scroll()` is the first row
+    shown (`j`/`k` move it in the REPL), the box says `…` where rows are cut above or below, `⏹ btw`
+    when Ctrl-C cut the answer. A read-only Window over a control with no cursor: the block behind
+    it keeps its own text; the conversation never moves."""
 
     def text() -> StyleAndTextTuples:
-        return answer_text(list(lines()), scroll(), dim, cancelled=cancelled())
+        return answer_text(list(lines()), scroll(), dim, cancelled=cancelled(), height=height())
 
     return Window(FormattedTextControl(text), dont_extend_height=True, always_hide_cursor=True)

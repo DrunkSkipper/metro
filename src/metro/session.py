@@ -73,6 +73,7 @@ class SessionStore:
         self.id = path.stem
         self._header = header
         self._fh = fh if fh is not None else (None if header is not None else path.open("a", encoding="utf-8"))
+        self._staged: list[dict[str, Any]] = []  # kept in memory until a record is written (`stage`)
 
     @classmethod
     def create(
@@ -109,6 +110,15 @@ class SessionStore:
         """The file is on disk: a record was written, or the store opened an existing transcript."""
         return self._fh is not None
 
+    def stage(self, type: str, **rec: Any) -> None:
+        """A record kept in memory until the next one is written: a session that never starts keeps nothing on
+        disk (`tool_weight` is staged at every start, 2026-12-10 — written by `session_start` alone it saved
+        every REPL that ran no turn); a transcript already on disk takes it at once."""
+        if self._fh is not None:
+            self.append(type, **rec)
+            return
+        self._staged.append(_record(type, **rec))
+
     def append(self, type: str, **rec: Any) -> dict[str, Any]:
         record = _record(type, **rec)
         if self._fh is None:
@@ -117,6 +127,9 @@ class SessionStore:
             assert self._header is not None
             self._fh = self.path.open("a", encoding="utf-8")
             self._fh.write(_line(self._header))
+            for staged in self._staged:  # what a start kept in memory goes first: nothing of it started the file
+                self._fh.write(_line(staged))
+            self._staged.clear()
         self._fh.write(_line(record))
         self._fh.flush()
         return record

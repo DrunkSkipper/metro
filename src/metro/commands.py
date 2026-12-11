@@ -49,6 +49,7 @@ COMMANDS = (
     "save",
     "hooks",
     "trust",
+    "init",
     "worktree",
 )
 
@@ -57,7 +58,7 @@ ARG_HINTS = {
     "compact": " [focus]",
     "model": " [id|refresh]",
     "resume": " [name|id]",
-    "mcp": " [reload]",
+    "mcp": " [reload|off|on <server>]",
     "save": " <name>",
     "sessions": " [all]",
     "queue": " [clear]",
@@ -77,7 +78,7 @@ COMMAND_HELP = {
     "help": "list the commands and keys",
     "mcp": (
         "MCP server status — its tools, resources and prompts, which run as /server:prompt "
-        "(reload: re-read mcp.json, reconnect every server, trust included)"
+        "(reload: re-read mcp.json, reconnect every server; off|on <server>: its tools off the list or back)"
     ),
     "exit": "leave the REPL",
     "quit": "leave the REPL",
@@ -105,6 +106,7 @@ COMMAND_HELP = {
     "save": "save the context here under a name (/resume <name> goes back to it)",
     "hooks": "the lifecycle hooks configured, per event",
     "trust": "trust this directory: its .mcp.json servers, project hooks and check load into this session",
+    "init": "write this project's METRO.md from its code: the commands read off the repository, the rest drafted and confirmed",
     "worktree": "the rest of the session in a git worktree of its own (end keep|merge|drop finishes it; /exit asks)",
 }
 

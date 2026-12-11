@@ -177,7 +177,7 @@ class Agent:
         self._registry = registry  # where the control menu finds the sub-agents; None = none kept
         self.description = (
             "Run a sub-agent on one question: a fresh conversation with the read-only tools "
-            "(Read, list_dir, glob, Grep, Skill, `Git`'s read operations — no shell) under the same instructions, for "
+            "(Read, List_dir, Glob, Grep, Skill, `Git`'s read operations — no shell) under the same instructions, for "
             "at most `max_turns` steps; its final message is this call's result. Use it for a "
             "finite answer that would flood this conversation — every place a rule lives, a flow "
             "traced end to end. It sees only its brief: put in the facts it may rely on, where to "
@@ -251,6 +251,16 @@ class Agent:
             async with self._sem:  # max_agents at a time; the rest wait here, in launch order
                 if rec is not None and rec.state == "cancelled":  # stopped while it waited
                     return ToolOutput(CANCELLED, True, summary=summary_of(CANCELLED))
+                if parent.hooks is not None:  # SubagentStart is the parent's moment, as its stop is
+                    outcome = await parent.hooks.run(
+                        "SubagentStart",
+                        {"tool_name": self.name, "tool_input": args, "agent_id": str(rec.id) if rec else "", "agent_type": "Explore"},
+                        tool_name=self.name,
+                    )
+                    start_blocked = outcome.blocked and outcome.decision != "ask"  # a hook may veto the spawn
+                    start_note = outcome.reason or outcome.message
+                else:
+                    start_blocked, start_note = False, ""
                 policy = copy.copy(parent.permissions)  # the rules, without the classifier: a
                 if policy is not None:  # sub-agent cannot ask, so nothing goes to `auto` either —
                     policy.auto = None  # and its spend would be lost with this loop
@@ -279,12 +289,18 @@ class Agent:
                     max_turns=max_turns,
                     max_tokens=parent.max_tokens,
                     prices=parent.prices,
+                    redact=parent.redact,  # a sub-agent's results are the parent's transcript's: the same named secrets
                     on_activity=None,  # the toolbar is the parent's
                     resume_gate=rec.gate if rec is not None else None,
                     keep_thinking_turns=parent.keep_thinking_turns,  # the same wire view, a second turn ever
                     keep_results_turns=parent.keep_results_turns,
                     max_tool_calls=parent.max_tool_calls,
                 )
+                if start_blocked:  # a SubagentStart hook's veto: no loop, the record closed as a cancel's is
+                    if rec is not None:
+                        rec.state = "done"
+                        self._registry.changed()
+                    return ToolOutput(f"Blocked by a SubagentStart hook: {start_note or 'denied'}", True, summary="blocked by a hook")
                 if rec is not None:
                     rec.loop, rec.state = loop, "running"
                     self._registry.changed()

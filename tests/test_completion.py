@@ -170,7 +170,9 @@ async def test_repl_wires_the_completer_and_the_popup(tmp_path: Path) -> None:
         menu = repl.pt.menu  # ConditionalContainer → Window → control
         control = menu.content.content
         assert isinstance(control, CompletionMenuControl) and control.max_rows == COMPLETION_ROWS == 6
-        main = repl.pt.app.layout.container.children[1].content.content.children[0]
+        from prompt_toolkit.layout import ConditionalContainer
+
+        main = next(c for c in repl.pt.app.layout.container.children[1].content.content.children if isinstance(c, ConditionalContainer))
         rows = main.alternative_content.content.children  # prompt rows, popup, rule, input, search
         assert rows[1] is menu and rows[2].char == "─"  # right above the input's upper rule
     finally:

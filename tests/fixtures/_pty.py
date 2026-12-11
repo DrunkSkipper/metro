@@ -23,7 +23,7 @@ The parent answers prompt_toolkit's cursor-position queries from the emulated sc
 bottom-pinned layout appears at once instead of after the CPR timeout.
 
     === startup (cursor y=8 x=2) ===
-      1 |metro 0.1.0 · glm-5.4 via zai · /tmp/metro-pty-…/work · /help
+      1 |metro <version> · glm-5.4 via zai · /tmp/metro-pty-…/work · /help
 """
 
 from __future__ import annotations
@@ -48,6 +48,8 @@ from pathlib import Path
 from typing import Any
 
 import pyte
+
+from metro import __version__
 
 ROOT = Path(__file__).resolve().parents[2]
 DSR = "\x1b[6n"  # cursor position report: prompt_toolkit asks after every write
@@ -151,6 +153,16 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
             c.Call("Bash", {"command": "echo second"}),
             c.Say("turn done"),
         ]
+    if mode == "collapse":
+        # a slow call first, so the window is caught with the rows live; the answer then folds them
+        script = [
+            c.Call("Bash", {"command": "sleep 0.6"}),
+            c.Call("Read", {"path": "README.md"}),
+            c.Say("All **done** here."),
+        ]
+    if mode in ("init", "offer"):
+        # the reader's turn: one read (its row on screen), then the draft the confirm menu takes
+        script = [c.Call("Read", {"path": "README.md"}), c.Say(INIT_DRAFT)]
     if mode == "agents":
         # the turn starts a sub-agent that is held before its first step (its registry gate, shut
         # by the wrapped `add` below), so it stays in flight while the keys are tried; x in the
@@ -195,7 +207,16 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
         # exec'd command being this fixture's `resume` child over the same session, at the same scroll
         script = [c.Call("Bash", {"command": f"mkdir -p {sources} && touch {sources}/new.py"}), c.Say("done")]
-    cfg = Config(permission_mode="ask" if mode == "btw-ask" else "yolo", no_mcp=True, no_sandbox=True, scroll=scroll)
+    # the startup offer (`_offer_startup`) is on for its own scenario alone: every other one starts in a
+    # fresh folder, where the menu would sit on the first prompt
+    cfg = Config(
+        permission_mode="ask" if mode == "btw-ask" else "yolo",
+        no_mcp=True,
+        no_sandbox=True,
+        scroll=scroll,
+        startup_offer=mode == "offer",
+        collapse_tools=mode == "collapse",  # the fold of a finished turn's rows: its own scenario alone
+    )
     work = Path(cwd)
     if mode in ("resume", "resume-answers"):
         # `metro --resume`'s path: the transcript-mode run's session (the same METRO_DIR), loaded into
@@ -822,7 +843,7 @@ def run_wide_scroll(width: int = 80, height: int = 14, *, timeout: float = 60.0)
         up, down = b"\x1b[<64;10;5M", b"\x1b[<65;10;5M"
         t.key(up * 6)
         t.wait("scrolled", "scrolled · q to follow", timeout=timeout)
-        assert any(row.startswith("metro 0.1.0") for row in t.screen.display), "six notches up did not reach the banner"
+        assert any(row.startswith(f"metro {__version__}") for row in t.screen.display), "six notches up did not reach the banner"
         t.key(down * 10)
         t.gone("followed", "scrolled · q to follow", timeout=timeout)
         assert any(str(row).startswith("in ") for row in t.screen.display)  # the end again: the usage line
@@ -966,10 +987,10 @@ def run_metro(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
         up, down = b"\x1b[<64;10;5M", b"\x1b[<65;10;5M"
         t.key(up * 6)
         t.wait("scrolled", "scrolled · q to follow", timeout=timeout)
-        assert any(row.startswith("metro 0.1.0") for row in t.screen.display)  # the banner is back
+        assert any(row.startswith(f"metro {__version__}") for row in t.screen.display)  # the banner is back
         assert "> run the command" in "\n".join(t.screen.display)
         t.key(down)  # one notch down: three lines, still scrolled — the window moves both ways
-        t.gone("down", "metro 0.1.0", timeout=timeout)
+        t.gone("down", f"metro {__version__}", timeout=timeout)
         assert "> run the command" in "\n".join(t.screen.display) and "scrolled · q to follow" in "\n".join(t.screen.display)
         t.key(down * 10)
         t.wait("followed", "2 api turns", timeout=timeout)
@@ -985,7 +1006,7 @@ def run_metro(width: int = 80, height: int = 12, *, timeout: float = 60.0) -> di
         scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
         assert not any(row.strip() for row in scrolled), "Enter scrolled the page into the terminal's scrollback"
         rows = [row.rstrip() for row in t.screen.display]
-        assert not any(row.startswith("metro 0.1.0") for row in rows)  # the startup notes are head notes: gone with the scroll
+        assert not any(row.startswith(f"metro {__version__}") for row in rows)  # the startup notes are head notes: gone with the scroll
         assert "> second one" in rows and "second answer" in rows
         t.type("/exit")
         code = t.close()
@@ -1051,17 +1072,17 @@ def run_metro_resume(width: int = 80, height: int = 17, *, timeout: float = 60.0
 def run_metro_restart(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, Any]:
     """A restart under `scroll = metro` (the default): the turn that changed "metro's sources" ends on
     `restarting metro …`, the process execs itself away, and the successor — a fresh screen, like a
-    fresh start — shows the transcript in its conversation window with `restarted metro 0.1.0 · session …`
+    fresh start — shows the transcript in its conversation window with `restarted metro <version> · session …`
     under it (a tail note, where the eye is), nothing in the terminal's scrollback. Snapshots: restarted."""
     t = _Pty(width, height, mode="restart", history=100)  # the default scroll: the successor's window has the transcript
     try:
         t.wait("startup", "/help", timeout=timeout)
         t.type("edit the sources")
-        t.wait("restarted", "restarted metro 0.1.0 · session", timeout=timeout)
+        t.wait("restarted", f"restarted metro {__version__} · session", timeout=timeout)
         scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
         assert not any(row.strip() for row in scrolled), "the conversation went into the terminal's scrollback"
         rows = [row.rstrip() for row in t.screen.display]
-        assert "> edit the sources" in rows and "● Bash (mkdir" in "\n".join(rows) and "restarted metro 0.1.0" in "\n".join(rows)
+        assert "> edit the sources" in rows and "● Bash (mkdir" in "\n".join(rows) and f"restarted metro {__version__}" in "\n".join(rows)
         assert any("the sources changed" in row for row in rows) is False  # the predecessor's note went with its process
         t.type("/exit")
         code = t.close()
@@ -1138,7 +1159,7 @@ def run_resume(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> d
 def run_restart(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> dict[str, Any]:
     """A turn that changed "metro's sources" (the fixture's stand-in dir, `child(mode="restart")`):
     at the turn's end the REPL says it restarts and `os.execve`s itself away — the successor (the
-    fixture's `resume` child) keeps the screen as the predecessor left it and says `restarted metro 0.1.0 ·
+    fixture's `resume` child) keeps the screen as the predecessor left it and says `restarted metro <version> ·
     session …` under the note: nothing cleared, no banner, the transcript not drawn again (`restarted`).
     Snapshots: turn (the answer, the note), restarted; `scrolled` is what the page left in the
     scrollback — nothing of the turn: the page stayed on screen, so the prompt is counted once in all."""
@@ -1146,7 +1167,7 @@ def run_restart(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> 
     try:
         t.wait("startup", "/help", timeout=timeout)
         t.type("edit the sources")
-        t.wait("restarted", "restarted metro 0.1.0 · session", timeout=timeout)
+        t.wait("restarted", f"restarted metro {__version__} · session", timeout=timeout)
         scrolled = ["".join(ch.data for _, ch in sorted(row.items())) for row in t.screen.history.top]
         every = "\n".join([*scrolled, *t.screen.display])
         assert "restarting metro (the sources changed) · session" in every
@@ -1231,6 +1252,93 @@ def run_metro_trust(width: int = 80, height: int = 18, *, timeout: float = 60.0)
         t.close()
         raise
     return t.shots
+
+
+INIT_DRAFT = (  # longer than half a screen: the draft's box is cut at its cap, and `run_init` measures it
+    "# work\n\nA project with one command and a test.\n\n## Commands\n\n- `make test` — the tests\n\n## Layout\n\n"
+    + "".join(f"- `src/part{i:02}/` the part {i:02} side of it, read in `src/part{i:02}`\n" for i in range(1, 21))
+)
+
+
+def run_collapse(width: int = 80, height: int = 22, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """A turn with calls under the live default (`child(mode="collapse")`): while it runs the call's row and
+    its result are in the window; when the answer lands the turn's tool rows fold and the count row under the
+    usage line says what they were (the user, 2026-12-11). Snapshots: `live`, `folded`."""
+    t = _Pty(width, height, mode="collapse")
+    (t.tmp / "work" / "README.md").write_text("# work\n\nA project with one command and a test.\n")
+    t.settle = 0.1  # every wait here is under the turn task: the block redraws every 0.25 s
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("read it")
+        t.wait("live", "● Bash (sleep 0.6)", timeout=timeout)  # the first call is slow: the rows are on screen
+        t.wait("folded", "2 tool calls · Bash 1 · Read 1 (README.md)", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_offer(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> tuple[dict[str, pyte.Screen], str, bool]:
+    """Startup in a folder new to metro (`child(mode="offer")`: no instructions file, not trusted): the menu
+    sits on the first prompt — a task of its own, as `/exit`'s worktree menu, nothing waiting on a future with
+    no prompt up. Enter takes `Init + trust`: `/trust`, then `/init` reads and writes at once (2026-12-11:
+    no confirm menu) and its draft opens in the `/btw` box (Esc closes it). The sentence waits on a row that
+    cannot wrap; the trust is read off the marker, not a row (a path wraps where it pleases). Snapshots:
+    `menu`, `box`, `written`; returns what was written and whether the folder was trusted."""
+    t = _Pty(width, height, mode="offer")
+    (t.tmp / "work" / "README.md").write_text("# work\n\nA project with one command and a test.\n")
+    t.settle = 0.1  # every wait here is under a task: the block redraws every 0.25 s
+    try:
+        t.wait("menu", "new to metro", timeout=timeout)  # the sentence's own row: `set it up?` wraps at 80
+        t.key(b"\r")  # Enter: the default, `Init + trust`
+        t.wait("box", " btw ", timeout=timeout)  # `/trust` ran, then `/init` read and wrote at once
+        t.key(b"\x1b")  # Esc: the draft's box closes
+        t.gone("closed", " btw ", timeout=timeout)
+        t.wait("written", "wrote METRO.md", timeout=timeout)
+        written = (t.tmp / "work" / "METRO.md").read_text()
+        trusted = any(p.is_file() for p in t.tmp.rglob("trusted"))  # the marker under metro's home, `projects/<slug>/trusted`
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots, written, trusted
+
+
+def run_init(width: int = 80, height: int = 22, *, timeout: float = 60.0) -> tuple[dict[str, pyte.Screen], str]:
+    """`/init` typed at the prompt (`child(mode="init")`: a read, then the draft). The command's work is
+    the turn task, as `/btw`'s is — until 2026-12-10 the handler awaited the model inside itself and held
+    the one loop that redraws and reads keys: the REPL froze (the user). The reader's first step is a row
+    with its result; the file is written at once (the user, 2026-12-11: no confirm menu) and the draft opens
+    in the `/btw` box — as tall as the block reserved for it: run at 40 rows, the frame spans 19 (until that
+    day a float could not leave the block and every box was cut to its five rows). Esc closes the box.
+    Snapshots: `read`, `box`, `written`; returns what was written."""
+    t = _Pty(width, height, mode="init")
+    (t.tmp / "work" / "README.md").write_text("# work\n\nA project with one command and a test.\n")
+    t.settle = 0.1  # every wait here is under the turn task: the block redraws every 0.25 s
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("/init")
+        t.wait("read", "● Read (", timeout=timeout)
+        t.wait("box", " btw ", timeout=timeout)  # read, written at once, the draft in its box
+        written = (t.tmp / "work" / "METRO.md").read_text()
+        t.key(b"\x1b")  # Esc: the box closes
+        t.gone("closed", " btw ", timeout=timeout)
+        t.wait("written", "wrote METRO.md", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots, written
 
 
 def run_btw_ask(width: int = 80, height: int = 18, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:

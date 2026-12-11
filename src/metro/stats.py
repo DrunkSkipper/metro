@@ -28,7 +28,7 @@ CAT_RE = re.compile(r"^\s*(cat|head|tail|sed -n|less|bat)\b")
 SHELL_READ_RE = re.compile(
     r"(?:^|[\s|;&(])(?:sed\s+-n\s+\S+\s+|(?:head|tail)\s+(?:-\S+\s+)?)([\w./-]+\.(?:py|md|toml|ts|js|go|c|cc|h|hpp|rs|sh|ya?ml))(?=[\s|;&)]|$)"
 )
-READS = ("Read", "Grep", "glob", "list_dir")
+READS = ("Read", "Grep", "Glob", "List_dir", "glob", "list_dir")  # the old names too: recorded sessions carry them
 
 
 def norm(name: str | None) -> str:

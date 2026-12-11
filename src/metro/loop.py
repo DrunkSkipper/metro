@@ -361,6 +361,7 @@ class AgentLoop:
         on_activity: Callable[[str | None], None] | None = None,
         resume_gate: asyncio.Event | None = None,  # a sub-agent's pause: awaited before each step
         hooks: Hooks | None = None,  # lifecycle hooks; None for a sub-loop (SubagentStop is the parent's)
+        redact: Callable[[str], str] | None = None,  # the known secrets (`metro.redact`): named in a result, never shown
         checkpoints: dict[str, list[Message]] | None = None,  # saved contexts, replayed from a transcript
         keep_thinking_turns: int = DEFAULT_KEEP_THINKING_TURNS,  # what the wire keeps of earlier turns (`prune.py`); 0 = everything
         keep_results_turns: int = DEFAULT_KEEP_RESULTS_TURNS,
@@ -377,6 +378,7 @@ class AgentLoop:
         self.checkpoints = dict(checkpoints or {})  # name -> the message list when saved
         self.max_turns = max_turns or None
         self.degenerate_guard = degenerate_guard
+        self.redact = redact
         self.max_tool_calls = max_tool_calls or None  # 0: no cap
         self.max_tokens = max_tokens
         self.prices = prices or {}
@@ -909,13 +911,43 @@ class AgentLoop:
                 # decided under the mode it was entered from (a step that asks carries nothing else) (2026-12-08)
                 self.permissions.mode = self.permissions.plan_from or "ask"
                 yield ModeChanged(self.permissions.mode)
-        # permissions first, in model order: prompts appear in order and one `n` blocks nothing else
-        decisions: list[Decision] = []
+        # permissions first, in model order: prompts appear in order and one `n` blocks nothing else.
+        # The rules, then the hooks, then the user (2026-12-10 — until then the hooks ran after the asks, and a
+        # hook's `ask` could only be a deny): a call the rules deny never reaches a hook; a hook's `deny` is
+        # final; its `ask` is the user's question, whatever the rules said; its `allow` a bypass of theirs; its
+        # `updatedInput` the call as it will run — validated again before anything runs.
+        by_rule: list[Decision] = []
         for call, tool in zip(calls, tools, strict=True):
+            by_rule.append(Allow("default") if tool is None else await self._decide(call, tool))
+        pre: dict[int, HookOutcome] = {}
+        if self.hooks is not None:
+            candidates = [i for i, d in enumerate(by_rule) if not isinstance(d, Deny)]  # the rules' denial never reaches a hook
+            pre, pre_notices = await self._pre_tool_use(calls, tools, candidates)
+            for notice in pre_notices:  # model order, before the questions they may have asked for
+                yield notice
+        rewritten: dict[int, str] = {}  # a hook's updatedInput that broke the schema: refused like any input
+        for i, outcome in pre.items():
+            if outcome.updated_input is not None and tools[i] is not None:
+                if (err := validate_args(tools[i], outcome.updated_input)) is not None:
+                    rewritten[i] = f"invalid arguments (a PreToolUse hook's updatedInput): {err}"
+                else:
+                    calls[i] = dataclasses.replace(calls[i], input=outcome.updated_input)
+        decisions: list[Decision] = []
+        for i, (call, tool) in enumerate(zip(calls, tools, strict=True)):
             if tool is None:
                 decisions.append(Allow("default"))
                 continue
-            d = await self._decide(call, tool)
+            if i in rewritten:
+                decisions.append(Deny(rewritten[i]))
+                continue
+            if i in pre and pre[i].blocked and pre[i].decision != "ask":  # a hook's deny: the user is not asked, the call does not run
+                decisions.append(Deny(pre[i].reason or pre[i].message or "denied by a hook"))
+                continue
+            d = by_rule[i]
+            if i in pre and pre[i].decision == "ask":
+                d = Ask(preview_of(tool.name, call.input), reason=str(pre[i].reason or "a hook asks"))
+            elif i in pre and pre[i].decision == "allow" and isinstance(d, Ask):
+                d = Allow("hook")  # a hook's allow is a bypass: the rules' question is not asked
             if isinstance(d, Ask):
                 fut: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
                 self._activity(f"waiting for permission: {tool.name} {d.preview[:60]}")
@@ -930,18 +962,18 @@ class AgentLoop:
                         for notice in self._hook_notices(outcome):
                             yield notice
                 try:
-                    yield PermissionRequest(call, d.preview, fut, d.reason, always=not always_asks(tool, call.input))
+                    yield PermissionRequest(call, d.preview, fut, d.reason, always=not always_asks(tool, call.input) and i not in pre)
                     allowed = await fut
                 finally:
                     self._activity(None)
                 d = Allow("asked") if allowed else Deny("Permission denied by user")
             decisions.append(d)
         self._account_auto(st)
-        for call, d in zip(calls, decisions, strict=True):
+        for i, (call, d) in enumerate(zip(calls, decisions, strict=True)):
             yield PermissionDecided(
                 call.id,
                 isinstance(d, Allow),
-                d.source if isinstance(d, Allow) else "rule",
+                d.source if isinstance(d, Allow) else "hook" if i in pre and pre[i].blocked and pre[i].decision != "ask" else "rule",
                 d.reason,
             )
         results: list[ToolResultBlock | None] = [None] * len(calls)
@@ -954,26 +986,14 @@ class AgentLoop:
             elif tool is None:
                 results[i] = ToolResultBlock(call.id, f"unknown tool: {call.name}", True)
             elif (err := validate_args(tool, call.input)) is not None:
-                results[i] = ToolResultBlock(call.id, f"invalid arguments: {err}", True)
+                why = f"invalid arguments: {err}"
+                if getattr(tool, "deferred", False) and tool.input_schema.get("required"):
+                    # a deferred tool called before its arguments were loaded (the probe, 2026-12-10: with no
+                    # loader in sight the model sends `{}` again and again): the schema travels with the refusal
+                    why += f" — its arguments: {json.dumps(tool.input_schema, ensure_ascii=False, separators=(',', ':'))}"
+                results[i] = ToolResultBlock(call.id, why, True)
             else:
                 run.append(i)
-        blocked: dict[int, str] = {}
-        if self.hooks is not None:  # PreToolUse: one run per call, all at once (as Claude Code runs them), the answers in model order
-            outcomes = await asyncio.gather(
-                *(
-                    self.hooks.run("PreToolUse", {"tool_name": calls[i].name, "tool_input": calls[i].input}, tool_name=calls[i].name)
-                    for i in run
-                )
-            )
-            kept: list[int] = []
-            for i, outcome in zip(run, outcomes, strict=True):
-                for notice in self._hook_notices(outcome):
-                    yield notice
-                if outcome.blocked:
-                    blocked[i] = outcome.reason or outcome.message or "denied by a hook"
-                else:
-                    kept.append(i)
-            run = kept
         for i in run:
             yield ToolCallStarted(
                 calls[i].id,
@@ -981,26 +1001,37 @@ class AgentLoop:
                 calls[i].input,
                 preview_of(calls[i].name, calls[i].input),
             )
-        for i in sorted([*blocked, *answered]):  # model order, as the ones that run are announced
+        hook_denied = {i for i, o in pre.items() if o.blocked and o.decision != "ask"} | set(rewritten)
+        for i in sorted([*hook_denied, *answered]):  # model order, as the ones that run are announced
             yield ToolCallStarted(calls[i].id, calls[i].name, calls[i].input, preview_of(calls[i].name, calls[i].input))
         finished: dict[int, tuple[ToolOutput, float]] = dict(answered)
         post_notes: list[HookNotice] = []
 
         async def one(i: int) -> None:
             out, ms = await self._run_tool(tools[i], calls[i])
-            if self.hooks is not None:  # PostToolUse sees the result; a block is told to the model
+            if self.hooks is not None:  # PostToolUse sees the result; a block or its context is told to the model
                 outcome = await self.hooks.run(
                     "PostToolUse",
                     {"tool_name": calls[i].name, "tool_input": calls[i].input, "tool_response": out.content},
                     tool_name=calls[i].name,
                 )
                 post_notes.extend(self._hook_notices(outcome))
-                if outcome.blocked:
-                    out = dataclasses.replace(out, content=f"{out.content}\n\n[PostToolUse hook] {outcome.message}".strip())
+                if outcome.blocked or outcome.context:
+                    said = (
+                        outcome.reason or outcome.message if outcome.blocked else outcome.context
+                    )  # a JSON block's reason, an exit 2's stderr
+                    out = self._redacted(dataclasses.replace(out, content=f"{out.content}\n\n[PostToolUse hook] {said}".strip()))
+                elif out.is_error and self.hooks.has("PostToolUseFailure"):  # metro's own: a call that failed, its error to the hook
+                    failed = await self.hooks.run(
+                        "PostToolUseFailure",
+                        {"tool_name": calls[i].name, "tool_input": calls[i].input, "error": out.content[:2000]},
+                        tool_name=calls[i].name,
+                    )
+                    post_notes.extend(self._hook_notices(failed))
             finished[i] = (out, ms)
 
-        for i, reason in blocked.items():
-            finished[i] = (ToolOutput(f"Blocked by a PreToolUse hook: {reason}", True, summary="blocked by a hook"), 0.0)
+        blocked = {i: o.reason or o.message or "denied by a hook" for i, o in pre.items() if o.blocked and o.decision != "ask"}
+        blocked.update(rewritten)  # a rewrite that broke the schema: refused as an input is
 
         # read-only calls are parallel-safe; everything else runs sequentially in model order
         read_only = [i for i in run if read_only_call(tools[i], calls[i].input)]
@@ -1011,6 +1042,8 @@ class AgentLoop:
             await one(i)
         for notice in post_notes:
             yield notice
+        for i, reason in blocked.items():  # a hook's denial or a broken rewrite: the call's answer, as a run's is
+            finished[i] = (self._redacted(ToolOutput(f"Blocked by a PreToolUse hook: {reason}", True, summary="blocked by a hook")), 0.0)
         for i in sorted([*run, *blocked, *answered]):  # model order, the blocked ones answered like the rest
             out, ms = finished[i]
             if out.usage is not None:  # a sub-agent's spend, on this loop's model
@@ -1049,6 +1082,26 @@ class AgentLoop:
             blocks.append(TextBlock(INJECTED_NOTE.format(text=text)))
             yield UserInjected(text)
         self._append(user_message(blocks=blocks))
+
+    async def _pre_tool_use(
+        self, calls: list[ToolCall], tools: list[Tool | None], candidates: list[int]
+    ) -> tuple[dict[int, HookOutcome], list[HookNotice]]:
+        """The PreToolUse hooks, one run a call, all at once (as Claude Code runs them), over the calls the
+        rules did not deny: `({index: outcome}, notices)`, only what is not a plain pass kept — the caller
+        reads deny, ask, allow and `updatedInput` off it."""
+        outcomes = await asyncio.gather(
+            *(
+                self.hooks.run("PreToolUse", {"tool_name": calls[i].name, "tool_input": calls[i].input}, tool_name=calls[i].name)
+                for i in candidates
+            )
+        )
+        pre: dict[int, HookOutcome] = {}
+        notices: list[HookNotice] = []
+        for i, outcome in zip(candidates, outcomes, strict=True):
+            notices.extend(self._hook_notices(outcome))
+            if outcome.blocked or outcome.decision is not None or outcome.updated_input is not None:
+                pre[i] = outcome
+        return pre, notices
 
     async def _decide(self, call: ToolCall, tool: Tool) -> Decision:
         if self.permissions is None:
@@ -1101,7 +1154,19 @@ class AgentLoop:
             self._active_tools -= 1
             if self._active_tools == 0:
                 self._activity(None)
-        return out, (time.monotonic() - start) * 1000
+        return self._redacted(out), (time.monotonic() - start) * 1000
+
+    def _redacted(self, out: ToolOutput) -> ToolOutput:
+        """A tool's result with the known secrets named instead of shown (`metro.redact`): the one place a
+        result is formed, so nothing of them reaches the transcript, the wire or the screen."""
+        if self.redact is None:
+            return out
+        return dataclasses.replace(
+            out,
+            content=self.redact(out.content),
+            summary=self.redact(out.summary) if out.summary else out.summary,
+            diff=self.redact(out.diff) if out.diff else out.diff,
+        )
 
     def _keep_cut_text(self, st: _TurnState) -> None:
         """What a stream cut by Ctrl-C had written stays in the transcript (the user, 2026-12-06: "transcript

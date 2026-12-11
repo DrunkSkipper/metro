@@ -47,7 +47,7 @@ async def test_read_file_errors(ctx: ToolContext, tmp_path: Path) -> None:
 
 def test_tool_names() -> None:
     """The file tools in Claude Code's casing (hook matchers, habits): Read, Write, Update, list_dir."""
-    assert [t.name for t in builtin_tools()] == ["Read", "Write", "Update", "list_dir"]
+    assert [t.name for t in builtin_tools()] == ["Read", "Write", "Update", "List_dir"]
 
 
 async def test_write_confined_to_roots(ctx: ToolContext, tmp_path: Path) -> None:

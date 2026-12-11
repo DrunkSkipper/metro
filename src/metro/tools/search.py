@@ -1,4 +1,4 @@
-"""Search tools: glob and Grep (rg when available, pure-Python fallback)."""
+"""Search tools: Glob and Grep (rg when available, pure-Python fallback)."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from metro.tools import ToolContext, ToolOutput, probe, schema, truncate
+from metro.tools import ToolContext, ToolOutput, denied_path, probe, schema, truncate
 
 MAX_GLOB = 200
 MAX_GREP_RESULTS = 200
@@ -37,7 +37,7 @@ def _under_skipped(rel: Path) -> bool:
 
 
 class Glob:
-    name = "glob"
+    name = "Glob"
     is_read_only = True
     description = (
         "Find files by glob pattern (e.g. '**/*.py', 'src/*.ts'), sorted, relative to `path`. "
@@ -60,7 +60,12 @@ class Glob:
             found = await asyncio.to_thread(lambda: list(root.glob(pattern)))
         except (ValueError, OSError, NotImplementedError) as e:
             return ToolOutput(f"Invalid glob pattern {pattern!r}: {e}", True)
-        rels = sorted(str(m.relative_to(root)) for m in found if m.is_file() and not _under_skipped(m.relative_to(root)))
+        kept = ctx.deny_paths  # a sweep reads what a kept path holds: its files never leave the tool
+        rels = sorted(
+            str(m.relative_to(root))
+            for m in found
+            if m.is_file() and not _under_skipped(m.relative_to(root)) and not (kept and denied_path(m, kept))
+        )
         files, note = rels, ""
         if len(rels) > MAX_GLOB:
             files = rels[:MAX_GLOB]
@@ -113,7 +118,8 @@ class Grep:
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         target = ctx.resolve_read(str(args.get("path") or "."))
-        if not (await probe(target)).exists:
+        info = await probe(target)
+        if not info.exists:
             return ToolOutput(f"Path does not exist: {target}", True)
         pattern = str(args["pattern"])
         ignore_case = bool(args.get("ignore_case"))
@@ -136,6 +142,9 @@ class Grep:
             matches = await self._rg(rg, target, pattern, file_glob, ignore_case, max_results, context)
         else:
             matches = await asyncio.to_thread(self._python, target, pattern, ignore_case, file_glob, max_results, context)
+        if ctx.deny_paths:  # a sweep reads what a kept path holds: its matches never leave the tool
+            base = target if info.is_dir else target.parent
+            matches = [m for m in matches if denied_path(base / m[0], ctx.deny_paths) is None]
         if mode == "files_with_matches":
             seen: list[str] = []
             for path, _, _ in matches:

@@ -15,7 +15,17 @@ from metro.auto_mode import AutoModeClassifier
 from metro.catalog import ModelCatalog
 from metro.commands import fill_arguments
 from metro.compact import Compactor
-from metro.config import SCRATCH, Config, ProviderConfig, cwd_trusted, metro_config_paths, metro_dir, project_check, project_sandbox
+from metro.config import (
+    SCRATCH,
+    Config,
+    ProviderConfig,
+    cwd_trusted,
+    metro_config_paths,
+    metro_dir,
+    project_check,
+    project_deny_paths,
+    project_sandbox,
+)
 from metro.hooks import Hooks
 from metro.instructions import (
     load_instructions,
@@ -24,16 +34,19 @@ from metro.instructions import (
     render_instructions,
 )
 from metro.loop import AgentLoop
-from metro.mcp_client import MCPManager, ServerSpec, load_server_specs
+from metro.mcp_client import MCPManager, MCPTool, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
 from metro.prompts import compose_system_prompt, own_checkout
 from metro.provider import AnthropicProvider
+from metro.redact import known_secrets
 from metro.sandbox import SandboxSettings, settings_of
 from metro.session import SessionMeta, SessionStore, load_session
 from metro.skills import SkillRegistry
-from metro.tools import Tool, ToolContext, ToolRegistry
+from metro.tools import Tool, ToolContext, ToolRegistry, schema_chars
 from metro.tools.agent import Agent, AgentRegistry
 from metro.tools.bash import Bash
+from metro.tools.deferred import NAME as LOADER
+from metro.tools.deferred import LoadArguments
 from metro.tools.files import builtin_tools, seed_read_files
 from metro.tools.git import Git
 from metro.tools.mcp_resources import ListMcpResources, ReadMcpResource
@@ -62,20 +75,29 @@ class Runtime:
     hook_notes: list[str] = field(default_factory=list)  # malformed settings entries, start notes
     frontend: str = "terminal"  # what the prompt's environment names: a prompt composed again in place says the same
     catalog: ModelCatalog | None = None  # the provider's models for /model: kept five minutes, one fetch at a time
+    mcp_off: set[str] = field(
+        default_factory=set
+    )  # the servers `/mcp off` switched off for this session: connected, their tools off the list
     _closed: bool = False  # aclose() ran: a second call is a no-op (a frontend's second finally, a test)
+    _weighed: bool = False  # the `tool_weight` record is written once
 
     async def connect_mcp(self) -> list[str]:
         """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""
         if self.mcp is None or self.mcp.connected:
             return list(self.mcp_notes)
         self._register_mcp(await self.mcp.connect_all())
-        return list(self.mcp_notes)
+        deferred = self.loop.tools.deferred()
+        return list(self.mcp_notes) + (
+            [f"mcp: {len(deferred)} tool(s) deferred — LoadArguments brings their arguments"] if deferred else []
+        )
 
     def _register_mcp(self, tools: Sequence[Tool]) -> None:
         """What a connect or a reload hands back: the servers' tool wrappers, and the resource tools with
         them — there while some server has resources, gone when none does (a reload can take the last one
         away). The wrappers hold the manager and read its clients per call, so they survive a reconnect."""
         for tool in tools:
+            if isinstance(tool, MCPTool):
+                tool.deferred = self._defer(tool)
             self.loop.tools.add(tool)
         if self.mcp is not None and self.mcp.has_resources:
             for tool in (ListMcpResources(self.mcp), ReadMcpResource(self.mcp)):
@@ -83,6 +105,21 @@ class Runtime:
         else:
             for name in (ListMcpResources.name, ReadMcpResource.name):
                 self.loop.tools.discard(name)
+        self._sync_loader()
+
+    def _defer(self, tool: MCPTool) -> bool:
+        """`[mcp] defer_tools`: an MCP tool's schema is the weight of the list (2026-12-10, measured: 75 % of
+        150k chars), so a heavy one waits for `LoadArguments` — unless its server is named `full`."""
+        return self.cfg.mcp_defer and tool.server not in self.cfg.mcp_full and schema_chars(tool) > self.cfg.mcp_defer_floor
+
+    def _sync_loader(self) -> None:
+        """`LoadArguments` is offered while some tool on the wire is deferred, and only then — as the resource
+        tools are: a session with nothing deferred says nothing of it to the model."""
+        if self.loop.tools.deferred():
+            if self.loop.tools.get(LOADER) is None:
+                self.loop.tools.add(LoadArguments(self.loop.tools))
+        else:
+            self.loop.tools.discard(LOADER)
 
     async def reload_mcp(self) -> list[str]:
         """`/mcp reload`: the config files as they are now. The specs re-read (`mcp.json`, metro's
@@ -100,8 +137,56 @@ class Runtime:
         changed, tools = await self.mcp.reload(specs)
         self.loop.tools.discard_prefix("mcp__")  # the old wrappers hold the closed clients
         self._register_mcp(tools)
+        self.mcp_off &= {s.name for s in specs}  # a server the config dropped takes its switch with it
+        for name in self.mcp_off:  # the session's switches stand over the fresh registration
+            self.loop.tools.discard_prefix(f"mcp__{name}__")
+        self._sync_loader()
         self.loop.permissions.trust = trust_of(specs)  # the specs are the truth, mcp.json's trust included
         return notes + changed
+
+    async def mcp_switch(self, name: str, *, on: bool) -> str:
+        """`/mcp off|on <server>`, between prompts: a server's tools leave the list or rejoin it. The tool list
+        is the largest part of a request (2026-12-10, measured: ≈45k tokens here, three of four servers never
+        called), and one nobody calls in this directory need not ride every step. `off` discards its wrappers —
+        the connection stays, the stack being one scope; `on` lists them again from the live client. The wire's
+        list changes once, so the cached prefix is read afresh once. A server the config disables was never
+        connected: `on` says where to change it. Returns what to say."""
+        mcp = self.mcp
+        if mcp is None:
+            return "MCP is disabled (--no-mcp)"
+        if not on:
+            if name not in mcp.status and name not in self.mcp_off:
+                return f"no such server: {name}"
+            gone = self.loop.tools.discard_prefix(f"mcp__{name}__")
+            self._sync_loader()
+            self.mcp_off.add(name)
+            return f"{name} is off for this session · {gone} tool(s) off the list" if gone else f"{name} is off for this session"
+        self.mcp_off.discard(name)
+        if name not in {s.name for s in mcp.specs}:
+            return (
+                f"{name} is not a server here: disabled in the config (the [mcp] table, or this "
+                "project's settings) — edit it, then /mcp reload"
+            )
+        tools = await mcp.tools_of(name)
+        if not tools:
+            return f"{name} is on · it lists nothing: not connected (/mcp says why)"
+        self._register_mcp(tools)
+        return f"{name} is on · {len(tools)} tool(s) on the list"
+
+    async def reconnect_mcp(self) -> None:
+        """A dead manager, reconnected with its list re-registered. Until 2026-12-10 the REPL ran the bare
+        `connect_all()`: the old wrappers kept working (they read the clients per call), but a tool the server
+        had dropped stayed offered and a new one was never offered until `/mcp reload`. Between prompts, as a
+        reload is; a dead manager only — `connect_all` on a live one opens a second stack under the first."""
+        mcp = self.mcp
+        if mcp is None or not mcp.dead:
+            return
+        tools = await mcp.connect_all()
+        self.loop.tools.discard_prefix("mcp__")
+        self._register_mcp(tools)
+        for name in self.mcp_off:
+            self.loop.tools.discard_prefix(f"mcp__{name}__")
+        self._sync_loader()
 
     def recompose_prompt(self) -> str | None:
         """The system prompt again, as `build_runtime` composes it — instructions, memory index, skills and
@@ -149,6 +234,9 @@ class Runtime:
         """The SessionStart hooks, once: their stdout becomes the first turn's context, their
         troubles notes. The malformed settings entries are notes too."""
         notes = list(self.hook_notes)
+        if not self._weighed:  # the list as this start offers it: what a session carried, for `metro stats`
+            self._weighed = True
+            self.session.stage("tool_weight", **self.loop.tools.weight())
         if self.hooks is None:
             return notes
         outcome = await self.hooks.run("SessionStart", {"source": "startup"})
@@ -280,8 +368,13 @@ def trust_of(specs: Sequence[ServerSpec]) -> dict[str, str]:
     return {s.name: str(s.trust) for s in specs if s.trust}
 
 
-def build_permissions(cfg: Config) -> PermissionPolicy:
+def build_permissions(cfg: Config, cwd: Path, *, trusted: bool = False) -> PermissionPolicy:
     rules = {k: v for k, v in cfg.permissions.items() if k != "mode"}
+    # the user's kept paths and a trusted project's (it can only add), a relative one taken from the root
+    rules["deny_paths"] = [
+        named if os.path.isabs(named := os.path.expanduser(str(p))) else str(cwd / named)
+        for p in [*rules.get("deny_paths", []), *project_deny_paths(cwd, trusted=trusted)]
+    ]
     trust = {name: str(spec["trust"]) for name, spec in cfg.mcp_servers.items() if isinstance(spec, dict) and spec.get("trust")}
     return PermissionPolicy(mode=cfg.permission_mode, trust=trust, **rules)
 
@@ -348,9 +441,11 @@ def build_runtime(
     )
     ctx = build_context(cfg, cwd)
     agents = AgentRegistry()  # before the tools: the Agent tool registers its sub-agents here
-    permissions = build_permissions(cfg)
+    permissions = build_permissions(cfg, cwd, trusted=trusted)
+    ctx.deny_paths = tuple(permissions.deny_paths)  # a sweep leaves out what the policy refuses: one list
     permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model)  # resolved by `active_provider`
     mcp: MCPManager | None = None
+    specs: list[ServerSpec] = []
     notes: list[str] = []
     if not cfg.no_mcp:
         try:
@@ -363,6 +458,7 @@ def build_runtime(
     hook_notes = list(hooks.problems) if hooks is not None else []
     if hooks is not None and hooks.skipped:  # said at the start, with the MCP notes
         hook_notes.append(f"hooks: not loaded, the directory is not trusted (/trust): {', '.join(hooks.skipped)}")
+    redactor = known_secrets(cfg, specs=specs)  # the declared secrets: named in a result, never shown
     loop = AgentLoop(
         provider=provider,
         model=pc.model,
@@ -385,6 +481,7 @@ def build_runtime(
         messages=messages,
         on_activity=on_activity,
         hooks=hooks,
+        redact=redactor,
         checkpoints=checkpoints,
         keep_thinking_turns=cfg.keep_thinking_turns,
         keep_results_turns=cfg.keep_results_turns,

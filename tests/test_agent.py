@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -13,6 +14,7 @@ from conftest import Call, Calls, Fail, FakeProvider, ProviderEvent, Say
 
 from metro.app import build_runtime, build_tools
 from metro.config import Config, apply_toml
+from metro.hooks import Hook, HookGroup, Hooks
 from metro.permissions import PermissionPolicy
 from metro.prompts import BUDGET_NOTE
 from metro.provider import ProviderError
@@ -139,11 +141,11 @@ async def test_a_sub_agent_gets_the_read_only_tools_and_never_the_agent_itself(
     assert "# Sub-agent" in req["system"][len(rt.loop.system) :]
     assert [t.name for t in req["tools"]] == [
         "Git",
+        "Glob",
         "Grep",
+        "List_dir",
         "Read",
         "Skill",
-        "glob",
-        "list_dir",
     ]  # sorted by name; `Git` as its read-only view
     assert [m.text for m in req["messages"]] == [
         BUDGET_NOTE.format(max_turns=60) + "research"
@@ -681,4 +683,38 @@ async def test_a_cancel_reaches_a_sub_agent_mid_request(tmp_path: Path) -> None:
     assert isinstance(events[-1], TurnFinished) and not events[-1].cancelled
     assert rt.loop.messages[2].tool_results()[0].content == CANCELLED
     assert rec.state == "cancelled"
-    gate.set()
+    gate.set()  # the held request goes free: its task ends, and the loop's close does not wait on it
+
+
+async def test_subagent_start_fires_with_the_parent_s_hooks_and_a_block_vetoes_the_spawn(tmp_path: Path) -> None:
+    """`SubagentStart` (2026-12-10) is the parent's moment, as its stop is: fired once the sub-agent has its
+    slot, with the call's input and the agent's id. An exit 2 vetoes the spawn — no loop is built, no
+    request is made, the call answers with the hook's reason and the record closes as a cancel's does."""
+
+    def hooks(answer: str) -> Hooks:
+        command = f"sh -c {json.dumps(f'cat >{tmp_path / "payload.json"}; {answer}')}"
+        return Hooks(
+            {"SubagentStart": (HookGroup(None, (Hook(command, 5.0),)),)},
+            cwd=tmp_path,
+            session_id="s1",
+            transcript_path=tmp_path / "s1.jsonl",
+        )
+
+    fake = ByPrompt([Call("Agent", {"description": "find a", "prompt": "research a"}), Say("done")], {"research a": Say("found it")})
+    rt = _runtime(tmp_path, fake)
+    rt.loop.hooks = hooks("exit 0")  # the Agent tool reads the parent loop's hooks
+    events = await _run(rt)
+    assert isinstance(events[-1], TurnFinished) and not events[-1].cancelled
+    assert "found it" in rt.loop.messages[2].tool_results()[0].content and fake.inner_requests
+    payload = json.loads((tmp_path / "payload.json").read_text())
+    assert payload["hook_event_name"] == "SubagentStart" and payload["agent_id"] == "1" and payload["tool_name"] == "Agent"
+    await rt.aclose("test")
+
+    fake = ByPrompt([Call("Agent", {"description": "find a", "prompt": "research a"}), Say("done")], {"research a": Say("found it")})
+    rt = _runtime(tmp_path, fake)
+    rt.loop.hooks = hooks("echo 'not during a release' >&2; exit 2")
+    events = await _run(rt)
+    result = rt.loop.messages[2].tool_results()[0]
+    assert result.is_error and "Blocked by a SubagentStart hook: not during a release" in result.content
+    assert not fake.inner_requests and rt.agents.records[0].state == "done"  # no request, no record lingering as live
+    await rt.aclose("test")

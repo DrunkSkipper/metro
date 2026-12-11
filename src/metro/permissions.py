@@ -7,7 +7,8 @@ the inside of `$(...)`/backticks), and a command using constructs a prefix canno
 by a configured prefix or by one `a` granted for the session alike; an exact grant is the one
 way around it. Two path rules sit under the prefixes, each on a command whose whole effect is an `rm` /
 `mv`: a plain one on files the session read inside `allow_paths`, and any shape of it — the recursion
-and the globs included — whole inside a `scratch_paths` tree.
+and the globs included — whole inside a `scratch_paths` tree. `deny_paths` comes before all of them and
+before the mode: a path the user keeps from the model is refused in yolo too.
 """
 
 from __future__ import annotations
@@ -15,12 +16,13 @@ from __future__ import annotations
 import fnmatch
 import os
 import re
+import shlex
 from collections.abc import Iterable, Sequence
 from pathlib import Path
 from typing import Any
 
 from metro.auto_mode import AutoModeClassifier
-from metro.tools import Tool, ToolContext, always_asks, local_call, read_only_call
+from metro.tools import Tool, ToolContext, always_asks, denied_path, glob_head, local_call, read_only_call
 from metro.types import Allow, Ask, Decision, Deny, ToolCall, preview_of
 
 _SEPARATORS = re.compile(r"&&|\|\||;|\n|\r|&|\|")
@@ -270,6 +272,49 @@ def scratch_write_targets(command: str) -> list[str] | None:
     return paths or None
 
 
+_GLOB_CHAR = re.compile(r"[*?\[]")
+
+
+def _words(segment: str) -> list[str]:
+    try:
+        return shlex.split(segment)
+    except ValueError:  # an unbalanced quote: the shell's own words are not ours to know — the plain split is
+        return segment.split()
+
+
+def _named(word: str, base: Path) -> Path:
+    named = os.path.expandvars(os.path.expanduser(word))
+    return Path(named) if os.path.isabs(named) else base / named
+
+
+def denied_in_command(command: str, patterns: Sequence[str], *, root: Path) -> str | None:
+    """The pattern a path a shell command names is kept by, or None: every word of every segment and of every
+    substitution body, `~` and `$VAR` expanded, a `cd` followed as the shell would resolve what comes after
+    it, a glob taken by its literal head — which counts too when a kept path's own head begins with it
+    (`~/.ss*` reaches `~/.ssh`). What is seen is the named path: a script that opens the file itself is not
+    — the sandbox is the boundary for what runs inside it (2026-12-10: the file tools read anything, and
+    `cat` was a static allow)."""
+    for text in [command, *substitution_bodies(command)]:
+        base = root
+        for segment in segments(text):
+            words = _words(segment)
+            for word in words:
+                here = _named(word, base)
+                if (kept := denied_path(here, patterns)) is not None:
+                    return kept
+                glob = _GLOB_CHAR.search(str(here))
+                if glob is not None and glob.start():  # a glob names what its literal head holds
+                    real = os.path.realpath(str(here)[: glob.start()])
+                    if (kept := denied_path(real, patterns)) is not None:
+                        return kept
+                    overlap = next((p for p in patterns if glob_head(p).startswith(real)), None)
+                    if overlap is not None:
+                        return overlap
+            if words[:1] == ["cd"] and len(words) > 1 and not _GLOB_CHAR.search(words[1]):
+                base = Path(os.path.realpath(_named(words[1], base)))
+    return None
+
+
 def _resolved_pattern(pattern: str) -> str:
     """An `allow_paths` pattern is matched against resolved targets, so its literal prefix is
     resolved too: `/tmp/*` is `/private/tmp/*` on macOS, where /tmp is a symlink. A relative
@@ -293,6 +338,7 @@ class PermissionPolicy:
         ask_tools: Sequence[str] = (),
         deny_tools: Sequence[str] = (),
         allow_paths: Sequence[str] = (),
+        deny_paths: Sequence[str] = (),
         scratch_paths: Sequence[str] = (),
         allow_bash: Sequence[str] = (),
         deny_bash: Sequence[str] = (),
@@ -303,6 +349,7 @@ class PermissionPolicy:
         self.ask_tools = list(ask_tools)
         self.deny_tools = list(deny_tools)
         self.allow_paths = [_resolved_pattern(os.path.expanduser(p)) for p in allow_paths]
+        self.deny_paths = [_resolved_pattern(os.path.expanduser(p)) for p in deny_paths]  # kept from the model: refused before the mode
         self.scratch_paths = list(scratch_paths)  # resolved per decision: a symlinked root is followed as its targets are
         self.allow_bash = list(allow_bash)
         self.deny_bash = list(deny_bash)
@@ -358,6 +405,9 @@ class PermissionPolicy:
             # over it. Before the mode: yolo does not publish for them. In auto mode the question is not
             # the classifier's to answer (`decide_async`).
             return Ask(preview_of(tool.name, call.input))
+        if self.deny_paths and (kept := self._kept_path(call, ctx)) is not None:
+            # before the mode, as `always_asks` is: yolo does not read a key store the user kept from the model
+            return Deny(f"denied by rule (path): {kept} — the user keeps this path from the model (permissions.deny_paths)")
         if self.mode == "yolo":
             return Allow("yolo")
         if self.mode == "read-only":
@@ -389,6 +439,18 @@ class PermissionPolicy:
             # and plan modes denied it above, a sub-agent's view refuses it, and never the classifier's
             return Allow("local")
         return Ask(preview_of(name, call.input))
+
+    def _kept_path(self, call: ToolCall, ctx: ToolContext) -> str | None:
+        """The pattern a call's own path is kept by: a word of a shell command, or the `path` a tool names —
+        metro's file tools; an MCP server's `path` is its own to judge."""
+        if not isinstance(call.input, dict):
+            return None
+        if call.name == "Bash":
+            return denied_in_command(str(call.input.get("command", "")), self.deny_paths, root=ctx.root)
+        path = call.input.get("path")
+        if call.name.startswith("mcp__") or not isinstance(path, str) or not path:
+            return None
+        return denied_path(ctx.resolve_read(path), self.deny_paths)
 
     def _decide_bash(self, call: ToolCall, ctx: ToolContext) -> Decision:
         raw = str(call.input.get("command", ""))
@@ -512,5 +574,6 @@ class PermissionPolicy:
             "ask_tools": self.ask_tools,
             "deny_tools": self.deny_tools,
             "allow_paths": self.allow_paths,
+            "deny_paths": self.deny_paths,
             "scratch_paths": self.scratch_paths,
         }

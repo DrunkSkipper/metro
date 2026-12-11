@@ -1,4 +1,4 @@
-"""File tools: Read, Write, Update, list_dir.
+"""File tools: Read, Write, Update, List_dir.
 
 Writes are confined to the write roots (cwd + the memory dir + /tmp + metro's own checkout); reads are
 unrestricted. Write and Update answer with a one-line summary and where the change landed (the hunks'
@@ -21,7 +21,7 @@ from itertools import pairwise, zip_longest
 from pathlib import Path
 from typing import Any
 
-from metro.tools import Probe, ToolContext, ToolOutput, probe, schema, truncate
+from metro.tools import Probe, ToolContext, ToolOutput, denied_path, probe, schema, truncate
 from metro.types import IMAGE_TYPES, MAX_IMAGE_B64, ImageBlock, Message, ToolResultBlock, ToolUseBlock
 
 MAX_READ_CHARS = 50_000
@@ -134,9 +134,9 @@ class ReadFile:
             return ToolOutput(width if isinstance(width, str) else "width must be at least 8", True)
         info = await probe(path)
         if not info.exists:
-            return ToolOutput(f"File does not exist: {path} (use list_dir or glob)", True)
+            return ToolOutput(f"File does not exist: {path} (use List_dir or Glob)", True)
         if info.is_dir:
-            return ToolOutput(f"{path} is a directory (use list_dir)", True)
+            return ToolOutput(f"{path} is a directory (use List_dir)", True)
         if not info.is_file:
             return ToolOutput(f"{path} is not a regular file", True)
         media = IMAGE_TYPES.get(path.suffix.lower())
@@ -635,7 +635,7 @@ def _plural(n: int, word: str) -> str:
 
 
 class ListDir:
-    name = "list_dir"
+    name = "List_dir"
     is_read_only = True
     description = "List a directory (sorted, directories marked with a trailing /, .git hidden)."
     input_schema = schema({"path": {"type": "string", "description": "directory (default: working directory)"}}, [])
@@ -653,7 +653,7 @@ class ListDir:
             return ToolOutput(f"Cannot list {path}: {e}", True)
         entries = []
         for name in names:
-            if name == ".git":
+            if name == ".git" or (ctx.deny_paths and denied_path(path / name, ctx.deny_paths) is not None):
                 continue
             sub = await probe(path / name)
             entries.append(f"{name}/" if sub.is_dir else name)

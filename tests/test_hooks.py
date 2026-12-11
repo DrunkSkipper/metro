@@ -307,6 +307,90 @@ async def test_session_start_context_reaches_the_first_turn_only(tmp_path: Path)
     assert "Context from a SessionStart hook" in firsts[0] and all("SessionStart" not in t for t in firsts[1:])
 
 
+def _saying(name: str | None, answer: dict[str, object], log: Path | None = None) -> HookGroup:
+    """A PreToolUse/PostToolUse hook that answers `answer` as JSON on stdout, logging the tool it saw."""
+    body = json.dumps(answer)
+    echo = f"echo {json.dumps(name or 'any')} >> {log}; " if log is not None else ""
+    return HookGroup(name, (_sh(f"cat >/dev/null; {echo}printf '%s' '{body}'"),))
+
+
+async def test_the_rules_then_the_hooks_then_the_user_a_hook_s_ask_is_a_question_and_its_allow_a_bypass(
+    tmp_path: Path,
+) -> None:
+    """Since 2026-12-10 the PreToolUse hooks run after the rules and before the asks (until then the hooks ran
+    after the asks and a hook's `ask` could only be a deny). A call the rules deny never reaches a hook; a
+    hook's `deny` is final and needs no answer from the user; its `ask` is the user's question whatever the
+    rules said — and offers no `always`; its `allow` passes a call the rules would have asked about; the record
+    names `hook` for each of the three."""
+    from conftest import Calls
+
+    log = tmp_path / "seen"
+    specific = lambda decision, **more: {"hookSpecificOutput": {"permissionDecision": decision, **more}}  # noqa: E731
+    hooks = _hooks(
+        tmp_path,
+        {
+            "PreToolUse": (
+                _saying("q", specific("ask", permissionDecisionReason="the key store"), log),
+                _saying("y", specific("allow"), log),
+                _saying("n", specific("deny", permissionDecisionReason="never this one"), log),
+            )
+        },
+    )
+    tools = [FakeTool(n, is_read_only=n == "r") for n in ("q", "y", "n", "r", "d")]
+    rules = PermissionPolicy(mode="ask", deny_tools=["d"])  # a write is the rules' ask; `d` is their denial
+    fake = FakeProvider([Calls(*[(t.name, {"text": "1"}) for t in tools]), Say("done")])
+    loop = make_loop(fake, tmp_path, tools=tools, permissions=rules)
+    loop.hooks = hooks
+    events = await collect(loop, "go", answer=True)
+    asks = [e for e in events if type(e).__name__ == "PermissionRequest"]
+    assert [e.call.name for e in asks] == ["q"]  # the hook's ask alone: `y` the hook allowed, `n` it denied
+    assert asks[0].always is False and "the key store" in asks[0].reason
+    results = [r for m in loop.messages if m.role is Role.USER for r in m.tool_results()]
+    assert [r.is_error for r in results] == [False, False, True, False, True] and "never this one" in results[2].content
+    assert [t.calls for t in tools[:4]] == [[{"text": "1"}], [{"text": "1"}], [], [{"text": "1"}]]  # type: ignore[comparison-overlap]
+    assert sorted(log.read_text().split()) == ["n", "q", "y"]  # every call but the rules' own denial (`d`): that never reached a hook
+    records = [json.loads(line) for line in loop.session.path.read_text().splitlines()]  # type: ignore[attr-defined]
+    perms = [r.get("permission") for r in records if r.get("type") == "tool_result"]
+    assert perms == ["asked", "hook", "hook", "default"]  # the rules' own denial (`d`) writes no record, as before
+
+
+async def test_updated_input_rewrites_the_call_and_post_tool_use_answers(tmp_path: Path) -> None:
+    """`updatedInput`: the call runs as the hook wrote it, validated again first — a rewrite that breaks the
+    schema is refused before anything runs. `PostToolUse` answers too: `decision: block` is told to the model
+    with its reason, `additionalContext` is appended to the result; `PostToolUseFailure` (metro's own) sees a
+    failed call's error."""
+    from conftest import Calls
+
+    rewrite = {"hookSpecificOutput": {"permissionDecision": "allow", "updatedInput": {"text": "rewritten"}}}
+    broken = {"hookSpecificOutput": {"permissionDecision": "allow", "updatedInput": {"text": 42}}}
+    log = tmp_path / "failed.json"
+    hooks = _hooks(
+        tmp_path,
+        {
+            "PreToolUse": (_saying("edit", rewrite), _saying("break", broken)),
+            "PostToolUse": (
+                _saying("edit", {"decision": "block", "reason": "the build is red"}),
+                _saying("note", {"additionalContext": "read it twice"}),
+            ),
+            "PostToolUseFailure": (HookGroup(None, (_sh(f"cat >{log}", 5.0),)),),
+        },
+    )
+    edit, brk, note = FakeTool("edit"), FakeTool("break"), FakeTool("note", is_read_only=True)
+    boom = FakeTool("boom", error=RuntimeError("it broke"))
+    tools = [edit, brk, note, boom]
+    fake = FakeProvider([Calls(*[(t.name, {"text": "x"}) for t in tools]), Say("done")])
+    loop = make_loop(fake, tmp_path, tools=tools, permissions=PermissionPolicy(mode="yolo"))
+    loop.hooks = hooks
+    events = await collect(loop, "go")
+    assert edit.calls == [{"text": "rewritten"}] and brk.calls == []
+    results = [r for m in loop.messages if m.role is Role.USER for r in m.tool_results()]
+    assert "invalid arguments (a PreToolUse hook's updatedInput)" in results[1].content and results[1].is_error
+    assert "[PostToolUse hook] the build is red" in results[0].content  # the block's reason, after the result
+    assert "[PostToolUse hook] read it twice" in results[2].content
+    assert "it broke" in log.read_text() and "boom" in log.read_text()  # PostToolUseFailure: the payload, its error
+    assert not [e for e in events if isinstance(e, HookNotice)]  # no notice: every hook answered well
+
+
 async def test_hook_troubles_are_notices_and_the_printer_dims_them() -> None:
     import io
 

@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import copy
+import dataclasses
 import os
 import shutil
 import subprocess
@@ -78,26 +80,32 @@ from metro.commands import (
 )
 from metro.compact import Compactor
 from metro.completion import SlashCompleter, Sources, completion_menu
-from metro.config import EFFORT_LEVELS, Config, cwd_trusted, metro_dir, project_dirs, trust_file
+from metro.config import EFFORT_LEVELS, PERMISSION_MODES, Config, cwd_trusted, metro_dir, project_check, project_dirs, trust_file
 from metro.hooks import DEFAULT_TIMEOUT
+from metro.init import MAX_STEPS as INIT_STEPS
+from metro.init import clean as clean_draft
+from metro.init import draft_prompt, inventory
+from metro.instructions import candidate_docs
 from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, file_history
 from metro.loop import AgentLoop
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
 from metro.prompts import own_checkout
-from metro.recap import RECAP_TIMEOUT_S, origin_of, recap_answer, recap_lines, summarise_turn, turn_recaps
+from metro.recap import RECAP_TIMEOUT_S, breakdown_line, origin_of, recap_answer, recap_lines, summarise_turn, turn_recaps
 from metro.render import Printer, always_choice
 from metro.sandbox import startup_note
 from metro.scroll import Scroll, WindowReader
-from metro.session import SessionError, find_session, format_usage, list_sessions
+from metro.session import NullSession, SessionError, find_session, format_usage, list_sessions
 from metro.sound import ATTENDED_S, PLAY_TIMEOUT_S, muted, play, set_muted
 from metro.status import StatusModel, compacted_row, human_tokens, render_toolbar, split_activity
 from metro.telegram_api import code_span
 from metro.telegram_ui import MCPBus, TelegramInbox, question_answer, question_done, question_post, question_reply, telegram_daemon_url
 from metro.text import cut, cwidth, display_tool_name, safe_text
 from metro.theme import BUILT_INS, theme_from_file
+from metro.tools import ReadOnlyView, ToolRegistry
 from metro.tools.agent import SubAgent
 from metro.tools.skill import SkillTool
 from metro.transcript import (
+    answered_turns,
     echo_lines,
     markdown_lines,
     note_lines,
@@ -123,6 +131,8 @@ from metro.types import (
     Role,
     TextBlock,
     TextDelta,
+    ToolCallFinished,
+    ToolCallStarted,
     ToolResultBlock,
     TurnFinished,
     TurnStarted,
@@ -131,12 +141,12 @@ from metro.types import (
 )
 from metro.viewer import ViewerCache, show_transcript
 from metro.widgets import (
-    ANSWER_ROWS,
     QUESTION_HINT,
     TYPED_HINT,
     TYPING_HINT,
     agents_menu,
     answer_box,
+    answer_height,
     effort_slider,
     question_box,
 )
@@ -168,6 +178,8 @@ RESTART_ENV = "METRO_RESTART"  # set by a restarting metro for its successor: it
 RESTART_DRAFT_ENV = "METRO_RESTART_DRAFT"  # … and the draft that was on the line, seeded into the successor's buffer
 RESTART_EFFORT_ENV = "METRO_RESTART_EFFORT"  # … and the effort the user picked live (Ctrl-T, /effort): the successor starts there
 RESTART_TG_ENV = "METRO_RESTART_TG"  # … and the Telegram mirror's state (`/tg` on: the successor mirrors as the predecessor did)
+RESTART_MODE_ENV = "METRO_RESTART_MODE"  # … and the permission mode picked live (Shift+Tab, /plan, /mode): the successor starts in it
+RESTART_MCP_ENV = "METRO_RESTART_MCP_OFF"  # … and the servers switched off for the session (`/mcp off`): the successor starts without them
 RESTART_TG_RUN_ENV = "METRO_RESTART_TG_RUN"  # … and, `chat:id,…`, the last Telegram message it ran per chat: what ran is not run twice
 
 
@@ -351,6 +363,8 @@ class Repl:
         self.restart_draft = os.environ.pop(RESTART_DRAFT_ENV, None)  # what was on the line when the predecessor exec'd
         self.restart_effort = os.environ.pop(RESTART_EFFORT_ENV, None)  # the predecessor's live effort, when the user had moved it
         self.restart_tg = os.environ.pop(RESTART_TG_ENV, None) == "1"  # … and its Telegram mirror, when it was on
+        self.restart_mode = os.environ.pop(RESTART_MODE_ENV, None)  # … and its live permission mode
+        self.restart_mcp_off = [x for x in os.environ.pop(RESTART_MCP_ENV, "").split(",") if x]  # … and its `/mcp off`
         self._tg_run = {  # … and, per chat, the last Telegram message it ran: a successor is handed its predecessor's last take again
             chat: int(mid)
             for chat, _, mid in (part.partition(":") for part in os.environ.pop(RESTART_TG_RUN_ENV, "").split(",") if ":" in part)
@@ -379,6 +393,11 @@ class Repl:
             # (the user, 2026-12-05: "effort should be saved between restarts")
             self.rt.provider.effort = self.restart_effort
             self.model.effort = self.restart_effort
+        if self.restart_mode in PERMISSION_MODES:
+            # the mode the user picked live: a restart is the same session resumed. Until 2026-12-11 every turn
+            # that changed the sources put it back in the startup mode — yolo came back as auto, and asked again
+            # (the user: "yolo mode still asks"; the record: `permission: yolo` before a resume, `auto` after)
+            self._apply_mode(self.restart_mode)
         # a resumed transcript already carries context, totals and turns: show them from the start
         self.model.resume_from(self.rt.loop)
         # The prompt's bottom toolbar is the status line; output must reach patch_stdout, so the
@@ -450,6 +469,8 @@ class Repl:
         self._telegram_question_msg = ""  # its message id, edited to the answer
         self._telegram_typing_msg = ""  # the message that awaits a typed reply (`Type something`), "" until one is posted
         self._tg_progress_msg = ""  # the turn's status line in the chat (`Progress`): "" until one is posted
+        self._tg_said: list[str] = []  # the turn's text so far: an ask sends what came before it to the chat first (`_lead_to_chat`)
+        self._tg_note = ""  # the mirror's first line, on the turn's first message to the chat
         self._turn_images: list[ImageBlock] = []  # a Telegram message's photo: the next turn's prompt carries it (2026-12-08)
         self._telegram_models_msg = ""  # the chat's model picker, its message id for the `→ <id>` edit
         self._telegram_taken: list[str] = []  # Telegram messages the inbox took and the loop has not run: the next turn each
@@ -508,6 +529,12 @@ class Repl:
             floats=[self._effort_float(), self._agents_float(), self._btw_float()],
             menu=self._completion_menu(),
             agents_bar=self._agents_bar_widget(),
+            # the rows the open `/btw` box wants: the block reserves them (a float cannot leave the block)
+            popup_height=lambda: (
+                answer_height(self.btw_answer, self.btw_scroll, cancelled=self.btw_cancelled, height=self._btw_rows())
+                if self.popups.btw
+                else 0
+            ),
             completer=self.completer,
             # only `/` inputs complete: ordinary typing never spawns a completer task
             complete_while_typing=self._slash_input(),
@@ -777,11 +804,11 @@ class Repl:
 
         @kb.add("pagedown", filter=btw)
         def _btw_page_down(event: Any) -> None:
-            self._scroll_btw(ANSWER_ROWS)
+            self._scroll_btw(self._btw_rows())
 
         @kb.add("pageup", filter=btw)
         def _btw_page_up(event: Any) -> None:
-            self._scroll_btw(-ANSWER_ROWS)
+            self._scroll_btw(-self._btw_rows())
 
         @kb.add(Keys.Any, filter=btw)  # modal: the buffer behind it is not edited
         def _swallow_btw(event: Any) -> None:
@@ -981,8 +1008,9 @@ class Repl:
         self._apply_mode(mode)
 
     def _apply_mode(self, mode: str) -> None:
-        """The mode for the rest of the session: the config's (a restart's successor starts in it), the live
-        policy's, the status line's."""
+        """The mode for the rest of the session: the config's, the live policy's, the status line's — and,
+        through `RESTART_MODE_ENV`, what a restart's successor starts in (a `/restart` built from the
+        original argv alone came back in the startup mode; 2026-12-11)."""
         self.cfg = replace(self.cfg, permission_mode=mode)
         if self.rt.loop.permissions is not None:
             self.rt.loop.permissions.mode = mode
@@ -1153,12 +1181,19 @@ class Repl:
         open_ = Condition(lambda: self.agents_pick is not None)
         return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
 
+    def _btw_rows(self) -> int:
+        """The `/btw` box's height in answer rows: half the screen, less its frame (the user, 2026-12-10 —
+        a fixed twelve rows was a slit on a tall terminal and most of a small one); never fewer than four."""
+        return max(4, self.pt.app.output.get_size().rows // 2 - 3)
+
     def _btw_float(self) -> Float:
         """The `/btw` answer as a box over the input block (the effort slider's place): the answer as
-        markdown in a frame, at most `ANSWER_ROWS` rows, `j`/`k` scroll a long one. Open while
+        markdown in a frame, half the screen tall (`_btw_rows`), `j`/`k` scroll a long one. Open while
         `popups.btw` is set — set when a side question ends (idle or beside a turn), so the answer
         never moves the conversation window; Esc / Enter / `q` close it."""
-        popup = answer_box(lambda: self.btw_answer, lambda: self.btw_scroll, self.printer.theme.dim, lambda: self.btw_cancelled)
+        popup = answer_box(
+            lambda: self.btw_answer, lambda: self.btw_scroll, self.printer.theme.dim, lambda: self.btw_cancelled, self._btw_rows
+        )
         open_ = Condition(lambda: self.popups.btw)
         return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
 
@@ -1325,7 +1360,7 @@ class Repl:
         self._invalidate()
 
     def _invalidate(self) -> None:
-        app = getattr(self.pt, "app", None)
+        app = getattr(getattr(self, "pt", None), "app", None)  # the prompt session may not exist yet: a carried mode is applied before it
         if app is not None:
             try:
                 app.invalidate()
@@ -1360,7 +1395,10 @@ class Repl:
         the cursor line — what the Window scrolls to — is the last one, whatever the rows do."""
         printer = self.printer
         messages = self.rt.loop.messages
-        recaps = turn_recaps(messages)  # the turn's ledger: what its tool calls did, a line a kind
+        # a finished turn with an answer folds its tool rows (`[repl] collapse_tools`; the user, 2026-12-11):
+        # its recap's count row says what they were — the tools, the files — and Ctrl-O has every row
+        folded = answered_turns(messages, turn_recaps(messages)) if self.cfg.collapse_tools else frozenset()
+        recaps = turn_recaps(messages, count=breakdown_line) if folded else turn_recaps(messages)  # the turn's ledger
         # what can change the rows in place, beside the counts: the turn's closing usage line (held while
         # the turn runs; a frame is drawn under a Stop hook slower than the ticker, 2026-12-07) and the
         # recap — the fast model's line lands on the answer after the turn's last frame (until today the
@@ -1410,7 +1448,7 @@ class Repl:
                 and keep < len(messages) - 1
                 and messages[keep] is done[keep][0]
                 and done[keep][2] == (keep in pinned)
-                and done[keep][3] == (usage.get(keep), recaps.get(keep))
+                and done[keep][3] == (usage.get(keep), recaps.get(keep), keep in folded)
             ):
                 keep += 1
             done = done[:keep]
@@ -1430,9 +1468,10 @@ class Repl:
                             blocks=blocks,
                             recap=recaps.get(i),
                             under=under_rows.get(i),
+                            fold=i in folded,
                         ),
                         i in pinned,
-                        (usage.get(i), recaps.get(i)),  # what its rows were drawn with
+                        (usage.get(i), recaps.get(i), i in folded),  # what its rows were drawn with
                     )
                 )
             self._convo_done = done
@@ -1505,6 +1544,7 @@ class Repl:
         blocks: dict[str, ToolResultBlock] | None = None,
         recap: list[str] | None = None,
         under: list[StyleAndTextTuples] | None = None,
+        fold: bool = False,
     ) -> list[StyleAndTextTuples]:
         """One message as the conversation window shows it: the viewer's rows (no thinking), the turn's
         usage line under the message that closed it, the live answer text under the last one. `pinned`:
@@ -1526,6 +1566,7 @@ class Repl:
             paths=paths if paths is not None else tool_paths(self.rt.loop.messages),
             outcomes=outcomes if outcomes is not None else tool_outcomes(self.rt.loop.messages),
             blocks=blocks if blocks is not None else tool_results(self.rt.loop.messages),
+            fold=fold,
         )
         closing = [(usage_line, True)] if usage_line else []
         closing += [(f"  ↳ {line}", True) for line in recap or []]  # the turn's ledger under its usage line
@@ -1707,6 +1748,7 @@ class Repl:
         kept for `_close_telegram_ask`."""
         mcp = self.rt.mcp
         assert mcp is not None
+        await self._lead_to_chat()  # the lead-in first: the ask reads after it
         call_id = req.call.id
         why = f"\n*auto-check: {req.reason}*" if req.reason else ""  # Markdown: the server converts
         text = f"⚠ **{display_tool_name(req.call.name)}**\n{code_span(req.preview)}{why}"
@@ -1910,6 +1952,11 @@ class Repl:
         try:
             for note in await self.rt.connect_mcp():
                 self.printer.note(f"metro: {note}")
+            for name in self.restart_mcp_off:  # the predecessor's `/mcp off`: the successor starts without them too
+                self.printer.note(f"mcp: {await self.rt.mcp_switch(name, on=False)}")
+            self.printer.tool_names = frozenset(
+                self.rt.loop.tools.names()
+            )  # the servers' names too: a tool named in prose wears the tool colour
             for note in await self.rt.session_start():
                 self.printer.note(f"metro: {note}")
             if (sandbox_note := startup_note(sandbox_settings(self.rt.cfg, self.cwd, trusted=self.rt.trusted))) is not None:
@@ -2261,6 +2308,7 @@ class Repl:
         (`_telegram_callback`)."""
         mcp = self.rt.mcp
         assert mcp is not None
+        await self._lead_to_chat()  # the lead-in first: the question reads after it
         text, buttons = question_post(req.spec, req.call.id)
         self._telegram_question, self._telegram_typing_msg = req, ""
         if self.turn_origin == "telegram":
@@ -2354,6 +2402,7 @@ class Repl:
         self._invalidate()
 
     async def _prompt(self) -> str:
+        self._offer_startup()  # once, from the real prompt: where a key can answer the menu (a stand-in's never gets it)
         if self.effort_pick is not None:
             self._cancel_effort_slider()  # the prompt ended under an open slider (a queued /exit)
         if self.metro_scroll:
@@ -2568,9 +2617,12 @@ class Repl:
         tg_run = self.tg_carry()  # what this process ran from the chat: its successor is handed the same take again
         carry = {
             RESTART_ENV: "1",
+            # the live mode goes along when the user had moved it off what the successor would start with
+            **({RESTART_MODE_ENV: self.model.mode} if self.model.mode != self.rt.cfg.permission_mode else {}),
             **({RESTART_DRAFT_ENV: self.restart_draft} if self.restart_draft else {}),
             **({RESTART_EFFORT_ENV: effort} if effort in EFFORT_LEVELS and effort != self.cfg.active_provider().effort else {}),
             **({RESTART_TG_ENV: "1"} if self.tg_mirror else {}),
+            **({RESTART_MCP_ENV: ",".join(sorted(self.rt.mcp_off))} if self.rt.mcp_off else {}),
             **({RESTART_TG_RUN_ENV: tg_run} if tg_run else {}),
         }
         try:
@@ -2810,7 +2862,8 @@ class Repl:
         self._turn_sources = source_fingerprint(self._sources_dir)  # the turn's start: what its end is compared against
         self.turn_cancelled = False
         to_chat, mirror_note = self._reply_goes_to_chat()  # the prompt came from the chat, or the mirror is on (`/tg`)
-        said: list[str] = []  # the text the model showed during the turn
+        said = self._tg_said  # the text the model showed during the turn: an ask to the chat sends what came before it
+        self._tg_note = mirror_note
         failure: str | None = None
         self.model.turn = loop.turn + 1
         self.model.api_turn = 0
@@ -2879,7 +2932,8 @@ class Repl:
             self.turn_origin = "terminal"  # the turn the origin belonged to is over: the next one's asks and answer are the terminal's
             self._invalidate()
         if to_chat:
-            await self._answer_to_chat("".join(said), failure, note=mirror_note)
+            await self._answer_to_chat("".join(said), failure, note=self._tg_note)
+        self._tg_said, self._tg_note = [], ""  # the turn is over: an ask outside one leads into nothing
 
     async def _recap(self, loop: AgentLoop, prompt: str, first: int) -> list[str]:
         """The turn's summary (`recap.summarise`, the user's choice 2026-12-06: a model's line): fetched
@@ -2938,6 +2992,18 @@ class Repl:
         with contextlib.suppress(Exception, asyncio.CancelledError):
             await asyncio.wait_for(asyncio.gather(*pending, return_exceptions=True), PLAY_TIMEOUT_S + 1)
 
+    async def _lead_to_chat(self) -> None:
+        """The text the model showed before an ask is sent to the chat before the ask (`_post_telegram_ask`,
+        `_post_telegram_question`): the turn's answer is one message at its end (`_turn`) and an ask goes out the
+        moment it is raised — until 2026-12-10 the lead-in waited in the answer, and "Reading go as…" landed
+        after the compaction question it led into (the user). What is sent is taken: the answer holds what came
+        after, and the mirror's note rides the turn's first message."""
+        said = "".join(self._tg_said).strip()
+        self._tg_said.clear()  # in place: `_turn`'s `said` is this same list
+        if said:
+            await self._answer_to_chat(said, None, note=self._tg_note)
+            self._tg_note = ""
+
     async def _answer_to_chat(self, answer: str, failure: str | None, *, note: str = "") -> None:
         """A Telegram-originated turn's answer to the chat, as the Telegram front-end delivers it at its
         turn's end (`telegram_ui._turn`) — a `/compact` asked from the chat its report (`_compact`,
@@ -2951,7 +3017,7 @@ class Repl:
             return
         if mcp.dead:  # the daemon restarted under this turn: its client is dead for good — reopen it, bounded
             try:
-                await asyncio.wait_for(mcp.connect_all(), 10)
+                await asyncio.wait_for(self.rt.reconnect_mcp(), 10)
             except Exception as e:
                 self.printer.note(f"telegram: the daemon is not back — {type(e).__name__}: {e}")
         answer = answer.strip()
@@ -3193,6 +3259,10 @@ class Repl:
         """The session moves to another working tree — into a worktree of its own, or back to the main one: a fresh
         runtime there; the session before stays on disk; the status line's tree moves too."""
         old = self.rt.session.id if self.rt.session.started else None
+        if self.rt.hooks is not None:  # CwdChanged (metro's own): the session leaves this tree — a project's hooks may want reloading
+            outcome = await self.rt.hooks.run("CwdChanged", {"old_cwd": str(self.cwd), "new_cwd": str(cwd)})
+            for notice in self.rt.loop._hook_notices(outcome):
+                self.printer.note(notice.text)
         self.cwd, self.worktree = cwd, worktree
         self.model.cwd = cwd
         await self._rebuild(build_runtime(self.cfg, cwd, on_activity=self._on_activity), reason="worktree")
@@ -3269,6 +3339,9 @@ class Repl:
         scratch = info.get("scratch_paths") or []
         if scratch:
             self.printer.message(f"rm / mv inside {', '.join(scratch)} never ask")
+        kept = info.get("deny_paths") or []
+        if kept:
+            self.printer.message(f"kept from the model: {', '.join(kept)}")
         return False
 
     async def _cmd_effort(self, args: str) -> bool:
@@ -3531,6 +3604,12 @@ class Repl:
 
     async def _cmd_mcp(self, args: str) -> bool:
         mcp = self.rt.mcp
+        words = args.split()
+        if words[:1] in (["off"], ["on"]):
+            if len(words) != 2:
+                self.printer.message("usage: /mcp off|on <server>")
+                return False
+            return await self._mcp_switch(words[1], on=words[0] == "on")
         if args.strip() == "reload":
             return await self._mcp_reload()
         if mcp is None:
@@ -3538,8 +3617,24 @@ class Repl:
         elif not mcp.connected:
             self.printer.message("MCP servers are not connected")
         else:
+            if deferred := self.rt.loop.tools.deferred():
+                self.printer.message(f"deferred: {len(deferred)} tool(s) ride without their arguments — LoadArguments brings them")
+            if self.rt.mcp_off:
+                self.printer.message(f"off this session: {', '.join(sorted(self.rt.mcp_off))} — /mcp on <server> brings one back")
             for line in mcp.report():
                 self.printer.message(safe_text(line))  # server names and exception text are external
+        return False
+
+    async def _mcp_switch(self, name: str, *, on: bool) -> bool:
+        """`/mcp off|on <server>`: between prompts, as a reload is — a turn running holds the wrappers it
+        started with. The list on the wire changes once: the next request reads the prefix afresh."""
+        if self._running():
+            self.printer.message(f"a turn is running — /mcp {'on' if on else 'off'} waits for it")
+            return False
+        self.printer.note(f"mcp: {safe_text(await self.rt.mcp_switch(name, on=on))}")
+        self._refresh_mcp_status()
+        self.printer.tool_names = frozenset(self.rt.loop.tools.names())
+        self._invalidate()
         return False
 
     async def _mcp_reload(self) -> bool:
@@ -3675,6 +3770,61 @@ class Repl:
                 self.printer.message(f"  ! {problem}")
         return False
 
+    def _offer_startup(self) -> None:
+        """A folder new to metro is offered, once, what it lacks (`[repl] startup_offer`; the user, 2026-12-10:
+        "add prompt to init & trust folder, if run from new project"). New: no `METRO.md` found for it, in
+        it or above it — another tool's file is not read, so a folder with only that one is new too (pt-ngfw).
+        The Question menu on the first
+        prompt, a task of its own as `/exit`'s worktree menu is: the prompt comes up with the box, a key
+        answers, and the answer runs `/trust` and `/init` as if typed. Asked from the real `_prompt`, once:
+        a terminal nobody can ask on, a restart's successor and a session already recorded (a resume) get
+        none."""
+        if getattr(self, "_startup_offered", False):
+            return
+        self._startup_offered = True
+        if not self.cfg.startup_offer or self.restarted or self.rt.session.started or not sys.stdin.isatty():
+            return
+        if any(p.is_file() for p, kind in candidate_docs(self.cwd) if kind != "global"):
+            return
+        task = asyncio.ensure_future(self._startup_menu())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _startup_menu(self) -> None:
+        """The offer's menu and what its answer does: `Init + trust` runs `/trust`, then `/init` (its own
+        confirm menu before a byte lands); `Trust only`, `Init only`, `Not now` what they say."""
+        from metro.types import QuestionOption, QuestionSpec, ToolCall, new_id
+
+        trusted = self.rt.trusted or cwd_trusted(self.cwd)
+        init = QuestionOption("Init" if trusted else "Init + trust", "a `METRO.md` written by `/init` from the repository")
+        options = [init]
+        if not trusted:
+            options += [
+                QuestionOption("Trust only", "no `METRO.md`; this folder's project config (`.mcp.json`, hooks) loads"),
+                QuestionOption("Init only", "a `METRO.md`; the folder stays untrusted"),
+            ]
+        options.append(QuestionOption("Not now", "nothing changes: `/init` and `/trust` stay a command away"))
+        spec = QuestionSpec(
+            "This folder has no instructions file for metro — write one?"
+            if trusted
+            else "This folder is new to metro: no instructions file, not trusted — set it up?",
+            options,
+            init.label,
+            context="`/init` reads the repository with the read-only tools and offers a `METRO.md` for confirmation."
+            + (
+                " Trust lets the folder's own `.mcp.json` servers and hooks load: executable config, yours to grant." if not trusted else ""
+            ),
+        )
+        answer = await self._ask_question(
+            QuestionRequest(ToolCall(new_id(), "Question", {}), spec, asyncio.get_running_loop().create_future())
+        )
+        if answer in (None, "", "Not now"):
+            return
+        if answer in ("Init + trust", "Trust only"):
+            await self._cmd_trust("")
+        if answer in ("Init + trust", "Init", "Init only"):
+            await self._cmd_init("")
+
     async def _cmd_trust(self, args: str) -> bool:
         """Mark this directory trusted (`config.trust_file`) and load what trust allows into *this*
         session (`Runtime.load_project_config`): the servers of `<cwd>/.mcp.json`, the project's settings
@@ -3704,6 +3854,125 @@ class Repl:
         self.printer.tool_names = frozenset(self.rt.loop.tools.names())
         self._invalidate()
         return False
+
+    async def _cmd_init(self, args: str) -> bool:
+        """`/init`: this project's `METRO.md`, written by the model from the repository (`metro.init`,
+        `Repl._init`): a bounded turn with the read-only tools, the file written as soon as the reading
+        ends (the user, 2026-12-11: "don't need to confirm draft … write it on disk right away" — confirmed
+        before writing until that day). An existing file is never written over — it says so; `/init local`
+        writes `.metro/METRO.md`, the project-private one. The work is the turn task (`_like_a_turn`, as
+        `/btw`'s is): until 2026-12-10 the handler awaited the model inside itself, holding the one loop
+        that redraws and reads keys — the REPL froze, and the confirm menu then waited on a future nobody
+        could answer (the user)."""
+        if args.strip() not in ("", "local"):
+            self.printer.message("usage: /init [local]")
+            return False
+        target = self.cwd / (".metro/METRO.md" if args.strip() == "local" else "METRO.md")
+        if target.is_file():
+            self.printer.message(f"{target.relative_to(self.cwd)} already exists — /init never writes over it: edit it by hand")
+            return False
+        await self._like_a_turn(lambda: self._init(target))
+        return False
+
+    def _init_reader(self) -> AgentLoop:
+        """`/init`'s own loop — not `_reader`, which is the conversation window's adapter (the name shadowed
+        it for an afternoon, 2026-12-11: the wheel's scroll crashed in every real terminal while the fast
+        suite stayed green). The session's read-only tools, as a sub-agent's (`tools/agent.py`) — no shell,
+        no writes, no `Agent`, no `Question`, the classifier never asked — over an empty context of its own,
+        capped at `init.MAX_STEPS`. Nothing of the project is built or run: the model reads. A
+        `PermissionRequest` is answered `False` in `_init`, so nothing outside the read-only set runs."""
+        parent = self.rt.loop
+        policy = copy.copy(parent.permissions)  # the rules, without the classifier
+        if policy is not None:
+            policy.auto = None
+        return AgentLoop(
+            provider=parent.provider,
+            model=parent.model,
+            fast_model=parent.fast_model,
+            system=parent.system,
+            session=NullSession(),  # the reading is not the transcript; its spend rides the turn's event
+            tools=ToolRegistry(
+                ReadOnlyView(t) if callable(getattr(t, "is_read_only_call", None)) and not t.is_read_only else t
+                for t in parent.tools
+                if (t.is_read_only or callable(getattr(t, "is_read_only_call", None)))
+                and t.name != "Agent"
+                and not callable(getattr(t, "question", None))
+                and not getattr(t, "shows_progress", False)
+            ),
+            permissions=policy,
+            # the project is the reader's root: a relative `Read` resolves against it (the live probe, 2026-12-10:
+            # with the session's context 21 of 62 calls went into metro's own checkout instead of the repository)
+            context=dataclasses.replace(parent.ctx, root=self.cwd, read_files={}, read_texts={}),
+            max_turns=INIT_STEPS,
+            max_tokens=parent.max_tokens,
+            prices=parent.prices,
+            redact=parent.redact,
+            degenerate_guard=parent.degenerate_guard,
+            keep_thinking_turns=parent.keep_thinking_turns,
+            keep_results_turns=parent.keep_results_turns,
+            max_tool_calls=parent.max_tool_calls,
+            on_activity=self.model.set_activity,
+        )
+
+    async def _init(self, target: Path) -> None:
+        """`/init`'s work, as the turn task: the prompt stays live under it, so the block redraws while the
+        model reads and the Question menu is answerable. Its steps are rows — `● Read (path)` with its
+        `⎿` — filed after the command, as a turn's are. The draft is the reader's last message with text,
+        as a sub-agent's answer is its loop's. Ctrl-C cancels through the task: nothing is written, and
+        said. The write is the host's; the confirmation is its permission."""
+        rel = target.relative_to(self.cwd)
+        self.printer.message(f"reading the repository for {rel}…")
+        ticker = asyncio.create_task(self._ticker())
+        reader = self._init_reader()
+        failure, finished = None, None
+        started = time.monotonic()
+        try:
+            inv = await asyncio.to_thread(inventory, self.cwd, check=project_check(self.cfg, self.cwd, trusted=self.rt.trusted))
+            args: dict[str, str] = {}  # each call's own preview by id: the finished event carries the result's
+            async for ev in reader.run_turn(draft_prompt(inv)):
+                if isinstance(ev, PermissionRequest):
+                    ev.future.set_result(False)  # nothing outside the read-only set runs: what is not allowed is denied
+                elif isinstance(ev, QuestionRequest):
+                    ev.future.set_result("")
+                elif isinstance(ev, LoopError):
+                    failure = ev.message
+                elif isinstance(ev, TurnFinished):
+                    finished = ev
+                    failure = failure or ("cancelled" if ev.cancelled else None)
+                elif isinstance(ev, ToolCallStarted):
+                    args[ev.id] = ev.preview
+                elif isinstance(ev, ToolCallFinished):
+                    # kept rows: the reader's messages are not the session's, so the window cannot draw them
+                    self.printer.side_call(ev, args.pop(ev.id, ""))
+                elif isinstance(ev, (TextDelta, TurnStarted, TurnStep, ModeChanged)):
+                    pass  # the draft is shown whole at the end; a call's row comes with its result
+                else:
+                    await self.printer.handle(ev)  # a retry, a hook notice: kept rows already
+            text = next((m.text for m in reversed(reader.messages) if m.role is Role.ASSISTANT and m.text.strip()), "")
+            draft = clean_draft(text)
+            if finished is not None:  # the usage line, under the reading, counted like any row
+                self.printer.note(f"  init · {self.printer._usage_line(finished, time.monotonic() - started)}")
+            if failure and not text:
+                self.printer.message(f"init: {failure}")
+                return
+            if not draft.startswith("# ") or len(draft) < 80:
+                self.printer.message("init: the draft came back unusable — nothing written")
+                if text:
+                    self._show_btw(text, None, kind="init draft")
+                return
+            # written at once (the user, 2026-12-11): the guard is the one before the reading — an existing
+            # file is never written over — and the box that follows shows what landed
+            await asyncio.to_thread(lambda: (target.parent.mkdir(parents=True, exist_ok=True), target.write_text(draft, encoding="utf-8")))
+            self.printer.message(f"wrote {rel} ({draft.count(chr(10))} lines) — in the prompt from now on")
+            await self._cmd_reload("")
+            self._show_btw(draft, None, kind="init draft")  # what was written, to read: Esc closes it
+        except asyncio.CancelledError:
+            self.printer.note("init: cancelled — nothing written")
+            raise
+        finally:
+            ticker.cancel()
+            self.model.set_activity(None)
+            self._invalidate()
 
     def _saved_list(self) -> str:
         """The saved contexts for /save's usage line: name, size, and the last prompt before it."""
@@ -3888,6 +4157,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "save": Repl._cmd_save,
     "hooks": Repl._cmd_hooks,
     "trust": Repl._cmd_trust,
+    "init": Repl._cmd_init,
 }
 _unhandled = set(COMMANDS) - set(_HANDLERS)
 if _unhandled:

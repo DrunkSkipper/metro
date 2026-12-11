@@ -44,6 +44,30 @@ def _sgr_params(text: str) -> set[int]:
     return {int(p) for seq in re.findall(r"\x1b\[([0-9;]*)m", text) for p in seq.split(";") if p}
 
 
+async def test_a_kept_call_row_shows_the_calls_arguments_under_one_bullet() -> None:
+    """`Printer.side_call` — a call of a loop whose messages are not the session's (`/init`'s reader): `● name
+    (args)`, the result's rows, the duration. With colour on, as a real terminal has it: the row read `●● Read
+    (1  <the file's first line>` in pt-ngfw (the user, 2026-12-11) — the bullet coloured twice, the result's
+    preview passed for the call's — and no test saw it: colour off drops the stray bullet, and a substring
+    match finds one ● in two. The whole row is compared here."""
+    from metro.types import ToolCallFinished
+
+    call = ToolCallFinished("c1", "Read", False, "1  a = 1\n2  b = 2", 1234.0, False)
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    p.side_call(call, "src/one.py")
+    rows = [_ANSI.sub("", r) for r in out.getvalue().split("\n")]
+    assert rows[:4] == ["● Read (src/one.py)", "  ⎿ 1  a = 1", "    2  b = 2", "    1.2s"]
+    # the window: kept rows, plain, the call row's kind saying its outcome — `note_lines` colours it as a call's
+    p = Printer(out=io.StringIO(), color=True, silent=True)
+    p.side_call(replace(call, is_error=True, preview="Path does not exist"), "src/gone.py")
+    assert [tuple(r) for r in p.lines] == [
+        ("● Read (src/gone.py)", False, -1, "call-error"),
+        ("  ✗ Path does not exist", False, -1, "error"),
+        ("    1.2s", True, -1, ""),
+    ]
+
+
 async def test_streamed_deltas_keep_their_tabs_for_rich() -> None:
     """A delta expanded on its own would count its tab from column 0 (`"ab"`, `"\\t"`, `"c"` → six
     columns, not two): the deltas keep their tabs for rich, the rows get spaces (`safe_text`)."""

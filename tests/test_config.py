@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from metro.config import (
+    DEFAULT_PERMISSIONS,
     SCRATCH,
     Config,
     ConfigError,
@@ -55,6 +56,7 @@ cache_read = 0.4
 [permissions]
 allow_bash = ["ls"]
 deny_tools = ["mcp__gitlab__*"]
+deny_paths = ["~/.ssh"]
 [tools]
 write_roots = ["/tmp/w"]
 [mcp.servers.echo]
@@ -70,6 +72,7 @@ allowed_chats = ["123"]
     assert cfg.providers["zai"].base_url  # untouched by the partial section
     assert cfg.prices["glm-5.4[1m]"] == Prices(2.0, 8.0, 0.4)
     assert cfg.permissions["allow_bash"] == ["ls"] and cfg.permissions["deny_tools"] == ["mcp__gitlab__*"]
+    assert cfg.permissions["deny_paths"] == ["~/.ssh"] and DEFAULT_PERMISSIONS["deny_paths"] == []  # the rule ships off
     assert cfg.permissions["allow_tools"]  # defaults survive partial sections
     assert cfg.write_roots == [Path("/tmp/w")]
     assert cfg.mcp_servers["echo"]["args"] == ["s3cret"]
