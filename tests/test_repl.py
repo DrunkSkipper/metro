@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from conftest import AllowAll, Call, Fail, FakeProvider, FakeTool, Hold, Say, Tty, collect, driver
+from conftest import AllowAll, Call, Fail, FakeMCP, FakeProvider, FakeTool, Hold, Say, ScriptedRepl, Tty, collect, driver
 from prompt_toolkit import PromptSession
 from prompt_toolkit.formatted_text import fragment_list_to_text
 from prompt_toolkit.layout import ConditionalContainer
@@ -28,7 +28,7 @@ from metro.commands import from_telegram, parse_shell, parse_slash, shell_body, 
 from metro.config import EFFORT_LEVELS, Config, load_config
 from metro.layout import GLYPH
 from metro.provider import ProviderError
-from metro.repl import Repl
+from metro.repl import _NOTICES, Repl
 from metro.session import find_session, list_sessions, read_records, scan_session
 from metro.status import StatusTheme, render_toolbar
 from metro.theme import MONOKAI
@@ -146,27 +146,6 @@ async def test_bang_cancel_is_130_and_a_tool_fault_is_a_line(tmp_path: Path) -> 
     repl._start_turn("! echo hi")
     await repl._wait_idle()
     assert "✗ RuntimeError: no shell today" in out.getvalue() and fake.requests == []
-
-
-class ScriptedRepl(Repl):
-    def __init__(self, *args, script: list[str], scroll: str = "terminal", collapse: bool = False, **kw) -> None:
-        # the scripted tests read printed rows (`out`): they run the terminal's scroll unless a test
-        # says `scroll="metro"` (the default) and reads the conversation window instead — and a finished
-        # turn keeps its tool rows unless a test says `collapse=True` (the live default folds them)
-        if args and isinstance(args[0], Config):
-            args = (replace(args[0], scroll=scroll, collapse_tools=collapse), *args[1:])
-        super().__init__(*args, **kw)
-        self._script = list(script)
-        self.serialize_prompts = True
-        self.prompts = 0
-
-    async def _prompt(self) -> str | None:
-        self.prompts += 1
-        if not self._script:
-            import metro.repl as repl_mod
-
-            raise repl_mod._ExitSignal
-        return self._script.pop(0)
 
 
 async def test_repl_session(tmp_path: Path) -> None:
@@ -658,43 +637,6 @@ async def test_the_repl_starts_on_a_fresh_page_unless_told_not_to(tmp_path: Path
 _ = pytest
 
 
-class FakeMCP:
-    """Stands in for MCPManager: counts connects, registers one tool, records closes."""
-
-    def __init__(self) -> None:
-        self.connected = False
-        self.connects = 0
-        self.closes = 0
-        self.status: dict = {}
-        self.dead: list[str] = []  # as the real manager: the servers whose transport died
-        self.has_resources = False  # as the real manager: whether the resource tools are registered
-        self.resources: dict = {}
-
-    async def connect_all(self):
-        self.connected = True
-        self.connects += 1
-        return []
-
-    async def aclose(self) -> None:
-        self.closes += 1
-        self.connected = False
-
-    def summary(self) -> list[str]:
-        return ["fake: ok · 0 tool(s)"]
-
-    def report(self) -> list[str]:
-        return self.summary()
-
-    def all_prompts(self) -> list:
-        return []
-
-    def find_prompt(self, server: str, name: str):
-        return None
-
-    def by_command(self, name: str) -> list:
-        return []
-
-
 def test_help_lists_every_command() -> None:
     """One table drives /help, the popup and the dispatch: every command has its help line (the
     popup would break without one) and its handler (checked at import too)."""
@@ -851,7 +793,7 @@ async def test_trust_connects_the_project_s_mcp_servers_into_the_same_session(tm
     """The servers of `<cwd>/.mcp.json` are trust's to start: untrusted they are skipped with a note, and
     `/trust` connects them in the running session — every server reconnected as `/mcp reload` does, the
     tools registered on the same runtime."""
-    fixture = Path(__file__).parent / "fixtures" / "echo_mcp_server.py"
+    fixture = Path(__file__).parent / "fixtures" / "servers" / "echo_mcp_server.py"
     (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"echo": {"command": sys.executable, "args": [str(fixture)]}}}))
     repl = ScriptedRepl(Config(), tmp_path, script=["/trust", ""], out=io.StringIO(), history=None)
     rt = repl.rt
@@ -1322,6 +1264,7 @@ async def test_ctrl_opens_the_transcript_and_keeps_the_draft(tmp_path: Path, mon
         await rt.aclose()
 
 
+@pytest.mark.slow  # the viewer's own 0.4 s poll period, three times: the clock is its subject
 async def test_a_fault_in_the_viewer_s_live_refresh_is_said_in_its_footer_and_the_poll_goes_on(monkeypatch: pytest.MonkeyPatch) -> None:
     """A turn runs behind the viewer and its rows raise as they are re-read: the poll dies silently no
     more — the footer says the fault, the viewer stays, and the poll goes on (the rows moved on: the
@@ -1391,8 +1334,114 @@ async def test_a_rebuilt_repl_keeps_nothing_of_the_old_session_but_the_inbox_s_k
 
         assert new != old and repl.model.session_id == new and repl.telegram.session == old  # the daemon's key: the process's
         assert [name for name, value in vars(repl).items() if name not in ("telegram", "telegram_bus") and names_old(value)] == []
+        # …and what hangs off the runtime, on the runtime's own objects (2026-12-12: `__init__` wired these once,
+        # and the swap redid none — the guard above reads the Repl's attributes and cannot see a callback)
+        assert second.catalog is None or second.catalog.on_update == repl._models_arrived
+        assert second.agents.on_change == repl._agents_changed and second.loop.on_activity == repl._on_activity
+        assert second.loop.notice_event is not None  # a notice that lands before the watcher's next look still wakes it
     finally:
         await second.aclose("exit")
+
+
+async def test_a_notice_under_a_turn_keeps_the_watcher_and_the_next_one_wakes_the_prompt(tmp_path: Path) -> None:
+    """The regression of 2026-12-12: the watcher that wakes an idle prompt for a background task's end waited
+    on `self._idle`, an attribute the class never had — so the first task that ended under a turn killed it
+    (an AttributeError, swallowed: nobody awaited the task), and every later end waited for the next prompt.
+    The notice itself rode the turn's tool results; the watcher lives on, and a second notice at idle ends
+    the prompt with `_NOTICES`. Driven as a real terminal would: a blocking tool holds the turn, the prompt's
+    app is a stand-in whose `exit` records the result."""
+    from conftest import driver
+
+    gate = asyncio.Event()
+    rt = build_runtime(
+        replace(Config(), permission_mode="yolo"), tmp_path, provider=FakeProvider([Call("slow", {"text": "x"}), Say("done")])
+    )
+    rt.loop.tools.add(FakeTool("slow", block=gate))
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    repl.pt = SimpleNamespace(app=_PromptUp())
+    app = repl.pt.app
+    repl._watch_notices()
+    await asyncio.sleep(0.01)
+    watcher = next(iter(repl._tasks))
+    try:
+        repl._start_turn("go")
+        async with asyncio.timeout(5):
+            while rt.loop._active_tools == 0:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        rt.loop.notify("under the turn: background ✓ task 1 · exit 0")
+        await asyncio.sleep(0.02)
+        assert not watcher.done(), "the watcher died on a notice under a turn"
+        gate.set()
+        await driver(repl).wait_idle()
+        await asyncio.sleep(0.02)  # the watcher's look after the turn: it waits on the event again
+        assert app.exited.empty()  # the under-turn notice rode the tool results: no prompt was ended for it
+        rt.loop.notify("at idle: background ✓ task 2 · exit 0")
+        assert await asyncio.wait_for(app.exited.get(), 5) is _NOTICES  # the prompt ends once; its loop prints the row
+    finally:
+        repl.exiting = True
+        repl._stop_tasks()
+        await repl._gather_tasks()
+        await rt.aclose(reason="test")
+
+
+async def test_a_notice_after_a_clear_reaches_the_watcher(tmp_path: Path) -> None:
+    """The watcher read `self.rt.loop` once, at its start: after a `/clear` the new runtime's notices set an
+    event nobody waited on (2026-12-12). Now the loop is read on every look, and `_bind_runtime` gives the
+    new one its event."""
+    from conftest import driver
+
+    repl = ScriptedRepl(
+        Config(), tmp_path, script=[], runtime=build_runtime(Config(), tmp_path, provider=FakeProvider([])), out=io.StringIO(), history=None
+    )
+    repl.pt = SimpleNamespace(app=_PromptUp())
+    app = repl.pt.app
+    repl._watch_notices()
+    await asyncio.sleep(0.01)
+    second = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    try:
+        await driver(repl).rebuild(second)
+        assert repl.rt.loop.notice_event is not None  # `_bind_runtime`: the new loop's own
+        repl.rt.loop.notify("after the clear: background ✓ task 2 · exit 0")
+        assert await asyncio.wait_for(app.exited.get(), 5) is _NOTICES  # the watcher reads the loop per look
+    finally:
+        repl.exiting = True
+        repl._stop_tasks()
+        await repl._gather_tasks()
+        await second.aclose(reason="test")
+
+
+async def test_a_clear_says_the_tasks_it_stopped(tmp_path: Path) -> None:
+    """`Runtime.aclose` stops the session's background tasks and keeps their rows for the front-ends — and until
+    2026-12-12 no front-end read them: a build running in the background was gone after a `/clear`, unsaid."""
+    from conftest import driver
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    await rt.tasks.start_host(["/bin/sh", "-c", "sleep 30"], "sleep 30", cwd=None, env=None)
+    repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    second = build_runtime(Config(), tmp_path, provider=FakeProvider([]))
+    try:
+        await driver(repl).rebuild(second)
+        assert [line for line in repl.out.getvalue().splitlines() if "stopped task" in line] == ["stopped task 1"]
+    finally:
+        await second.aclose(reason="test")
+
+
+async def test_the_exit_cancels_the_tasks_nobody_owns_and_says_the_tasks_it_stopped(tmp_path: Path) -> None:
+    """`run()`'s exit stops the tasks nobody owns — until 2026-12-12 the set was never cancelled by the class, and a
+    comment said the exit did it — and says the rows of the background tasks the close stopped, which no
+    front-end read. `_tasks` holds a real sleeping task; the scripted REPL's exit runs by `repl.run()`.
+    """
+
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("bye")]))
+    await rt.tasks.start_host(["/bin/sh", "-c", "sleep 30"], "sleep 30", cwd=None, env=None)
+    repl = ScriptedRepl(Config(), tmp_path, script=["hi"], runtime=rt, out=io.StringIO(), history=None)
+    stray = asyncio.ensure_future(asyncio.sleep(30))  # one of the set, as a toast or the inbox's handshake is
+    repl._tasks.add(stray)
+    stray.add_done_callback(repl._tasks.discard)
+    await asyncio.wait_for(repl.run(), 20)
+    await asyncio.sleep(0)
+    assert stray.cancelled() or stray.done()
+    assert [line for line in repl.out.getvalue().splitlines() if "stopped task" in line] == ["stopped task 1"]
 
 
 async def test_a_summary_in_flight_is_filed_under_the_session_the_turn_ran_in(tmp_path: Path) -> None:
@@ -2719,7 +2768,7 @@ async def test_btw_beside_the_turn_shows_a_retry(tmp_path: Path, monkeypatch: py
         while repl.btw_tasks:  # noqa: ASYNC110
             await asyncio.sleep(0.01)
     text = out.getvalue()
-    assert "btw: retry 1 in" in text and "429" in text and btw_text(repl) == "side answer"
+    assert "btw: ⟳ retry 1 in" in text and "429" in text and btw_text(repl) == "side answer"
     gate.set()
     await repl._wait_idle()
 
@@ -5283,7 +5332,9 @@ async def test_the_lead_in_reaches_the_chat_before_the_question_it_leads_into(
     """The text the model showed before its question is sent to the chat before the question's menu: the
     turn's answer is one message at its end, and until 2026-12-10 the lead-in waited in it — "Reading go
     as…" landed after the compaction question it led into (the user). What is sent is taken: the answer
-    holds what came after. A typed turn with the mirror on (`typed`): its note rides the first message."""
+    holds what came after. A typed turn with the mirror on (`typed`): its note rides the first message. And at
+    once: the inbox is parked after its empty poll when the typed turn starts, and the start kicks it
+    (`Repl._spawn_turn`) — until 2026-12-11 this case slept out the park, 30 s, and passed."""
     mcp = _ChatMCP()
     inbox = _InboxMCP() if typed else _InboxMCP({"kind": "message", "text": "go"})
     script = [Call("Question", SPEC, text="Reading go as…"), Say("done")]
@@ -5296,7 +5347,8 @@ async def test_the_lead_in_reaches_the_chat_before_the_question_it_leads_into(
         inbox.records.append({"kind": "callback", "data": _asks(mcp)[0]["buttons"][1][1], "callback_id": "cb7", "message_id": 101})
 
     tapping = asyncio.ensure_future(tap())
-    await repl.run()
+    async with asyncio.timeout(10):  # the park cost a pulse here, 30 s: a returning race is red, not slow
+        await repl.run()
     await tapping
     order = [n for n, _ in mcp.calls if n in ("send_telegram", "ask_permission", "edit_telegram")]
     assert order == ["send_telegram", "ask_permission", "edit_telegram", "send_telegram"]  # the lead-in, the menu, its answer, the rest
@@ -5549,12 +5601,13 @@ async def test_a_telegram_message_under_a_turn_is_injected_marked_and_not_queued
     assert repl._telegram_taken == ["/usage", "! echo shell"]  # and only the commands are left for after
 
 
-async def test_a_failed_first_handshake_is_retried_until_the_daemon_is_up(tmp_path: Path) -> None:
+async def test_a_failed_first_handshake_is_retried_until_the_daemon_is_up(tmp_path: Path, fast_sleep: list[float]) -> None:
     """2026-12-09, ten deaf minutes after a restart: the daemon was being rebuilt under the successor's
     first handshake, the handshake failed, and `_connect_inbox` said "the inbox retries in the background"
     and returned — starting no loop: zero polls for the life of the process, the chat's messages answered
     "no longer live" at the sweep. Now the handshake is retried with a backoff until it holds, said once
-    and then said back."""
+    and then said back. The backoff's seconds are not waited (`fast_sleep`): its shape is asserted, and the
+    first poll is an event — a poll loop on an instant sleep never yields to the loop it waits for."""
     from metro.telegram_ui import MCPBus
     from metro.tools import ToolOutput
 
@@ -5564,6 +5617,7 @@ async def test_a_failed_first_handshake_is_retried_until_the_daemon_is_up(tmp_pa
             self.down = down  # handshakes still to fail
             self.handshakes = 0
             self.polls = 0
+            self.first_poll = asyncio.Event()
 
         async def connect_all(self) -> list[Any]:
             self.handshakes += 1
@@ -5573,6 +5627,7 @@ async def test_a_failed_first_handshake_is_retried_until_the_daemon_is_up(tmp_pa
 
         async def call(self, server: str, tool: str, args: dict[str, Any]) -> ToolOutput:
             self.polls += 1
+            self.first_poll.set()
             return ToolOutput("[]")
 
         def summary(self) -> list[str]:
@@ -5595,10 +5650,9 @@ async def test_a_failed_first_handshake_is_retried_until_the_daemon_is_up(tmp_pa
     repl._say_now = said.append  # type: ignore[method-assign]
     repl._start_inbox()
     try:
-        async with asyncio.timeout(6):  # two backoffs (1 s + 2 s) before the handshake that holds
-            while daemon.polls < 1:  # noqa: ASYNC110  # the handshake held and the inbox's first poll went out
-                await asyncio.sleep(0.01)
+        await asyncio.wait_for(daemon.first_poll.wait(), 6)  # the handshake held and the inbox's first poll went out
         assert daemon.handshakes == 3  # two failures, then the one that held
+        assert fast_sleep[0] == 1.0 and 2.0 in fast_sleep  # the backoff's shape — a second, then two — not its seconds
         assert repl.telegram is not None and repl.telegram._task is not None
     finally:
         if repl.telegram is not None:

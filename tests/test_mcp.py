@@ -7,6 +7,7 @@ import contextlib
 import json
 import sys
 import time
+from collections.abc import AsyncIterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -29,7 +30,19 @@ from metro.tools import DEFERRED_SCHEMA, ToolContext, ToolRegistry
 from metro.tools.deferred import LoadArguments
 from metro.types import ToolCall, ToolResultBlock
 
-FIXTURE = Path(__file__).parent / "fixtures" / "echo_mcp_server.py"
+FIXTURE = Path(__file__).parent / "fixtures" / "servers" / "echo_mcp_server.py"
+
+
+@pytest.fixture
+async def echo_manager(tmp_path: Path) -> AsyncIterator[MCPManager]:
+    """An `MCPManager` over the echo fixture server, not connected — a test connects as it needs, and the teardown
+    closes it whatever happened before: unclosed, pytest-asyncio's teardown waits for good on the SDK's stdio reader
+    and the server stays alive, so a failed assert before a bare close hung the run (2026-12-09, 2026-12-11)."""
+    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    try:
+        yield manager
+    finally:
+        await asyncio.wait_for(manager.aclose(), 10)
 
 
 def test_sanitize_schema() -> None:
@@ -180,12 +193,12 @@ async def test_real_stdio_server(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
-async def test_resources_and_prompts_are_listed_at_connect_read_and_gotten(tmp_path: Path) -> None:
+async def test_resources_and_prompts_are_listed_at_connect_read_and_gotten(tmp_path: Path, echo_manager: MCPManager) -> None:
     """What the fixture offers beyond its tools: a resource, a template and a picture, two prompts. They
     are listed at connect (`report`, `/mcp`'s rows), a resource is read by URI and a prompt is gotten with
     its arguments; a read or a get of what the server has not is an error output, never a raise, and never
     the server's failure. Closed, the manager offers nothing."""
-    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    manager = echo_manager
     try:
         await manager.connect_all()
         st = manager.status["echo"]
@@ -269,14 +282,14 @@ async def test_doctor_counts_what_a_server_offers_beyond_its_tools(tmp_path: Pat
 
 
 @pytest.mark.slow
-async def test_a_dead_transport_is_marked_and_the_stack_reopens(tmp_path: Path) -> None:
+async def test_a_dead_transport_is_marked_and_the_stack_reopens(tmp_path: Path, echo_manager: MCPManager) -> None:
     """The daemon restarts under a call in flight: the client answers `Connection closed` for good
     (every later call in 0 ms, against a server that is back — the REPL's Telegram inbox was deaf
     for an evening, 2026-12-05). The call marks the server dead, `connected` is false, and
     `connect_all()` — what the inbox's loop calls next — drops the old stack under a timeout (its
     close may hang in the SDK's terminate_session) and connects every server again; the call then
     succeeds. `aclose()` on a dead manager must not hang either."""
-    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    manager = echo_manager
     tools = {t.name: t for t in await manager.connect_all()}
     assert manager.connected and manager.dead == []
     out = await tools["mcp__echo__die"].run({}, None)  # type: ignore[arg-type]
@@ -293,11 +306,11 @@ async def test_a_dead_transport_is_marked_and_the_stack_reopens(tmp_path: Path) 
 
 
 @pytest.mark.slow
-async def test_aclose_of_a_dead_manager_does_not_hang(tmp_path: Path) -> None:
+async def test_aclose_of_a_dead_manager_does_not_hang(tmp_path: Path, echo_manager: MCPManager) -> None:
     """A REPL whose daemon died under a poll exits: `aclose()` on the still-dead manager is bounded
     (the SDK's `__aexit__` awaits a DELETE the dead server never answers — measured: 20 s and
     still waiting, 2026-12-05). The dead stack is dropped first; nothing waits for the hang."""
-    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    manager = echo_manager
     tools = {t.name: t for t in await manager.connect_all()}
     await tools["mcp__echo__die"].run({}, None)  # type: ignore[arg-type]
     assert manager.dead == ["echo"]
@@ -307,13 +320,14 @@ async def test_aclose_of_a_dead_manager_does_not_hang(tmp_path: Path) -> None:
     assert manager._clients == {}
 
 
-async def test_a_dead_owner_is_replaced_and_the_stack_reopens(tmp_path: Path) -> None:
+@pytest.mark.slow
+async def test_a_dead_owner_is_replaced_and_the_stack_reopens(tmp_path: Path, echo_manager: MCPManager) -> None:
     """The daemon died under an idle poll and its transport's generator was swept after it: anyio's
     `Attempted to exit cancel scope in a different task` killed the manager's owner task, and
     `connect_all` — the inbox's recovery — waited on the corpse for good (measured 2026-12-06: 20 s and
     hung; the chat went deaf, "no metro instance took a button press"). An owner that died is replaced:
     the dead stack dropped (its scope belonged to a task that is gone), a fresh owner connects afresh."""
-    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    manager = echo_manager
     await manager.connect_all()
     assert manager._owner is not None
     manager._owner.cancel()  # what the swept generator's RuntimeError did, in the owner
@@ -328,10 +342,11 @@ async def test_a_dead_owner_is_replaced_and_the_stack_reopens(tmp_path: Path) ->
     await asyncio.wait_for(manager.aclose(), 10)
 
 
-async def test_aclose_with_a_dead_owner_does_not_hang(tmp_path: Path) -> None:
+@pytest.mark.slow
+async def test_aclose_with_a_dead_owner_does_not_hang(tmp_path: Path, echo_manager: MCPManager) -> None:
     """A REPL whose daemon died under a poll exits while its owner is already dead: `aclose` returns at
     once — nothing is queued onto the corpse — and the manager is left closed."""
-    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    manager = echo_manager
     await manager.connect_all()
     assert manager._owner is not None
     manager._owner.cancel()
@@ -342,10 +357,11 @@ async def test_aclose_with_a_dead_owner_does_not_hang(tmp_path: Path) -> None:
     assert manager._clients == {} and manager._owner is None and not manager.connected
 
 
-async def test_close_from_another_task_than_connect(tmp_path: Path) -> None:
+@pytest.mark.slow
+async def test_close_from_another_task_than_connect(tmp_path: Path, echo_manager: MCPManager) -> None:
     """A queued /clear closes the servers from the drain task, not the prompt task that opened
     them: anyio forbids exiting a cancel scope from another task, so one task owns them."""
-    manager = MCPManager([ServerSpec("echo", sys.executable, [str(FIXTURE)])], log_dir=tmp_path / "logs")
+    manager = echo_manager
     tools = await asyncio.create_task(manager.connect_all())
     assert tools and manager.connected
     await asyncio.create_task(manager.aclose())  # must not raise "cancel scope in a different task"
@@ -361,7 +377,7 @@ async def test_real_http_server(tmp_path: Path) -> None:
     warnings: list[str] = []
     proc = await asyncio.create_subprocess_exec(
         sys.executable,
-        str(Path(__file__).parent / "fixtures" / "http_mcp_server.py"),
+        str(Path(__file__).parent / "fixtures" / "servers" / "http_mcp_server.py"),
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.DEVNULL,
     )

@@ -26,7 +26,7 @@ from prompt_toolkit.patch_stdout import patch_stdout
 from rich.console import Console
 
 from metro.recap import turn_recaps
-from metro.status import compacted_row, human_tokens
+from metro.status import compacted_row, human_tokens, retry_row
 from metro.text import (
     ANSI,
     CONTROL,
@@ -922,7 +922,7 @@ class Printer:
             # thinking (`uncommitted_thinking`) must not carry it into the next message (2026-12-05)
             self._think = []
             self._think_open.clear()
-            self._keep(self._c(self.theme.warn_code, f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"), dim=False, kind=WARN)
+            self._keep(self._c(self.theme.warn_code, retry_row(ev)), dim=False, kind=WARN)
         elif isinstance(ev, (CompactionStarted, CompactionFinished)):
             self._flush_text()
             if isinstance(ev, CompactionFinished):

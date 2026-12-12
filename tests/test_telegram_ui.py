@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sys
 from collections.abc import AsyncIterator
 from dataclasses import replace
@@ -646,6 +647,7 @@ def test_an_allowed_dir_is_a_trusted_one(tmp_path: Path) -> None:
     assert [s.name for s in load_server_specs(Config(), project, notes=[], trusted=True)] == ["echo"]
 
 
+@pytest.mark.slow  # the retry's real backoff (a second to a second and a half): the clock is its subject
 async def test_a_retry_and_a_hook_notice_reach_the_chat(tmp_path: Path) -> None:
     """A scheduled retry (`⟳ retry n in Xs — reason`) and a hook's notice (`⚠ …`) are sent to the chat:
     events the user must see, not buried in a status post. Both are the loop's own: the provider
@@ -668,10 +670,46 @@ async def test_a_retry_and_a_hook_notice_reach_the_chat(tmp_path: Path) -> None:
         h.bus.push_message("hi")
         await wait_until(lambda: "ok" in h.bus.texts(), limit=12.0)  # the retry's real backoff (1 to 1.5 s) under a loaded parallel run
         texts = "\n".join(h.bus.texts())
-        # the backoff is 1 s plus a jitter of up to 0.5 s, rounded to 0.1 — 1.5 prints as 2 one run in ten
-        assert ("⟳ retry 1 in 1s — overloaded" in texts or "⟳ retry 1 in 2s — overloaded" in texts) and (
-            "⚠ UserPromptSubmit hook: " in texts
+        # the backoff is 1 s plus a jitter of up to 0.5 s, rounded to a tenth (`status.retry_row`: one format for every front-end)
+        assert re.search(r"⟳ retry 1 in 1\.\ds — overloaded", texts) and ("⚠ UserPromptSubmit hook: " in texts)
+    finally:
+        await h.stop()
+
+
+async def test_a_session_start_hook_runs_for_the_chat_and_its_context_reaches_the_first_turn(tmp_path: Path) -> None:
+    """The chat front-end never ran the SessionStart hooks (2026-12-12, the REPL's architecture sweep R4): `aclose`
+    ran SessionEnd, and a session's start — a `caffeinate` in the user's own setup — never started for a chat session.
+    Now `_ensure_runtime` calls `session_start` as the terminal and the one-shot do: the hook's stdout is the first
+    turn's context, marked as not the user's, and its trouble is a note in the chat."""
+    from metro.types import Role
+
+    def settings() -> None:
+        import os
+
+        metro = Path(os.environ["METRO_DIR"])
+        metro.mkdir(parents=True, exist_ok=True)
+        (metro / "settings.json").write_text(
+            json.dumps(
+                {
+                    "hooks": {
+                        "SessionStart": [
+                            {"hooks": [{"type": "command", "command": "echo 'today: release day'"}]},
+                            {"hooks": [{"type": "command", "command": "definitely-not-a-command-xyz"}]},
+                        ]
+                    }
+                }
+            )
         )
+
+    await asyncio.to_thread(settings)
+    h = await Harness(tmp_path, [Say("ok")]).start()
+    try:
+        h.bus.push_message("hi")
+        await wait_until(lambda: "ok" in h.bus.texts())
+        (first, *rest) = [m.text for m in h.runtimes[0].loop.messages if m.role is Role.USER and m.text]
+        assert first.startswith("hi") and "Context from a SessionStart hook, not typed by the user:\ntoday: release day" in first
+        assert all("SessionStart" not in t for t in rest)  # the first turn's context only
+        assert any("SessionStart hook:" in t for t in h.bus.texts())  # the hook that could not run: a note in the chat
     finally:
         await h.stop()
 
@@ -1047,7 +1085,7 @@ async def test_an_unanswered_poll_means_the_daemon_is_gone_and_the_stack_is_reop
 
     daemon = Gone()
     inbox = TelegramInbox(daemon, "S", on_input=lambda t: None, on_callback=lambda r: None, pulse_seconds=0.01)  # type: ignore[arg-type]
-    inbox.poll_seconds = 1  # the shape under test, not the duration: the bound is `max(1, 0.1) + 0.1` seconds
+    inbox.poll_seconds = 0.1  # the shape under test, not the duration: the bound is `max(0.1, 0.1) + 0.1` seconds
     inbox.daemon_poll_cap_s = 0.1
     inbox.poll_grace_s = 0.1
     inbox.start()
@@ -1213,7 +1251,7 @@ async def test_a_heartbeat_the_daemon_never_answers_is_bounded_and_the_stack_reo
             return ToolOutput("[]")
 
     daemon = Gone()
-    inbox = TelegramInbox(daemon, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: True, pulse_seconds=1)  # type: ignore[arg-type]
+    inbox = TelegramInbox(daemon, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: True, pulse_seconds=0.2)  # type: ignore[arg-type]  # a pulse and a grace bound the beat: its shape, not its seconds
     inbox.daemon_poll_cap_s = 0.2
     inbox.poll_grace_s = 0.2
     inbox.start()
@@ -1231,26 +1269,32 @@ async def test_an_inbox_parked_after_an_empty_poll_heartbeats_once_a_turn_starts
     """The 2026-12-05 "No metro instance took a button press": the idle poll came back empty and the
     inbox parked on its wake event — `kick` had no caller, so for the rest of the process. A turn
     that started under the wait got no heartbeat: the daemon forgot the session after its TTL and
-    swept the tap on the turn's own ask. The park is bounded now: a turn is noticed within a pulse."""
+    swept the tap on the turn's own ask. The park is bounded by a pulse — and a turn's start kicks the inbox out
+    of it (`Repl._spawn_turn`, 2026-12-11: until then a prompt typed under the park ran with no poll out for
+    the whole pulse). Here the park is a long one and the kick is what ends it: an event, not a moment picked
+    on the clock (until 2026-12-11 this flipped `running` 50 ms after the first poll and assumed the park;
+    under xdist load an idle poll that began just before the flip was recorded just after it — red)."""
     mcp = FakeMCP([[]])
     running = False
-    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: running, pulse_seconds=0.01)
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: running, pulse_seconds=30)
     inbox.start()
     try:
-        n = 0  # the calls made before the turn started
-        mcp.gate.set()  # the one idle poll returns at once: empty
+        mcp.gate.set()  # the one idle poll returns at once: empty — and the inbox parks on its wake event
         async with asyncio.timeout(5):
-            while not mcp.calls:  # noqa: ASYNC110 - nothing to await but the fake's record
+            while inbox.polls < 1:  # noqa: ASYNC110 - nothing to await but the inbox's own count
                 await asyncio.sleep(0.01)
-            await asyncio.sleep(0.05)  # the inbox is back from that poll, waiting on its wake event
-            running = True  # a turn starts under the wait
-            n = len(mcp.calls)
+        # the count is seen only once the inbox task has yielded, and it yields nowhere between that count
+        # and the park: the inbox is parked now, for thirty seconds
+        running = True  # a turn starts under the park
+        n = len(mcp.calls)
+        inbox.kick()  # as the turn's start does: the park ends now
+        async with asyncio.timeout(5):
             while not any(a.get("busy") for _, a in mcp.calls):  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
     finally:
         inbox.stop()
     idle = _poll(inbox, poll_seconds=40)
-    beat = _poll(inbox, poll_seconds=0.01, busy=True)
+    beat = _poll(inbox, poll_seconds=30, busy=True)  # a heartbeat asks for a pulse
     assert mcp.calls[0] == idle and all(c == idle for c in mcp.calls[:n])  # idle polls until the turn: a bounded park polls again
     assert mcp.calls[n:] and all(c == beat for c in mcp.calls[n:])  # from the turn on: the heartbeat, and nothing else
 

@@ -139,11 +139,14 @@ async def test_thinking_expanded_renders_markdown_in_colour(
     monkeypatch.delenv("COLORTERM", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
     out = _Tty()
+    from metro.theme import xterm256
+
     p = Printer(out=out, color=True, thinking="expanded")
     await p.handle(ThinkingDelta("## Plan\n\nRun **now**, *really*.\n\n- a\n\n> note\n\n"))
     text = out.getvalue()
     assert text.startswith(ACCENT + "✻ \x1b[0m")
-    assert "\x1b[4;38;5;81mPlan\x1b[0m\n\nRun \x1b[1mnow\x1b[0m, \x1b[3mreally\x1b[0m." in text  # h2: underlined, #66d9ef → 81
+    plan = f"\x1b[4;38;5;{xterm256(MONOKAI.accent)}mPlan\x1b[0m"  # h2: underlined, the accent as its nearest 256-colour entry
+    assert plan + "\n\nRun \x1b[1mnow\x1b[0m, \x1b[3mreally\x1b[0m." in text
     assert "\x1b[1;38;5;241m • \x1b[0ma" in text and "▌ " in text and "note" in text  # the bullet dim, bold
     assert "38;5;241m▌" in text  # the quote in the comment colour
     plain = Printer(out=io.StringIO(), color=False, thinking="expanded")

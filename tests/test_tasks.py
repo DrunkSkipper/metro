@@ -6,7 +6,9 @@ runtime that ends leaves no task running (`tools.tasks`, the design:
 from __future__ import annotations
 
 import asyncio
+import re
 import time
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -22,10 +24,12 @@ from metro.types import NoticeDelivered, ToolResultBlock
 SH = "/bin/sh"  # the tests' shell: present on a Mac and on the image
 
 
-async def _drain() -> None:
-    """Let the registry's waiter and readers run to the task's end."""
-    for _ in range(50):
-        await asyncio.sleep(0.02)
+async def _until(pred: Callable[[], bool]) -> None:
+    """Wait for a condition, with a deadline — never a bare sleep: what a task has written by a fixed moment is
+    the machine's load, not the registry's behaviour (2026-12-11)."""
+    async with asyncio.timeout(5):
+        while not pred():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
 
 
 def _registry(tmp_path: Path, ended: list | None = None) -> TaskRegistry:
@@ -37,16 +41,18 @@ async def test_a_task_is_read_mid_flight_and_ends_with_its_exit(tmp_path: Path) 
     seconds, `on_finish`, and the log file holds the whole of it."""
     ended: list = []
     reg = _registry(tmp_path, ended)
-    task = await reg.start_host(
-        [SH, "-c", "echo first; sleep 0.4; echo last; exit 3"], "echo first; sleep 0.4; echo last; exit 3", cwd=None, env=None
-    )
+    flag = tmp_path / "go"  # the task cannot print `last` before the test says so: an event, not a window of real time
+    script = f'echo first; while [ ! -e "{flag}" ]; do sleep 0.05; done; echo last; exit 3'
+    shown = "echo first; …waits for the test's flag…; echo last; exit 3"  # the row's words: a row cuts a long command
+    task = await reg.start_host([SH, "-c", script], shown, cwd=None, env=None)
     assert task.id == 1 and task.state == "running" and task.where == "host"
-    await asyncio.sleep(0.15)
-    assert "first" in reg.output(1) and "last" not in reg.output(1)  # read while it runs
-    assert reg.rows() == ["⏳ task 1 · running · 0s · echo first; sleep 0.4; echo last; exit 3"]
+    await _until(lambda: "first" in reg.output(1))
+    assert "last" not in reg.output(1)  # read while it runs: it waits on the flag
+    assert [re.sub(r"· \d+s ·", "· Ns ·", row) for row in reg.rows()] == [f"⏳ task 1 · running · Ns · {shown}"]
+    flag.touch()
     await asyncio.gather(*task._tasks)
     assert task.state == "finished" and task.exit_code == 3 and ended == [task]
-    assert task.row() == "✓ task 1 · exit 3 · 0s · echo first; sleep 0.4; echo last; exit 3"
+    assert re.sub(r"· \d+s ·", "· Ns ·", task.row()) == f"✓ task 1 · exit 3 · Ns · {shown}"
     assert "first\nlast" in reg.output(1) and "finished" in reg.output(1)
     assert task.log == tmp_path / "tasks" / "1.log" and task.log.read_text() == "first\nlast\n"
 
@@ -105,7 +111,7 @@ async def test_the_task_tool_lists_reads_and_stops(tmp_path: Path) -> None:
     assert tool.local_call({"action": "stop"}) and not tool.local_call({"action": "list"})
     assert (await tool.run({"action": "list"}, None)).content == "no tasks"
     t = await reg.start_host([SH, "-c", "echo one; echo two; sleep 30"], "echo one; echo two; sleep 30", cwd=None, env=None)
-    await asyncio.sleep(0.15)
+    await _until(lambda: "one\ntwo" in reg.output(1))  # both lines are in before they are read
     listed = (await tool.run({"action": "list"}, None)).content
     assert listed == t.row()
     out = (await tool.run({"action": "output", "id": 1}, None)).content

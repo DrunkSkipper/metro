@@ -80,7 +80,7 @@ async def test_an_approved_plan_ends_plan_mode_and_the_next_step_s_work_runs(tmp
 async def test_plan_command_enters_and_leaves_and_shift_tab_returns(tmp_path: Path) -> None:
     """`/plan` enters (the policy's, the config's, the status line's mode), says so in the footer; `/plan` again
     or Shift+Tab goes back to the mode it was entered from."""
-    from test_repl import ScriptedRepl
+    from conftest import ScriptedRepl
 
     cfg = replace(Config(), no_hooks=True, no_mcp=True, permission_mode="yolo")
     rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))

@@ -16,7 +16,7 @@ from metro.app import Runtime, build_runtime, expand_slash, resume_runtime
 from metro.config import EFFORT_LEVELS, PERMISSION_MODES, Config, ConfigError, cwd_trusted, load_config, repo_home
 from metro.render import Printer, make_terminal_ask, make_terminal_question
 from metro.session import SessionError, find_session
-from metro.types import LoopError, TurnFinished
+from metro.types import TurnFacts
 from metro.worktree import Worktree, WorktreeError
 from metro.worktree import create as create_worktree
 from metro.worktree import linked as worktree_linked
@@ -162,7 +162,6 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
         ground=True,  # the theme's text colour and ground under every printed row
     )
     printer.tool_names = frozenset(rt.loop.tools.names())  # a tool named in prose wears the tool colour
-    code = 0
     try:
         for note in await rt.connect_mcp():
             print(f"metro: {note}", file=sys.stderr)
@@ -177,15 +176,13 @@ async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime |
             return 1
         for note in await rt.session_start():
             print(f"metro: {note}", file=sys.stderr)
+        facts = TurnFacts()
         async for ev in rt.loop.run_turn(expanded.text, images=expanded.images):
-            if isinstance(ev, LoopError):
-                code = 1
-            elif isinstance(ev, TurnFinished) and ev.cancelled:
-                code = 130
+            facts.see(ev)
             await printer.handle(ev)
     finally:
         await rt.aclose("exit")  # the session_end record and hooks, then the closes
-    return code
+    return facts.exit_code
 
 
 def _piped_stdin(idle: float = 0.2) -> str:

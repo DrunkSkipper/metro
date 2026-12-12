@@ -87,6 +87,36 @@ def test_stop_reason_parse() -> None:
     assert StopReason.parse("weird") is StopReason.UNKNOWN
 
 
+def test_turn_facts_are_read_once_for_every_frontend() -> None:
+    """`TurnFacts` is the one reader of a run's closing facts (2026-12-12, the REPL's sweep R4: five front-end
+    loops kept them by hand). The loop's own order — a `LoopError` before the `TurnFinished`, a cancelled turn
+    with no error — so the two never compete in one run; where they would, the error's message wins."""
+    from metro.types import CANCELLED_EXIT, LoopError, TextDelta, TurnFacts, TurnFinished
+
+    def finished(cancelled: bool = False) -> TurnFinished:
+        return TurnFinished(StopReason.END_TURN, Usage(), 0.0, 1, cancelled)
+
+    ok = TurnFacts()
+    for ev in (TextDelta("done"), finished()):
+        ok.see(ev)
+    assert (ok.failure, ok.exit_code, ok.cue) == (None, 0, "turn_end")
+
+    failed = TurnFacts()
+    for ev in (LoopError("ProviderError: down"), finished()):
+        failed.see(ev)
+    assert (failed.failure, failed.exit_code, failed.cue) == ("ProviderError: down", 1, "error")
+
+    stopped = TurnFacts()
+    for ev in (TextDelta("half a"), finished(cancelled=True)):
+        stopped.see(ev)
+    assert (stopped.failure, stopped.exit_code, stopped.cue) == ("cancelled", CANCELLED_EXIT, None)  # the user's own doing: no cue
+
+    both = TurnFacts()  # never the loop's order, and the reader's rule is fixed all the same
+    for ev in (finished(cancelled=True), LoopError("late fault")):
+        both.see(ev)
+    assert (both.failure, both.exit_code, both.cue) == ("late fault", CANCELLED_EXIT, None)
+
+
 def test_preview_of_bash_and_path_tools() -> None:
     assert preview_of("Bash", {"command": "ls  -la"}) == "ls -la"
     assert preview_of("Write", {"path": "a.txt", "content": "x" * 50}) == "a.txt"

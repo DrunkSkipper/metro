@@ -25,12 +25,12 @@ make bootstrap                                  # uv sync; first the bundled ski
 metro stats [--since YYYYMMDD] [--verbose]      # turn economy over the recorded sessions (`metro.stats`, over `metro.records`)
 metro --worktree[=NAME]                         # the session in a git worktree of its own; /exit asks keep / merge / drop
 make test                                       # uv run python -m pytest -q  (~18 s under xdist, no network)
-make fast                                       # lint + the non-slow suite (~7 s) — the edit loop's check
+make fast                                       # lint + the non-slow suite (~7 s on a Mac, 13 s in the sandbox) — the edit loop's check
 uv run pytest tests/test_loop.py -k pairing     # one file / one test by keyword (`-n 0` to debug: addopts runs workers)
 uv run pytest -m "not slow"                     # skip tests that spawn real subprocesses/servers
 make lint                                       # ruff check + ruff format --check
 make format                                     # ruff format + ruff check --fix
-make check                                      # lint + test (~20 s: the pty scenarios in parallel; in the sandbox too, 41 s) — once before done
+make check                                      # lint + test (~20 s on a Mac: the pty scenarios in parallel; in the sandbox, 50 s) — once before done
 metro sandbox build|warm|status                 # the Bash sandbox's image, this project's venv in it, the rows
 make build                                      # pyinstaller (metro.spec) → dist/metro, one file per OS/arch — only when asked for a binary; metro itself runs from the sources via uv
 make install [PREFIX=~/.local]                  # build + install -m755 into $(PREFIX)/bin (sudo … PREFIX=/usr/local)
@@ -63,12 +63,24 @@ Mac's `/System/Library/Sounds` is nowhere else, and `play` rings the bell withou
   `collect(loop, prompt)` runs a turn and auto-answers permission asks (`answer=False` denies).
 - `build_runtime(Config(), tmp_path, provider=fake)` wires the *real* runtime around a fake
   provider (used by the REPL tests via `ScriptedRepl`, which overrides `_prompt()` and writes
-  to `io.StringIO()`); a test that must drive `Repl` internals goes through `ReplDriver`
+  to `io.StringIO()`; it and `FakeMCP` are conftest's since 2026-12-11 — three modules imported them from
+  `test_repl.py`); a test that must drive `Repl` internals goes through `ReplDriver`
   (`driver(repl)` in conftest: start_turn, cancel, wait_idle, submit_during_turn, enqueue, run_input,
-  answer, rebuild) — the one place that knows their names. `FakeTool` (`is_read_only`, `delay`, `block`, `error`), `AllowAll`,
+  answer, rebuild) — the one place that knows their names. `test_repl.py` still starts its turns and waits
+  for idle by the REPL's own names, and moves to the driver as a change touches those tests — never in one
+  rewrite of the file (the user, 2026-12-03). `FakeTool` (`is_read_only`, `delay`, `block`, `error`), `AllowAll`,
   `retryable()`.
 - `fast_sleep` fixture makes `asyncio.sleep` instant and records the requested delays —
   `retry_call` resolves `sleep` per call for exactly this reason; never bind it as a default arg.
+- **A test may not hang** (`conftest.TEST_TIMEOUT_S`: 120 s a phase, `METRO_TEST_TIMEOUT_S` shortens it for a
+  probe — past it the phase fails with every thread's stack). A test that starts an MCP manager closes it in a
+  fixture's teardown (`test_mcp.py`'s `echo_manager`) or in `finally: aclose()` — unclosed, pytest-asyncio's
+  teardown waits for good on the SDK's stdio reader, and a red test shows as a run that never ends. **The world
+  is closed to the daemon too**: `isolated_dirs` strips `TELEGRAM_MCP_URL` (2026-12-11: with it exported, a
+  test's REPL registered a session on the real daemon).
+- **A wait is an event or a bounded condition, never a bare sleep** (`test_tasks._until`, `test_tools_bash.gone`):
+  what a process has written by a fixed moment is the machine's load. A test whose subject is a real bound on
+  the clock carries `slow` — a retry's backoff, a heartbeat's bound, the daemon's one-second floor on an idle poll.
 - `fresh_rich_styles` (autouse) clears rich's style caches (`Style.parse`, `Style._add`,
   `text.rich_theme`) around every test: rich memoises a style's ANSI codes at its first render
   and shares `Style` objects by value, so one test's colour system would fix the next test's.
@@ -88,7 +100,7 @@ Mac's `/System/Library/Sounds` is nowhere else, and `play` rings the bell withou
   pinned to the old one — and a boundary that catches `Exception` turned each into a silent note where
   a `TypeError` would have named the fake.
 - Provider wire tests replay recorded SSE through `httpx2.MockTransport`; MCP tests spawn
-  `tests/fixtures/echo_mcp_server.py`.
+  `tests/fixtures/servers/echo_mcp_server.py` (the two servers live there; the rest of `fixtures/` is data).
 - `asyncio_mode = auto`: async test functions need no marker.
 
 ## Architecture
@@ -169,7 +181,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   or `build_runtime(trusted=True)`: the Telegram front-end's `allowed_dirs` are trusted (`_default_factory`).
   A frontend built around an existing loop gets its activity through `AgentLoop.on_activity`.
   Permission asks reach the frontend as `PermissionRequest.future`; each frontend resolves it its
-  own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a TTY).
+  own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a TTY). **A run's closing facts are read
+  once, for every front-end** (`types.TurnFacts`, 2026-12-12: five loops kept them by hand and drifted): `see(ev)`
+  over the events gives `failure` (the ✗ line — the loop's error, or `cancelled`), `exit_code` (0, 1 on a `LoopError`,
+  `CANCELLED_EXIT` = 130 on a cancelled turn) and `cue` (an error's over a turn's, a cancelled turn none). The loop's
+  own order — a `LoopError` before the `TurnFinished`, a cancelled turn with no error — so the two never compete;
+  what each front-end does with the facts stays its own.
 - **The loop owns transcript validity, one turn at a time** (`run_turn` on a running loop is refused:
   a second turn's prompt lands between a `tool_use` message and its results). `assert_pairing` runs
   before every API call; every
@@ -404,7 +421,7 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   `hooks=None`) — an exit 2 on the start vetoes the spawn: no loop is built, no request made;
   `CwdChanged` (metro's own) when a session changes its tree (`Repl._move_session`, the chat's `/cd`),
   fired from the runtime about to close; the frontends call `rt.session_start()` (stdout → `loop.hook_context`, the first
-  turn only) and `rt.session_end()`. `--no-hooks` → `Runtime.hooks is None`.
+  turn only) and `rt.session_end()` — the chat front-end's too, since 2026-12-12 (before that it ran SessionEnd alone). `--no-hooks` → `Runtime.hooks is None`.
 - **Sub-agents** (`tools/agent.py`): the `Agent` tool spawns a fresh `AgentLoop` (session prompt +
   `SUBAGENT_PROMPT`, read-only tools only, `NullSession`, the parent's provider/prices/policy,
   `max_turns` = the model's ask clamped to `1..max_turns_cap`, the cap `Config.max_agent_turns`
@@ -491,9 +508,10 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   `-d` and `--name` for `--rm`, probed on the real daemon with the gate's wrapper as PID 1). **A task's end
   is a notice, never a second tool result** (`AgentLoop.notify`, `NOTICE_NOTE` — not the user's word): with
   the next tool results while a turn runs, else a kept row (`⏹`) at the idle prompt, woken by
-  `loop.notice_event` — an event, never a poll (a poll is a hot loop under `fast_sleep`: a test hung).
-  Ctrl-C does not stop a task; `Runtime.aclose` stops them all (a session that ends leaves no child
-  behind). Up to `MAX_TASKS` (4); the whole output under `<repo>/.metro/tasks/<id>.log`. Not built: the
+  `loop.notice_event` — an event, never a poll (a poll is a hot loop under `fast_sleep`: a test hung); the watcher
+  reads the loop per look and a swap wakes it (`Repl._swap` sets the old loop's event). Ctrl-C does not stop a task;
+  `Runtime.aclose` stops them all (a session that ends leaves no child behind) and the front-ends say their rows
+  (`last_task_rows`: a `/clear`, the exit). Up to `MAX_TASKS` (4); the whole output under `<repo>/.metro/tasks/<id>.log`. Not built: the
   restart's hand-over (phase 3) and tasks that outlive metro (B). **`Bash` runs in a sandbox container by default** (`sandbox.py`, `docker/sandbox/Dockerfile`;
   2026-12-09, on a census of 11,078 real calls — seven binaries did 99 % of the work): one throwaway
   `docker run --rm --network none --read-only --user uid:gid` a call, the repo mounted at its own path,
@@ -768,7 +786,15 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   The prompt `message` is a callable (the turn's row, the bold permission question while
   `Repl.pending`): layout rows, never printed. On exit under `metro` the window's rows go into the
   scrollback (`Printer.to_scrollback`, after a hard clear — the block's frame must not stay as a
-  duplicate), then the `resume:` line.
+  duplicate), then the `resume:` line. **What hangs off the runtime is bound in one place** (`Repl._bind_runtime`,
+  2026-12-12): the callbacks stored on the runtime's own objects (`catalog.on_update`, `agents.on_change`,
+  `loop.on_activity`, the loop's `notice_event`) — called for the first runtime and for each one `_swap` brings
+  (a `/clear`, `/new`, `/resume`, `/worktree`); until then `__init__` wired them alone and a `/clear` unwired them.
+  The exit cancels the tasks nobody owns (`_stop_tasks`, `_gather_tasks`): the inbox's handshake, the notice
+  watcher, a toast. **The Telegram presence stays in `Repl`, measured** (2026-12-12): its 24 methods touch 22
+  attributes, none theirs alone, call 12 host methods, and 23 host methods reach into 17 of theirs from 51 places —
+  a separate object would relocate them with every dependency intact and rewrite the phone-turn tests. The restart
+  carry was the separable part (`metro.restart`).
   Dispatched inputs are echoed as `> ` rows — a `! command` as the typed `> ! command`, never the
   model's `SHELL_NOTE` wording (`commands.shell_echo`); a prompt injected mid-turn as the typed words
   alone (`commands.injected_echo`: `INJECTED_NOTE` is the API call's, never the echo's); one with a newline in it as rows, `> ` then the indented lines
@@ -924,10 +950,14 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   block, prompt_toolkit's own menu dropped, `reserve_space_for_menu=0`).
   `/restart` replaces the process by `metro --resume <id>` (`restart_argv`) between prompts only: the
   sources import-checked first (`startable`), the runtime closed as an exit closes it, `os.execve`
-  with `RESTART_ENV`; the successor clears nothing, prints no banner, carries the draft over
+  with the carry — **`metro.restart` is the one place that knows its names** (`RestartCarry.to_env()` at a
+  restart's end, `RestartCarry.from_env()` at the successor's start, popped: nothing is carried twice; until
+  2026-12-12 two hand-kept lists sat 2,300 lines apart in `repl.py`, which re-exports the names): `RESTART_ENV`;
+  the successor clears nothing, prints no banner, carries the draft over
   (`RESTART_DRAFT_ENV`), the live effort (`RESTART_EFFORT_ENV`, when it differs from the provider's
   default) and the live permission mode (`RESTART_MODE_ENV`, when it differs from the startup one — until
-  2026-12-11 a restart put yolo back and the classifier asked again: the user's "yolo mode still asks"),
+  2026-12-11 a restart put yolo back and the classifier asked again: the user's "yolo mode still asks"), the
+  mirror (`RESTART_TG_ENV`), `/mcp off` (`RESTART_MCP_ENV`) and what ran from the chat (`RESTART_TG_RUN_ENV`),
   and **the exit holds the terminal** (`_hold_terminal`: no canonical lines, no
   echo, Enter kept until the exec — cooked mode turns an Enter into a newline, and a prompt typed in
   that second reached the successor as an unsubmitted draft, 2026-12-07; an exit under the hold
@@ -967,7 +997,8 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   The Question menu on the first prompt, a task of its own as `/exit`'s worktree menu (nothing waits on a
   future with no prompt up): `Init + trust` (the default) runs `/trust`, then `/init`; `Trust only`, `Init
   only`, `Not now`. Never for a restart's successor, a resumed session or a terminal nobody can ask on. The one in-place rewrite of a
-  printed row is `Printer._recolor`. `tests/fixtures/_pty.py` + `test_pty.py` run the real
+  printed row is `Printer._recolor`. `tests/pty_harness.py` (imported; until 2026-12-11 `fixtures/_pty.py`, loaded by
+  path) + `test_pty.py` run the real
   prompt_toolkit path in a pty — use them for anything `ScriptedRepl` cannot see.
 ## Things that have bitten
 

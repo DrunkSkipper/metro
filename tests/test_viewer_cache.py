@@ -94,14 +94,17 @@ async def test_a_stalled_main_thread_does_not_stall_the_warm_up() -> None:
     """The warm-up renders in one worker thread: nothing goes through the event loop between messages.
     Until 2026-12-06 each was a hop, so a main thread stalled between hops — a terminal slow to take
     the viewer's frames blocks it in `write` — advanced the warm-up one message per stall (41 s for 163
-    messages, 3 s behind a continuous reader). The loop is blocked here for half a second: every
+    messages, 3 s behind a continuous reader). The loop is blocked here until the worker thread is done, for
+    at most five seconds (a fixed half second was the machine's load, not the oracle: 2026-12-11): every
     message is rendered by the time it comes back, where the hops had rendered none."""
     messages = [user_message(f"prompt {i}") for i in range(12)]
     cache = ViewerCache(messages=lambda: messages, printer=lambda: _Printer(), stopping=lambda: False)
     cache.open = True
     cache.schedule_warm()
     await asyncio.sleep(0.01)  # the task takes its first step: the thread is dispatched before the loop stands still
-    time.sleep(0.5)  # noqa: ASYNC251 — the point of the test: the loop, and every task on it, stands still
+    deadline = time.monotonic() + 5
+    while len(cache.done) < len(messages) and time.monotonic() < deadline:
+        time.sleep(0.01)  # noqa: ASYNC251 — the point of the test: the loop, and every task on it, stands still
     assert len(cache.done) == len(messages)
     await asyncio.gather(cache.task)  # type: ignore[arg-type]
     assert sorted(cache.done) == list(range(12)) and "still rendering" not in _text(cache.lines())

@@ -8,8 +8,7 @@ import io
 from dataclasses import replace
 from pathlib import Path
 
-from conftest import Call, Fail, FakeProvider, Say
-from test_repl import ScriptedRepl
+from conftest import Call, Fail, FakeProvider, Say, ScriptedRepl
 
 from metro.app import build_runtime
 from metro.config import Config

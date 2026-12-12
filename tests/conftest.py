@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import faulthandler
 import io
 import json
 import os
+import signal
 import tempfile
 from collections.abc import AsyncIterator, Callable, Iterator
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from metro import sound as snd
-from metro.config import SCRATCH
+from metro.config import SCRATCH, Config
 from metro.loop import AgentLoop
 from metro.provider import RetryableProviderError
+from metro.repl import Repl
 from metro.session import SessionStore
 from metro.tools import ToolContext, ToolRegistry
 from metro.types import (
@@ -65,6 +70,10 @@ def isolated_dirs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     monkeypatch.setenv(
         "METRO_NO_SANDBOX", "1"
     )  # no test starts a container: Bash runs on the host, as before the sandbox (the pty child inherits it)
+    # …and no daemon: `TELEGRAM_MCP_URL` names one from the environment (`telegram_daemon_url`), and a REPL over a
+    # real MCPManager starts its inbox on it — with the variable exported by a shell, a test's REPL registered a
+    # session on the real daemon (2026-12-11). The pty child inherits this environment.
+    monkeypatch.delenv("TELEGRAM_MCP_URL", raising=False)
     return tmp_path
 
 
@@ -114,6 +123,49 @@ def fresh_rich_styles() -> Iterator[None]:
     clear()
     yield
     clear()
+
+
+# A test may not hang. Unclosed, an MCP owner task keeps pytest-asyncio's teardown waiting for good: a failed assert
+# before the close showed as a run that never returned and no failure text (2026-12-09; 2026-12-11: five bare closes
+# were left in test_mcp.py). Each phase of a test gets `TEST_TIMEOUT_S`; past it the test fails, with every thread's stack.
+TEST_TIMEOUT_S = float(os.environ.get("METRO_TEST_TIMEOUT_S", "120"))  # a phase apiece; the slowest scenario is a 12 s pty one
+
+
+def _timed_out(signum: int, frame: Any) -> None:
+    """The timer's signal, raised on the main thread wherever it stands — inside the event loop's wait too. `Failed`
+    is a `BaseException`: no `except Exception` on the way up (a backoff loop, a "never fatal" handler) swallows it."""
+    faulthandler.dump_traceback()
+    raise pytest.fail.Exception(f"the test did not finish in {TEST_TIMEOUT_S:g}s (conftest.TEST_TIMEOUT_S)")
+
+
+@contextlib.contextmanager
+def _armed() -> Iterator[None]:
+    if hasattr(signal, "setitimer"):  # POSIX; elsewhere nothing bounds a test
+        signal.signal(signal.SIGALRM, _timed_out)
+        signal.setitimer(signal.ITIMER_REAL, TEST_TIMEOUT_S)
+    try:
+        yield
+    finally:
+        if hasattr(signal, "setitimer"):
+            signal.setitimer(signal.ITIMER_REAL, 0)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_setup(item: pytest.Item) -> Any:
+    with _armed():
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_call(item: pytest.Item) -> Any:
+    with _armed():
+        return (yield)
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_runtest_teardown(item: pytest.Item, nextitem: pytest.Item | None) -> Any:
+    with _armed():
+        return (yield)
 
 
 @pytest.fixture
@@ -228,6 +280,7 @@ class FakeProvider:
         messages: list[Message],
         tools: list[ToolSpec],
         max_tokens: int,
+        **kw: Any,  # a fake's signature is `**kw`: a keyword the caller grows lands in the record, not in a TypeError
     ) -> AsyncIterator[ProviderEvent]:
         self.requests.append(
             {
@@ -236,6 +289,7 @@ class FakeProvider:
                 "messages": list(messages),
                 "tools": list(tools),
                 "max_tokens": max_tokens,
+                **kw,
             }
         )
         if not self.script:
@@ -329,8 +383,9 @@ class FakeProvider:
         messages: list[Message],
         max_tokens: int,
         on_text: Callable[[str], None] | None = None,
+        **kw: Any,
     ) -> Message:
-        self.complete_requests.append({"model": model, "system": system, "messages": list(messages)})
+        self.complete_requests.append({"model": model, "system": system, "messages": list(messages), **kw})
         if self.script and isinstance(self.script[0], Fail):
             raise self.script.pop(0).error
         recap = system.lstrip().startswith("# The recap")  # RECAP_PROMPT: nothing to recap, the opening stands
@@ -387,7 +442,9 @@ class FakeTool:
 class ReplDriver:
     """The Repl internals a scripted test drives, by intent — the one place that knows their names,
     so a rename in `repl.py` touches this class and not the tests. `driver(repl)` wraps a Repl; what
-    it does not cover (the layout tree, prompt_toolkit's bindings) a test reads for itself."""
+    it does not cover (the layout tree, prompt_toolkit's bindings, the rows a test reads off the REPL)
+    a test reads for itself — and `test_repl.py` still starts its turns and waits for idle by the
+    REPL's own names: those move here as a change touches them, never in one rewrite of the file."""
 
     def __init__(self, repl: Any) -> None:
         self.repl = repl
@@ -443,6 +500,69 @@ class Tty(io.StringIO):
         return True
 
 
+class ScriptedRepl(Repl):
+    """The REPL with its prompt scripted: `_prompt()` answers from `script` and exits when it is spent, and the
+    tests read printed rows (`out`, an `io.StringIO()`). In conftest since 2026-12-11: it lived in `test_repl.py`,
+    and three modules imported it from a test module."""
+
+    def __init__(self, *args, script: list[str], scroll: str = "terminal", collapse: bool = False, **kw) -> None:
+        # the scripted tests read printed rows (`out`): they run the terminal's scroll unless a test
+        # says `scroll="metro"` (the default) and reads the conversation window instead — and a finished
+        # turn keeps its tool rows unless a test says `collapse=True` (the live default folds them)
+        if args and isinstance(args[0], Config):
+            args = (replace(args[0], scroll=scroll, collapse_tools=collapse), *args[1:])
+        super().__init__(*args, **kw)
+        self._script = list(script)
+        self.serialize_prompts = True
+        self.prompts = 0
+
+    async def _prompt(self) -> str | None:
+        self.prompts += 1
+        if not self._script:
+            import metro.repl as repl_mod
+
+            raise repl_mod._ExitSignal
+        return self._script.pop(0)
+
+
+class FakeMCP:
+    """Stands in for MCPManager: counts connects, registers one tool, records closes. The manager's face a
+    scripted REPL needs; `PromptMCP` is this with a prompt (until 2026-12-11 that re-declared these seven)."""
+
+    def __init__(self) -> None:
+        self.connected = False
+        self.connects = 0
+        self.closes = 0
+        self.status: dict = {}
+        self.dead: list[str] = []  # as the real manager: the servers whose transport died
+        self.has_resources = False  # as the real manager: whether the resource tools are registered
+        self.resources: dict = {}
+
+    async def connect_all(self):
+        self.connected = True
+        self.connects += 1
+        return []
+
+    async def aclose(self) -> None:
+        self.closes += 1
+        self.connected = False
+
+    def summary(self) -> list[str]:
+        return ["fake: ok · 0 tool(s)"]
+
+    def report(self) -> list[str]:
+        return self.summary()
+
+    def all_prompts(self) -> list:
+        return []
+
+    def find_prompt(self, server: str, name: str):
+        return None
+
+    def by_command(self, name: str) -> list:
+        return []
+
+
 class Policy:
     """What the loop reads of a permission policy (`permissions.PermissionPolicy` without the
     rules): `decide`, the `decide_async` the loop calls, and the classifier slot `auto`."""
@@ -456,7 +576,7 @@ class Policy:
         return self.decide(call, tool, ctx)
 
 
-class PromptMCP:
+class PromptMCP(FakeMCP):
     """Stands in for MCPManager with one prompt, `echo:greet` (`name` required, `punctuation` not): what
     `/echo:greet world` — or Telegram's `/echo_greet world` — asks, answered as the echo fixture answers
     `MCPManager.get_prompt` — or `reply`, given: that answer every time. `down`: a server that did not
@@ -465,21 +585,14 @@ class PromptMCP:
     def __init__(self, reply: object | None = None, *, down: bool = False) -> None:
         from metro.mcp_client import McpPrompt, ServerStatus
 
+        super().__init__()
         self.reply = reply
         self.connected = not down
-        self.has_resources = False
-        self.resources: dict = {}
         self.unavailable: dict = {}
         self.greet = McpPrompt("echo", "greet", "Greet someone by name.", [("name", True), ("punctuation", False)])
         self.prompts = {"echo": [self.greet]} if not down else {}
         self.status = {"echo": ServerStatus("echo", "failed", error="boom") if down else ServerStatus("echo", "ok")}
         self.asked: list[tuple[str, str, dict[str, str]]] = []
-
-    async def connect_all(self) -> list:
-        return []
-
-    async def aclose(self) -> None:
-        pass
 
     def summary(self) -> list[str]:
         return ["echo: ok · 0 tool(s)"]

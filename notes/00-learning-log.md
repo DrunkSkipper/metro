@@ -3882,6 +3882,76 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   block was built, and the read-back rewrote the first note to "26 chars omitted" — the provider test
   caught it; `RAW_LIMIT` leaves a bounded one under the threshold.
 
+## 2026-12-12 — the sweep over the suite, and "Fix all"
+- did: the report (`notes/reviews/tests-architecture-2026-12-11.md`: the map by script, four sub-agent
+  inventories, two experiments), then its findings. The product: `Repl._spawn_turn` kicks the inbox (the
+  park after an empty poll outlived a typed turn's start; the phone's tap on its ask waited up to a pulse).
+  The harness: `conftest.TEST_TIMEOUT_S` (a phase apiece, SIGALRM, a `Failed`, every thread's stack; tested
+  in a nested pytest over the suite's own conftest), `test_mcp.py`'s `echo_manager`, `isolated_dirs` strips
+  `TELEGRAM_MCP_URL`, `ScriptedRepl`/`FakeMCP` in conftest with `PromptMCP(FakeMCP)`, `pty_harness.py`
+  importable, the servers under `fixtures/servers/`, six windows → conditions and events.
+- learned: a survey's count is a lead too — `driver(repl)` was used at 25 sites, not 5 (the map's regex
+  missed `driver(repl).x(`), and the remedy changed. The fast set's tail was read one test at a time before
+  a mark was moved: the daemon floors an idle poll at a second (`max(1, …)`); three tests are about a real
+  bound. Repeating the fast set found a race the review had not: `test_an_inbox_parked…` flipped `running`
+  50 ms after a poll and assumed the park — red 2 of 6 rounds on the committed file, 0 of 6 with the kick.
+- broke: a blanket `replace_all` adopting the `ReplDriver` (165 lines) was the mass rewrite of
+  `test_repl.py` that the coding recommendations forbid — the note was read after the edit; put back the
+  same turn (`git restore` of the one file, the other edits re-applied). A docstring's closing `"""` lost
+  in an edit; a `beat` expectation left on the old pulse; a probe copied under `tests/` whose `parents[2]`
+  no longer named the repo; six rounds of the suite in one container filling `/dev/shm` (18 MB a round,
+  three kept, 64 MB). Each was caught by a check or a probe, none by a reader.
+- next: `ReplDriver` as those tests are touched; the pty scenarios' `with _Pty(…)` (1,100 lines re-indented
+  for no behaviour change — left); the two rich-rendered `241`s in `test_render.py` are rich's conversion,
+  not the theme's; CLAUDE.md still names `fixtures/_pty.py` (a snapshot).
+
+## 2026-12-12 (late) — the REPL's sweep, and "fix"
+- did: the report (`notes/reviews/repl-architecture-2026-12-12.md`: the class by script, the concerns' touch
+  matrix, the frame's cost, four sub-agent inventories, three probes), then R1–R4, R6, R7. `Repl._bind_runtime()`
+  from `__init__` and `_swap`; the watcher reads the loop per look, waits the turn out (`_wait_turn_over`), and
+  a swap sets the old loop's event; `_swap` and the exit say `last_task_rows`; `_stop_tasks` / `_gather_tasks`;
+  the chat's `_ensure_runtime` runs `session_start`; `status.retry_row` for the three front-ends.
+- learned: **a scripted probe reads less than the terminal does.** The sweep's probes showed the watcher dying
+  with an `AttributeError` and called it a lost row. The pty scenario for it, run against the old tree
+  (`git archive HEAD` into `/dev/shm`, the new harness and test copied in), showed what a user saw:
+  prompt_toolkit's own handler for an exception in the loop — "Unhandled exception in event loop … Press ENTER to
+  continue…" — and the screen blanked mid-turn. A fire-and-forget task's exception is not silent under
+  prompt_toolkit. A regression test is worth its cost once it has been seen red on the old code: there the
+  scenario fails at the turn's end, here it passes 4 of 4. And the first fix had a hole the second test found:
+  a watcher parked on the old loop's event stays parked through a swap — the swap must set that event.
+- broke: two placeholders written into the product (`if False else ()`, an empty `for`) — removed before any
+  run; a test's stand-in app whose `exit` never ended a prompt, so the watcher "ended" it 3,998 times in a
+  frame (the file's own `_PromptUp` was the right shape); a pty wait for `/help` on a second prompt that does
+  not show it, and a `settle=1.2` the cursor's blink never allows; each Bash call has its own `/dev/shm`, so a
+  tree extracted in one call is gone in the next.
+- next: R4's owner for a turn's closing facts; R5's extraction (the Telegram presence first); a pty scenario
+  for a `/clear` stopping a task (the row is asserted in-process only).
+
+## 2026-12-12 (night) — "go with r4 r5": `TurnFacts`, `RestartCarry`, and a measurement that said no
+- did: R4 — `types.TurnFacts`, the one reader of a run's closing facts (`see(ev)` → `failure`, `exit_code`,
+  `cue`), in the one-shot, the chat's `_turn`, the terminal's `_turn` and `/init`; `/compact` stays (its failure is
+  an exception's, not an event's). R5, partly — `metro/restart.py`: `RestartCarry.from_env` at a successor's start,
+  `to_env` at a restart's end, the seven names re-exported from `repl.py`; `Repl` keeps the names the tests read as
+  properties over the one object. R5's rest, not done — asked, the user's choice: stop.
+- learned: **a concern's cohesion is measured by data flow, never by name.** The sweep's touch matrix put the
+  Telegram presence first ("17 attributes, 18 outsiders, 11 reading one handle"); following every `self.x` and
+  `self.x.y` through the 24 methods: all 22 attributes shared with the class, 12 host methods called, and 23 host
+  methods reaching into 17 of theirs from 51 places. A `TelegramPresence` object would have been a move with every
+  dependency intact. The matrix grouped attributes *by pattern* and never looked at the reverse direction. Before an
+  extraction: close over (state read or written, methods called, outside methods that touch the state) and count the
+  seam — the one here was 63 edges. And **two loops that disagree on an order the loop never emits** are one
+  behaviour: the terminal and the chat resolved "cancelled, then an error" oppositely, and `run_turn` cannot
+  produce it — unifying them changed nothing, and the fact is worth writing down.
+- learned, small: a re-export for other modules is `from x import N as N` — under a plain `from … import` with
+  `# noqa: F401`, ruff's fixer removed the names and the twenty test sites that read `metro.repl.RESTART_*`
+  went red. And a class's names become properties with setters where the tests assign them (`restarted = True`,
+  `_tg_run = {}`): a test that sets an attribute outright is a use, not an impertinence. `partition(":")` makes
+  `":7"` a chat of `""` — the carry's parser refuses an empty key now (its test found it).
+- broke: nothing reached a run wrong. The extraction was begun on the matrix's word and stopped at the first
+  measurement, before a line moved.
+- next: a pty scenario for a `/clear` stopping a task; the narrow seam for the presence if a second presence
+  ever makes it worth an hour; the learning-log's "R5's extraction" line above is superseded by this entry.
+
 ## 2026-12-11 (late) — the field test, from the pt-ngfw session
 - did: five small ones that session asked for. `Glob` takes an absolute pattern (searched from where its
   literal head points; its matches come back absolute). `resolve_write`'s refusal names the roots. A

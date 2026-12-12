@@ -89,7 +89,8 @@ class Runtime:
     )  # the servers `/mcp off` switched off for this session: connected, their tools off the list
     _closed: bool = False  # aclose() ran: a second call is a no-op (a frontend's second finally, a test)
     _weighed: bool = False  # the `tool_weight` record is written once
-    last_task_rows: list[str] = field(default_factory=list)  # what `aclose` stopped: the frontends' rows on the way out
+    # what `aclose` stopped: the frontends' rows on the way out (the REPL's `_swap` and exit say them, 2026-12-12)
+    last_task_rows: list[str] = field(default_factory=list)
 
     async def connect_mcp(self) -> list[str]:
         """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""

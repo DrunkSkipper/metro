@@ -25,6 +25,15 @@ def alive(pid: int) -> bool:
     return True
 
 
+async def gone(pid: int, seconds: float = 5.0) -> bool:
+    """Dead and reaped by now — waited for, never slept for: a zombie answers `alive` until init collects it, and
+    under load that is not done inside a fixed 0.3 s (2026-12-11)."""
+    deadline = time.monotonic() + seconds
+    while alive(pid) and time.monotonic() < deadline:  # noqa: ASYNC110 — a poll on a process, not an event
+        await asyncio.sleep(0.02)
+    return not alive(pid)
+
+
 @pytest.fixture
 def ctx(tmp_path: Path) -> ToolContext:
     return ToolContext(root=tmp_path, write_roots=[tmp_path])
@@ -114,9 +123,8 @@ async def test_timeout_kills_the_process_group(tmp_path: Path) -> None:
     out = await Bash().run({"command": cmd, "timeout": 1}, ctx)
     assert time.monotonic() - t0 < 10
     assert "timeout after 1s" in out.content
-    await asyncio.sleep(0.3)
     child = int(pidfile.read_text().strip())
-    assert not alive(child), "background child survived the group kill"
+    assert await gone(child), "background child survived the group kill"
 
 
 async def test_cancellation_kills_the_group(tmp_path: Path) -> None:
@@ -131,8 +139,7 @@ async def test_cancellation_kills_the_group(tmp_path: Path) -> None:
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.sleep(0.3)
-    assert not alive(pid), "shell survived cancellation"
+    assert await gone(pid), "shell survived cancellation"
 
 
 async def test_env_inherits_path(ctx: ToolContext) -> None:
@@ -168,5 +175,4 @@ async def test_timeout_with_orphaned_background_child_does_not_hang(tmp_path: Pa
     assert time.monotonic() - t0 < 6
     assert "timeout after 1s" in out.content
     assert "started" in out.content  # what was read before the timeout outlives the kill
-    await asyncio.sleep(0.3)
-    assert not alive(int(marker.read_text().strip())), "orphan survived the group kill"
+    assert await gone(int(marker.read_text().strip())), "orphan survived the group kill"

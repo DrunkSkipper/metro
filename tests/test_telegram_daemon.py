@@ -407,12 +407,13 @@ async def test_poll_for_waits_for_this_session_and_leaves_the_others(tmp_path: P
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
     tg._touch(d.router, d.sessions, "A", "metro · a", "1")  # A: live, and chat 1's default
     d.router.push({"kind": "message"}, "1")  # routed to A, the default
-    assert [u.get("session") for u in await d.poll_for("B", 1)] == []  # B: nothing of B's, and not claimable — it is A's
-    assert len(await d.poll_for("A", 1)) == 1
-    assert await d.poll_for("A", 1) == []  # drained
+    assert [u.get("session") for u in await d.poll_for("B", 0.05)] == []  # B: nothing of B's, and not claimable — it is A's
+    assert len(await d.poll_for("A", 0.05)) == 1
+    assert await d.poll_for("A", 0.05) == []  # drained: an empty wait ends at its bound, whatever the bound
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow  # its last poll is an empty idle one: the daemon's one-second floor
 async def test_a_message_taken_before_a_restart_reaches_the_successor(tmp_path: Path) -> None:
     """End to end through the tool: the daemon hands "Why not max effort?" to client `old`, the REPL
     restarts before running it, the successor polls as `new` — and gets it; the reaction (a taking's
@@ -517,6 +518,7 @@ async def test_the_per_chat_command_lists_are_dropped_too(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow  # six idle polls, and the daemon floors an idle one at a second (server.py: `max(1, …)`)
 async def test_the_chat_s_menu_lists_the_default_session_s_prompts_and_follows_sessions(tmp_path: Path) -> None:
     """2026-12-09: an MCP prompt is `/server_prompt` in Telegram — typed in full it ran, and the `/` menu
     knew nothing of it. A session says its commands on every poll (`commands=`); the daemon sets the
@@ -738,6 +740,7 @@ async def test_a_menu_is_a_button_a_row_and_a_busy_heartbeat_takes_the_reply_to_
 
 
 @pytest.mark.asyncio
+@pytest.mark.slow  # a real bound measured on the clock: "it waits as long as it was asked"
 async def test_a_busy_heartbeat_waits_for_a_tap_and_returns_the_moment_one_is_queued(tmp_path: Path) -> None:
     """Until 2026-12-05 a heartbeat returned at once and the inbox slept a pulse (30 s) between them: a
     tap on the turn's own ask waited up to 30 s. `poll_seconds` bounds a wait for the tap now, woken by

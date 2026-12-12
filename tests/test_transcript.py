@@ -309,7 +309,7 @@ def test_markdown_rules_follow_the_theme() -> None:
     assert style["transcript.ok"] == theme.ok and style["transcript.error"] == theme.error  # the bullet's outcomes: the theme's roles
     # the rules are the theme's roles, whichever the palette: the tool class is `tool`, h3 the accent bold
     assert viewer_style(MONOKAI)["transcript.tool"] == MONOKAI.tool and MONOKAI.markdown_styles()["markdown.h3"] == f"bold {MONOKAI.accent}"
-    assert viewer_style(MONOKAI)["transcript.ok"] == MONOKAI.ok == "#a6e22e"  # green for a succeeded call, as the printed REPL's ●
+    assert viewer_style(MONOKAI)["transcript.ok"] == MONOKAI.ok  # green for a succeeded call, as the printed REPL's ●
     # `/` in the viewer (prompt_toolkit's top-level `search` / `incsearch` classes): a match is the
     # accent's ground with the theme's ink on it; under the cursor the same, reversed and bold
     searched = viewer_style(MONOKAI)

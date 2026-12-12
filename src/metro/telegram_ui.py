@@ -27,21 +27,20 @@ from metro.mcp_client import MCPManager, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
 from metro.recap import count_line
 from metro.session import SessionError, find_session, format_usage, list_sessions
-from metro.status import StatusModel, human_tokens, render_telegram
+from metro.status import StatusModel, human_tokens, render_telegram, retry_row
 from metro.telegram_api import TelegramError, code_span, read_chat_id, resolve_token
 from metro.telegram_mcp import CLOSED_NOTE
 from metro.text import display_tool_name
 from metro.types import (
     HookNotice,
     ImageBlock,
-    LoopError,
     ModeChanged,
     PermissionRequest,
     QuestionRequest,
     QuestionSpec,
     RetryScheduled,
     TextDelta,
-    TurnFinished,
+    TurnFacts,
 )
 
 PERMISSION_MODES = ("auto", "ask", "yolo", "read-only", "plan")
@@ -381,6 +380,10 @@ class TelegramFrontend:
             state.runtime.loop.on_activity = state.model.set_activity
             for note in await state.runtime.connect_mcp():
                 await self.bus.send(f"metro: {note}")
+            for note in (
+                await state.runtime.session_start()
+            ):  # the SessionStart hooks and the start's notes — as the terminal and the one-shot run them (2026-12-12: never here before)
+                await self.bus.send(f"metro: {note}")
             self._bind(state)
         return state.runtime
 
@@ -608,13 +611,12 @@ class TelegramFrontend:
         ticker = asyncio.create_task(self._ticker(state, status_id))
         pulse = asyncio.create_task(self._pulse_loop(state))  # busy for the daemon: typing in the chat, the TTL held
         pieces: list[str] = []
-        error: str | None = None
+        facts = TurnFacts()  # the ✗ line and the cancel, read once for every front-end (`types.TurnFacts`)
         try:
             async for ev in loop.run_turn(text, images=images or []):
                 model.observe(ev, chars=loop.streamed_chars)  # the counts every front-end keeps
-                if isinstance(ev, TurnFinished) and ev.cancelled:
-                    error = "cancelled"
-                elif isinstance(ev, TextDelta):
+                facts.see(ev)
+                if isinstance(ev, TextDelta):
                     pieces.append(ev.text)
                 elif isinstance(ev, PermissionRequest):
                     await self._lead(state, pieces)
@@ -624,10 +626,8 @@ class TelegramFrontend:
                     await self._question(state, ev)
                 elif isinstance(ev, ModeChanged):
                     state.mode = ev.mode  # a plan approved: the mode it was entered from is back
-                elif isinstance(ev, LoopError):
-                    error = ev.message
                 elif isinstance(ev, RetryScheduled):
-                    await self._swallow(lambda ev=ev: self.bus.send(f"⟳ retry {ev.attempt} in {ev.delay_s:.0f}s — {ev.reason}"))
+                    await self._swallow(lambda ev=ev: self.bus.send(retry_row(ev)))
                 elif isinstance(ev, HookNotice):
                     await self._swallow(lambda ev=ev: self.bus.send(f"⚠ {ev.text}"))
         finally:
@@ -636,6 +636,7 @@ class TelegramFrontend:
             model.end_turn()
             model.set_activity(None)
         answer = "".join(pieces).strip()
+        error = facts.failure
         if answer:
             await self._swallow(lambda: self.bus.send(answer))
         if error:
@@ -990,9 +991,12 @@ class TelegramInbox:
             self._poll.cancel()
 
     def kick(self) -> None:
-        """The REPL's turn task ended — the prompt is idle again: leave the parked idle wait, or the
-        heartbeat raced against this event, and poll as idle now. From the turn task's done callback:
-        by then `busy` is false (a kick from inside the turn would find it still true)."""
+        """A turn started or ended under the REPL: leave the parked idle wait and ask the loop again. A start
+        finds `busy` true and heartbeats at once — until 2026-12-11 only the end kicked, so a prompt typed while
+        the inbox sat in the park after an empty poll ran with no poll out for up to a pulse, and the tap on its
+        ask waited (a green test carried it: 30 s, then 0.3 s). An end, from the turn task's done callback (`busy`
+        is false by then), goes to the idle poll; a heartbeat in flight is raced against this event and its taps
+        handed over when it returns."""
         self._wake.set()
 
     async def _run(self) -> None:

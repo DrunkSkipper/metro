@@ -1,25 +1,20 @@
 """The real prompt_toolkit + patch_stdout path in a pty with an emulated terminal.
 
-`tests/fixtures/_pty.py` runs the REPL as a child process (ScriptedRepl writes to StringIO and
+`tests/pty_harness.py` runs the REPL as a child process (ScriptedRepl writes to StringIO and
 overrides `_prompt`, so it never exercises the terminal); the parent answers the cursor-position
 queries, so the bottom-pinned layout appears at once.
 """
 
 from __future__ import annotations
 
-import importlib.util
 import re
-import sys
-from pathlib import Path
-from types import ModuleType
 from typing import Any
 
+import pty_harness  # the tests' own module, beside conftest; until 2026-12-11 it was fixtures/_pty.py, loaded by path
 import pytest
 
 from metro import __version__
 from metro.theme import MONOKAI
-
-FIXTURE = Path(__file__).parent / "fixtures" / "_pty.py"
 
 
 def _hex(role: str) -> str:
@@ -29,18 +24,9 @@ def _hex(role: str) -> str:
     return role.lstrip("#")
 
 
-def _fixture() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("metro_pty_fixture", FIXTURE)
-    mod = importlib.util.module_from_spec(spec)
-    assert spec.loader is not None
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
 @pytest.mark.slow
 def test_prompt_sits_at_the_bottom_with_rules_and_finished_bullets_recoloured() -> None:
-    screen, shots = _fixture().run_repl(80, 20)  # tall enough to keep both bullets on screen, over the turn's recap rows
+    screen, shots = pty_harness.run_repl(80, 20)  # tall enough to keep both bullets on screen, over the turn's recap rows
     rows = [r.rstrip() for r in screen.display]
     # the block is the last five rows: rule / input / rule / toolbar / hint row; output above
     y = next(i for i, r in enumerate(rows) if r.startswith("›"))  # noqa: RUF001
@@ -92,7 +78,7 @@ def test_the_question_menu_is_rows_above_the_line_and_the_line_its_answer_field(
     nothing typed skips; `0` + Enter takes `Type something` and a digit goes to the line; a `/btw` on
     the line is a command still — and its answer's box waits for the question to be answered (a modal over
     the menu would swallow its keys). Each result sits under its call, under the options it chose between."""
-    shots: dict[str, Any] = _fixture().run_question(90, 22)
+    shots: dict[str, Any] = pty_harness.run_question(90, 22)
 
     def rows(shot: Any) -> list[str]:
         return [r.rstrip() for r in shot.display]
@@ -150,7 +136,7 @@ def test_esc_is_normal_mode_at_once_and_esc_enter_accepts() -> None:
     half-second `ttimeoutlen` before it is the Esc key at all. Both timers are Vim's and set low
     (`layout.KEY_FLUSH_TIMEOUT`, `KEY_PREFIX_TIMEOUT`); the fixture takes `escape` inside 0.4 s,
     which neither default meets."""
-    r: dict[str, Any] = _fixture().run_escape(80, 10)
+    r: dict[str, Any] = pty_harness.run_escape(80, 10)
 
     def rule(shot: Any) -> str:
         return next(row for row in shot.display if row.startswith("─ -- "))
@@ -167,7 +153,7 @@ def test_the_shell_page_scrolls_into_the_scrollback_at_start() -> None:
     """The start's clear is soft: the page the shell left (a prompt row on the screen before metro
     wrote anything) is in the scrollback afterwards — the terminal's own reaction to the bytes,
     on a HistoryScreen. A `\x1b[2J` in its place would erase the page and leave the history empty."""
-    r: dict[str, Any] = _fixture().run_fresh_page(80, 10)
+    r: dict[str, Any] = pty_harness.run_fresh_page(80, 10)
     assert any("$ ls" in row for row in r["scrolled"]), r["scrolled"]
     assert "/help" in "\n".join(r["shots"]["startup"].display) and r["code"] == 0
 
@@ -177,7 +163,7 @@ def test_ctrl_t_effort_slider_is_a_popup_over_the_input_block() -> None:
     """The real key path: Ctrl-T floats the box over the input block's bottom rows (input, lower
     rule, toolbar, hint row — blank flanks, nothing else moves), → moves the knob, Esc closes it
     with the level untouched, Ctrl-T + ← + Enter sets the pick."""
-    shots: dict[str, Any] = _fixture().run_slider(80, 14)
+    shots: dict[str, Any] = pty_harness.run_slider(80, 14)
 
     def popup_rows(shot: Any) -> list[int]:
         """The box's screen rows; it is centred, so its lines start with padding."""
@@ -238,7 +224,7 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
     def toolbar(shot: Any) -> str | None:
         return next((r for r in rows(shot) if r.startswith("✻")), None)
 
-    shots: dict[str, Any] = _fixture().run_completion(80, 14)  # the recap's two rows sit under the usage line
+    shots: dict[str, Any] = pty_harness.run_completion(80, 14)  # the recap's two rows sit under the usage line
     y = input_y(shots["turn"])
     assert y == len(rows(shots["turn"])) - 4  # rule / input / rule / toolbar / hint row
     window = rows(shots["turn"])[: y - 1]
@@ -318,7 +304,7 @@ def test_ctrl_o_viewer_renders_markdown_in_colour() -> None:
     cyan name, the answer with bold `good` and the code block — each once (the live copy goes
     once the message is in the list); `gg` shows the top, q returns to the prompt. The footer is
     two rows: the title with the quit hint, then the vim keys."""
-    shots: dict[str, Any] = _fixture().run_transcript(80, 18)  # the whole turn with its blank lines
+    shots: dict[str, Any] = pty_harness.run_transcript(80, 18)  # the whole turn with its blank lines
 
     def rows(shot: Any) -> list[str]:
         return [r.rstrip() for r in shot.display]
@@ -357,7 +343,7 @@ def test_transcript_viewer_moves_with_vim_keys() -> None:
     cursor's line (the view from line 2, the cursor on row 5); `{` the blank line above (row 2); `G` the
     end, at its first non-blank; `10G` line ten by count — `⎿ ok`, the top row of the view that keeps the
     end in sight; q leaves."""
-    shots: dict[str, Any] = _fixture().run_vim_keys(80, 12)
+    shots: dict[str, Any] = pty_harness.run_vim_keys(80, 12)
 
     def rows(shot: Any) -> list[str]:
         return [r.rstrip() for r in shot.display]
@@ -394,7 +380,7 @@ def test_the_viewer_searches_with_slash_as_in_vim() -> None:
     under the cursor reversed and bold; `G` the end, `n` wraps back to the match; a `q` typed into a
     pattern is a letter (the motions are off while one is typed) and a pattern nothing matches moves
     nothing; Esc leaves the search with the cursor where `/` was typed, the viewer still open."""
-    shots: dict[str, Any] = _fixture().run_search(80, 12)
+    shots: dict[str, Any] = pty_harness.run_search(80, 12)
 
     def rows(shot: Any) -> list[str]:
         return [r.rstrip() for r in shot.display]
@@ -443,7 +429,7 @@ def test_the_wheel_is_the_terminals_and_the_viewers_once_open() -> None:
     9-19 at the end, then 6-16, then 3-13 — the turn's usage line and its recap stand under the answer
     in the viewer now, 2026-12-07), a notch down brings the answer's code back, one more the end, and
     one more, already at the end, closes it (the prompt's hint row is back)."""
-    r: dict[str, Any] = _fixture().run_wheel(80, 12)
+    r: dict[str, Any] = pty_harness.run_wheel(80, 12)
     assert r["mouse_asked"]  # the viewer's ask, seen once it opened — the prompt's frames never did
     shots = r["shots"]
 
@@ -498,7 +484,7 @@ def test_under_scroll_metro_the_conversation_is_a_window_and_metro_scrolls_it() 
     the footer, notches down past the end follow again; Ctrl-O still has the thinking. One scenario a test:
     the resume and the restart beside it were this function's too — 18 s under load, and so `make
     check`'s floor (2026-12-07)."""
-    r: dict[str, Any] = _fixture().run_metro(80, 14)  # a 9-row window: three lines of scroll room past a notch, over the recap
+    r: dict[str, Any] = pty_harness.run_metro(80, 14)  # a 9-row window: three lines of scroll room past a notch, over the recap
     assert r["mouse_asked"] and not any(row.strip() for row in r["scrolled_rows"])
 
     turn = _rows(r["shots"]["turn"])
@@ -530,7 +516,7 @@ def test_trust_loads_the_project_s_config_and_keeps_the_turn_on_screen() -> None
     conversation left the screen (the user: "trust command should not clear the session"). Its own rows
     stand under the turn: the echoed command, what was loaded (the settings file's hooks, the check); the
     startup's "not trusted" note is gone, and a second `/trust` says `already trusted`."""
-    shots = _fixture().run_metro_trust(80, 18)
+    shots = pty_harness.run_metro_trust(80, 18)
     turn, trusted, again = (_rows(shots[name]) for name in ("turn", "trusted", "again"))
 
     def block(rows: list[str]) -> list[str]:
@@ -553,7 +539,7 @@ def test_init_reads_writes_at_once_and_shows_its_draft_in_a_half_screen_box() ->
     user, 2026-12-11: no confirm menu) and the draft opens in the `/btw` box, as tall as the block reserved
     for it: on 40 rows the frame spans 19 — until that day a float could not leave the block, and every box
     was cut to its five rows (measured; the user: "it is 3 lines box")."""
-    shots, written = _fixture().run_init(80, 40)
+    shots, written = pty_harness.run_init(80, 40)
     read, box, said = (" ".join(_rows(shots[name])) for name in ("read", "box", "written"))
     assert "● Read (README.md)" in read and "⎿ 1  # work" in read and "●●" not in read  # the reader's step
     assert " btw " in box and "A project with one command" in box  # the whole draft, in its box
@@ -567,7 +553,7 @@ def test_a_folder_new_to_metro_is_offered_init_and_trust_on_its_first_prompt() -
     first prompt (the user, 2026-12-10: "add prompt to init & trust folder, if run from new project"). Enter
     takes `Init + trust`: `/trust`'s marker, `/init`'s read, the file written at once (2026-12-11) and its draft
     in the `/btw` box. Every other scenario starts in a fresh folder too, with the offer off."""
-    shots, written, trusted = _fixture().run_offer(80, 24)
+    shots, written, trusted = pty_harness.run_offer(80, 24)
     menu, box, said = (" ".join(_rows(shots[name])) for name in ("menu", "box", "written"))
     assert "new to metro" in menu and "Init + trust" in menu and "Trust only" in menu and "Not now" in menu
     assert trusted and " btw " in box and "A project with one command" in box  # `/trust` wrote its marker; `/init` wrote the file
@@ -580,7 +566,7 @@ def test_a_finished_turn_folds_its_tool_rows_into_one_line() -> None:
     result are in the window; when the answer lands the turn's tool rows fold (the user, 2026-12-11: "after
     the answer is complete, collapse all tool outputs in repl to single line with files read, tools used")
     and the count row under the usage line says what they were."""
-    shots = _fixture().run_collapse(80, 22)
+    shots = pty_harness.run_collapse(80, 22)
     live, folded = (" ".join(_rows(shots[name])) for name in ("live", "folded"))
     assert "● Bash (sleep 0.6)" in live  # the rows are live while the turn runs
     assert "2 tool calls · Bash 1 · Read 1 (README.md)" in folded and "done here" in folded  # the answer, its one line
@@ -593,11 +579,24 @@ def test_a_background_task_answers_at_once_and_its_end_is_a_row() -> None:
     `started task 1`, the turn's answer lands while the task still runs, and when the task ends — after the
     turn — its notice is a kept row (`⏹ background ✓ task 1 · exit 0`), never a turn of its own (the design:
     `notes/reviews/background-tasks-2026-12-11.md`)."""
-    shots = _fixture().run_task(80, 24)
+    shots = pty_harness.run_task(80, 24)
     started, answer, row = (" ".join(_rows(shots[name])) for name in ("started", "answer", "row"))
     assert "started task 1 · sleep 2; echo built" in started  # the call's result: at once, not after 2 s
     assert "⏳ task 1 · running" in answer and "runs in the background" in answer  # Task(list) read it running
     assert "background ✓ task 1 · exit 0" in row  # ended after the turn: a row between prompts
+
+
+@pytest.mark.slow
+def test_a_task_ending_under_a_later_turn_keeps_the_next_end_a_row_of_its_own() -> None:
+    """A background task that ends under a later turn (`child(mode="task-under-turn")`): its notice rides the
+    turn's tool results, and the notice watcher — which ends an idle prompt so a task's end is a row at once —
+    lives on. Until 2026-12-12 it died on such a notice (`self._idle`, never defined), and every later end
+    waited for the next typed prompt: the third turn's task would have ended in silence."""
+    shots = pty_harness.run_task_under_turn(80, 24)
+    first, second, row = (" ".join(_rows(shots[name])) for name in ("first", "second", "row"))
+    assert "started task 1" in first and "First task started." in first
+    assert "The slow call is over." in second  # the second turn ended: the first task's end was carried by its results
+    assert "background ✓ task 2" in row  # ended at the idle prompt, after the watcher saw a notice under a turn
 
 
 @pytest.mark.slow
@@ -607,7 +606,7 @@ def test_an_ask_arriving_under_the_btw_box_closes_it_and_y_answers() -> None:
     matches — so until 2026-12-09 it ate the `y`/`n`/`a` and the turn stalled until it was closed (the
     `/btw` sweep, A1). Now the ask closes it: the question row shows with no frame over the block, and
     `y` answers (`done`)."""
-    shots = _fixture().run_btw_ask(80, 18)
+    shots = pty_harness.run_btw_ask(80, 18)
 
     def frame(shot: Any) -> list[str]:
         return [r.strip() for r in _rows(shot) if r.strip().startswith(("╭─", "│", "╰"))]
@@ -625,7 +624,7 @@ def test_ctrl_g_is_the_telegram_mirror_s_key() -> None:
     """Ctrl-G is `/tg`'s key (Ctrl-T stays the effort slider's; the user's choice, 2026-12-08), over the real
     key path, vim mode included. In the suite's world of no daemon the row says there is no inbox to mirror
     into — and the footer, which names the switch only with an inbox, keeps its keys as they were."""
-    rows = _rows(_fixture().run_metro_tg()["said"])
+    rows = _rows(pty_harness.run_metro_tg()["said"])
     assert any("tg: no Telegram inbox in this session" in row for row in rows)
     footer = next(row for row in rows if "Shift+Tab cycles · Ctrl-O transcript" in row)  # the hint row
     assert "Ctrl-G" not in footer  # no inbox: the switch is not named there
@@ -635,7 +634,7 @@ def test_ctrl_g_is_the_telegram_mirror_s_key() -> None:
 def test_under_scroll_metro_resume_shows_the_loaded_transcript_the_same_way() -> None:
     """`--resume` under `scroll = metro`: the loaded transcript is the conversation window's — nothing
     replayed into the terminal's scrollback, the model never asked."""
-    resumed: dict[str, Any] = _fixture().run_metro_resume(
+    resumed: dict[str, Any] = pty_harness.run_metro_resume(
         80, 21
     )  # the transcript, its recap (three rows), the resumed line after it, the block
     rows_ = _rows(resumed["shots"]["resumed"])
@@ -646,7 +645,7 @@ def test_under_scroll_metro_resume_shows_the_loaded_transcript_the_same_way() ->
 def test_under_scroll_metro_a_restart_s_successor_shows_the_transcript_and_the_restarted_line() -> None:
     """A restart under the default: the successor is a fresh screen whose window has the transcript, the
     `restarted` note under it, nothing in the scrollback."""
-    restarted: dict[str, Any] = _fixture().run_metro_restart(
+    restarted: dict[str, Any] = pty_harness.run_metro_restart(
         80, 18
     )  # the echo, the call, its result, the answer, the usage line, the recap's three rows, the line
     assert not any(row.strip() for row in restarted["scrolled_rows"])
@@ -672,7 +671,7 @@ def test_prompts_typed_while_a_restart_is_under_way_run_in_the_successor() -> No
     with Enter kept an Enter (`Repl._hold_terminal`), and the successor's first prompt reads them — each
     a turn of its own. Without the hold, cooked mode turned Enter into a newline and they sat in the
     successor's line as one unsubmitted draft (`run_restart_typed`; the README item of 12-05)."""
-    r: dict[str, Any] = _fixture().run_restart_typed(80, 40)
+    r: dict[str, Any] = pty_harness.run_restart_typed(80, 40)
     rows_ = _rows(r["shots"]["carried"])
     joined = "\n".join(rows_)
     assert "> first after" in rows_ and "> second after" in rows_
@@ -689,7 +688,7 @@ def test_under_scroll_metro_the_usage_line_reaches_a_window_redrawn_under_a_stop
     while it runs, the turn still open and its closing usage line withheld from that frame. The line
     still reaches the window when the turn ends (the viewer's sweep, A1: until 2026-12-07 the memo key
     did not say `running`, and no usage line showed after a turn on the machine)."""
-    r: dict[str, Any] = _fixture().run_metro_stop_hook(80, 14)
+    r: dict[str, Any] = pty_harness.run_metro_stop_hook(80, 14)
     rows_ = _rows(r["shots"]["settled"])
     assert any(row.startswith("in ") for row in rows_)  # the usage line, after the hook, the prompt back
     assert any("⏵ yolo mode" in row for row in rows_)
@@ -702,7 +701,7 @@ def test_under_scroll_metro_a_streaming_thought_reaches_neither_the_block_nor_th
     the activity row is the block's, `All good.` the window's once the message lands. The user's
     report of `✻` thought rows in the window was a REPL still on the tree before the tail's removal
     (a deferred restart); this pins the current tree. The thought is Ctrl-O's."""
-    r: dict[str, Any] = _fixture().run_thinking(80, 12)
+    r: dict[str, Any] = pty_harness.run_thinking(80, 12)
     mid = [row.rstrip() for row in r["shots"]["mid"].display]
     done = [row.rstrip() for row in r["shots"]["done"].display]
     assert r["code"] == 0
@@ -719,7 +718,7 @@ def test_under_scroll_metro_the_exit_prints_the_conversation_into_the_scrollback
     ground, no raw escape as text), the `resume:` line is last, and the screen's last rows are the
     transcript's — not the window's stale frame beside a copy. The exit frames are fed to the screen
     by this scenario; `close` drains them for the others."""
-    r: dict[str, Any] = _fixture().run_metro_exit(80, 12)
+    r: dict[str, Any] = pty_harness.run_metro_exit(80, 12)
     scrolled = [row.rstrip() for row in r["scrolled"]]
     every = "\n".join([*scrolled, *r["shots"]["exit"].display])
     assert r["code"] == 0 and "?[38;2;" not in every and "?[48;2;" not in every  # the escapes were real, not text
@@ -749,7 +748,7 @@ def test_resume_draws_the_transcript_into_the_scrollback() -> None:
     drew it — the `> ` prompt, `● Bash (echo ok)` green at once, `⎿ ok` with its duration row, the
     answer with its code block, the usage line — and not the thinking (Ctrl-O has it: `viewer`). The
     fake provider's only line is "never asked": the resume asked nothing."""
-    shots: dict[str, Any] = _fixture().run_resume(80, 24)["shots"]
+    shots: dict[str, Any] = pty_harness.run_resume(80, 24)["shots"]
     screen = shots["replayed"]
     rows = [r.rstrip() for r in screen.display]
     y = next(i for i, r in enumerate(rows) if r == "> run the command")
@@ -769,7 +768,7 @@ def test_a_turn_that_changed_the_sources_restarts_the_repl_keeping_the_session()
     `os.execve`s itself away, and the successor keeps the predecessor's screen — nothing is cleared
     or redrawn, the turn's rows are the context — and says `restarted metro <version> · session …` under
     the note: the prompt is in the scrollback never and on screen once; `/exit` leaves it."""
-    r: dict[str, Any] = _fixture().run_restart(80, 24)
+    r: dict[str, Any] = pty_harness.run_restart(80, 24)
     every = "\n".join([*r["scrolled"], *r["shots"]["restarted"].display])
     assert "restarting metro (the sources changed) · session" in every and "done" in every
     rows = [row.rstrip() for row in r["shots"]["restarted"].display]
@@ -786,7 +785,7 @@ def test_a_prompt_typed_during_a_turn_joins_it() -> None:
     """The real key path: Enter on a plain prompt during a turn echoes it at once with
     "(joins the running turn)" — nothing is queued, the toolbar does not count it — and the
     model's answer after the call is the turn's own, with the addition."""
-    shots: dict[str, Any] = _fixture().run_inject(80, 14)
+    shots: dict[str, Any] = pty_harness.run_inject(80, 14)
 
     def rows(shot: Any) -> list[str]:
         return [r.rstrip() for r in shot.display]
@@ -813,7 +812,7 @@ def test_a_multiline_prompt_typed_during_a_turn_is_echoed_as_rows() -> None:
     Ctrl-J during a turn was echoed as one pending row, `> got another^Jsecond line`: the newline
     reached prompt_toolkit as a control character inside a row. Now `> ` on the first line and the
     rest indented under it, the note on the last row (the input line and the message list were right)."""
-    shots: dict[str, Any] = _fixture().run_inject_multiline(80, 16)
+    shots: dict[str, Any] = pty_harness.run_inject_multiline(80, 16)
     joined = [r.rstrip() for r in shots["joined"].display]
     echo = next(i for i, r in enumerate(joined) if r.startswith("> got another"))
     assert joined[echo] == "> got another" and joined[echo + 1] == "  second line  (joins the running turn)"
@@ -831,7 +830,7 @@ def test_btw_during_a_turn_goes_out_beside_it() -> None:
     the conversation never moved), `j` on a one-row answer changes nothing, Esc closes it
     (`closed`), the question's `> ` row and its usage line kept in sequence, and the turn's calls
     and answer are intact around it (`done`)."""
-    shots: dict[str, Any] = _fixture().run_btw(80, 26)
+    shots: dict[str, Any] = pty_harness.run_btw(80, 26)
 
     def rows(shot: Any) -> list[str]:
         return [r.rstrip() for r in shot.display]
@@ -863,7 +862,7 @@ def test_ctrl_c_clears_the_line_and_warns_before_it_quits() -> None:
     """The real key path: Ctrl-C with text clears it (metro stays); the Ctrl-C right after, the
     usual double tap, finds an empty prompt and must only warn; the third press quits with 0.
     It used to quit on the second press without a word."""
-    r: dict[str, Any] = _fixture().run_ctrl_c(80, 10)
+    r: dict[str, Any] = pty_harness.run_ctrl_c(80, 10)
     typed = "\n".join(r["shots"]["typed"].display)
     assert "half a prompt" in typed and "/help" in typed
     cleared = "\n".join(r["shots"]["cleared"].display)
@@ -876,7 +875,7 @@ def test_ctrl_c_clears_the_line_and_warns_before_it_quits() -> None:
 def test_ctrl_d_warns_before_it_quits() -> None:
     """The real key path: one Ctrl-D on the empty prompt prints the warning and the prompt stays;
     the second press within the window exits with 0."""
-    r: dict[str, Any] = _fixture().run_ctrl_d(80, 10)
+    r: dict[str, Any] = pty_harness.run_ctrl_d(80, 10)
     warned = [row.rstrip() for row in r["shots"]["warned"].display]
     assert "press Ctrl-D again to quit" in warned and "›" in warned  # noqa: RUF001 — the prompt stays
     assert r["code"] == 0
@@ -887,7 +886,7 @@ def test_ctrl_o_while_a_turn_runs_shows_it_live_and_keeps_the_repl_clean() -> No
     """Ctrl-O during a turn: the viewer opens on the call in flight, the answer appears in it
     live when the turn ends, and the rows the REPL wrote meanwhile reach the screen only after
     q — the answer once, nothing of the viewer left on the prompt's screen."""
-    shots = _fixture().run_live_transcript(80, 16)
+    shots = pty_harness.run_live_transcript(80, 16)
     opened = "\n".join(shots["open"].display)
     assert "sleep 4" in opened and "late" not in opened  # the call in flight, no answer yet
     live = "\n".join(shots["live"].display)
@@ -905,7 +904,7 @@ def test_ctrl_o_while_a_turn_runs_follows_it_on_a_transcript_taller_than_the_vie
     """The same, on a transcript already taller than the viewer — every real session: the viewer is at
     the end with a non-zero offset, and still follows the answer as it lands. Until 2026-12-07 it read
     "at the end" off that offset and never followed (the viewer's architecture sweep, A10)."""
-    shots = _fixture().run_live_transcript_tall(80, 16)
+    shots = pty_harness.run_live_transcript_tall(80, 16)
     opened = "\n".join(shots["open"].display)
     assert "sleep 4" in opened and "late" not in opened and "> run the command" not in opened  # scrolled: taller than the viewer
     live = "\n".join(shots["live"].display)
@@ -917,7 +916,7 @@ def test_ctrl_o_closes_when_the_turn_behind_it_asks_a_question() -> None:
     """Ctrl-O during a turn, and the turn asks: the viewer closes on its own and the question's menu is in
     the prompt block; the answer goes on and the turn ends. Until 2026-12-07 the viewer stayed open and
     the turn waited on a question nobody could see (the viewer's sweep, A3; the user's choice)."""
-    shots = _fixture().run_question_behind_viewer(80, 16)
+    shots = pty_harness.run_question_behind_viewer(80, 16)
     assert "closes" in "\n".join(shots["open"].display)  # the viewer was up on the call in flight
     asked = [str(row) for row in shots["asked"].display]
     assert any("Which design?" in row for row in asked) and not any("closes" in row for row in asked)
@@ -930,7 +929,7 @@ def test_the_window_scrolls_over_wrapped_rows_and_follows_again() -> None:
     """Rows that wrap cost two and three screen rows: the wheel still lands where it says — six notches
     up reach the banner, ten down follow again with the usage line in view — `Scroll`'s notch and
     at-end counted in rows over the last render (until 2026-12-07 in lines)."""
-    shots = _fixture().run_wide_scroll(80, 14)
+    shots = pty_harness.run_wide_scroll(80, 14)
     assert any(row.startswith(f"metro {__version__}") for row in shots["scrolled"].display)
     assert "scrolled · q to follow" not in "\n".join(str(row) for row in shots["followed"].display)
 
@@ -947,7 +946,7 @@ def test_the_shell_input_line_is_pink() -> None:
         y = next(i for i, r in enumerate(shot.display) if r.startswith("›"))  # noqa: RUF001
         return shot.buffer[y]
 
-    shots = _fixture().run_shell_pink(60, 10)
+    shots = pty_harness.run_shell_pink(60, 10)
     plain = input_cells(shots["plain"])
     assert "".join(c.data for c in plain.values()).startswith("› echo hi")  # noqa: RUF001 — the prompt glyph
     assert {plain[i].fg for i in range(9)} == {_hex(MONOKAI.fg)}  # the theme's text colour
@@ -970,7 +969,7 @@ def test_down_opens_the_agents_menu_and_up_on_the_top_row_closes_it() -> None:
     def rows(shot: Any) -> list[str]:
         return [r.rstrip() for r in shot.display]
 
-    shots = _fixture().run_agents_keys(80, 12)
+    shots = pty_harness.run_agents_keys(80, 12)
     flight = rows(shots["flight"])
     y = next(i for i, r in enumerate(flight) if "manage" in r)  # the bar, under the hint row
     assert "▸ 1 hold the line" in flight[y] and "↓ or Ctrl-A manage" in flight[y] and "sub-agents ·" not in "\n".join(flight)

@@ -745,6 +745,50 @@ class AskResult:
         return "cancelled" if self.cancelled else None
 
 
+CANCELLED_EXIT = 130  # a Ctrl-C'd turn: the shell's own code for a process killed by SIGINT
+
+
+@dataclass(slots=True)
+class TurnFacts:
+    """What a run of the loop's events says at its end — read here, once, for every front-end (2026-12-12,
+    the REPL's architecture sweep R4: five loops kept these by hand and drifted). `see(ev)` takes each event
+    as it comes; at the end `failure` is the ✗ line (`None` when the run ended well), `exit_code` the process's
+    (0, 1 on a `LoopError`, `CANCELLED_EXIT` on a cancelled turn), and `cue` the sound a terminal owes at the
+    turn's end — `"error"` over all, a cancelled turn none (the user's own doing). What each front-end does
+    with them stays its own: the box, the chat, the exit."""
+
+    error: str | None = None
+    cancelled: bool = False
+    errored: bool = False
+
+    def see(self, ev: UIEvent) -> None:
+        if isinstance(ev, LoopError):
+            self.error = ev.message
+            self.errored = True
+        elif isinstance(ev, TurnFinished):
+            self.cancelled = ev.cancelled
+
+    @property
+    def failure(self) -> str | None:
+        """The ✗ line: the loop's error, or `cancelled` when a stop cut the turn — as `AskResult.failure`."""
+        if self.error is not None:
+            return self.error
+        return "cancelled" if self.cancelled else None
+
+    @property
+    def exit_code(self) -> int:
+        if self.cancelled:
+            return CANCELLED_EXIT
+        return 1 if self.errored else 0
+
+    @property
+    def cue(self) -> str | None:
+        """The sound owed at the turn's end: an error's over a turn's, a cancelled turn none."""
+        if self.cancelled:
+            return None
+        return "error" if self.errored else "turn_end"
+
+
 @dataclass(slots=True)
 class HookNotice:
     """A lifecycle hook's non-blocking trouble (a timeout, a crash, a malformed entry): said

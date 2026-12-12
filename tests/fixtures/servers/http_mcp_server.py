@@ -1,6 +1,6 @@
 """A streamable-HTTP MCP server for tests: `whoami` echoes the Authorization header, `add` is read-only.
 
-    python tests/fixtures/http_mcp_server.py            # prints the port it listens on, then serves
+    python tests/fixtures/servers/http_mcp_server.py  # prints the port it listens on, then serves
 
 Run as a subprocess by `test_mcp.py`: the port is read from its first stdout line, the server stays
 up until the test kills it. 127.0.0.1 only; no keys.

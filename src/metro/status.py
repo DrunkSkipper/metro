@@ -22,6 +22,7 @@ from metro.types import (
     CompactionProgress,
     ModeChanged,
     ProgressUpdate,
+    RetryScheduled,
     StepUsage,
     TurnFinished,
     TurnStep,
@@ -54,6 +55,12 @@ def human_tokens(n: int) -> str:
     if n >= 1000:
         return f"{n / 1000:.1f}k"
     return str(n)
+
+
+def retry_row(ev: RetryScheduled) -> str:
+    """The retry's one row, for every front-end (2026-12-12: the terminal printed `1.5s`, the chat `2s`, a side
+    answer `btw: retry …` — three copies of one fact)."""
+    return f"⟳ retry {ev.attempt} in {ev.delay_s:.1f}s — {ev.reason}"
 
 
 def compacted_row(before: int, after: int) -> str:

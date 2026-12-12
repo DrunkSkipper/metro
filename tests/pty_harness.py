@@ -1,22 +1,23 @@
 """Run the REPL in a pseudo-terminal against a scripted provider and dump the emulated screen.
 
-    uv run python tests/fixtures/_pty.py [WIDTH HEIGHT]        # 80x10 by default
-    uv run python tests/fixtures/_pty.py --slider [WIDTH HEIGHT]  # the Ctrl-T effort popup (80x14)
-    uv run python tests/fixtures/_pty.py --completion [WIDTH HEIGHT]  # the /command popup (80x10)
-    uv run python tests/fixtures/_pty.py --transcript [WIDTH HEIGHT]  # Ctrl-O viewer (80x18)
-    uv run python tests/fixtures/_pty.py --transcript-keys [WIDTH HEIGHT]  # its vim keys (80x12)
-    uv run python tests/fixtures/_pty.py --transcript-search [WIDTH HEIGHT]  # `/` search in the viewer (80x12)
-    uv run python tests/fixtures/_pty.py --wheel [WIDTH HEIGHT]  # the mouse wheel: opens, scrolls, closes (80x12)
-    uv run python tests/fixtures/_pty.py --resume [WIDTH HEIGHT]  # `--resume` draws the transcript into the scrollback (80x24)
-    uv run python tests/fixtures/_pty.py --restart [WIDTH HEIGHT]  # a turn changes "the sources": the REPL restarts itself (80x24)
-    uv run python tests/fixtures/_pty.py --inject [WIDTH HEIGHT]  # a prompt during a turn (80x14)
-    uv run python tests/fixtures/_pty.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
-    uv run python tests/fixtures/_pty.py --btw-ask [WIDTH HEIGHT]  # an ask under the /btw box closes it (80x18)
-    uv run python tests/fixtures/_pty.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
-    uv run python tests/fixtures/_pty.py --trust [WIDTH HEIGHT]  # `/trust` keeps the transcript on screen (80x18)
-    uv run python tests/fixtures/_pty.py --tg [WIDTH HEIGHT]  # Ctrl-G, `/tg` with no daemon to mirror into (80x10)
+    uv run python tests/pty_harness.py [WIDTH HEIGHT]        # 80x10 by default
+    uv run python tests/pty_harness.py --slider [WIDTH HEIGHT]  # the Ctrl-T effort popup (80x14)
+    uv run python tests/pty_harness.py --completion [WIDTH HEIGHT]  # the /command popup (80x10)
+    uv run python tests/pty_harness.py --transcript [WIDTH HEIGHT]  # Ctrl-O viewer (80x18)
+    uv run python tests/pty_harness.py --transcript-keys [WIDTH HEIGHT]  # its vim keys (80x12)
+    uv run python tests/pty_harness.py --transcript-search [WIDTH HEIGHT]  # `/` search in the viewer (80x12)
+    uv run python tests/pty_harness.py --wheel [WIDTH HEIGHT]  # the mouse wheel: opens, scrolls, closes (80x12)
+    uv run python tests/pty_harness.py --resume [WIDTH HEIGHT]  # `--resume` draws the transcript into the scrollback (80x24)
+    uv run python tests/pty_harness.py --restart [WIDTH HEIGHT]  # a turn changes "the sources": the REPL restarts itself (80x24)
+    uv run python tests/pty_harness.py --inject [WIDTH HEIGHT]  # a prompt during a turn (80x14)
+    uv run python tests/pty_harness.py --btw [WIDTH HEIGHT]  # /btw beside a turn (80x26)
+    uv run python tests/pty_harness.py --btw-ask [WIDTH HEIGHT]  # an ask under the /btw box closes it (80x18)
+    uv run python tests/pty_harness.py --ctrl-d [WIDTH HEIGHT]  # Ctrl-D warns, then quits (80x10)
+    uv run python tests/pty_harness.py --trust [WIDTH HEIGHT]  # `/trust` keeps the transcript on screen (80x18)
+    uv run python tests/pty_harness.py --tg [WIDTH HEIGHT]  # Ctrl-G, `/tg` with no daemon to mirror into (80x10)
 
-`tests/test_pty.py` imports the `run_*` functions. The child (`--child`) builds a real `Repl` around
+`tests/test_pty.py` imports the `run_*` functions (as any module: it lived under `fixtures/`, loaded by path, until
+2026-12-11). The child (`--child`) builds a real `Repl` around
 conftest's FakeProvider (yolo, no MCP, isolated METRO_DIR) so the prompt_toolkit + `patch_stdout`
 path runs — `ScriptedRepl` writes to StringIO and overrides `_prompt`, so it never exercises it.
 The parent answers prompt_toolkit's cursor-position queries from the emulated screen, so the
@@ -51,7 +52,7 @@ import pyte
 
 from metro import __version__
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[1]  # the repository: the tests' directory is this file's own
 DSR = "\x1b[6n"  # cursor position report: prompt_toolkit asks after every write
 PROMPT = "run the two commands"
 WIDE_ANSWER = (
@@ -90,8 +91,8 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
     os.environ.update(
         METRO_DIR=metro_dir, XDG_CONFIG_HOME=xdg_dir + "-xdg"
     )  # metro's own dirs only: no other tool's config is read or isolated
-    for key in ("ZAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"):
-        os.environ.pop(key, None)
+    for key in ("ZAI_API_KEY", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "TELEGRAM_MCP_URL"):
+        os.environ.pop(key, None)  # the daemon's URL too: the world conftest builds for an in-process test, for a child run by hand
     sys.path.insert(0, str(ROOT))
     import asyncio
 
@@ -168,6 +169,18 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
             c.Call("Task", {"action": "list"}),
             c.Say("The build runs in the background."),
         ]
+    if mode == "task-under-turn":
+        # three turns: the first starts a short task and ends; the second runs on a slow tool while that task
+        # ends (its notice lands under the turn: it rode the tool results); the third starts another task that
+        # ends at the idle prompt — the row that needs the notice watcher alive (`run_task_under_turn`)
+        script = [
+            c.Call("Bash", {"command": "sleep 1; echo one", "background": True}),
+            c.Say("First task started."),
+            c.Call("Slow", {"text": "hold"}),
+            c.Say("The slow call is over."),
+            c.Call("Bash", {"command": "sleep 1; echo two", "background": True}),
+            c.Say("Second task started."),
+        ]
     if mode in ("init", "offer"):
         # the reader's turn: one read (its row on screen), then the draft the confirm menu takes
         script = [c.Call("Read", {"path": "README.md"}), c.Say(INIT_DRAFT)]
@@ -242,6 +255,10 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
     if mode == "btw-ask":
         rt.loop.tools.add(c.FakeTool("Slow", is_read_only=True, delay=2.0))  # the window the scenario types /btw into
         rt.loop.tools.add(c.FakeTool("Noisy"))  # asks in ask mode
+    if mode == "task-under-turn":
+        rt.loop.tools.add(
+            c.FakeTool("Slow", is_read_only=True, delay=3.0)
+        )  # the second turn runs three seconds: the first task ends under it
     if mode == "thinking":  # the deltas 80 ms apart: a thought that streams for a couple of seconds
 
         class Slow(c.FakeProvider):
@@ -1290,6 +1307,35 @@ def run_task(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> dic
     return t.shots
 
 
+def run_task_under_turn(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """A background task that ends *under* a later turn (`child(mode="task-under-turn")`). Until 2026-12-12
+    the notice watcher — which ends an idle prompt with `_NOTICES` so a task's end is a row at once — died
+    on such a notice (`self._idle`, never defined), and every later end waited for the next typed prompt.
+    Here the first task ends under the slow second turn (its notice rides the tool results); the third turn
+    starts a task that ends at the idle prompt, and its row must arrive on its own. Snapshots: `first`,
+    `under`, `second`, `row`."""
+    t = _Pty(width, height, mode="task-under-turn")
+    t.settle = 0.1  # under the turn task the block redraws every 0.25 s
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("start one")
+        t.wait("first", "First task started.", timeout=timeout)
+        t.type("hold the line")
+        t.wait("under", "● Slow", timeout=timeout)  # the second turn is under way: the first task ends under it
+        t.wait("second", "The slow call is over.", timeout=timeout)
+        t.wait("idle", "nothing asks", timeout=timeout, settle=0.5)  # the prompt is back: the first task's end was carried by the turn
+        t.type("start two")
+        t.wait("row", "background ✓ task 2", timeout=timeout)  # ended at the idle prompt: a row, at once
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
 def run_collapse(width: int = 80, height: int = 22, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """A turn with calls under the live default (`child(mode="collapse")`): while it runs the call's row and
     its result are in the window; when the answer lands the turn's tool rows fold and the count row under the
@@ -1448,6 +1494,7 @@ def run_metro_exit(width: int = 80, height: int = 12, *, timeout: float = 60.0) 
     except BaseException:
         t.close()
         raise
+    t.close()  # the good path too: until 2026-12-11 this one scenario kept its master fd and its directory for the process
     return {"shots": t.shots, "scrolled": scrolled, "code": code}
 
 
