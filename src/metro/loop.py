@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
+from metro import rewind
 from metro.hooks import HookOutcome, Hooks
 from metro.permissions import PermissionPolicy
 from metro.prompts import (
@@ -34,6 +35,7 @@ from metro.prompts import (
 )
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
 from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS, wire_messages
+from metro.rewind import Snapshots
 from metro.session import SessionSink
 from metro.tools import (
     Tool,
@@ -127,6 +129,8 @@ class Compactor(Protocol):
     last: Compaction | None
 
     def should_compact(self, loop: AgentLoop) -> bool: ...
+
+    def should_compact_turn_end(self, loop: AgentLoop) -> bool: ...
 
     def compact(self, loop: AgentLoop, *, focus: str = "") -> AsyncIterator[UIEvent]: ...
 
@@ -434,6 +438,10 @@ class AgentLoop:
         self._notices: list[str] = []  # the harness's own (`notify`): a background task that ended, not yet delivered
         self.notice_event: asyncio.Event | None = None  # set when one lands: the frontends' idle prompt waits on it (never a poll)
         self.running = False  # a turn is under way (`run_turn`): what the frontend's notes say
+        self.rewind: Snapshots | None = None  # the last finished turn's two trees (`metro.rewind`): what `/rewind` puts back
+        self._rewind_start: str | None = None  # the running turn's, taken as the turn begins
+        self._rewind_said = False  # "not a git tree" or a git failure: asked once, then never again
+        self._rewind_why = ""  # …and the reason, said by `/rewind` when asked
         self._gate = resume_gate  # None for the session's own loop: it is never paused
         self.hooks = hooks
         self.hook_context = ""  # what SessionStart's hooks printed: context for the first turn
@@ -588,6 +596,7 @@ class AgentLoop:
         self.turn += 1
         self.running = True
         self.session.append("turn_start", turn=self.turn)
+        await self._snapshot_start()  # the tree as the turn found it (`/rewind`)
         yield TurnStarted(self.turn)
         st = _TurnState()
         self._turn_st = st  # `streamed_chars` reads the turn's, never a side question's
@@ -681,6 +690,75 @@ class AgentLoop:
             api_turns=st.api_turns,
         )
         yield TurnFinished(st.stop, total, cost, st.api_turns + st.extra_api_turns, cancelled, self.context_used)
+        if self.compactor is not None and not cancelled and st.stop is StopReason.END_TURN and self.compactor.should_compact_turn_end(self):
+            # the soft ceiling: the turn is closed and its answer on screen — the next prompt starts on a
+            # summarised context, instead of the turn after it compacting at the cliff, mid-flight
+            async for ev in self._compact(st):
+                yield ev
+        await self._snapshot_end()  # the tree as the turn left it: after the answer, before the next prompt's own start
+
+    async def _snapshot_start(self) -> None:
+        """The tree as the turn found it (`metro.rewind`): off the prompt's path, a tree hash and nothing else.
+        Outside a git tree, or when git fails: nothing, silently — the reason is kept and `/rewind` says it when
+        asked (`_rewind_why`). Never `notify`, whose notices ride the next tool results as words for the model
+        (2026-12-12, the first cut said "not a git tree" to the model as a prompt, on every first turn)."""
+        self._rewind_start = None
+        if self._rewind_said:
+            return
+        gitdir = rewind.git_dir(self.ctx.root)
+        if gitdir is None:
+            self._rewind_said, self._rewind_why = True, rewind.SAID_NO_GIT
+            return
+        try:
+            self._rewind_start = await rewind.take_async(self.ctx.root, gitdir, "start")
+        except (RuntimeError, OSError) as e:
+            self._rewind_said, self._rewind_why = True, f"rewind: unavailable in this tree — {e}"
+
+    async def _snapshot_end(self) -> None:
+        """The tree as the turn left it: with the start's, the pair `/rewind` offers. A turn with no start
+        snapshot (the first of a session outside a tree) has none to pair with."""
+        start, self._rewind_start = self._rewind_start, None
+        if start is None or self._rewind_said:
+            return
+        gitdir = rewind.git_dir(self.ctx.root)
+        if gitdir is None:
+            return
+        try:
+            self.rewind = Snapshots(start, await rewind.take_async(self.ctx.root, gitdir, "end"))
+        except (RuntimeError, OSError):
+            self.rewind = None  # nothing to offer this turn: said by the command when asked (`nothing to rewind`)
+
+    async def rewind_last(self) -> tuple[bool, str]:
+        """`/rewind`: the last finished turn's edits put back, refused while a path it touched changed after it
+        (the user's rule, 2026-12-12). Returns (done, what to say)."""
+        pair = self.rewind
+        if pair is None or pair.end is None:
+            if self._rewind_why:
+                return False, self._rewind_why  # outside a tree, or git failed: said when asked, never unasked
+            return False, "nothing to rewind: no finished turn with a snapshot"
+        gitdir = rewind.git_dir(self.ctx.root)
+        if gitdir is None:
+            return False, "cannot rewind: no longer in a git tree"
+        try:
+            now = await rewind.take_async(self.ctx.root, gitdir, "now")
+            clash = await asyncio.to_thread(rewind.conflict, self.ctx.root, pair.start, pair.end, now)
+            if clash:
+                return False, (
+                    "cannot rewind: changed since that turn ended — "
+                    + ", ".join(sorted(clash)[:8])
+                    + (f", and {len(clash) - 8} more" if len(clash) > 8 else "")
+                    + ". Put them back, or commit them and rewind by hand"
+                )
+            wrote = await asyncio.to_thread(rewind.restore, self.ctx.root, gitdir, pair.start, pair.end)
+        except (RuntimeError, OSError) as e:
+            return False, f"rewind failed: {e}"
+        finally:
+            rewind.clean(gitdir)
+        self.rewind = None  # the turn is undone: the pair is spent
+        return (
+            True,
+            f"rewound the last turn: {len(wrote)} path{'s' if len(wrote) != 1 else ''} put back (the transcript keeps what was undone)",
+        )
 
     async def ask(self, text: str) -> AsyncIterator[UIEvent]:
         """A side question (`/btw`): one streamed answer under this loop's system prompt and model,

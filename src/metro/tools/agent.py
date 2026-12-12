@@ -13,12 +13,14 @@ unlike Ctrl-C, which cancels the parent and everything under it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import dataclasses
 import time
 from collections.abc import Callable
 from typing import Any
 
+from metro.agents import AgentDef, listing
 from metro.config import DEFAULT_MAX_TURNS
 from metro.loop import MAX_TURNS_REACHED, AgentLoop
 from metro.prompts import BUDGET_NOTE, SUBAGENT_PROMPT
@@ -169,11 +171,18 @@ class Agent:
     is_read_only = True  # it only reads — its tools are the read-only ones — so it runs beside its
     # siblings, and the permission class lets it through like a read
 
-    def __init__(self, max_agents: int = 4, registry: AgentRegistry | None = None, max_turns_cap: int = DEFAULT_MAX_TURNS) -> None:
+    def __init__(
+        self,
+        max_agents: int = 4,
+        registry: AgentRegistry | None = None,
+        max_turns_cap: int = DEFAULT_MAX_TURNS,
+        defs: dict[str, AgentDef] | None = None,
+    ) -> None:
         if max_agents < 1:  # "no sub-agents" is `max_agents = 0`, and then the tool is not built
             raise ValueError(f"max_agents must be at least 1, got {max_agents}")
         self.max_agents = max_agents
         self.max_turns_cap = max(1, max_turns_cap)  # `Config.max_agent_turns`: the model's `max_turns` ceiling
+        self.defs = dict(defs or {})  # the named agents (`metro.agents`): their prompt, model and budget per call
         self._registry = registry  # where the control menu finds the sub-agents; None = none kept
         self.description = (
             "Run a sub-agent on one question: a fresh conversation with the read-only tools "
@@ -184,6 +193,7 @@ class Agent:
             "look, and the shape of the answer. Its findings are leads: re-read the evidence before "
             "you act. Ended early (the step limit, a provider failure), it hands back what it had "
             f"written so far. Several in one response run in parallel: {max_agents} at a time, more wait."
+            + (" " + listing(self.defs) if self.defs else "")  # the named agents, when the user or the project defines any
         )
         self.input_schema = schema(
             {
@@ -206,6 +216,17 @@ class Agent:
                         "an inventory of call sites fits in 15-25, a traced flow in 25-40"
                     ),
                 },
+                **(
+                    {
+                        "agent": {
+                            "type": "string",
+                            "description": "a defined agent's name: its prompt comes before this brief; its model and step budget apply",
+                            "enum": sorted(self.defs),
+                        }
+                    }
+                    if self.defs
+                    else {}
+                ),
             },
             ["description", "prompt"],
         )
@@ -240,12 +261,50 @@ class Agent:
                     rec.usage, rec.api_turns = usage, api_turns
         return error, kind, usage, cancelled, api_turns
 
+    def _record(
+        self,
+        parent: AgentLoop,
+        args: dict[str, Any],
+        definition: AgentDef | None,
+        loop: AgentLoop,
+        usage: Usage,
+        api_turns: int,
+        cancelled: bool,
+        error: str | None,
+    ) -> None:
+        """The `subagent` record in the parent's session (2026-12-12, G6): what the sub-agent read and concluded
+        stays in the audit log — its messages as the parent's own are recorded, its spend, its end. Additive:
+        a replay ignores a record it does not read."""
+        with contextlib.suppress(Exception):  # a record never costs a call its result
+            parent.session.append(
+                "subagent",
+                agent=definition.name if definition is not None else None,
+                description=str(args.get("description", "")),
+                prompt=str(args.get("prompt", "")),
+                model=loop.model,
+                messages=[m.to_dict() for m in loop.messages],
+                usage=usage.to_dict(),
+                api_turns=api_turns,
+                cancelled=cancelled,
+                error=error,
+                steps=sum(1 for m in loop.messages if m.role is Role.ASSISTANT),
+            )
+
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
         parent = self._parent
         if parent is None:  # pragma: no cover - build_runtime attaches before any turn
             return ToolOutput("Agent tool is not attached to a loop", True)
         prompt = str(args["prompt"])
-        max_turns = _clamp_max_turns(args.get("max_turns"), self.max_turns_cap)
+        definition = self.defs.get(str(args.get("agent") or "")) if args.get("agent") else None
+        if args.get("agent") and definition is None:
+            known = ", ".join(f"`{n}`" for n in sorted(self.defs)) or "none are defined"
+            return ToolOutput(f"no agent named {args['agent']!r} — defined: {known}", True, summary=f"unknown agent {args['agent']}")
+        if definition is not None and definition.prompt:
+            prompt = definition.prompt + "\n\n---\n\n" + prompt  # how to look, then what for
+        max_turns = _clamp_max_turns(
+            definition.max_turns if definition is not None and definition.max_turns else args.get("max_turns"), self.max_turns_cap
+        )
+        model = (parent.fast_model if definition.model == "fast" else parent.model) if definition is not None else parent.model
         rec = self._registry.add(str(args.get("description", "")), prompt) if self._registry is not None else None
         try:
             async with self._sem:  # max_agents at a time; the rest wait here, in launch order
@@ -266,7 +325,7 @@ class Agent:
                     policy.auto = None  # and its spend would be lost with this loop
                 loop = AgentLoop(
                     provider=parent.provider,
-                    model=parent.model,
+                    model=model,
                     fast_model=parent.fast_model,
                     degenerate_guard=parent.degenerate_guard,
                     system=parent.system + SUBAGENT_PROMPT,
@@ -321,6 +380,7 @@ class Agent:
                     if not task.done():
                         task.cancel()
                     answer = _final_text(loop)
+                    self._record(parent, args, definition, loop, usage, api_turns, cancelled, error)
             if rec is not None:
                 rec.task = None
                 if rec.state != "cancelled":

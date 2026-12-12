@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
-from conftest import Call, Fail, FakeProvider, FakeTool, Say, collect, make_loop, retryable
+from conftest import Call, Fail, FakeProvider, FakeTool, Hold, Say, collect, make_loop, retryable
 
 from metro.compact import Compactor, estimate_tokens, expected_summary_chars, render_transcript
 from metro.loop import assert_pairing
+from metro.provider import ProviderError
 from metro.session import read_records, replay
 from metro.types import (
     CompactionFinished,
@@ -270,6 +272,69 @@ async def test_summary_failure_leaves_history_untouched(tmp_path: Path, fast_sle
 
 def test_threshold() -> None:
     assert Compactor(limit=1000, compact_at=0.8).threshold() == 800
+
+
+def test_the_soft_ceiling_is_a_floor_and_off_at_zero() -> None:
+    """`should_compact_turn_end`: a token count, lower than the cliff (`limit * compact_at`); 0 switches it off."""
+    off = Compactor(limit=1000, compact_at=0.8)
+    on = Compactor(limit=1000, compact_at=0.8, turn_end_floor=250)
+    loop = SimpleNamespace(context_used=300, messages=history(4))
+    assert not off.should_compact_turn_end(loop) and on.should_compact_turn_end(loop)
+    loop.context_used = 249
+    assert not on.should_compact_turn_end(loop)  # under the floor: the next prompt starts as it is
+    loop.context_used = 999_999
+    loop.messages = history(2)  # too little to split: the last `keep_turns` stay whole, whatever the count
+    assert not on.should_compact_turn_end(loop)
+
+
+async def test_a_turn_ending_over_the_floor_is_compacted_before_the_next_prompt(tmp_path: Path) -> None:
+    """The soft ceiling (2026-12-12): a turn that ends well above `compact_turn_end` is compacted after its
+    `TurnFinished` — the answer is on screen, the turn's record is written — and the next prompt starts on
+    the summary. The frontends' context count is the compacted one: `CompactionFinished` follows the turn's
+    own event, and the status model reads the last one."""
+    tool = FakeTool("echo")
+    fake = FakeProvider([Say("first answer"), Say("second answer")])
+    loop = make_loop(fake, tmp_path, tools=[tool])
+    hist = history(4)
+    loop.messages[:] = hist
+    loop.turn = 4
+    loop.compactor = Compactor(limit=10**9, compact_at=0.8, turn_end_floor=100, keep_turns=2)
+    events = await collect(loop, "question 4")
+    kinds = [type(e).__name__ for e in events]
+    turn_end = max(i for i, k in enumerate(kinds) if k == "TurnFinished")  # one a turn: its own end, before the compaction's
+    assert kinds[turn_end + 1 :] == ["CompactionStarted", "CompactionFinished"]  # the turn is closed, then the summary
+    assert [m.text for m in loop.messages if m.role is Role.USER and not m.tool_results()][:1] == ["<summary>\nsummary\n</summary>"]
+    assert loop.context_used < 100 and assert_pairing(loop.messages) is None
+    finished = events[turn_end]
+    assert finished.context_used >= 100  # the turn's own event carries the turn's own count
+    recs = [r["type"] for r in read_records(loop.session.path)]
+    assert recs.index("compaction") > recs.index("turn_end")  # the turn is closed first: its record, then the compaction's
+
+
+async def test_a_turn_ending_under_the_floor_or_badly_is_left_alone(tmp_path: Path) -> None:
+    """Under the floor nothing fires; a cancelled turn or a failed one is never summarised away — its
+    context is what the user needs to see what went wrong, and a Ctrl-C is a stop, not a continuation."""
+    for script, floor in (([Say("ok")], 10**9), ([Fail(ProviderError("400 bad"))], 100)):
+        loop = make_loop(FakeProvider(list(script)), tmp_path)
+        loop.messages[:] = history(4)
+        loop.turn = 4
+        loop.compactor = Compactor(limit=10**9, compact_at=0.8, turn_end_floor=floor, keep_turns=2)
+        events = await collect(loop, "question 4")
+        assert not any(isinstance(e, CompactionStarted) for e in events)
+        assert len(loop.messages) > 4 and loop.messages[0].text != "<summary>\nsummary\n</summary>"
+
+    hold = Hold("half an answer")
+    loop = make_loop(FakeProvider([hold]), tmp_path)
+    loop.messages[:] = history(4)
+    loop.turn = 4
+    loop.compactor = Compactor(limit=10**9, compact_at=0.8, turn_end_floor=100, keep_turns=2)
+    run = asyncio.ensure_future(collect(loop, "question 4"))
+    async with asyncio.timeout(5):
+        while not hold.holding.is_set():  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    run.cancel()
+    (events,) = await asyncio.gather(run, return_exceptions=True)
+    assert not any(isinstance(e, CompactionStarted) for e in events) and events[-1].cancelled
 
 
 _ = Usage

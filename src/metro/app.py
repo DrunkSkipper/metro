@@ -11,6 +11,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from metro import __version__
+from metro.agents import discover as discover_agents
 from metro.auto_mode import AutoModeClassifier
 from metro.catalog import ModelCatalog
 from metro.commands import fill_arguments
@@ -43,11 +44,12 @@ from metro.permissions import PermissionPolicy
 from metro.prompts import own_checkout, system_prompt_parts
 from metro.provider import AnthropicProvider
 from metro.redact import known_secrets
+from metro.restart import CarriedTask
 from metro.sandbox import SandboxSettings, settings_of
 from metro.session import SessionMeta, SessionStore, load_session
 from metro.skills import SkillRegistry
 from metro.tools import Tool, ToolContext, ToolRegistry, schema_chars
-from metro.tools.agent import Agent, AgentRegistry
+from metro.tools.agent import Agent, AgentDef, AgentRegistry
 from metro.tools.bash import Bash
 from metro.tools.deferred import NAME as LOADER
 from metro.tools.deferred import LoadArguments
@@ -89,8 +91,10 @@ class Runtime:
     )  # the servers `/mcp off` switched off for this session: connected, their tools off the list
     _closed: bool = False  # aclose() ran: a second call is a no-op (a frontend's second finally, a test)
     _weighed: bool = False  # the `tool_weight` record is written once
-    # what `aclose` stopped: the frontends' rows on the way out (the REPL's `_swap` and exit say them, 2026-12-12)
     last_task_rows: list[str] = field(default_factory=list)
+    # what `aclose` stopped: the frontends' rows on the way out (the REPL's `_swap` and exit say them, 2026-12-12)
+    carried_tasks: list[CarriedTask] = field(default_factory=list)
+    # a restart's way out alone (`aclose(reason="restart")`): the sandboxed tasks handed to the successor
 
     async def connect_mcp(self) -> list[str]:
         """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""
@@ -266,11 +270,15 @@ class Runtime:
         hooks come first — exit, a restart, a `/clear` or `/resume` that leaves this transcript, the
         Telegram front-end's `/new`, `/cd` and shutdown — then MCP, the provider and the session
         file. Without one, only the closes. The background tasks are stopped first of all: a runtime
-        that ends leaves no child behind (`tasks.aclose`, each stop bounded)."""
+        that ends leaves no child behind (`tasks.aclose`, each stop bounded) — but a restart's: its
+        sandboxed tasks are handed to the successor instead (`carried_tasks`, 2026-12-12)."""
         if self._closed:
             return
         self._closed = True
-        self.last_task_rows = await self.tasks.aclose()
+        if reason == "restart":
+            self.carried_tasks, self.last_task_rows = await self.tasks.hand_over()
+        else:
+            self.last_task_rows = await self.tasks.aclose()
         if reason is not None:
             self.session.append("session_end", reason=reason)
             await self.session_end(reason)
@@ -326,6 +334,11 @@ def build_skills(cfg: Config, cwd: Path) -> SkillRegistry:
     return SkillRegistry.discover(cwd)
 
 
+def build_agents(cwd: Path) -> dict[str, AgentDef]:
+    """The named sub-agents, once a runtime (`metro.agents`): the user's and the project's definitions."""
+    return discover_agents(cwd, metro_dir())
+
+
 def sandbox_settings(cfg: Config, cwd: Path, *, trusted: bool) -> SandboxSettings | None:
     """The sandbox's settings in force, or None when there is none: `--no-sandbox` / `[sandbox] enabled =
     false`, else the user's table with the project's over it (a project's settings are read only in a
@@ -343,12 +356,15 @@ def build_tools(
     ctx: ToolContext,
     skills: SkillRegistry,
     agents: AgentRegistry | None = None,
+    defs: dict[str, AgentDef] | None = None,
     check: str | None = None,
     trusted: bool = True,
     tasks: TaskRegistry | None = None,
 ) -> ToolRegistry:
     ctx.skills = skills
-    agent = Agent(cfg.max_agents, registry=agents, max_turns_cap=cfg.max_agent_turns) if cfg.max_agents > 0 else None  # 0 = none at all
+    agent = (
+        Agent(cfg.max_agents, registry=agents, max_turns_cap=cfg.max_agent_turns, defs=defs) if cfg.max_agents > 0 else None
+    )  # 0 = none at all
     return ToolRegistry(
         [
             *builtin_tools(),
@@ -510,11 +526,12 @@ def build_runtime(
         fast_model=pc.fast_model,
         system=system_prompt,
         session=session,
-        tools=build_tools(cfg, cwd, ctx, skills, agents, check=check, trusted=trusted, tasks=tasks),
+        tools=build_tools(cfg, cwd, ctx, skills, agents, defs=build_agents(cwd), check=check, trusted=trusted, tasks=tasks),
         permissions=permissions,
         compactor=Compactor(
             limit=pc.context_limit,
             compact_at=cfg.compact_at,
+            turn_end_floor=cfg.compact_turn_end,
             keep_turns=cfg.keep_turns,
             fast_model=pc.fast_model,
         ),

@@ -10,8 +10,10 @@ from metro.restart import (
     RESTART_ENV,
     RESTART_MCP_ENV,
     RESTART_MODE_ENV,
+    RESTART_TASKS_ENV,
     RESTART_TG_ENV,
     RESTART_TG_RUN_ENV,
+    CarriedTask,
     RestartCarry,
 )
 
@@ -41,9 +43,19 @@ def test_nothing_is_carried_that_the_successor_would_find_by_itself() -> None:
 def test_a_malformed_carry_never_stops_the_successor() -> None:
     """A message id that is not a number, a part without a colon, an empty list: dropped, never an error — the
     successor starts whatever the predecessor managed to write."""
-    env = {RESTART_TG_RUN_ENV: "4242:447,bad,9:x,:7", RESTART_MCP_ENV: ",,"}
+    env = {RESTART_TG_RUN_ENV: "4242:447,bad,9:x,:7", RESTART_MCP_ENV: ",,", RESTART_TASKS_ENV: "c1;sleep 9;4.5,junk,c2;no-number;here"}
     back = RestartCarry.from_env(env)
     assert back.tg_run == {"4242": 447} and back.mcp_off == [] and not back.restarted
+    assert [(t.container, t.command, t.seconds) for t in back.tasks] == [("c1", "sleep 9", 4.5)]
+
+
+def test_a_carried_task_keeps_its_command_whole() -> None:
+    """A command's own `;` and `,` are the record's separators: percent-encoded on the way out, whole on
+    the way back — a build command carries both."""
+    carry = RestartCarry(tasks=[CarriedTask("metro-task-ab12cd34-1", "make check; echo a,b", 12.5)])
+    env = carry.to_env(default_mode="auto", default_effort="medium")
+    (back,) = RestartCarry.from_env(env).tasks
+    assert (back.container, back.command, back.seconds) == ("metro-task-ab12cd34-1", "make check; echo a,b", 12.5)
 
 
 def test_a_fresh_start_carries_nothing() -> None:

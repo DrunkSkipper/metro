@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from metro.restart import CarriedTask
 from metro.tools import ToolContext, ToolOutput, local_call, read_only_call, schema
 from metro.tools.bash import kill_group
 
@@ -52,6 +53,7 @@ class Task:
     err: bytearray = field(default_factory=bytearray)
     dropped: int = 0
     log: Path | None = None
+    carried: bool = False  # re-attached after a restart (`reattach`): started by the predecessor, running on
     _tasks: list[asyncio.Task] = field(default_factory=list)  # the readers and the waiter
 
     @property
@@ -75,7 +77,8 @@ class Task:
     def row(self) -> str:
         mark = {"running": "⏳", "finished": "✓", "stopped": "✗", "lost": "?"}[self.state]
         tail = f"exit {self.exit_code}" if self.exit_code is not None else self.state
-        return f"{mark} task {self.id} · {tail} · {self.age:.0f}s · {self.head}"
+        back = " · carried over a restart" if self.carried and self.state == "running" else ""
+        return f"{mark} task {self.id} · {tail} · {self.age:.0f}s · {self.head}{back}"
 
 
 class TaskRegistry:
@@ -243,14 +246,22 @@ class TaskRegistry:
             except TimeoutError:
                 kill_group(task.proc, force=True, grace=0, kill_signal=signal.SIGKILL)
                 await asyncio.wait_for(task.proc.wait(), STOP_GRACE)
-            # the readers drain what the group wrote and end by themselves: a cancelled one leaves its
-            # pipe to the event loop's close ("Event loop is closed" at exit, the self-test)
+            # the readers end by themselves once the group is dead: the pipes hit EOF. Awaited, never
+            # cancelled here — a cancelled one leaves its pipe's transport to the GC, which finds the loop
+            # closed ("Event loop is closed" at exit, the self-test; `ResourceWarning: subprocess is still
+            # running", 2026-12-12).
             readers = [t for t in task._tasks if t.get_name().endswith("-read")]
-            with contextlib.suppress(TimeoutError, asyncio.CancelledError):
-                await asyncio.wait_for(asyncio.gather(*readers, return_exceptions=True), STOP_GRACE)
-            for t in task._tasks:
-                if not t.done():
-                    t.cancel()
+            _, still_open = await asyncio.wait(readers, timeout=STOP_GRACE)
+            for t in still_open:
+                t.cancel()
+            if still_open:
+                await asyncio.wait(still_open, timeout=STOP_GRACE)
+            # and the transport is closed here, on the loop it belongs to: a process with pipes that never saw
+            # `communicate()` to its end is not closed by `wait()` alone, and its `__del__` would complain at
+            # the next GC — with the loop gone (2026-12-12)
+            transport = task.proc._transport
+            if transport is not None and not transport.is_closing():
+                transport.close()
             task.seconds = time.monotonic() - task.started
             task.exit_code = task.proc.returncode
         elif task.container:
@@ -283,6 +294,55 @@ class TaskRegistry:
                 if not sub.done():
                     sub.cancel()
         return list(said)
+
+    async def hand_over(self) -> tuple[list[CarriedTask], list[str]]:
+        """A restart's way out (phase 3, 2026-12-12): the host tasks stopped — a process group cannot cross an
+        `execve` — and the sandboxed ones handed to the successor as carried records: their containers are
+        the daemon's and run on. Their waiters are let go here (the process leaves: nothing of it awaits).
+        Returns what to carry and the rows to say."""
+        host = [t for t in self.running if t.where == "host"]
+        said = list(await asyncio.gather(*(self.stop(t.id) for t in host))) if host else []
+        carried = [
+            CarriedTask(t.container or "", t.command, time.monotonic() - t.started)
+            for t in self.running
+            if t.where == "sandbox" and t.container
+        ]
+        pending = [sub for t in self.running for sub in t._tasks if not sub.done()]
+        for sub in pending:
+            sub.cancel()
+        if pending:
+            await asyncio.wait(pending, timeout=STOP_GRACE)  # let go, and seen to the end: nothing of this process outlives the exec
+        for t in self.running:
+            t.state = "lost"  # this process's view of it ends here: the successor's is the one that counts
+        return carried, said
+
+    async def reattach(self, carried: list[CarriedTask]) -> list[str]:
+        """A successor's start: the tasks the predecessor carried, each asked of the daemon — a container still
+        running is adopted again, its age the time since it really started; one that ended while no process
+        watched it, or whose name the daemon does not know, is said and not adopted. A row a re-attached one."""
+        if not carried:
+            return []
+        said = []
+        for c in carried:
+            try:
+                state = await _docker("inspect", "--format", "{{.State.Status}}", c.container)
+            except RuntimeError as e:
+                said.append(f"task {c.command[:40]!r} is gone: {e}")
+                continue
+            if state.strip() != "running":
+                said.append(f"background task ended during the restart: {c.command[:60]} ({state.strip() or 'removed'})")
+                continue
+            task = Task(self._next, c.command, time.monotonic() - c.seconds, "running", "sandbox", container=c.container, carried=True)
+            self._next += 1
+            self.tasks.append(task)
+            try:
+                self.log_root.mkdir(parents=True, exist_ok=True)
+                task.log = self.log_root / f"{task.id}.log"
+            except OSError:
+                task.log = None
+            task._tasks.append(asyncio.create_task(self._wait(task), name=f"metro-task-{task.id}-wait"))
+            said.append(f"re-attached task {task.id} · {task.age:.0f}s · {task.head}")
+        return said
 
 
 def _refused(registry: TaskRegistry) -> str:

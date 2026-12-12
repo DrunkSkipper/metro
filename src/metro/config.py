@@ -393,6 +393,7 @@ class Config:
     no_status: bool = False
     prices: dict[str, Prices] = field(default_factory=dict)
     compact_at: float = 0.8
+    compact_turn_end: int = 250_000  # the soft ceiling: a turn that ends above it is compacted before the next prompt (tokens; 0 = off)
     keep_turns: int = 2
     keep_thinking_turns: int = DEFAULT_KEEP_THINKING_TURNS  # the wire keeps the last N turns' thinking (`prune.py`); 0 = all of it
     keep_results_turns: int = DEFAULT_KEEP_RESULTS_TURNS  # …and the last N turns' tool results whole
@@ -575,6 +576,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "no_telegram",
         "no_status",
         "compact_at",
+        "compact_turn_end",
         "keep_turns",
         "keep_thinking_turns",
         "keep_results_turns",

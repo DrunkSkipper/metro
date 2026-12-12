@@ -19,6 +19,33 @@ RESTART_TG_ENV = "METRO_RESTART_TG"  # … and the Telegram mirror's state (`/tg
 RESTART_MODE_ENV = "METRO_RESTART_MODE"  # … and the permission mode picked live (Shift+Tab, /plan, /mode): the successor starts in it
 RESTART_MCP_ENV = "METRO_RESTART_MCP_OFF"  # … and the servers switched off for the session (`/mcp off`): the successor starts without them
 RESTART_TG_RUN_ENV = "METRO_RESTART_TG_RUN"  # … and, `chat:id,…`, the last Telegram message it ran per chat: what ran is not run twice
+RESTART_TASKS_ENV = "METRO_RESTART_TASKS"  # … and, `container;command;seconds,…`, the sandboxed tasks still running
+
+
+@dataclass(slots=True)
+class CarriedTask:
+    """A sandboxed task still running at a restart: the container is the daemon's, not the process's, so it
+    outlives the `exec` and the successor re-attaches to it by name. A host task is a process group of the
+    process that left: stopped before the exec, its row said (the design's choice, `notes/reviews/background-tasks-2026-12-11.md`)."""
+
+    container: str
+    command: str
+    seconds: float  # how long it had run when the predecessor left
+
+
+def _tasks_of(text: str) -> list[CarriedTask]:
+    """`container;command;seconds` records joined by `,` (a command's own commas are percent-encoded)."""
+    from urllib.parse import unquote
+
+    out = []
+    for part in text.split(",") if text else []:
+        fields = [unquote(x) for x in part.split(";")]
+        if len(fields) == 3:
+            try:
+                out.append(CarriedTask(fields[0], fields[1], float(fields[2])))
+            except ValueError:
+                pass  # a record without a number is dropped: the successor starts whatever the predecessor managed to write
+    return out
 
 
 def _tg_run_of(text: str) -> dict[str, int]:
@@ -45,6 +72,7 @@ class RestartCarry:
     mode: str | None = None  # … and its live permission mode
     mcp_off: list[str] = field(default_factory=list)  # … and its `/mcp off`
     tg_run: dict[str, int] = field(default_factory=dict)  # … and, per chat, the last Telegram message it ran
+    tasks: list[CarriedTask] = field(default_factory=list)  # … and its sandboxed tasks still running: re-attached by the successor
 
     @classmethod
     def from_env(cls, env: dict[str, str] | None = None) -> RestartCarry:
@@ -59,6 +87,7 @@ class RestartCarry:
             mode=env.pop(RESTART_MODE_ENV, None),
             mcp_off=[x for x in env.pop(RESTART_MCP_ENV, "").split(",") if x],
             tg_run=_tg_run_of(env.pop(RESTART_TG_RUN_ENV, "")),
+            tasks=_tasks_of(env.pop(RESTART_TASKS_ENV, "")),
         )
 
     def to_env(self, *, default_mode: str, default_effort: str, valid_modes: tuple[str, ...] | None = None) -> dict[str, str]:
@@ -78,4 +107,8 @@ class RestartCarry:
             out[RESTART_MCP_ENV] = ",".join(sorted(self.mcp_off))
         if self.tg_run:
             out[RESTART_TG_RUN_ENV] = ",".join(f"{chat}:{mid}" for chat, mid in sorted(self.tg_run.items()))
+        if self.tasks:
+            from urllib.parse import quote
+
+            out[RESTART_TASKS_ENV] = ",".join(f"{t.container};{quote(t.command, safe='')};{t.seconds:.3f}" for t in self.tasks)
         return out

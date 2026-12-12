@@ -97,12 +97,14 @@ class Compactor:
         *,
         limit: int,
         compact_at: float = 0.8,
+        turn_end_floor: int = 0,
         keep_turns: int = 2,
         fast_model: str | None = None,
         summary_max_tokens: int = 4096,
     ) -> None:
         self.limit = limit
         self.compact_at = compact_at
+        self.turn_end_floor = turn_end_floor
         self.keep_turns = max(1, keep_turns)  # 0 would split at the very first turn (a no-op trap)
         self.fast_model = fast_model
         self.summary_max_tokens = summary_max_tokens
@@ -113,6 +115,14 @@ class Compactor:
 
     def should_compact(self, loop) -> bool:
         return loop.context_used >= self.threshold() and self.split_index(loop.messages) is not None
+
+    def should_compact_turn_end(self, loop) -> bool:
+        """At a turn's end, against the soft ceiling (`turn_end_floor`, a token count; 0 = off): lower than the
+        cliff, so the next prompt starts on a summarised context instead of the turn after it compacting
+        mid-flight. Measured 2026-12-12: of 82 turn-ends, 74 % were over 200k and 61 % over 250k, and 4
+        compactions fired in 8 sessions — the turns ran *at* the cliff, never compacting there. The split
+        keeps the last `keep_turns` whole, so a turn that ended on a fresh summary is never split again."""
+        return self.turn_end_floor > 0 and loop.context_used >= self.turn_end_floor and self.split_index(loop.messages) is not None
 
     def split_index(self, messages: Sequence[Message]) -> int | None:
         """Start of the k-th-from-last real user turn; None when there is too little to compact."""

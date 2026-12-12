@@ -185,3 +185,99 @@ async def test_a_sandboxed_background_task_is_a_named_detached_container(tmp_pat
     back = mod.plan("echo x", tmp_path, mod.SandboxSettings(), image_ready=True, name="metro-task-ab12cd34-1", detach=True).argv
     assert plain[2] == "--rm" and "--rm" not in back and back[2] == "-d" and back[3] == "--name=metro-task-ab12cd34-1"
     assert back[4:] == [a for a in plain[3:]]  # the rest is the foreground call's, word for word
+
+
+async def test_a_restart_hands_over_its_sandboxed_tasks_and_stops_its_host_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Phase 3 (2026-12-12): a restart's way out is not the exit's. The host tasks are stopped — a process
+    group cannot cross an `execve` — their rows said; the sandboxed ones are handed to the successor as carried
+    records (their containers are the daemon's and run on), and this process's waiters are let go. Docker is a
+    stand-in: a record's waiter must never reach the real daemon from a test."""
+
+    async def docker(*args: str) -> str:
+        await asyncio.Event().wait()  # `wait`: the container runs on until the hand-over lets go of this waiter
+
+    monkeypatch.setattr("metro.tools.tasks._docker", docker)
+    reg = TaskRegistry(log_root=tmp_path / "tasks")
+    host = await reg.start_host(["/bin/sh", "-c", "sleep 30"], "sleep 30", cwd=None, env=None)
+    box = reg._adopt(None, "make check", where="sandbox", container="metro-task-ab12cd34-1")  # as `docker run -d` answers
+    box.started -= 90.0  # it had run a minute and a half
+    carried, said = await reg.hand_over()
+    assert [(t.container, t.command) for t in carried] == [("metro-task-ab12cd34-1", "make check")] and carried[0].seconds >= 90
+    assert said == ["stopped task 1"] and host.state == "stopped"
+    assert box.state == "lost" and reg.running == []  # this process's view ends: the successor's is the one that counts
+    assert all(t.done() or t.cancelled() for t in box._tasks)
+
+
+async def test_a_successor_reattaches_a_carried_task_still_running_and_says_one_that_ended(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The successor asks the daemon per carried record: a container still running is adopted again with its
+    age whole (the time since it really started, not since the restart) and its end is a notice as on the day
+    it started; one that ended while no process watched, or whose name the daemon does not know, is said —
+    never adopted as running. Docker is a stand-in here: `inspect` answers by name, `wait` ends at once."""
+    from metro.restart import CarriedTask
+
+    reg = TaskRegistry(log_root=tmp_path / "tasks")
+    asked: list[tuple[str, ...]] = []
+
+    async def docker(*args: str) -> str:
+        asked.append(args)
+        if args[0] == "inspect":
+            return (
+                {"metro-task-run-1": "running\n", "metro-task-gone-2": "exited\n"}.get(args[-1], "no such object\n")
+                if args[-1] != "{{.State.Status}}"
+                else {"metro-task-run-1": "running\n", "metro-task-gone-2": "exited\n", "metro-task-unknown-3": "No such object: ...\n"}[
+                    args[-2]
+                ]
+            )
+        return "0\n"  # `wait`: ended, exit 0
+
+    monkeypatch.setattr("metro.tools.tasks._docker", docker)
+    monkeypatch.setattr("metro.tools.tasks._docker_logs", lambda c: (b"built ok\n", b""))
+    carried = [
+        CarriedTask("metro-task-run-1", "make check", 90.0),
+        CarriedTask("metro-task-gone-2", "make test", 5.0),
+        CarriedTask("metro-task-unknown-3", "sleep 9", 1.0),
+    ]
+    said = await reg.reattach(carried)
+    (task,) = reg.tasks
+    assert (task.container, task.command, task.carried, task.where) == ("metro-task-run-1", "make check", True, "sandbox")
+    assert task.age >= 90 and "carried over a restart" in task.row()
+    assert said[0].startswith("re-attached task 1 · 90") and said[0].endswith("make check")
+    assert said[1] == "background task ended during the restart: make test (exited)"
+    assert said[2] == "background task ended during the restart: sleep 9 (no such object)"  # a name the daemon does not know: ended, said
+    async with asyncio.timeout(5):  # its waiter: ended at once by the stand-in, the notice through `on_finish`
+        while task.state == "running":  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    assert task.state == "finished" and task.exit_code == 0 and b"built ok" in task.out
+    assert all(a[0] == "rm" or a[:2] == ("inspect", "--format") for a in asked if a[0] != "wait")
+
+
+async def test_a_restart_does_not_stop_a_sandboxed_task_but_an_exit_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`Runtime.aclose`: the one way a runtime ends — and the two ways out differ. An exit stops everything
+    (a session that ends leaves no child behind); a restart hands the sandboxed tasks over
+    (`carried_tasks`) and stops only the host ones. Docker is a stand-in: this test has no daemon."""
+    removed: list[str] = []
+
+    async def docker(*args: str) -> str:
+        if args[0] == "rm":
+            removed.append(args[-1])
+        return ""
+
+    monkeypatch.setattr("metro.tools.tasks._docker", docker)
+    ended: list = []
+    reg = _registry(tmp_path, ended)
+    rt = build_runtime(replace(Config(), no_hooks=True, no_mcp=True, no_sandbox=True), tmp_path, provider=FakeProvider([]))
+    rt.tasks = reg  # a registry of this test's own: its sandboxed task is a record, no container
+    rt.tasks._adopt(None, "make check", where="sandbox", container="metro-task-ab12cd34-1")
+    await rt.aclose("restart")
+    assert [(t.container, t.command) for t in rt.carried_tasks] == [("metro-task-ab12cd34-1", "make check")]
+    assert rt.last_task_rows == []  # nothing of the host's to stop: the row comes from the successor
+    rt2 = build_runtime(replace(Config(), no_hooks=True, no_mcp=True, no_sandbox=True), tmp_path, provider=FakeProvider([]))
+    box = rt2.tasks._adopt(None, "make check", where="sandbox", container="metro-task-ab12cd34-2")
+    try:
+        await asyncio.wait_for(rt2.tasks.aclose(), 5)  # the exit's way: `docker rm -f`, the record stopped
+    finally:
+        await rt2.aclose("exit")
+    assert removed == ["metro-task-ab12cd34-2"] and box.state == "stopped" and rt2.carried_tasks == []
+    assert rt2.tasks.running == [] and rt2.carried_tasks == []

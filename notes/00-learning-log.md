@@ -3968,3 +3968,38 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   back as a stub (`prune.py`) — five of that session's first six results; an MCP result cut at the cap
   (`mcp_client.py`) keeps no copy of the whole.
 
+
+## 2026-12-12 (evening) — "go with 1-5": tasks across the restart, the soft ceiling, /rewind, defined sub-agents, shorter answers
+- did: measured first (`notes/scratch/next_measure.py`: 540 checks split about even between full and fast;
+  1,026 re-reads, 484 after an edit; 74 % of turn-ends over 200k with 4 compactions in 8 sessions; 30 Bash
+  calls past 110 s). Then, in order: (1) phase 3 — `Runtime.aclose("restart")` hands the running sandboxed
+  tasks to the successor (`carried_tasks`, `RESTART_TASKS_ENV`), `TaskRegistry.reattach` adopts them by
+  container name with their age whole, a host task is stopped and said; (2) the soft ceiling —
+  `compact_turn_end` (250k): a turn ending above it is compacted after its `TurnFinished`, never after a
+  cancelled or failed one; (3) `/rewind` (`rewind.py`): two tree snapshots a turn through a temporary index,
+  the restore touching only the turn's paths, a refusal naming what the user changed since; (4) defined
+  sub-agents (`agents.py`): `~/.metro/agents/<name>.md` and the project's, `agent: "<name>"`, `model: fast`,
+  a `subagent` record in the parent's session; (5) the answer rule in the prompt (the user's yes on the
+  wording) and `short-answers.md` in the global memory.
+- learned: **a restore must touch only what the change touched.** `checkout-index -a` wrote every file of
+  the start tree and overwrote the user's unrelated edit while the conflict check passed — the first test
+  caught it; the check and the restore now share one set of paths. **`git diff <tree>` compares to the index**,
+  where an untracked file reads as deleted: every question is two trees. **A harness's message to the model is
+  not a row for the user**: "not a git tree" went out through `notify`, rode the next tool results as a
+  prompt, and broke 17 pty scenarios — the reason is kept and said by the command when asked. **A rule's
+  first cut answers a question the user did not ask**: a row on every session's first turn outside a tree.
+  And `Path.home()` in a pathspec, `\\n` in a fixture, a `FakeTool` whose schema wants `text`: each read its
+  error off the harness's own words.
+- learned: **a warning attributed to the next test is the previous test's.** `ResourceWarning: subprocess is
+  still running` at interpreter exit, a `PosixPath` without `_str` in a `__del__`: the hand-over test's
+  sandboxed record ran a real `docker wait` (the gate refused it, the process still lived) — a stand-in was
+  all it needed. Found by bisecting inside one test (`notes/scratch/leak_bisect.py`, since deleted), not by
+  reading the traceback; three wrong theories on the way (the host task's transport, `repo_root`'s git, the
+  GC's order), each disproved by a probe that ran.
+- broke: a `/rewind` notice as a prompt (above); a `ProjectDirs` join that doubled `.metro/.metro`; a
+  record written in a `finally` before `usage` was bound; a compaction placed before the `turn_end` record
+  (moved after `TurnFinished`); a line of nonsense with a walrus in an `else`. Each caught by a check or a
+  probe before a run.
+- next: a pty scenario for `/rewind` and for a task across a real restart (both in-process only); the
+  sub-agent record in Ctrl-O and `metro stats`; `tools:` in a definition is read and not yet applied;
+  `OWN_PATHS` for `/rewind` is a fixed list — a project's own noisy dir may want a setting.

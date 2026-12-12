@@ -2078,6 +2078,10 @@ class Repl:
         if not self.restarted:  # a restart's successor prints no banner: it says `restarted metro …` instead
             self._banner()
         self._welcome()
+        if self.carry.tasks:  # a successor with a predecessor's sandboxed tasks still running: back on the registry, their age whole
+            for row in await self.rt.tasks.reattach(self.carry.tasks):
+                self.printer.note(row)
+            self.carry.tasks = []  # adopted or said: never carried twice
         try:
             for note in await self.rt.connect_mcp():
                 self.printer.note(f"metro: {note}")
@@ -2749,6 +2753,9 @@ class Repl:
         await self._drain_cues()
         await self.rt.aclose("restart")
         self._runtime_closed = True
+        self.carry.tasks = list(self.rt.carried_tasks)  # the sandboxed tasks still running: the successor re-attaches to them by name
+        for row in self.rt.last_task_rows:
+            self.printer.note(row)  # a host task stopped here: a process group cannot cross the exec — said, never silent
         # what was on the line goes along — unless no prompt is up (a restart that came due between
         # prompts): the buffer then still holds the accepted input, which is no draft
         self.restart_draft = (self.pt.default_buffer.text or None) if carry_draft else None
@@ -3901,6 +3908,15 @@ class Repl:
         await self._like_a_turn(lambda: self._turn(self.last_prompt))
         return False
 
+    async def _cmd_rewind(self, args: str) -> bool:
+        """`/rewind`: the last finished turn's edits put back (`metro.rewind`) — refused, naming the paths, while
+        one it would touch changed after that turn (the user's rule, 2026-12-12). The transcript stays: what
+        was undone is still in it, and the context goes on from here as it is (a `/retry` or a new prompt
+        follows on the tree as it now was)."""
+        _, text = await self.rt.loop.rewind_last()
+        await self._report(text)
+        return False
+
     async def _cmd_compact(self, args: str) -> bool:
         compactor = self.rt.loop.compactor
         if compactor is None:
@@ -4343,6 +4359,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "model": Repl._cmd_model,
     "reload": Repl._cmd_reload,
     "retry": Repl._cmd_retry,
+    "rewind": Repl._cmd_rewind,
     "sessions": Repl._cmd_sessions,
     "resume": Repl._cmd_resume,
     "compact": Repl._cmd_compact,

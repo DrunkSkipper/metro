@@ -312,14 +312,20 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   system prompt and its check: `/trust`, `/reload` — additive, as `model`); since 2026-12-10 `tool_burst`
   (a burst: the count, how many different calls, a sample of them) and `tool_weight` (what the tool list
   weighed at a start: tools, chars, deferred — **staged**, `SessionStore.stage`: it rides with the first record
-  written, so a session that never starts still saves nothing). A picture's bytes are a file beside the
+  written, so a session that never starts still saves nothing); since 2026-12-12 `subagent` (a sub-agent's whole
+  transcript under the parent's: `agents.py`). A picture's bytes are a file beside the
   transcript (`<id>.images/`), the record naming it. `metro.records` reads a transcript into its turns
   (`sessions`, `turns`, `read_turns`); `metro stats` is the turn-economy report over them.
   `replay()` rebuilds the message list (compaction and restore records applied);
   the transcript is the audit log (`metro sessions <id> --dump`). A result block records
   `duration_ms`, `truncated`, `summary` and `diff` with the message — the frontends' rows, never
   on the wire. Records are additive: a new `type` is fine, an existing record's shape never
-  changes. A new session's file is created by its first record (`SessionStore.create` keeps the
+  changes. **`/rewind` puts the last turn's file edits back** (`rewind.py`, 2026-12-12): a snapshot at each
+  `turn_start` and each turn's end — a tree hash through a temporary index (`GIT_INDEX_FILE`), no trace in
+  `git status`, metro's own files (`.metro/tasks`, `.metro/scratch`, a session's home) left out; the restore
+  touches **only the paths the turn changed** and **refuses, naming them, while the user changed one of those
+  since** (two trees against a third: `git diff <tree>` alone compares to the index, where an untracked file reads
+  as deleted — the trap). The transcript is not rewound. Outside a git tree: silent until asked. A new session's file is created by its first record (`SessionStore.create` keeps the
   header in memory): one that ran no turn and saved no context is never saved. An id is
   `YYYYMMDDTHHMMSS-<8 hex>`; `find_session` (every resume path) takes it by a prefix of the whole
   id or of its random half (`ea475601`, `ea475`) — the date half is every session of that day's, so
@@ -332,6 +338,11 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   the same request at `utility_effort`): `CompactionProgress` carries its chars against
   `expected_summary_chars` — a power law measured on the real compactions, never a fixed ratio —
   and the row reads `… compacting 37% · 12s` (`StatusModel.progress`: never back, 99 until done).
+  **The soft ceiling** (`compact_turn_end`, 250k tokens, `0` = off; 2026-12-12): a turn that *ends* above the
+  floor is compacted after its `TurnFinished` (`should_compact_turn_end`), so the next prompt starts on a summary
+  instead of the turn after it compacting at the cliff mid-flight — measured: 74 % of turn-ends were over 200k
+  and 4 compactions fired in 8 sessions. Never after a cancelled or failed turn: that context is what the user
+  needs to see what went wrong.
 - **MCP** (`mcp_client.py`): `mcp` is imported lazily; the servers are owned by **one task**
   (`MCPManager._owned`): an anyio cancel scope must be exited by the task that entered it, while
   connect and close are requested from different tasks — never `gather()` the handshakes or close
@@ -426,7 +437,11 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   `SUBAGENT_PROMPT`, read-only tools only, `NullSession`, the parent's provider/prices/policy,
   `max_turns` = the model's ask clamped to `1..max_turns_cap`, the cap `Config.max_agent_turns`
   — `--max-agent-turns`, default 60); the tool is `is_read_only`, so it runs beside its siblings,
-  capped by `Config.max_agents` (4). A sub-agent cannot ask (an `Ask` is answered `False`); at its
+  capped by `Config.max_agents` (4). **Defined agents** (`agents.py`, 2026-12-12): `~/.metro/agents/<name>.md`
+  and `<project>/.metro/agents/<name>.md` (the project's wins) — front-matter `description`, `model: fast|main`,
+  `max-turns`; the body is the prompt, which comes *before* the call's brief (`agent: "<name>"`, an `enum` in the
+  tool's schema). And each call leaves a `subagent` record in the **parent's** session — the sub-loop's messages,
+  its model, its spend, its end: what it read stays in the audit log. A sub-agent cannot ask (an `Ask` is answered `False`); at its
   cap with text in hand its result is the findings and a note, not an error — one last step without
   tools (`AgentLoop.wrap_up`) writes them down; ended early any other way (a provider failure, a
   cancel) the call still carries the text it wrote between its calls (`_notes`; a result when the
@@ -511,8 +526,12 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   `loop.notice_event` — an event, never a poll (a poll is a hot loop under `fast_sleep`: a test hung); the watcher
   reads the loop per look and a swap wakes it (`Repl._swap` sets the old loop's event). Ctrl-C does not stop a task;
   `Runtime.aclose` stops them all (a session that ends leaves no child behind) and the front-ends say their rows
-  (`last_task_rows`: a `/clear`, the exit). Up to `MAX_TASKS` (4); the whole output under `<repo>/.metro/tasks/<id>.log`. Not built: the
-  restart's hand-over (phase 3) and tasks that outlive metro (B). **`Bash` runs in a sandbox container by default** (`sandbox.py`, `docker/sandbox/Dockerfile`;
+  (`last_task_rows`: a `/clear`, the exit). Up to `MAX_TASKS` (4); the whole output under `<repo>/.metro/tasks/<id>.log`. **A
+  sandboxed task survives the auto-restart** (phase 3, 2026-12-12): `aclose(reason="restart")` hands the running
+  containers to the successor (`Runtime.carried_tasks`, the carry's `RESTART_TASKS_ENV`), a host task is stopped
+  before the exec with its row said (a process group cannot cross it), and the successor re-attaches by container
+  name (`TaskRegistry.reattach`: `docker inspect` per record, the age whole, one that ended meanwhile said). Not
+  built: tasks that outlive metro (B). **`Bash` runs in a sandbox container by default** (`sandbox.py`, `docker/sandbox/Dockerfile`;
   2026-12-09, on a census of 11,078 real calls — seven binaries did 99 % of the work): one throwaway
   `docker run --rm --network none --read-only --user uid:gid` a call, the repo mounted at its own path,
   `HOME` of its own (`/home/metro`: the user's path is never named inside), **the safe parts of `~/.metro`
