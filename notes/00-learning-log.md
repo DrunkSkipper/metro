@@ -4003,3 +4003,33 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: a pty scenario for `/rewind` and for a task across a real restart (both in-process only); the
   sub-agent record in Ctrl-O and `metro stats`; `tools:` in a definition is read and not yet applied;
   `OWN_PATHS` for `/rewind` is a fixed list — a project's own noisy dir may want a setting.
+
+
+## 2026-12-12 (late, the instruction trim) — "can we compress the instructions?": METRO.md 104k → 72k, four MCP servers off here
+- did: measured first (`notes/scratch/instr_size.py`): the project `METRO.md` 104.3k chars — 46.5k on
+  12-05 — 90k of it Architecture (REPL 22.9k, Prompts 14.5k, Telegram 13.1k), 115 dated incidents;
+  `story_coverage.py`: each of the 12 days it told of already had a README row. One question with the
+  numbers (the tools were ≈ 44k of the 82.4k): the user chose "trim + MCP servers off here". Then:
+  METRO.md rewritten by its own rule — rules, contracts and traps stay, the measurements, the day's
+  story and the feature tours go; the giant Prompts, Telegram and REPL bullets split into bullets by
+  topic — 104.3k → 71.6k chars (27.4k → 18.8k tokens); the memory index's hooks to a line each
+  (10.7k → 7.3k); `mcp.disabled = [codegraph, gitlab, wiki, youtrack]` in `.metro/settings.json`.
+  Audits: `trim_audit.py` (355 of 1,259 backticked spans left; the 32 found nowhere are prose and UI
+  strings) and two fresh readers, half the old file each — 29 findings, 25 lost rules restored as one
+  clause each, 4 mechanism left to the code. `make fast`: 898 passed.
+- learned: **the stories were the smaller half.** A dated parenthetical is 5 % of the file by regex;
+  what grew it is dated *clauses* and feature tours, and under them ~70k of contracts stay — the 45k
+  I quoted in the question was an estimate made before the bullets were read, and the file's own
+  history said as much (12-05: "smaller than the 34k proposed"). **Quote a range measured on a
+  sample, or no number.** **A trim needs lost-rule readers**: the first pass dropped 25 rules in
+  104k chars of condensation, each plausible to drop alone (a shell `git push` is `ask`; the viewer's
+  live thinking is `Printer.uncommitted_thinking`), none seen by rereading my own text. **The
+  identifier audit is the cheap half**: spans old-vs-new, each looked up in the README, the log and
+  the code — it says what left; only readers say what was lost. **`home` means metro's home** in
+  `instructions.py` (`metro_dir()`), not the user's: `check_trim.py` passed `Path.home()` and
+  composed a prompt without the global `METRO.md`.
+- broke: nothing in the code — instructions, the memory index, one settings row. One stale trap left
+  on the way out: "SDK parsed stream events use the plain SSE names" named a client that is gone.
+- next: the exact fresh request after the switch is the next session's start note (≈ 32k by
+  estimate); past the 75k line again — the per-subsystem contracts to a reference read on demand;
+  a `make check` guard on the size is the user's call.

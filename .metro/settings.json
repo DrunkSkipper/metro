@@ -1,3 +1,6 @@
 {
-  "check": "make fast"
+  "check": "make fast",
+  "mcp": {
+    "disabled": ["codegraph", "gitlab", "wiki", "youtrack"]
+  }
 }
