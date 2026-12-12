@@ -407,16 +407,22 @@ def test_effort_per_provider_with_flag_override_and_validation() -> None:
 
 
 def test_wire_pruning_turns_parse_and_validate() -> None:
-    """`keep_thinking_turns` / `keep_results_turns`: what the wire keeps of earlier turns (`prune.py`),
-    0 = everything; a negative or non-integer value is a config error, not a silent default."""
-    assert (Config().keep_thinking_turns, Config().keep_results_turns) == (1, 2)
-    cfg = apply_toml(Config(), {"keep_thinking_turns": 0, "keep_results_turns": 3})
-    assert (cfg.keep_thinking_turns, cfg.keep_results_turns) == (0, 3)
+    """`keep_thinking_turns` / `keep_results_turns` / `keep_input_turns`: what the wire keeps of earlier
+    turns (`prune.py`), 0 = everything; a negative or non-integer value is a config error, not a silent default."""
+    assert (Config().keep_thinking_turns, Config().keep_results_turns, Config().keep_input_turns) == (1, 2, 2)
+    cfg = apply_toml(Config(), {"keep_thinking_turns": 0, "keep_results_turns": 3, "keep_input_turns": 4})
+    assert (cfg.keep_thinking_turns, cfg.keep_results_turns, cfg.keep_input_turns) == (0, 3, 4)
     for bad in (-1, 1.5, True, "two"):
         with pytest.raises(ConfigError, match="must be an integer >= 0"):
             apply_toml(Config(), {"keep_thinking_turns": bad})
     with pytest.raises(ConfigError, match="keep_results_turns must be an integer"):
         apply_toml(Config(), {"keep_results_turns": -2})
+    with pytest.raises(ConfigError, match="keep_input_turns must be an integer"):
+        apply_toml(Config(), {"keep_input_turns": -1})
+    assert Config().thinking_last_step is False  # off by default: a token saving that costs the cache (the user, 2026-12-12)
+    assert apply_toml(Config(), {"thinking_last_step": True}).thinking_last_step is True
+    with pytest.raises(ConfigError, match="thinking_last_step must be a boolean"):
+        apply_toml(Config(), {"thinking_last_step": "yes"})
 
 
 def test_the_degenerate_guard_is_a_level_and_the_burst_cap_a_number() -> None:

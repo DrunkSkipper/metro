@@ -17,7 +17,7 @@ import json
 import struct
 import time
 import zlib
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +29,20 @@ from metro.app import build_provider, compose_prompt
 from metro.config import Config, ConfigError, cwd_trusted, metro_dir
 from metro.instructions import global_memory_dir, load_instructions, load_memory_index, memory_dir
 from metro.provider import AnthropicProvider, transport
-from metro.types import Message, Role, StopReason, ToolResultBlock, ToolSpec, ToolUseBlock, Usage, block_to_dict, user_message
+from metro.prune import DEFAULT_KEEP_INPUT_TURNS, wire_messages
+from metro.types import (
+    Message,
+    Role,
+    StopReason,
+    TextBlock,
+    ThinkingBlock,
+    ToolResultBlock,
+    ToolSpec,
+    ToolUseBlock,
+    Usage,
+    block_to_dict,
+    user_message,
+)
 
 FILLER = "The quick brown fox jumps over the lazy dog. " * 400  # ~3k tokens, cacheable prefix
 
@@ -393,37 +406,97 @@ async def probe_thinking(wire: Wire, model: str) -> list[Row]:
     return [Row("thinking", "warn", "both shapes rejected: " + last[:300])]
 
 
+async def _send(provider: AnthropicProvider, model: str, messages: list[Message], tools: list[ToolSpec]) -> Message | None:
+    """One streamed request through metro's provider: the message it assembled, None if the stream gave none."""
+    final = None
+    async for ev in provider.stream(model=model, system="Use the tool when asked.", messages=messages, tools=tools, max_tokens=1024):
+        if type(ev).__name__ == "MessageDone":
+            final = ev.message
+    return final
+
+
+def _accepted(check: str, final: Message | None) -> Row:
+    reply = (final.text if final else "")[:40]
+    return Row(check, "ok" if final is not None else "warn", f"accepted, stop={final.stop_reason if final else None}, reply={reply!r}")
+
+
 async def probe_pruned_wire(provider: AnthropicProvider, model: str) -> list[Row]:
-    """The shape `prune.wire_messages` sends once a session has a second turn: an earlier turn's
-    assistant tool_use without its thinking block (the provider's thinking is on), its result, then a
-    new user message. Anthropic strips older thinking itself and bills nothing for it; an endpoint
-    that insists on the block fails here, and `keep_thinking_turns = 0` is then the setting."""
+    """The shapes `prune.wire_messages` sends once a session has a third turn, through the rule itself: an
+    earlier turn's assistant tool_use without its thinking block (the provider's thinking is on), and the
+    same with a big call input cut to its head (2026-12-12). Anthropic strips older thinking itself and bills
+    nothing for it; an endpoint that insists on the block or on the whole input fails its row, and the keep
+    it names is then 0."""
+    echo = ToolSpec(
+        "echo",
+        "Echo the text back.",
+        {"type": "object", "properties": {"text": {"type": "string"}, "padding": {"type": "string"}}, "required": ["text"]},
+    )
+    whole = [
+        user_message("Call the echo tool with text 'ping'."),
+        Message(
+            role=Role.ASSISTANT,
+            content=[ToolUseBlock("toolu_pruned", "echo", {"text": "ping", "padding": "p" * 5000})],
+            stop_reason=StopReason.TOOL_USE,
+        ),
+        user_message(blocks=[ToolResultBlock("toolu_pruned", "pong")]),
+        Message(role=Role.ASSISTANT, content=[TextBlock("pong")], stop_reason=StopReason.END_TURN),
+        user_message("Reply with exactly: done"),
+    ]
+    rows: list[Row] = []
+    for check, keep, hint in (
+        ("pruned wire (older thinking left out)", 0, "keep_thinking_turns = 0"),
+        ("pruned wire (an old big input cut)", DEFAULT_KEEP_INPUT_TURNS, "keep_input_turns = 0"),
+    ):
+        try:
+            rows.append(_accepted(check, await _send(provider, model, wire_messages(whole, keep_input_turns=keep), [echo])))
+        except Exception as e:
+            rows.append(Row(check, "warn", "rejected: " + _err(e)[:220] + " — set " + hint))
+    return rows
+
+
+async def probe_earlier_thinking(provider: AnthropicProvider, model: str) -> list[Row]:
+    """Whether the endpoint takes the current turn's earlier thinking left out (2026-12-12: 8 % of what a
+    session re-sent): a real two-step tool loop — each step's thinking signed by the endpoint — sent on with
+    the first step's thinking removed and the last step's kept, beside the same conversation whole. The API's
+    contract asks for the last assistant message's; an endpoint that insists on the turn's whole thinking
+    fails the second row. Tokens are not the whole choice — a block removed from a message already sent
+    costs the cache its prefix (`Config.thinking_last_step`)."""
     echo = ToolSpec(
         "echo",
         "Echo the text back.",
         {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"]},
     )
-    messages = [
-        user_message("Call the echo tool with text 'ping'."),
-        Message(role=Role.ASSISTANT, content=[ToolUseBlock("toolu_pruned", "echo", {"text": "ping"})], stop_reason=StopReason.TOOL_USE),
-        user_message(blocks=[ToolResultBlock("toolu_pruned", "pong")]),
-        user_message("Reply with exactly: done"),
-    ]
-    check = "pruned wire (older thinking left out)"
+    check = "pruned wire (earlier thinking)"
+
+    def answered(step: Message) -> Message:
+        return user_message(blocks=[ToolResultBlock(u.id, str(u.input.get("text", ""))) for u in step.tool_uses()])
+
     try:
-        final = None
-        async for ev in provider.stream(model=model, system="Use the tool when asked.", messages=messages, tools=[echo], max_tokens=256):
-            if type(ev).__name__ == "MessageDone":
-                final = ev.message
-        return [
-            Row(
-                check,
-                "ok" if final is not None else "warn",
-                f"accepted, stop={final.stop_reason if final else None}, reply={(final.text if final else '')[:40]!r}",
-            )
+        prompt = user_message("Call the echo tool with text 'one'. When its result is back, call it again with text 'two'.")
+        first = await _send(provider, model, [prompt], [echo])
+        if first is None or not first.tool_uses():
+            return [Row(check, "info", "not probed: the model's first step made no tool call")]
+        history = [prompt, first, answered(first)]
+        second = await _send(provider, model, history, [echo])
+        if second is None or not second.tool_uses():
+            return [Row(check, "info", "not probed: the model ended its turn at the second step")]
+        if not any(isinstance(b, ThinkingBlock) for b in first.content):
+            return [Row(check, "info", "not probed: the first step came back without a thinking block")]
+        history += [second, answered(second)]
+        bare = replace(first, content=[b for b in first.content if not isinstance(b, ThinkingBlock)])
+        shapes = [
+            ("pruned wire (control)", history, ""),
+            ("pruned wire (earlier thinking left out)", [history[0], bare, *history[2:]], " — thinking_last_step stays false"),
         ]
+        rows: list[Row] = []
+        for name, messages, hint in shapes:
+            try:
+                rows.append(_accepted(name, await _send(provider, model, messages, [echo])))
+            except Exception as e:
+                rows.append(Row(name, "warn", "rejected: " + _err(e)[:220] + hint))
+        return rows
     except Exception as e:
-        return [Row(check, "warn", "rejected: " + _err(e)[:220] + " — set keep_thinking_turns = 0")]
+        return [Row(check, "warn", _err(e))]
 
 
 async def probe_limits(wire: Wire, model: str) -> list[Row]:
@@ -517,7 +590,10 @@ def local_rows(cfg: Config, cwd: Path) -> list[Row]:
         Row(
             "wire pruning",
             "info",
-            f"thinking kept for {on_off(cfg.keep_thinking_turns)}, tool results in full for {on_off(cfg.keep_results_turns)}",
+            f"thinking kept for {on_off(cfg.keep_thinking_turns)}"
+            + (", the last assistant message's alone" if cfg.thinking_last_step else "")
+            + f", tool results in full for {on_off(cfg.keep_results_turns)}, "
+            f"call inputs in full for {on_off(cfg.keep_input_turns)}",
         )
     )
     return rows
@@ -598,6 +674,7 @@ async def run(cfg: Config, *, verbose: bool = False, cwd: Path | None = None) ->
         rows += await probe_cache(wire, pc.model)
         rows += await probe_thinking(wire, pc.model)
         rows += await probe_pruned_wire(provider, pc.model)
+        rows += await probe_earlier_thinking(provider, pc.model)
         rows += await probe_limits(wire, pc.model)
     finally:
         await provider.close()

@@ -244,14 +244,23 @@ def question_first(spec: QuestionSpec, pick: int, first: int, *, width: int) -> 
 
 
 def question_box(
-    spec: QuestionSpec, pick: int, first: int, dim: str, *, width: int, height: int = 24, hint: str = QUESTION_HINT
+    spec: QuestionSpec,
+    pick: int,
+    first: int,
+    dim: str,
+    *,
+    width: int,
+    height: int = 24,
+    hint: str = QUESTION_HINT,
+    fg: str = "",
 ) -> StyleAndTextTuples:
     """The Question tool's menu (`Repl._prompt_message`), no row past `width` cells: the sentence, wrapped and
     always whole; then the options from `question_first` on, each as many rows as its label and its description
     take (`option_rows`) — at most `QUESTION_ROWS - 1` rows of them, `…` where options are cut above and below —
-    and, always last and always shown, `0 · Type something`. The picked option's rows are in reverse video, its
-    description's dim; the sub-agent menu's pick. `hint` is the bottom border's — the Repl knows the line under
-    the box. Pure, like `answer_text`."""
+    and, always last and always shown, `0 · Type something`. The context, the sentence and the labels are in the
+    theme's text colour (`fg`), the sentence bold — as the REPL's own text (the user, 2026-12-12: white, not
+    grey); the picked option's rows are in reverse video, its description's dim; the sub-agent menu's pick. `hint`
+    is the bottom border's — the Repl knows the line under the box. Pure, like `answer_text`."""
     inner = max(20, width) - 4
     cap = max(6, height - 12)  # the sentence's rows: a plan is a long one, and the box must leave the screen its input
     context = wrap(spec.context, inner) if spec.context else []
@@ -260,10 +269,11 @@ def question_box(
     text = wrap(spec.question, inner) or [""]
     if len(text) > cap:
         text = [*text[:cap], f"… ({len(text) - cap} more lines)"]
-    rows: list[StyleAndTextTuples] = [[(dim, line)] for line in context]
+    sentence = f"bold {fg}".strip()
+    rows: list[StyleAndTextTuples] = [[(fg, line)] for line in context]
     if context:
         rows.append([("", "")])  # a blank row between the context and the sentence, as in the chat's message
-    rows += [[("bold", line)] for line in text]
+    rows += [[(sentence, line)] for line in text]
     start = question_first(spec, pick, first, width=width)
     budget, shown, last = QUESTION_ROWS - 1 - (1 if start > 0 else 0), 0, start
     if start > 0:
@@ -273,13 +283,13 @@ def question_box(
         if i > start and shown + len(whole) > budget:
             break  # an option is shown whole or not at all: a label without its explanation misleads
         block = whole[:budget]  # the first on the page, taller than the page: shown from its first row, cut
-        rows += [[("reverse" if i == pick else dim if kind == "description" else "", text)] for kind, text in block]
+        rows += [[("reverse" if i == pick else dim if kind == "description" else fg, text)] for kind, text in block]
         shown, last = shown + len(block), i
         if shown >= budget:
             break
     if last < len(spec.options) - 1:
         rows.append([("", "…")])
-    rows.append([("reverse" if pick == len(spec.options) else "", f"0 · {TYPE_ROW}")])
+    rows.append([("reverse" if pick == len(spec.options) else fg, f"0 · {TYPE_ROW}")])
     return menu_box("?", rows, hint, dim)
 
 

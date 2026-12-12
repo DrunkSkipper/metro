@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from metro.loop import assert_pairing
-from metro.prune import OMITTED, turn_numbers, wire_messages
+from metro.prune import INPUT_OMITTED, OMITTED, turn_numbers, wire_messages
 from metro.types import (
     Message,
     Role,
@@ -182,3 +182,76 @@ def test_a_summary_and_a_stop_hook_continuation_start_turns_like_a_prompt() -> N
     assert not any(isinstance(b, ThinkingBlock) for b in wire[1].content)  # turn 0's thinking is gone
     assert wire[2].tool_results()[0].content.endswith(OMITTED.format(n=1799))
     assert isinstance(wire[6].content[0], ThinkingBlock) and wire[7].tool_results()[0].content == "z" * 900
+
+
+def test_an_old_call_keeps_the_head_of_a_big_input() -> None:
+    """An old turn's call inputs are the largest thing the wire carries (2026-12-12: 28 % of what five sessions
+    re-sent — a `Write`'s or an `Update`'s body on every later request until compaction): from before the
+    previous turn, an input over INPUT_MIN_CHARS keeps the head of each of its strings and a note, through
+    the lists and dicts it nests; the short fields, the id, the name and the pairing stay."""
+    body = "w" * 5000
+    edits = [{"old_string": "o" * 3000, "new_string": "n" * 3000}, {"old_string": "small", "new_string": "tiny"}]
+    full = [
+        user_message("q1"),
+        assistant(ToolUseBlock("w1", "Write", {"path": "a.md", "content": body})),
+        user_message(blocks=[ToolResultBlock("w1", "wrote")]),
+        assistant(TextBlock("done")),
+        user_message("q2"),
+        assistant(ToolUseBlock("u2", "Update", {"path": "a.md", "edits": edits})),
+        user_message(blocks=[ToolResultBlock("u2", "updated")]),
+        assistant(TextBlock("done 2")),
+        user_message("q3"),
+        assistant(ToolUseBlock("r3", "Read", {"path": "a.md", "offset": 1, "limit": 20})),
+        user_message(blocks=[ToolResultBlock("r3", "text")]),
+    ]
+    wire = wire_messages(full)
+    assert_pairing(wire)
+    old = wire[1].tool_uses()[0]
+    assert (old.id, old.name) == ("w1", "Write")
+    assert old.input == {"path": "a.md", "content": "w" * 200 + INPUT_OMITTED.format(n=4800)}
+    # the previous turn's and the current one's stay whole, and the transcript is untouched
+    assert wire[5].tool_uses()[0] is full[5].tool_uses()[0] and wire[8:] == full[8:]
+    assert full[1].tool_uses()[0].input == {"path": "a.md", "content": body}
+    # one turn kept: the previous turn's input goes too, each nested string to its own head
+    (cut,) = wire_messages(full, keep_input_turns=1)[5].tool_uses()
+    head = INPUT_OMITTED.format(n=2800)
+    assert cut.input == {
+        "path": "a.md",
+        "edits": [{"old_string": "o" * 200 + head, "new_string": "n" * 200 + head}, edits[1]],
+    }
+    # 0 sends every input whole, the other keeps as they are; an input under the floor is never touched
+    whole = wire_messages(full, keep_input_turns=0)
+    assert [m is f for m, f in zip(whole, full, strict=True)] == [True] * len(full)
+    small = [
+        user_message("q"),
+        assistant(ToolUseBlock("s", "Write", {"content": "w" * 1500})),
+        user_message(blocks=[ToolResultBlock("s", "wrote")]),
+        user_message("next"),
+    ]
+    assert wire_messages(small, keep_input_turns=1)[1].tool_uses()[0] is small[1].tool_uses()[0]
+
+
+def test_the_last_assistant_message_s_thinking_alone_is_a_setting_off_by_default() -> None:
+    """`thinking_last_step`: a kept turn sends the last assistant message's thinking alone — the API asks for no
+    more (doctor, 2026-12-12) and it is 9 % of what a session re-sent. Off by default, the user's choice: a block
+    removed from a message already sent breaks the cache prefix there, and each step then re-sends one message
+    uncached — a loss at Z.ai's prices."""
+    steps = [
+        user_message("q"),
+        assistant(ThinkingBlock("t1"), TextBlock("one"), ToolUseBlock("a", "Read", {"path": "a"})),
+        user_message(blocks=[ToolResultBlock("a", "a")]),
+        assistant(ThinkingBlock("t2"), ToolUseBlock("b", "Read", {"path": "b"})),
+        user_message(blocks=[ToolResultBlock("b", "b")]),
+    ]
+    default = wire_messages(steps)  # the turn's whole thinking stays
+    assert [m is s for m, s in zip(default, steps, strict=True)] == [True] * len(steps)
+    wire = wire_messages(steps, thinking_last_step=True)
+    assert [m.role for m in wire] == [m.role for m in steps]
+    assert wire[1].content == [TextBlock("one"), ToolUseBlock("a", "Read", {"path": "a"})]
+    assert wire[3] is steps[3]  # the last step's message goes as it is
+    assert steps[1].content[0] == ThinkingBlock("t1")  # the transcript is untouched
+    ended = [*steps, assistant(ThinkingBlock("t3"), TextBlock("done")), user_message("next")]
+    left_out = wire_messages(ended, thinking_last_step=True)
+    assert left_out[1].content[0] == TextBlock("one") and left_out[5].content == [TextBlock("done")]  # a prompt start: gone
+    kept = wire_messages(ended, keep_thinking_turns=2, thinking_last_step=True)
+    assert kept[5] is ended[5] and kept[1].content[0] == TextBlock("one")  # two turns kept: each turn's last step's stays

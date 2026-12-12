@@ -1001,6 +1001,7 @@ class Repl:
                 width=width,
                 height=shutil.get_terminal_size().lines,
                 hint=hint,
+                fg=self.printer.theme.fg,
             )
             rows.extend((*box, ("", "\n")))
         if not rows:

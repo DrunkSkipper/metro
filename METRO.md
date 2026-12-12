@@ -164,7 +164,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`_default_factory`). A frontend built around an existing loop gets its activity through
   `AgentLoop.on_activity`. Permission asks reach the frontend as `PermissionRequest.future`; each
   frontend resolves it its own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a
-  TTY). **A run's closing facts are read once, for every front-end** (`types.TurnFacts`): `see(ev)`
+  TTY) — **and only resolves it: an ask that reaches one is the user's question in every mode, yolo
+  included** (what yolo covers, the policy has already allowed). **A run's closing facts are read once,
+  for every front-end** (`types.TurnFacts`): `see(ev)`
   over the events gives `failure` (the ✗ line — the loop's error, or `cancelled`), `exit_code` (0, 1 on
   a `LoopError`, `CANCELLED_EXIT` = 130 on a cancelled turn) and `cue` (an error's over a turn's, a
   cancelled turn none — the loop's own order, a `LoopError` before the `TurnFinished` and a cancelled turn with no error, so they never compete); what each front-end does with them is its own.
@@ -189,13 +191,15 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   model order (so asks appear in order), then `is_read_only` tools run concurrently, everything else
   sequentially in model order.
 - **The wire is a view of the transcript** (`prune.py`, `AgentLoop.wire()`): every request sends
-  the last turn's thinking and the last two turns' tool results in full; older thinking blocks are
-  left out and older results over 500 chars keep their first lines and a note. `loop.messages` and
+  the last turn's thinking and the last two turns' tool results and call inputs in full; older
+  thinking is left out, older results over 500 chars keep their first lines and a note, and an input
+  over 2,000 chars from before the previous turn keeps the head of each of its strings — the inputs
+  of past calls are the largest part of a long session's context. `loop.messages` and
   the session record keep everything. Why: every step re-sends the transcript, most of it earlier
   turns' history, and Z.ai bills resent thinking as input. The pruned set changes only where a prompt
   starts (a user message without tool results), so the cached prefix holds between prompts.
-  `keep_thinking_turns` / `keep_results_turns` (0 = everything); `doctor`'s "pruned wire" row is the
-  check that the endpoint takes the shape. A step cut at `max_tokens` — or by the guard, on a runaway
+  `keep_thinking_turns` / `keep_results_turns` / `keep_input_turns` (0 = everything); `doctor`'s
+  "pruned wire" rows are the check that the endpoint takes the shapes. A step cut at `max_tokens` — or by the guard, on a runaway
   tool input — is one stand-in pair on the wire, whatever the keeps (`_collapse_cut_steps`); a
   result's pictures (`ImageBlock`) leave the wire with its third-old turn.
 - **metro owns retries** (`max_retries=0` at the client): `ProviderError.retryable` +
@@ -260,7 +264,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   session (no timestamps) and tools are sorted by name everywhere (`ToolRegistry.specs`,
   `to_sdk_tools`) because tools render before the system prompt. Don't introduce per-request
   variation into anything that precedes the message list — and none between prompts inside it
-  (the wire view changes where a prompt starts only).
+  (the wire view changes where a prompt starts only). **A block removed from a message already sent
+  breaks the prefix there**: `thinking_last_step` drops the turn's earlier thinking at each step, and
+  every step then re-sends one message and its result uncached — 9 % fewer tokens for about 6 % more
+  at Z.ai's prices, so it is off (the user's choice). A token saving is priced, not counted.
 - **Sessions** are append-only JSONL under `$METRO_DIR/sessions/`: records `session_start`,
   `turn_start`, `message`, `tool_result`, `model` (`/model <id>`: what the session ended on and a resume
   comes back on), `turn_end`, `turn_error` (every `LoopError`: the audit log says why a turn ended),

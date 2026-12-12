@@ -547,6 +547,8 @@ def build_runtime(
         checkpoints=checkpoints,
         keep_thinking_turns=cfg.keep_thinking_turns,
         keep_results_turns=cfg.keep_results_turns,
+        keep_input_turns=cfg.keep_input_turns,
+        thinking_last_step=cfg.thinking_last_step,
         max_tool_calls=cfg.max_tool_calls,
     )
     attach_agent(loop.tools, loop)

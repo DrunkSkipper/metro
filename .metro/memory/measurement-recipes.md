@@ -36,6 +36,21 @@ with `role`/`content`/`usage`, `tool_result` with `duration_ms`/`is_error`, `tur
   `turn_end` — sum one of them.
 - Summary length vs input (`compact.py`'s `SUMMARY_REF`): the `compaction` records' `before` against
   `len(summary)`.
+- What a step's context is made of (2026-12-12): the fixed parts from the records — `len(session_start.system_prompt)`
+  (or the last `prompt` record's) and the latest `tool_weight` (`chars`, `tools`) — against the conversation, read at
+  ≤80 sampled steps a session from `prune.wire_messages(session.replay(records[:i]))` (`i`: the record of the step's
+  assistant message): chars by kind of block and by age (the turn being sent, an older one's), scaled to the step's
+  recorded conversation tokens (usage input + cache read + cache creation). Shares only: such a script spreads the
+  recorded tokens over whatever wire it is given, so it cannot show a saving — its first table also printed a sum
+  as "a step". Found: 76 % conversation, 28 % the inputs of past tool calls (`Update` 12, `Write` 9), 14 % the tool list.
+  - A rule before it is built: simulate it over the same wire (`input_sizes.py`); after, a before/after that prices
+    each wire in its own chars at the step's tokens a char (`wire_saving.py`) — the old inputs' rule saved 13 % on
+    paper, 11 % built.
+  - A rule that removes a block from a message already sent (`thinking_cache.py`): per request, the message and result
+    it turns uncached against the dropped thinking over the steps it rode — a break-even cache-read ratio (38 %;
+    Z.ai's list price 19 %). A token saving is priced, not counted.
+  - The prices: `[prices]` in `~/.metro/config.toml` is not mounted in the sandbox, and Python's home there is
+    `/home/metro` — read that table with the `Read` tool's `grep`, or the provider's public page.
 
 **Over the real terminal** (`tests/pty_harness.py` — importable: `sys.path.insert(0, "tests")`, `import pty_harness`; until
 2026-12-11 it was `tests/fixtures/_pty.py`, loaded by path; its

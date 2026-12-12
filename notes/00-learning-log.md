@@ -4033,3 +4033,69 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the exact fresh request after the switch is the next session's start note (≈ 32k by
   estimate); past the 75k line again — the per-subsystem contracts to a reference read on demand;
   a `make check` guard on the size is the user's call.
+
+
+## 2026-12-12 (night) — "then what's next for harness": the chat's yolo asks again; the context a step measured
+- did: the open `next` items inventoried (a sub-agent over the last 1,450 log lines: 25 open) and `metro
+  stats` over two days (context a step: median 196k, p90 386k) put to the user as a menu; the choice: the
+  guard gap, then the measurement. (1) The guard gap: `TelegramFrontend._permission` approved every ask
+  under yolo before it looked at it — `!host`, `Git` fetch/pull/push and a hook's ask ran from `metro
+  telegram` with no question, where the policy (`decide`: `always_asks` before the mode) and the terminal
+  ask. The shortcut is gone, not narrowed: `/mode` sets the chat's mode and the policy's together, so under
+  yolo every ask that reaches the chat is one no grant may cover (`PermissionRequest.always` False) — an
+  ask is posted whatever the mode, and the mode menu's label says so. Two tests
+  (`test_yolo_still_asks_for_a_call_that_asks_in_every_mode`, `…_is_denied_when_nobody_answers`), red on
+  the old tree; METRO.md: a front-end resolves an ask, never answers it on the mode's behalf. (2) The
+  measurement (`notes/scratch/context_parts.py`, `input_sizes.py`: 1,634 steps, 5 sessions since 12-10;
+  the fixed parts from the records — `session_start.system_prompt`, `tool_weight` — the conversation from
+  `prune.wire_messages(replay(records[:i]))` at sampled steps, chars scaled to the step's usage): a mean
+  step of 318k tokens is the conversation 76 %, instructions 10 %, tool list 14 %; median 329k, p90 436k,
+  78 % of the steps above the 250k soft ceiling, which acts at a turn's end only.
+- learned: **the largest kind of the context is the inputs of past tool calls** — 68k tokens a step, 28 %
+  of everything re-sent (`Update` 12 %, `Write` 9 %, `Bash` 4 %): the wire view prunes old thinking and old
+  results and never these, so a 70k-char `Write` rides every later request until compaction. The levers,
+  each against the same steps: an older turn's input over 2,000 chars keeping 500 → −13 % (the current
+  turn alone whole: −15 %; at 600/150: −19 %); the current turn's thinking before its last step → −8 %
+  (19.5k a step — the API wants the *last assistant message's*, `keep_thinking_turns` keeps the whole
+  turn's); `keep_results_turns` 2 → 1 → −7 %; the tool list 14 % (182 tools). **A front-end must not
+  re-apply the mode**: the policy is the one place a mode means something; the shortcut was written when
+  yolo had no exception. **A label is part of the behaviour**: "yolo — nothing asks" was false in both
+  front-ends; the chat's is corrected, the REPL's footer and banner still say it. **A table's first cut
+  lied by a label**: the kinds' column printed their sum over the sampled steps as "a step" (×319) — the
+  shares were right, the absolutes were not; read a new number against a known one before quoting it.
+- broke: nothing — `make check`: 959 passed.
+- next: the proposal put to the user as a menu (A an old input keeps its head, B the turn's earlier
+  thinking, C `keep_results_turns` 1, D `defer_tools` by default) — no change before a yes; the guard fix
+  is uncommitted until the user's word.
+
+
+## 2026-12-12 (night, later) — "A + B", then "A only": the wire's new rule, B built and left off, the question box's colour
+- did: the user chose A + B from the menu, then A alone on the cache finding below. (3) A, in
+  `prune.wire_messages`: an input over 2,000 chars from before the previous turn keeps the head (200
+  chars and a note) of each of its strings, through the lists and dicts it nests; `keep_input_turns`
+  (2, 0 = off) beside the other keeps — the config, the loop, the CLI flag; `doctor`'s pruned-wire rows
+  go through the rule itself. Measured with the real rule (`notes/scratch/wire_saving.py`): −27k tokens
+  a step, 11 % of all re-sent. (4) B built too — `thinking_last_step`: a kept turn sends the last
+  assistant message's thinking alone; doctor's control-and-variant rows on a real two-step tool loop say
+  the endpoint takes it — and left off by default (the user's choice, on the numbers below). (5) The
+  question box's text in the theme's colour (the user, mid-turn): it took only `dim`; now `fg` — the
+  context, the sentence and the labels as the REPL's own text, a description dim. `make check`: 963.
+- learned: **a token saving is priced, not counted.** B removes a thinking block from a message
+  already sent — the step before the last — at every request, so the cache prefix breaks one message
+  earlier and each step re-sends 6.4k tokens uncached that were a cache read, to stop sending 16.9k
+  (`thinking_cache.py`, 41 turns): a loss below a cache-read price of 38 % of an input token — Z.ai's
+  list is 19 % ($0.26 against $1.40). The proposal showed the token side alone; the sentence being
+  written into METRO.md ("the wire view changes where a prompt starts only") is what stopped it. **The
+  first instrument could not show a saving**: `context_parts.py` spreads a step's recorded tokens over
+  the wire it is given, so its shares move and its absolutes cannot — a before/after has to price each
+  wire in its own chars (`wire_saving.py`). **A default chosen on a measurement goes back to the user
+  when the measurement changes**, with the number that decides it. **A piped `metro doctor` folds its
+  detail column to a few characters** once a row's name is long (the check column is `no_wrap`): run
+  it with `COLUMNS=500` into a file, and keep the row names short. **Python's home in the sandbox is
+  not the user's**: `Path.home()` there is `/home/metro`, and the real `config.toml` is not mounted.
+- broke: one ruff wrap (`config.py`'s over-long comment line became a parenthesised value, and the
+  guard refused the stale edit, as it should); RUF015 on a `[0]` where `next(...)` reads better;
+  nothing at a run.
+- next: B's refinement — drop only a thinking block that outweighs its own message — a design to
+  measure; C (`keep_results_turns` 1) and D (`defer_tools` by default) are the user's to pick; the
+  scripts behind these numbers sit in `notes/scratch/` until moved; all of tonight's work is uncommitted.

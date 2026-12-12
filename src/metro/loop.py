@@ -34,7 +34,7 @@ from metro.prompts import (
     STOP_HOOK_NOTE,
 )
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
-from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS, wire_messages
+from metro.prune import DEFAULT_KEEP_INPUT_TURNS, DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS, wire_messages
 from metro.rewind import Snapshots
 from metro.session import SessionSink
 from metro.tools import (
@@ -407,6 +407,8 @@ class AgentLoop:
         checkpoints: dict[str, list[Message]] | None = None,  # saved contexts, replayed from a transcript
         keep_thinking_turns: int = DEFAULT_KEEP_THINKING_TURNS,  # what the wire keeps of earlier turns (`prune.py`); 0 = everything
         keep_results_turns: int = DEFAULT_KEEP_RESULTS_TURNS,
+        keep_input_turns: int = DEFAULT_KEEP_INPUT_TURNS,
+        thinking_last_step: bool = False,
     ) -> None:
         self.provider = provider
         self.model = model
@@ -448,14 +450,19 @@ class AgentLoop:
         self._turn_st: _TurnState | None = None  # the running turn's state (`run_turn`): `streamed_chars` reads it
         self.keep_thinking_turns = keep_thinking_turns
         self.keep_results_turns = keep_results_turns
+        self.keep_input_turns = keep_input_turns
+        self.thinking_last_step = thinking_last_step
 
     def wire(self) -> list[Message]:
-        """The transcript as a request sends it (`prune.wire_messages`): earlier turns' thinking and
-        big results left out. `self.messages` and the session record keep everything."""
+        """The transcript as a request sends it (`prune.wire_messages`): earlier turns' thinking and big
+        results left out, an old big call input cut to its head. `self.messages` and the session record
+        keep everything."""
         return wire_messages(
             self.messages,
             keep_thinking_turns=self.keep_thinking_turns,
             keep_results_turns=self.keep_results_turns,
+            keep_input_turns=self.keep_input_turns,
+            thinking_last_step=self.thinking_last_step,
         )
 
     # -- plumbing -------------------------------------------------------------------

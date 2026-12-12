@@ -291,6 +291,56 @@ async def test_a_call_that_asks_whatever_the_grants_say_offers_no_always(tmp_pat
     await h.stop()
 
 
+async def test_yolo_still_asks_for_a_call_that_asks_in_every_mode(tmp_path: Path) -> None:
+    """Yolo is the policy's to apply, never the chat's: under it the policy asks for nothing but the calls
+    that ask in every mode (`!host`, a push — before the mode) and a hook's ask, so an ask that reaches
+    the chat is posted whatever the mode. Until 2026-12-12 the chat approved those unseen."""
+
+    class Host(FakeTool):
+        def always_asks(self, args: dict[str, Any]) -> bool:
+            return True
+
+    plain, host = FakeTool("Write", output="wrote"), Host("Bash", output="ran")
+    h = await Harness(
+        tmp_path,
+        [Call("Write", {"text": "a"}), Call("Bash", {"text": "!host ls"}), Say("done")],
+        tools=[plain, host],
+    ).start()
+    h.bus.push_message("/mode yolo")
+    await wait_until(lambda: "mode set to yolo" in h.bus.texts())
+    h.bus.push_message("go")
+    await wait_until(lambda: bool(h.bus.asks))
+    text, buttons = h.bus.asks[-1]
+    assert "Bash" in text and [b[0] for b in buttons] == ["Allow", "Deny"]  # no "always": a grant would cover nothing
+    h.bus.push_callback("allow:" + buttons[0][1].split(":", 1)[1])
+    await wait_until(lambda: "done" in h.bus.texts())
+    assert len(h.bus.asks) == 1  # the `Write` under yolo is the policy's own allow: no question
+    assert plain.calls == [{"text": "a"}] and host.calls == [{"text": "!host ls"}]
+    await h.stop()
+
+
+async def test_under_yolo_a_call_that_asks_in_every_mode_is_denied_when_nobody_answers(tmp_path: Path) -> None:
+    """The same ask left unanswered: the timeout denies it as any other — yolo does not run it."""
+
+    class Host(FakeTool):
+        def always_asks(self, args: dict[str, Any]) -> bool:
+            return True
+
+    host = Host("Bash", output="ran")
+    h = await Harness(
+        tmp_path,
+        [Call("Bash", {"text": "!host ls"}), Say("done")],
+        tools=[host],
+        permission_timeout=0.3,
+    ).start()
+    h.bus.push_message("/mode yolo")
+    await wait_until(lambda: "mode set to yolo" in h.bus.texts())
+    h.bus.push_message("go")
+    await wait_until(lambda: "done" in h.bus.texts())
+    assert host.calls == [] and any("TIMEOUT" in t for _, t in h.bus.edits)
+    await h.stop()
+
+
 async def test_stop_cancels_a_running_turn(tmp_path: Path) -> None:
     gate = asyncio.Event()
     slow = FakeTool("Bash", block=gate)
@@ -561,7 +611,7 @@ async def test_a_bare_mode_shows_a_keyboard_and_a_tap_sets_it(tmp_path: Path) ->
         assert text == "Permission mode:" and [b[0] for b in buttons] == [
             "auto — a classifier approves safe calls",
             "● ask — every risky call asks",
-            "yolo — nothing asks",
+            "yolo — nothing asks but !host, fetch, pull and push",
             "read-only — only read-only tools run",
             "plan — read and think; the plan is approved before anything changes",
         ]  # `MODE_LABELS`' order, the current one marked

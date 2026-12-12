@@ -69,6 +69,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="send the tool results of the last N turns in full; older ones keep their first lines (default: 2; 0 sends all)",
     )
+    p.add_argument(
+        "--keep-input-turns",
+        type=int,
+        help="send the call inputs of the last N turns in full; an older big one keeps its head (default: 2; 0 sends all)",
+    )
     p.add_argument("--max-agents", type=int, help="sub-agents running at a time (default: 4); more wait")
     p.add_argument("--max-agent-turns", type=int, help="steps a sub-agent may take at most (default: 60)")
     p.add_argument("--max-tool-calls", type=int, help="stop the turn on a response with more tool calls (default 32; 0 = off)")
@@ -132,6 +137,7 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         max_tool_calls=args.max_tool_calls if args.max_tool_calls is not None else cfg.max_tool_calls,
         keep_thinking_turns=args.keep_thinking_turns if args.keep_thinking_turns is not None else cfg.keep_thinking_turns,
         keep_results_turns=args.keep_results_turns if args.keep_results_turns is not None else cfg.keep_results_turns,
+        keep_input_turns=args.keep_input_turns if args.keep_input_turns is not None else cfg.keep_input_turns,
         max_agents=args.max_agents if args.max_agents is not None else cfg.max_agents,
         max_agent_turns=args.max_agent_turns if args.max_agent_turns is not None else cfg.max_agent_turns,
         permission_mode=args.permission_mode or cfg.permission_mode,

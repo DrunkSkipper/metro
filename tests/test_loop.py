@@ -23,7 +23,7 @@ from conftest import (
 
 from metro.loop import DegenerateOutput, PairingError, assert_pairing, before_loop, repeating_unit
 from metro.provider import ProviderError
-from metro.prune import OMITTED
+from metro.prune import INPUT_OMITTED, OMITTED
 from metro.session import read_records
 from metro.types import (
     Allow,
@@ -510,6 +510,52 @@ async def test_a_request_sends_the_wire_and_the_transcript_keeps_everything(tmp_
     await collect(loop, "q4")
     fourth = fake.requests[5]["messages"]
     assert isinstance(fourth[1].content[0], ThinkingBlock) and fourth[2].tool_results()[0].content == "x" * 2000
+
+
+async def test_an_old_call_s_big_input_keeps_its_head_on_the_wire(tmp_path: Path) -> None:
+    """The inputs of past calls are what a session re-sends most (2026-12-12: 28 %): `loop.wire()` keeps the
+    head of a big one from before the previous turn, `keep_input_turns` is the loop's (0 sends all), and the
+    transcript keeps the whole input."""
+    tool = FakeTool("Write", output="wrote")
+    body = "w" * 5000
+    fake = FakeProvider([Call("Write", {"text": body}), Say("one"), Say("two"), Say("three")])
+    loop = make_loop(fake, tmp_path, tools=[tool])
+    await collect(loop, "q1")
+    await collect(loop, "q2")
+    await collect(loop, "q3")
+    second, third = fake.requests[2]["messages"], fake.requests[3]["messages"]  # one request in each of turns 2 and 3
+    assert second[1].tool_uses()[0].input == {"text": body}  # turn 2: turn 1 is the previous turn — whole
+    assert third[1].tool_uses()[0].input == {"text": "w" * 200 + INPUT_OMITTED.format(n=4800)}
+    assert loop.messages[1].tool_uses()[0].input == {"text": body}
+    loop.keep_input_turns = 0
+    await collect(loop, "q4")
+    assert fake.requests[4]["messages"][1].tool_uses()[0].input == {"text": body}
+
+
+async def test_the_last_step_s_thinking_alone_reaches_the_wire_only_when_set(tmp_path: Path) -> None:
+    """`thinking_last_step` is the loop's, off by default (the user, 2026-12-12): the turn's whole thinking stays
+    until it is set — then, from the third step on, the first step's message goes without its thinking and the last
+    step's with its own; the transcript keeps the lot."""
+    tool = FakeTool("Read", output="x")
+    fake = FakeProvider(
+        [
+            Call("Read", {"text": "a"}, think="first"),
+            Call("Read", {"text": "b"}, think="second"),
+            Say("done"),
+            Call("Read", {"text": "c"}, think="third"),
+            Call("Read", {"text": "d"}, think="fourth"),
+            Say("done"),
+        ]
+    )
+    loop = make_loop(fake, tmp_path, tools=[tool])
+    await collect(loop, "q")
+    assert len(fake.requests[2]["messages"][1].content) == 2  # the default: the turn's whole thinking stays
+    loop.thinking_last_step = True
+    await collect(loop, "q2")
+    third = fake.requests[5]["messages"]  # turn 2's third request
+    assert third[7].content == [loop.messages[7].content[1]]  # the turn's first step: its thinking is gone
+    assert isinstance(third[9].content[0], ThinkingBlock)  # …and the last step's stays
+    assert loop.messages[7].content[0].thinking == "third"  # the transcript keeps the lot
 
 
 # -- mid-turn prompts -----------------------------------------------------------------------

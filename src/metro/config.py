@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
-from metro.prune import DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS
+from metro.prune import DEFAULT_KEEP_INPUT_TURNS, DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS
 from metro.sound import Sound, from_toml
 from metro.status import StatusTheme
 from metro.theme import Theme, default_theme, resolve_theme, themes_from_dir
@@ -397,6 +397,9 @@ class Config:
     keep_turns: int = 2
     keep_thinking_turns: int = DEFAULT_KEEP_THINKING_TURNS  # the wire keeps the last N turns' thinking (`prune.py`); 0 = all of it
     keep_results_turns: int = DEFAULT_KEEP_RESULTS_TURNS  # …and the last N turns' tool results whole
+    keep_input_turns: int = DEFAULT_KEEP_INPUT_TURNS  # …and the last N turns' call inputs whole; an older big one keeps its head
+    thinking_last_step: bool = False  # the wire sends the last assistant message's thinking alone, as the API allows
+    # 9 % fewer tokens, but each step then re-sends one message and its result uncached — a loss at Z.ai's prices (2026-12-12)
     permissions: dict[str, list[str]] = field(default_factory=default_permissions)
     write_roots: list[Path] = field(default_factory=list)  # extra roots beyond cwd + memory dir
     shell: str = SHELL
@@ -580,6 +583,8 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "keep_turns",
         "keep_thinking_turns",
         "keep_results_turns",
+        "keep_input_turns",
+        "thinking_last_step",
         "shell",
     ):
         if key in data:
@@ -589,9 +594,11 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
             raise ConfigError(f"effort must be one of {', '.join(EFFORT_LEVELS)}")
         if "degenerate_guard" in scalars:
             scalars["degenerate_guard"] = guard_level(scalars["degenerate_guard"])
-        for key in ("keep_thinking_turns", "keep_results_turns", "max_tool_calls"):
+        for key in ("keep_thinking_turns", "keep_results_turns", "keep_input_turns", "max_tool_calls"):
             if key in scalars and (isinstance(scalars[key], bool) or not isinstance(scalars[key], int) or scalars[key] < 0):
                 raise ConfigError(f"{key} must be an integer >= 0 (0 = off)")
+        if "thinking_last_step" in scalars and not isinstance(scalars["thinking_last_step"], bool):
+            raise ConfigError("thinking_last_step must be a boolean")
         cfg = replace(cfg, **scalars)
     if "sandbox" in data:
         table = data["sandbox"]

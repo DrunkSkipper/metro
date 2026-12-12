@@ -83,6 +83,14 @@ def test_the_box_keeps_the_sentence_whole_wraps_each_option_and_pages_them() -> 
     huge = QuestionSpec("Which?", [QuestionOption("a", ""), QuestionOption("b", "")], "", "fact " * 400)
     text = fragment_list_to_text(question_box(huge, 0, 0, "dim-style", width=64))
     assert text.count("more lines)") == 1 and "0 · Type something" in text  # over half the room: cut once, the options still shown
+    # the context, the sentence and the labels in the theme's text colour, the sentence bold — as the REPL's own
+    # text (the user, 2026-12-12: white, not grey); a description stays dim
+    styled = question_box(spec, 0, 0, "dim-style", width=64, fg="fg-style")
+    labels = [t for s, t in styled if s == "fg-style"]
+    sentence = [t for s, t in styled if s == "bold fg-style"]
+    assert len(sentence) >= 3 and sentence[0].startswith("Which") and "  2 · option 2" in labels and labels[-1] == "0 · Type something"
+    styled = question_box(with_context, 0, 0, "dim-style", width=64, fg="fg-style")
+    assert next(t for s, t in styled if s == "fg-style").startswith("Why: fact")  # the context too
 
 
 def test_the_transcript_lists_what_was_offered_under_the_call_and_the_result_under_it() -> None:

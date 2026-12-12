@@ -223,7 +223,7 @@ class ChatState:
 MODE_LABELS = (
     ("auto", "auto — a classifier approves safe calls"),
     ("ask", "ask — every risky call asks"),
-    ("yolo", "yolo — nothing asks"),
+    ("yolo", "yolo — nothing asks but !host, fetch, pull and push"),
     ("read-only", "read-only — only read-only tools run"),
     ("plan", "plan — read and think; the plan is approved before anything changes"),
 )
@@ -713,11 +713,11 @@ class TelegramFrontend:
             await self._swallow(lambda: self.bus.send(text))
 
     async def _permission(self, state: ChatState, req: PermissionRequest) -> None:
+        """An ask is posted whatever the mode. Yolo is the policy's to apply: under it an ask is one no
+        grant may cover (`!host`, a push — decided before the mode) or a hook's, so the chat never answers
+        for the user (it did until 2026-12-12)."""
         assert state.runtime is not None
         policy: PermissionPolicy = state.runtime.loop.permissions
-        if state.mode == "yolo":
-            req.future.set_result(True)
-            return
         if state.mode == "read-only":
             req.future.set_result(False)  # the policy denies the rest; an ask is never posted in this mode
         hint = policy.always_hint(req.call)
