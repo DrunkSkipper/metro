@@ -1,6 +1,6 @@
 [project]
 name = "metro"
-version = "0.2.0"
+version = "0.2.1"
 description = "metro: a from-scratch LLM agent harness (Claude-Code-style terminal coding agent)"
 authors = [
     { email = "vfedyaev@ptsecurity.com" }
@@ -47,7 +47,7 @@ target-version = "py312"
 select = ["E", "F", "I", "B", "UP", "ASYNC", "RUF"]
 
 [tool.pytest.ini_options]
-# pytest-xdist: the 17 pty scenarios (2–7 s each) run side by side — checks were 56 % of tool time (turn-stats).
+# pytest-xdist: the pty scenarios (37, 2–12 s each) run side by side — checks were 56 % of tool time (turn-stats).
 # --dist worksteal, not the default load: the pty tests sit together in the collection order, and load
 # hands them to two workers in the initial split while nine idle (38 s); stealing gets the suite to 17 s.
 addopts = "-n auto --dist worksteal"
