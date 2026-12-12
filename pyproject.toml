@@ -1,6 +1,6 @@
 [project]
 name = "metro"
-version = "0.2.1"
+version = "0.3.0"
 description = "metro: a from-scratch LLM agent harness (Claude-Code-style terminal coding agent)"
 authors = [
     { email = "vfedyaev@ptsecurity.com" }
