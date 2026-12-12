@@ -18,6 +18,11 @@ What the proof taught, and the rules it left (measured, each one):
 - **`UV_NO_SYNC=1`, `PYTHONPATH=<repo>/src`**: the venv over `.venv` is read-only, so a sync can only
   fail — `make check` inside died at `uv run` on 2026-12-10 — and the project is not installed in the
   sandbox venv, so its sources are the path's.
+- **the venv's scripts name where it is mounted, not where it was built**: uv writes each script's shebang as
+  the interpreter's path in the warm container (`/out`), which is nowhere at run time. After the sync `rehome`
+  points them at `<repo>/.venv`, and `entry_points` writes the project's own console scripts (the project is
+  not installed). Until 2026-12-12 every Python script in it — `pytest`, `mcp` — was "No such file or
+  directory" inside the sandbox, and the native `ruff` alone ran.
 - **`docker` is in the container, read-only, behind a gate** (`relay.py`, 2026-12-10): with the daemon's
   socket mounted as it is, a command could run a container of its own with the home directory in it — the
   sandbox undone. So a call starts as root for one act: the gate makes the socket's directory its own alone,
@@ -37,6 +42,7 @@ import os
 import re
 import shlex
 import subprocess
+import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -210,7 +216,8 @@ def warm(settings: SandboxSettings, root: Path, *, log: Any = print) -> int:
     """`metro sandbox warm`: the project's lock into the sandbox's venv and Linux cache — the network on,
     nothing of the repo mounted but the two lock files, the project itself not installed (it is mounted at
     run time). Run it after `uv.lock` changes; `uv sync` cannot run inside the sandbox (the venv over
-    `.venv` is read-only: the rule that keeps the host's venv whole)."""
+    `.venv` is read-only: the rule that keeps the host's venv whole). Then, on the host, the venv's scripts
+    are pointed at where it is mounted (`rehome`) and the project's console scripts written (`entry_points`)."""
     venv, cache = venv_dir(root), cache_dir()
     cache.mkdir(parents=True, exist_ok=True)
     uid, gid = os.getuid(), os.getgid()
@@ -266,8 +273,98 @@ def warm(settings: SandboxSettings, root: Path, *, log: Any = print) -> int:
     if p.returncode != 0 or "No solution" in (p.stdout + p.stderr) or "error:" in (p.stdout + p.stderr).lower():
         log("the warm step failed:\n" + "\n".join((p.stdout + p.stderr).strip().splitlines()[-8:]))
         return 1
+    try:
+        rehomed, made = rehome(venv, root), entry_points(venv, root)
+    except OSError as e:
+        log(f"warmed: {venv} ({_size(venv)}) — but its scripts could not be pointed at it: {e}")
+        return 1
     log(f"warmed: {venv} ({_size(venv)}) · cache {_size(cache)}")
+    if rehomed:
+        log(f"  {rehomed} script(s) pointed at {root / '.venv'}")
+    if made:
+        log("  console scripts: " + ", ".join(made))
     return 0
+
+
+WARM_PREFIX = "/out"  # the venv's path inside the warm container (`UV_PROJECT_ENVIRONMENT`): what uv writes into a shebang
+SHEBANG_MAX = 127  # a shebang line's: past it the kernel reads a shorter path, and the script dies with "not found"
+
+
+def interpreter(root: Path) -> str:
+    """The shebang a script of this project's sandbox venv needs: the interpreter as the venv is mounted at run
+    time (`<root>/.venv`, `plan`) — or, where that path outgrows a shebang, the `sh` trampoline (line two is an
+    `exec` to the shell and a string to Python)."""
+    python = str(root / ".venv" / "bin" / "python")
+    if len(python) < SHEBANG_MAX - 2:
+        return f"#!{python}\n"
+    return f"#!/bin/sh\n'''exec' \"{python}\" \"$0\" \"$@\"\n' '''\n"
+
+
+def _built_elsewhere(venv: Path):
+    """The venv's scripts whose shebang still names the warm container."""
+    old = f"#!{WARM_PREFIX}/bin/python".encode()
+    for path in sorted((venv / "bin").glob("*")):
+        if path.is_symlink() or not path.is_file():
+            continue  # `python` and its names are links to the image's interpreter
+        with path.open("rb") as f:
+            if f.readline().startswith(old):
+                yield path, f
+
+
+def rehome(venv: Path, root: Path) -> int:
+    """Point the venv's scripts at where the venv is mounted at run time. `uv sync` writes each script's shebang
+    as the interpreter's path where the venv was built — `{WARM_PREFIX}/bin/python`, which exists in the warm
+    container alone — so inside the sandbox every Python script died with "No such file or directory" (`pytest`,
+    `mcp`; the native `ruff` ran: 2026-12-12, three failed calls in one session). A step of `warm`, idempotent;
+    returns how many scripts were rewritten."""
+    shebang = interpreter(root).encode()
+    count = 0
+    for path, f in _built_elsewhere(venv):
+        with f:
+            rest = f.read()
+        path.write_bytes(shebang + rest)
+        count += 1
+    return count
+
+
+ENTRY_POINT = """\
+{shebang}import importlib
+import sys
+
+sys.path.insert(0, {source!r})  # the project is not installed in the sandbox venv: its sources are the path's
+sys.argv[0] = {name!r}
+module, _, attribute = {target!r}.partition(":")
+obj = importlib.import_module(module)
+for part in filter(None, attribute.split(".")):
+    obj = getattr(obj, part)
+sys.exit(obj())
+"""
+
+
+def entry_points(venv: Path, root: Path) -> list[str]:
+    """The project's console scripts (`[project.scripts]` in its `pyproject.toml`), written by hand: the warm
+    installs the dependencies alone, so the project's own command was "Failed to spawn" in the sandbox. Each
+    imports through the project's sources, as `PYTHONPATH` does for `python -m`. A file that will not parse, or
+    names no scripts, writes nothing. Returns their names."""
+    try:
+        data = tomllib.loads((root / "pyproject.toml").read_text())
+    except (OSError, ValueError):
+        return []
+    project = data.get("project")
+    scripts = project.get("scripts") if isinstance(project, dict) else None
+    if not isinstance(scripts, dict):
+        return []
+    source = root / "src" if (root / "src").is_dir() else root
+    bin_dir = venv / "bin"
+    made: list[str] = []
+    for name, target in scripts.items():
+        if not isinstance(name, str) or not isinstance(target, str) or "/" in name or ":" not in target:
+            continue
+        path = bin_dir / name
+        path.write_text(ENTRY_POINT.format(shebang=interpreter(root), source=str(source), name=name, target=target))
+        path.chmod(0o755)
+        made.append(name)
+    return made
 
 
 def _size(path: Path) -> str:
@@ -407,7 +504,16 @@ def status(settings: SandboxSettings, root: Path) -> list[tuple[str, str, str]]:
     rows.append(("image", "ok" if ready else "fail", settings.image + ("" if ready else " — `metro sandbox build`")))
     venv = venv_dir(root)
     warmed = (venv / "pyvenv.cfg").is_file()
-    rows.append(("venv", "ok" if warmed else "fail", f"{venv}" + (f" ({_size(venv)})" if warmed else " — `metro sandbox warm`")))
+    stale = warmed and next(_built_elsewhere(venv), None) is not None  # warmed before 2026-12-12: its scripts name the warm container
+    rows.append(
+        (
+            "venv",
+            "warn" if stale else "ok" if warmed else "fail",
+            f"{venv}"
+            + (f" ({_size(venv)})" if warmed else " — `metro sandbox warm`")
+            + (" — its scripts name the warm container: `metro sandbox warm`" if stale else ""),
+        )
+    )
     rows.append(
         ("settings", "info", f"enabled={settings.enabled} · network={settings.network} · extra volumes {len(settings.extra_volumes)}")
     )
@@ -448,9 +554,12 @@ __all__ = [
     "cache_dir",
     "docker_available",
     "docker_socket",
+    "entry_points",
     "image_exists",
     "image_has_gate",
+    "interpreter",
     "plan",
+    "rehome",
     "settings_of",
     "slug",
     "startup_note",

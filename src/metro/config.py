@@ -405,7 +405,7 @@ class Config:
     shell: str = SHELL
     mcp_servers: dict[str, dict[str, Any]] = field(default_factory=dict)
     mcp_disabled: list[str] = field(default_factory=list)
-    mcp_defer: bool = False  # `[mcp] defer_tools`: a heavy MCP tool's input schema waits for `LoadArguments`
+    mcp_defer: bool = True  # `[mcp] defer_tools`: a heavy MCP tool's input schema waits for `LoadArguments` (on since 2026-12-12)
     mcp_defer_floor: int = 300  # …a tool whose whole schema is lighter than this (chars) is never deferred
     mcp_full: list[str] = field(default_factory=list)  # …and a server named here keeps every tool whole
     telegram: dict[str, Any] = field(default_factory=default_telegram)
@@ -425,6 +425,9 @@ class Config:
     )
     collapse_tools: bool = (
         True  # REPL (`scroll = metro`): a finished turn's tool rows fold into one line under its usage line; Ctrl-O keeps every row
+    )
+    debug: bool = (
+        False  # `--debug`: every provider request one line in <home>/logs/wire.log — its shape, time and usage (`provider/debug.py`)
     )
     config_paths: list[Path] = field(default_factory=list)
 
@@ -585,6 +588,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "keep_results_turns",
         "keep_input_turns",
         "thinking_last_step",
+        "debug",
         "shell",
     ):
         if key in data:
@@ -599,6 +603,8 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
                 raise ConfigError(f"{key} must be an integer >= 0 (0 = off)")
         if "thinking_last_step" in scalars and not isinstance(scalars["thinking_last_step"], bool):
             raise ConfigError("thinking_last_step must be a boolean")
+        if "debug" in scalars and not isinstance(scalars["debug"], bool):
+            raise ConfigError("debug must be a boolean")
         cfg = replace(cfg, **scalars)
     if "sandbox" in data:
         table = data["sandbox"]

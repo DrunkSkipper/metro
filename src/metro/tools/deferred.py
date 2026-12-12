@@ -1,7 +1,7 @@
 """The model's way to a deferred tool's arguments.
 
 An MCP tool's input schema is the weight of the tool list (measured 2026-12-10: 75 % of 150k chars), and most
-tools are never called in a given directory. With `[mcp] defer_tools` a heavy one rides the wire as its name and
+tools are never called in a given directory. With `[mcp] defer_tools` (on by default) a heavy one rides the wire as its name and
 description over an empty schema, and `LoadArguments` returns the whole schema as its result — a message in the
 conversation, so the wire's list never changes and the cached prefix is never reset. A call that already carries
 arguments runs as ever, validated against the schema on the tool's object. Read-only, offered to a sub-agent

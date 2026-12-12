@@ -425,6 +425,27 @@ def test_wire_pruning_turns_parse_and_validate() -> None:
         apply_toml(Config(), {"thinking_last_step": "yes"})
 
 
+def test_debug_is_off_unless_the_flag_or_the_config_says_so() -> None:
+    """`--debug`: off by default — a line a request under metro's home is not for every session — on from the
+    flag or from the config, a boolean only."""
+    assert Config().debug is False
+    assert apply_toml(Config(), {"debug": True}).debug is True
+    with pytest.raises(ConfigError, match="debug must be a boolean"):
+        apply_toml(Config(), {"debug": "yes"})
+
+
+def test_a_heavy_mcp_tool_s_schema_waits_for_loadarguments_unless_the_config_says_otherwise() -> None:
+    """`[mcp] defer_tools` is on by default (the user's choice, 2026-12-12: the list was ≈45k tokens of a fresh
+    request, and 97 of ≈24,000 recorded calls reach an MCP tool); `defer_floor` and `full` are the config's, and
+    an absent key keeps what the config had."""
+    assert (Config().mcp_defer, Config().mcp_defer_floor, Config().mcp_full) == (True, 300, [])
+    cfg = apply_toml(Config(), {"mcp": {"defer_tools": False, "defer_floor": 1000, "full": ["gitlab"]}})
+    assert (cfg.mcp_defer, cfg.mcp_defer_floor, cfg.mcp_full) == (False, 1000, ["gitlab"])
+    had = replace(Config(), mcp_defer=False, mcp_defer_floor=50, mcp_full=["x"])
+    kept = apply_toml(had, {"mcp": {"servers": {}}})
+    assert (kept.mcp_defer, kept.mcp_defer_floor, kept.mcp_full) == (False, 50, ["x"])
+
+
 def test_the_degenerate_guard_is_a_level_and_the_burst_cap_a_number() -> None:
     """`degenerate_guard`: "off" | "text" | "both", on by default (the user's choice, 2026-12-08), a bool
     read as its nearest — until 2026-12-08 it was a field no config file could set (missing from the

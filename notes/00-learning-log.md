@@ -4099,3 +4099,56 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: B's refinement — drop only a thinking block that outweighs its own message — a design to
   measure; C (`keep_results_turns` 1) and D (`defer_tools` by default) are the user's to pick; the
   scripts behind these numbers sit in `notes/scratch/` until moved; all of tonight's work is uncommitted.
+
+
+## 2026-12-12 (night, last) — "dont go with c, implement d": `[mcp] defer_tools` on by default
+- did: `Config.mcp_defer` False → True, one line, and the three docstrings that said off (`app.Runtime._defer`,
+  `tools/deferred.py`, METRO.md's MCP bullet). Tests: the rule under the default through `_defer` (a heavy tool
+  deferred with no flag; a light one, a `full` server and the switch off ride whole); the config's three keys; the
+  refusal of an empty call carrying the schema — the net under the default, and it had no test; the slow
+  end-to-end test now runs with no flag set and closes on `full` and on the switch off. Three red before the
+  flip. `notes/tools/tool_chars.py` gained `deferred` and `as sent`. No other test changed under the default:
+  the echo fixture's schemas are all under the floor. `make check`: 966.
+- learned: weigh the servers from `notes/scratch/` — `mcp.disabled` is the cwd's project setting, and from the
+  repo root the script would have listed nothing. Live: 162 tools, 150,175 chars whole, 133 deferred, 49,744 as
+  sent — ≈26k tokens a step. A feature built behind a flag costs its flip, its tests and its measurement,
+  nothing more. **Not covered by the net**: a deferred tool with no required argument, called with `{}`, passes
+  validation and runs on its defaults — the schema reaches the model only when a call fails.
+- broke: nothing at a run; one over-long comment line (E501).
+- next: the first session in a project that keeps the servers on is the live proof — its start note says
+  "N tool(s) deferred", its `tool_weight` record the weight; the model under a collapsed schema is the 12-10
+  probe, not re-run; this change is uncommitted until the user's word.
+
+
+## 2026-12-12 (night, last) — "the small papercuts": the sandbox venv's scripts, `--debug`, `/untrust`; CI written, left out
+- did: the user's pick from the feature menu. (1) The sandbox venv: `sandbox.rehome` points its scripts at
+  where the venv is mounted (the `sh` trampoline past a shebang's length), `entry_points` writes the project's
+  `[project.scripts]` — both a host-side step of `metro sandbox warm`, after the sync; `metro sandbox status`
+  says of an older venv that its scripts name the warm container. `tests/test_sandbox_venv.py`, no daemon.
+  (2) `--debug` (`Config.debug`, `provider/debug.py`): one JSON line a provider request in
+  `~/.metro/logs/wire.log` — shape, ms, usage, stop reason; an error as the caller sees it, through the
+  redactor; `cut` where the caller left; `models` for the list. (3) `/untrust`: the marker removed and
+  `Runtime.load_project_config(trusted=False)` — the one function both ways. (4) CI:
+  `.github/workflows/check.yml` written (`make check` on ubuntu-latest and macos-latest) and left out of the
+  commit: the push that carried it was refused — "refusing to allow a Personal Access Token to create or update
+  workflow … without `workflow` scope" — and the user chose to push without it; the file stays on disk,
+  untracked. The Dockerfile comment that promised a setting and a file that do not exist. `make check`: 973.
+- learned: **"Failed to spawn: pytest" was not a missing script.** The listing showed it beside `ruff`, and
+  only the native binary ran: `uv sync` in the warm container writes `#!/out/bin/python` into every shebang.
+  The `Read` tool reads the host's path — the host's own `.venv`, not the mounted one; what the sandbox sees
+  is the shell's to show. **pytest's tmp is a noexec mount inside the sandbox**: a test runs a script as the
+  kernel would (the interpreter its shebang names, then the path). **A test's fake endpoint must answer each
+  call as its caller reads it** (an SSE body to an un-streamed `complete` is "unreadable answer"). **The
+  log's error is the one the caller sees**: the first cut recorded the raw `ApiError`, the test read it. **A
+  batch refused is nothing written** — twice a whole Update was refused for one over-indented anchor (a
+  docstring's continuation lines carry the function's indent, not eight spaces). **The wire log's first line
+  found something**: every utility call carries the endpoint's two server tools (`tools: 2`). **A push is
+  where a credential's scopes are read**: the commit took the workflow, the remote refused it — nothing is up
+  until the remote says so, and the refusal is the user's to resolve (a menu with GitHub's words), never
+  another credential's.
+- broke: nothing at a run; a test of mine written too fast three times (a noexec exec, a wrong fake body,
+  two nonsense lines) — each caught by its own run before it was green.
+- next: the workflow is untracked in `.github/` — `git add -A` would stage it and the push be refused again;
+  it is committed the day the token has the scope, and its first run (unvalidated here: no actionlint, no
+  runner) is that push; `--debug` is not carried across `/restart`; the venv fix reaches other projects at
+  their next warm.

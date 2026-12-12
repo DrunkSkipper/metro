@@ -5,7 +5,7 @@
 #
 # Sized from a census of real traffic (2026-12-09: 11,078 Bash calls over 10 days — seven binaries did
 # 99% of the work): git, ripgrep, make, uv, jq; python from the base image. Anything else is the
-# project's own `[sandbox] extra_packages` or a `.metro/sandbox.Dockerfile` that extends this one.
+# project's own `[sandbox] packages` (apt, a trusted project's `.metro/settings.json`).
 # A call costs ~0.15 s off the local image (measured): `--rm --network none --read-only`, the user
 # matched to the host's uid/gid so files it writes are the user's.
 FROM python:3.12-slim-bookworm

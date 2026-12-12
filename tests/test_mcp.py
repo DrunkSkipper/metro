@@ -14,7 +14,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from conftest import Call, FakeProvider, Say
+from conftest import Call, FakeProvider, FakeTool, Say, collect, make_loop
 
 from metro.app import build_runtime
 from metro.config import Config
@@ -542,12 +542,51 @@ async def test_a_deferred_tool_rides_the_wire_as_its_name_description_and_an_emp
     assert (await LoadArguments(reg).run({"tool": "nope"}, ToolContext(root=tmp_path))).is_error
 
 
+async def test_a_heavy_mcp_tool_is_deferred_unasked(tmp_path: Path) -> None:
+    """`[mcp] defer_tools` is on by default (the user's choice, 2026-12-12): with no flag set the runtime defers a
+    heavy tool — a light one (under `defer_floor`) and a server named `full` ride whole, and the switch off defers
+    nothing. `_defer` is the one rule; the slow test below is its registration through a real server."""
+    heavy = SimpleNamespace(
+        server="gitlab", input_schema={"type": "object", "properties": {"q": {"type": "string", "description": "x" * 400}}}
+    )
+    light = SimpleNamespace(server="gitlab", input_schema={"type": "object", "properties": {"q": {"type": "string"}}})
+
+    async def deferred(cfg: Config, tool: SimpleNamespace) -> bool:
+        rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+        try:
+            return rt._defer(tool)
+        finally:
+            await rt.aclose("test")
+
+    on = Config(no_hooks=True)
+    assert await deferred(on, heavy) and not await deferred(on, light)
+    assert not await deferred(replace(on, mcp_full=["gitlab"]), heavy)
+    assert not await deferred(replace(on, mcp_defer=False), heavy)
+
+
+async def test_an_empty_call_to_a_deferred_tool_is_refused_with_its_whole_schema(tmp_path: Path) -> None:
+    """The net under a deferred schema (the probe, 2026-12-10: with no schema in sight the model sends `{}` again
+    and again): a call that fails validation carries the tool's whole schema with its refusal and nothing runs — a
+    tool that is not deferred is refused as ever. The call that follows, with the arguments, runs."""
+    heavy, plain = FakeTool("mcp__x__heavy", is_read_only=True), FakeTool("Write", is_read_only=True)
+    heavy.deferred = True
+    fake = FakeProvider([Call("mcp__x__heavy", {}), Call("Write", {}), Call("mcp__x__heavy", {"text": "x"}), Say("done")])
+    loop = make_loop(fake, tmp_path, tools=[heavy, plain])
+    await collect(loop, "go")
+    results = [b.content for m in loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+    whole = json.dumps(heavy.input_schema, ensure_ascii=False, separators=(",", ":"))
+    assert results[0] == f"invalid arguments: missing required argument(s): text — its arguments: {whole}"
+    assert results[1] == "invalid arguments: missing required argument(s): text"  # nothing deferred: no schema rides
+    assert results[2] == "ok" and heavy.calls == [{"text": "x"}] and plain.calls == []
+
+
 @pytest.mark.slow
 async def test_defer_tools_keeps_a_heavy_tool_s_arguments_behind_loadarguments(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`[mcp] defer_tools`: a heavy MCP tool is on the wire as its name, its description and an empty schema;
-    `LoadArguments` — offered only while something is deferred — answers with the whole schema, and the call
-    that follows runs against it. The wire's list never changes, so the cached prefix holds; the `tool_weight`
-    record says what the list weighs. A server named `full` is never deferred and gets no loader."""
+    """`[mcp] defer_tools`, set by nothing (the default): a heavy MCP tool is on the wire as its name, its description
+    and an empty schema; `LoadArguments` — offered only while something is deferred — answers with the whole schema,
+    and the call that follows runs against it. The wire's list never changes, so the cached prefix holds; the
+    `tool_weight` record says what the list weighs. A server named `full` is never deferred and gets no loader,
+    and the switch off defers nothing."""
     monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
     home, cwd = tmp_path / "metro", tmp_path / "proj"
 
@@ -558,7 +597,7 @@ async def test_defer_tools_keeps_a_heavy_tool_s_arguments_behind_loadarguments(t
 
     await asyncio.to_thread(write_spec)
     fake = FakeProvider([Call("LoadArguments", {"tool": "mcp__echo__echo"}), Call("mcp__echo__echo", {"text": "x"}), Say("done")])
-    cfg = replace(Config(no_hooks=True), permission_mode="yolo", mcp_defer=True, mcp_defer_floor=10)
+    cfg = replace(Config(no_hooks=True), permission_mode="yolo", mcp_defer_floor=10)  # no `defer_tools`: the default
     rt = build_runtime(cfg, cwd, provider=fake)
     notes = await rt.connect_mcp()
     try:
@@ -574,9 +613,10 @@ async def test_defer_tools_keeps_a_heavy_tool_s_arguments_behind_loadarguments(t
         assert '"tool_weight"' in await asyncio.to_thread(rt.session.path.read_text)
     finally:
         await rt.aclose("test")
-    rt2 = build_runtime(replace(cfg, mcp_full=["echo"]), cwd, provider=FakeProvider([]))
-    try:
-        assert not any("deferred" in n for n in await rt2.connect_mcp())
-        assert rt2.loop.tools.get("LoadArguments") is None and not rt2.loop.tools.deferred()
-    finally:
-        await rt2.aclose("test")
+    for whole in (replace(cfg, mcp_full=["echo"]), replace(cfg, mcp_defer=False)):
+        rt2 = build_runtime(whole, cwd, provider=FakeProvider([]))
+        try:
+            assert not any("deferred" in n for n in await rt2.connect_mcp())
+            assert rt2.loop.tools.get("LoadArguments") is None and not rt2.loop.tools.deferred()
+        finally:
+            await rt2.aclose("test")

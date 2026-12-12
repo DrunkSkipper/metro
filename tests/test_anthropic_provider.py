@@ -5,6 +5,8 @@ oracle for metro's own client (2026-12-09)."""
 from __future__ import annotations
 
 import json
+import os
+from pathlib import Path
 from typing import Any
 
 import httpx2
@@ -478,6 +480,79 @@ async def test_complete_non_stream() -> None:
     msg = await provider.complete(model="m", system="s", messages=[user_message("hi")], max_tokens=16)
     assert msg.text == "Hi" and msg.stop_reason is StopReason.END_TURN
     assert rec.requests[0]["messages"][0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+async def test_debug_leaves_one_line_a_request_its_shape_and_its_usage_never_its_body(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`--debug` (`wire_log`, `provider/debug.py`): each request leaves one JSON line — what it weighed, how long
+    it took, what it used — and never a body: neither the prompt's nor the message's words are in the file. A
+    refusal is one line too, the endpoint's words through the redactor; a stream the caller leaves early is
+    `cut`; the models list says how many it found. With no log nothing is written and nothing changes."""
+    from dataclasses import replace
+
+    from metro.app import build_provider
+    from metro.config import Config
+    from metro.provider.debug import WireLog
+    from metro.redact import Redactor
+
+    secret = "sk-" + "k" * 40
+    path = tmp_path / "logs" / "wire.log"
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/v1/models":
+            return httpx2.Response(200, json={"data": [{"id": "m"}], "hasMore": False})
+        body = json.loads(request.content)
+        if body["model"] == "down":
+            return httpx2.Response(500, json={"error": {"type": "api_error", "message": f"refused for {secret}"}})
+        return ok(*text_events("Hi")) if body.get("stream") else json_message("Hi")
+
+    log = WireLog(path=path, redact=Redactor(((secret, "zai key"),)))
+    client = httpx2.AsyncClient(transport=httpx2.MockTransport(handler))
+    provider = AnthropicProvider(api_key=secret, cache_control=False, http_client=client, wire_log=log)
+    tools = [ToolSpec("echo", "e", {})]
+    async for _ in provider.stream(model="m", system="SYSTEM WORDS", messages=[user_message("MESSAGE WORDS")], tools=tools, max_tokens=16):
+        pass
+    await provider.complete(model="m", system="s", messages=[user_message("hi")], max_tokens=16)
+    with pytest.raises(RetryableProviderError):
+        await provider.complete(model="down", system="s", messages=[user_message("hi")], max_tokens=16)
+    await provider.list_models()
+    body = _EndlessBody()
+    cutting = AnthropicProvider(
+        api_key="x",
+        cache_control=False,
+        http_client=httpx2.AsyncClient(
+            transport=httpx2.MockTransport(lambda r: httpx2.Response(200, headers={"content-type": "text/event-stream"}, stream=body))
+        ),
+        wire_log=log,
+    )
+    stream = cutting.stream(model="m", system="s", messages=[user_message("hi")], tools=[], max_tokens=16)
+    async for _ in stream:
+        break
+    await stream.aclose()
+
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    assert [line["kind"] for line in lines] == ["stream", "complete", "complete", "models", "stream"]
+    first = lines[0]
+    assert (first["messages"], first["system_chars"], first["tools"], first["model"], first["stop_reason"]) == (1, 12, 1, "m", "end_turn")
+    assert first["message_chars"] > 20 and first["tool_chars"] > 10 and first["max_tokens"] == 16 and first["effort"] == "medium"
+    assert (
+        first["usage"]["input_tokens"] == 10 and first["usage"]["output_tokens"] == 3 and first["ms"] >= 0 and first["pid"] == os.getpid()
+    )
+    assert lines[2]["error"].startswith("RetryableProviderError: HTTP 500 server error: refused for [redacted: zai key]")
+    assert lines[3]["models"] == 1 and "usage" not in lines[3] and "error" not in lines[3] and "cut" not in lines[3]
+    assert lines[4]["cut"] is True and "usage" not in lines[4] and "error" not in lines[4]
+    text = path.read_text()
+    assert "SYSTEM WORDS" not in text and "MESSAGE WORDS" not in text and secret not in text  # no body, no secret
+
+    plain = AnthropicProvider(
+        api_key="x", cache_control=False, http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(lambda r: json_message()))
+    )
+    assert plain.wire_log is None and (await plain.complete(model="m", system="s", messages=[], max_tokens=16)).text == "Hi"
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
+    assert build_provider(Config()).wire_log is None  # off unless asked
+    opened = build_provider(replace(Config(), debug=True)).wire_log
+    assert opened is not None and opened.path == tmp_path / "metro" / "logs" / "wire.log"
 
 
 def test_stream_error_wraps_after_deltas() -> None:

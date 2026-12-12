@@ -123,7 +123,7 @@ class Runtime:
         self._sync_loader()
 
     def _defer(self, tool: MCPTool) -> bool:
-        """`[mcp] defer_tools`: an MCP tool's schema is the weight of the list (2026-12-10, measured: 75 % of
+        """`[mcp] defer_tools`, on by default: an MCP tool's schema is the weight of the list (2026-12-10, measured: 75 % of
         150k chars), so a heavy one waits for `LoadArguments` — unless its server is named `full`."""
         return self.cfg.mcp_defer and tool.server not in self.cfg.mcp_full and schema_chars(tool) > self.cfg.mcp_defer_floor
 
@@ -219,30 +219,34 @@ class Runtime:
         self.session.append("prompt", system_prompt=self.system_prompt, check=check)
         return check
 
-    async def load_project_config(self) -> list[str]:
-        """What trust allows, into this runtime — `/trust` in place: the servers of `<cwd>/.mcp.json` (every
-        server reconnected, as `/mcp reload` does; nothing to reconnect without the file), the project's
-        settings hooks, the declared `check`. The transcript, the context and the id stay: the command
-        swapped in a new session until 2026-12-08, and the conversation left the screen (the user: "trust
-        command should not clear the session"). Returns what changed, to say; between prompts, as the
-        caller is."""
+    async def load_project_config(self, *, trusted: bool = True) -> list[str]:
+        """What trust allows, into this runtime — `/trust` in place, and `/untrust` out of it (`trusted=False`,
+        2026-12-12): the servers of `<cwd>/.mcp.json` (every server reconnected, as `/mcp reload` does; nothing
+        to reconnect without the file), the project's settings hooks, the declared `check` and the `[sandbox]`
+        table with it. The transcript, the context and the id stay: the command swapped in a new session until
+        2026-12-08, and the conversation left the screen (the user: "trust command should not clear the
+        session"). Returns what changed, to say; between prompts, as the caller is."""
         said: list[str] = []
-        self.trusted = True
+        was = self.trusted
+        self.trusted = trusted
         if self.mcp is not None and (self.cwd / ".mcp.json").is_file():
             said += [line if line.startswith("mcp:") else f"mcp: {line}" for line in await self.reload_mcp()]
             self.mcp_notes = [n for n in self.mcp_notes if "is not trusted" not in n]  # said at the start, true no more
         hooks = self.hooks
         if hooks is not None:
             held = list(hooks.skipped)  # the project's files that carried hooks, held back until now
-            loaded = Hooks.load(self.cwd, self.session.id, self.session.path, trusted=True)
+            loaded = Hooks.load(self.cwd, self.session.id, self.session.path, trusted=trusted)
             loaded._background.update(hooks._background)  # the ones still running end with the session
             self.hooks = self.loop.hooks = loaded
             self.hook_notes = list(loaded.problems)
-            said += [f"hooks: loaded {path}" for path in held]
-        had = project_check(self.cfg, self.cwd, trusted=False)
+            if trusted:
+                said += [f"hooks: loaded {path}" for path in held]
+            elif loaded.skipped:
+                said.append(f"hooks: not loaded, the directory is not trusted (/trust): {', '.join(loaded.skipped)}")
+        had = project_check(self.cfg, self.cwd, trusted=was)
         check = self.recompose_prompt()
         if check != had:
-            said.append(f"check: {check}")
+            said.append(f"check: {check or 'none'}")
         return said
 
     async def session_start(self) -> list[str]:
@@ -289,11 +293,21 @@ class Runtime:
 
 
 def build_provider(cfg: Config, pc: ProviderConfig | None = None) -> AnthropicProvider:
+    """The provider as the config names it, its key resolved; with `--debug`, a wire log beside it
+    (`provider/debug.py`)."""
     pc = pc or cfg.active_provider()
     key = pc.resolve_key()
     auth = {"auth_token": key} if pc.auth == "bearer" else {"api_key": key}
+    log = None
+    if cfg.debug:
+        from metro.provider.debug import WireLog
+
+        log = WireLog(
+            path=metro_dir() / "logs" / "wire.log", redact=known_secrets(cfg)
+        )  # what is declared secret is named in it, never shown
     return AnthropicProvider(
         base_url=pc.base_url,
+        wire_log=log,
         api_version=pc.api_version,
         cache_control=pc.cache_control,
         thinking=pc.thinking,

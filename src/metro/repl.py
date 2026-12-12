@@ -4066,6 +4066,31 @@ class Repl:
         self._invalidate()
         return False
 
+    async def _cmd_untrust(self, args: str) -> bool:
+        """`/untrust`: the marker gone (`config.trust_file`) and what it allowed out of *this* session
+        (`Runtime.load_project_config(trusted=False)`) — `/trust`'s opposite, in place too: the project's
+        servers, hooks, check and sandbox table leave, the transcript, the context and the id stay. A session
+        that loaded none of it only loses the marker. The marker lives under metro's home, outside
+        `allow_paths`: the model cannot take a trust away either."""
+        marker = trust_file(self.cwd)
+        if not marker.is_file() and not self.rt.trusted:
+            self.printer.message(f"not trusted: {self.cwd}")
+            return False
+        marker.unlink(missing_ok=True)
+        if not self.rt.trusted:  # trusted at the start by another rule (the chat's allowed dirs), or never: nothing of it is here
+            self.printer.message(f"untrusted {self.cwd} (nothing of its config was loaded in this session)")
+            return False
+        said = await self.rt.load_project_config(trusted=False)
+        if self.telegram is not None:
+            self.telegram.kick()  # the project's prompts, if it had any, leave the chat's `/` menu at the next beat
+        self.printer.message(f"untrusted {self.cwd} · the project's config left this session")
+        for line in said:
+            self.printer.message(f"  {safe_text(line)}")  # server names and paths: external text
+        self._refresh_mcp_status()
+        self.printer.tool_names = frozenset(self.rt.loop.tools.names())
+        self._invalidate()
+        return False
+
     async def _cmd_init(self, args: str) -> bool:
         """`/init`: this project's `METRO.md`, written by the model from the repository (`metro.init`,
         `Repl._init`): a bounded turn with the read-only tools, the file written as soon as the reading
@@ -4376,6 +4401,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "save": Repl._cmd_save,
     "hooks": Repl._cmd_hooks,
     "trust": Repl._cmd_trust,
+    "untrust": Repl._cmd_untrust,
     "init": Repl._cmd_init,
 }
 _unhandled = set(COMMANDS) - set(_HANDLERS)

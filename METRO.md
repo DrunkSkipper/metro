@@ -32,6 +32,7 @@ make lint                                       # ruff check + ruff format --che
 make format                                     # ruff format + ruff check --fix
 make check                                      # lint + test (~20 s on a Mac: the pty scenarios in parallel; in the sandbox, 50 s) — once before done
 metro sandbox build|warm|status                 # the Bash sandbox's image, this project's venv in it, the rows
+metro --debug                                   # every provider request one line in ~/.metro/logs/wire.log: shape, time, usage
 make build                                      # pyinstaller (metro.spec) → dist/metro, one file per OS/arch — only when asked for a binary; metro itself runs from the sources via uv
 make install [PREFIX=~/.local]                  # build + install -m755 into $(PREFIX)/bin (sudo … PREFIX=/usr/local)
 make run P="prompt" | make repl | make doctor | make telegram
@@ -46,7 +47,9 @@ Tests need no keys or network — on a Mac, in the sandbox, on a Linux host: `te
 door) and makes the player a no-op (`silent_cues`; the pty child too). **The suite's world is off
 the machine**: pytest's tmp goes to `/dev/shm` where the system tmp is the policy's scratch ground
 (Linux's `/tmp`: an `rm` under a `tmp_path` there never asks); the cues get files of their own; the
-shell is `config.SHELL` (zsh on a Mac, bash on the image).
+shell is `config.SHELL` (zsh on a Mac, bash on the image). **Noexec**: a script written under pytest's tmp
+cannot be `exec`'d there — a test that must run one runs what the kernel would, the interpreter its shebang
+names and then the script's path (`test_sandbox_venv.py`).
 
 ## Test harness (`tests/conftest.py`)
 
@@ -324,7 +327,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   file's word — `config.project_mcp_disabled`); metro's own checkout switches off `codegraph`,
   `gitlab`, `wiki` and `youtrack`, the servers its work never calls. The session too: `/mcp off|on
   <server>` (`Runtime.mcp_switch`), the connection kept, carried through a restart (`RESTART_MCP_ENV`)
-  and re-applied by a reload and by a dead manager's recovery. **`[mcp] defer_tools`** (default off;
+  and re-applied by a reload and by a dead manager's recovery. **`[mcp] defer_tools`** (on by default;
   `defer_floor`, `full = [servers]`): a heavy MCP tool rides the wire as its name and description over
   an empty schema (`MCPTool.deferred`, inherited by a sub-agent); `LoadArguments` — offered only while
   something is deferred — returns the whole schema as its result, a message, so the wire's list never
@@ -335,7 +338,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   at start). **`/trust` loads it in place** (`Runtime.load_project_config`: every server reconnected,
   the hooks loaded again, the prompt composed again — `Runtime.recompose_prompt`, `/reload`'s too, so
   the cache prefix breaks once): the transcript, the context and the session id stay, and **a resume
-  comes back on the prompt the session composed last** (a `prompt` record). **`/mcp reload`**
+  comes back on the prompt the session composed last** (a `prompt` record). **`/untrust` is its opposite, in
+  place too**: the marker removed and the project's servers, hooks and check out of the session
+  (`load_project_config(trusted=False)`) — never a new session either. **`/mcp reload`**
   (`Runtime.reload_mcp`): the specs re-read from the files as they are now — every server reconnected
   with its new spec (the stack is one anyio scope: a single server cannot be closed alone), the old
   `mcp__*` wrappers discarded, the tools re-registered, the trust re-seeded, what changed said by
@@ -439,7 +444,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   command runs; the sandbox decides *where*. **The venv rule**: the project's `.venv` binds the host's
   interpreter, which the container cannot see — so the sandbox's own venv is mounted over `.venv`
   read-only (`metro sandbox warm`), and `uv sync` is a host operation: the plan's env sets
-  `UV_NO_SYNC=1` and puts `src/` on the path (`PYTHONPATH`). **Docker is in there read-only, behind a
+  `UV_NO_SYNC=1` and puts `src/` on the path (`PYTHONPATH`). **The venv's scripts name where it is mounted**
+  (`sandbox.rehome`: uv writes the warm container's path into every shebang, and until 2026-12-12 no Python
+  script in it started inside the sandbox), and the warm writes the project's console scripts (`entry_points`).
+  **Docker is in there read-only, behind a
   gate** (`docker/sandbox/relay.py`): the gate lives in the call's own container, starts as root for one
   act and drops to the user's uid for the command; **it reaps** — as PID 1 every orphan of the
   command's tree is waited for; one request a connection, only the request head reaching the daemon, rewritten to `Connection: close`; `GET`/`HEAD` on the paths the read-only commands send pass and every
@@ -494,7 +502,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   toolbar `StatusTheme`; `[markdown] code_theme` drives rich code blocks. `[providers.<name>] effort`
   (`EFFORT_LEVELS`, default `medium`) is sent as `output_config.effort` per streamed request, read per
   request so the REPL can change it live (Ctrl-T), while `complete()` (classifier, compaction
-  summaries) is pinned to `utility_effort=low`. `keep_thinking_turns` / `keep_results_turns` are the
+  summaries) is pinned to `utility_effort=low`. `debug` (`--debug`) is one JSON line per provider request in
+  `~/.metro/logs/wire.log` (`provider/debug.py`): its shape, its time and its usage, never a body — the
+  utility calls too, which no record holds. `keep_thinking_turns` / `keep_results_turns` are the
   wire view's; `compact_at` / `keep_turns` the compactor's; `degenerate_guard` the degenerate guard's
   level and `max_tool_calls` (32) the burst cap; `check` a project's check command where its
   `.metro/settings.json` (trusted) names none. The classifier's model is `auto_mode_model` —

@@ -265,6 +265,8 @@ def test_keep_turns_flags_are_values_not_unset() -> None:
     kept = apply_overrides(replace(Config(), keep_results_turns=4), build_parser().parse_args(["hi"]))
     assert kept.keep_results_turns == 4  # the config's, with the flag absent
     assert kept.keep_input_turns == 2
+    assert apply_overrides(Config(), build_parser().parse_args(["hi"])).debug is False  # `--debug` is the flag's alone
+    assert apply_overrides(Config(), build_parser().parse_args(["hi", "--debug"])).debug is True
 
 
 def test_no_clear_keeps_the_shell_page() -> None:

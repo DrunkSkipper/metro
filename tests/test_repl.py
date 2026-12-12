@@ -788,19 +788,59 @@ async def test_trust_loads_the_project_s_config_into_the_same_session(tmp_path: 
     assert ends == ["exit"]  # no session was ended to load the config
 
 
+async def test_untrust_takes_the_project_s_config_out_of_the_same_session(tmp_path: Path) -> None:
+    """`/untrust`, `/trust`'s opposite and in place too: the marker gone, and the hooks, the check and the
+    `[sandbox]` table it allowed leave this session — the same runtime, transcript and id. A session that never
+    loaded them only loses the marker; `/trust` loads it all again afterwards."""
+    from metro.config import cwd_trusted, project_sandbox
+    from metro.tools.bash import Bash
+
+    (tmp_path / ".metro").mkdir()
+    (tmp_path / ".metro" / "settings.json").write_text(
+        '{"check": "make fast", "sandbox": {"network": true}, "hooks": {"Stop": [{"hooks": [{"command": "true"}]}]}}'
+    )
+    rt = build_runtime(Config(no_mcp=True), tmp_path, provider=FakeProvider([Say("kept in the transcript")]))
+    out = io.StringIO()
+    script = ["hello", "/untrust", "/trust", "/untrust", "/untrust", ""]  # a turn first: the transcript must survive the three
+    repl = ScriptedRepl(Config(no_mcp=True), tmp_path, script=script, runtime=rt, out=out, history=None)
+    session_id = rt.session.id
+    bash = rt.loop.tools.get("Bash")
+    assert isinstance(bash, Bash)  # the suite's world has no sandbox (`METRO_NO_SANDBOX`): the table is read below where trust decides it
+    before = (bash.check, rt.loop.system)
+    await repl.run()
+    text = out.getvalue()
+    assert repl.rt is rt and rt.session.id == session_id and not rt.trusted and not cwd_trusted(tmp_path)
+    assert not rt.hooks.has("Stop") and rt.loop.hooks is rt.hooks
+    assert (bash.check, rt.loop.system) == before  # as the session began
+    assert project_sandbox(rt.cfg, tmp_path, trusted=True) == {"network": True}  # what trust puts on the Bash tool…
+    assert (
+        project_sandbox(rt.cfg, tmp_path, trusted=rt.trusted) == {}
+    )  # …and what `/untrust` took off it: the table follows the session's trust
+    assert text.count("not trusted: ") == 2  # never trusted, and trusted no more
+    assert text.count("left this session") == 1 and "hooks: not loaded, the directory is not trusted" in text and "check: none" in text
+    assert text.count("live in this session") == 1
+    assert [m.role for m in rt.loop.messages] == [Role.USER, Role.ASSISTANT]  # the transcript as the turn left it
+
+
 @pytest.mark.slow
 async def test_trust_connects_the_project_s_mcp_servers_into_the_same_session(tmp_path: Path) -> None:
     """The servers of `<cwd>/.mcp.json` are trust's to start: untrusted they are skipped with a note, and
     `/trust` connects them in the running session — every server reconnected as `/mcp reload` does, the
-    tools registered on the same runtime."""
+    tools registered on the same runtime. `/untrust` reconnects without them: the tools are gone, the note back."""
+    from metro.config import cwd_trusted
+
     fixture = Path(__file__).parent / "fixtures" / "servers" / "echo_mcp_server.py"
     (tmp_path / ".mcp.json").write_text(json.dumps({"mcpServers": {"echo": {"command": sys.executable, "args": [str(fixture)]}}}))
-    repl = ScriptedRepl(Config(), tmp_path, script=["/trust", ""], out=io.StringIO(), history=None)
+    out = io.StringIO()
+    repl = ScriptedRepl(Config(), tmp_path, script=["/trust", "/untrust", ""], out=out, history=None)
     rt = repl.rt
     assert rt.loop.tools.get("mcp__echo__echo") is None and any("not trusted" in n for n in rt.mcp_notes)
     await repl.run()
-    assert repl.rt is rt and rt.trusted and rt.loop.tools.get("mcp__echo__echo") is not None
-    assert not any("not trusted" in n for n in rt.mcp_notes)
+    text = out.getvalue()
+    assert repl.rt is rt and not rt.trusted and not cwd_trusted(tmp_path)
+    assert rt.loop.tools.get("mcp__echo__echo") is None  # `/untrust` reconnected without the project's server
+    assert "live in this session" in text and text.count("left this session") == 1
+    assert "skipped, the directory is not trusted" in text.split("left in this session" if False else "left this session", 1)[1]
 
 
 def test_popups_exclude_each_other(tmp_path: Path) -> None:

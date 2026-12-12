@@ -51,6 +51,10 @@ with `role`/`content`/`usage`, `tool_result` with `duration_ms`/`is_error`, `tur
     Z.ai's list price 19 %). A token saving is priced, not counted.
   - The prices: `[prices]` in `~/.metro/config.toml` is not mounted in the sandbox, and Python's home there is
     `/home/metro` — read that table with the `Read` tool's `grep`, or the provider's public page.
+  - The tool list's weight, whole against as it rides: `notes/tools/tool_chars.py` on the host, from `notes/scratch/`
+    — `mcp.disabled` is the cwd's project setting, so from the repo root the script lists nothing here. `chars` is
+    the whole list, `as sent` what rides under `[mcp] defer_tools`; this list runs ≈3.8 chars a token
+    (2026-12-12: 150,175 → 49,744 chars over four servers, 133 of 162 tools deferred).
 
 **Over the real terminal** (`tests/pty_harness.py` — importable: `sys.path.insert(0, "tests")`, `import pty_harness`; until
 2026-12-11 it was `tests/fixtures/_pty.py`, loaded by path; its
