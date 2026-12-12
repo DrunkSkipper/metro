@@ -16,11 +16,13 @@ import hashlib
 import os
 import re
 import stat
+import subprocess
 from collections.abc import Sequence
 from itertools import pairwise, zip_longest
 from pathlib import Path
 from typing import Any
 
+from metro.config import repo_root
 from metro.tools import Probe, ToolContext, ToolOutput, denied_path, probe, schema, truncate
 from metro.types import IMAGE_TYPES, MAX_IMAGE_B64, ImageBlock, Message, ToolResultBlock, ToolUseBlock
 
@@ -230,8 +232,10 @@ class WriteFile:
         _mark_read(target, ctx, (await probe(target)).mtime, content)
         if old is None:
             created = f"Created {_display(target, ctx)} ({_plural(_count_lines(content), 'line')})"
-            return ToolOutput(created, summary=created)
-        return await _changed(target, ctx, old, content)
+            out = ToolOutput(created, summary=created)
+        else:
+            out = await _changed(target, ctx, old, content)
+        return _scratch_note(out, await asyncio.to_thread(keep_scratch_untracked, target, ctx.root))
 
 
 class UpdateFile:
@@ -299,7 +303,7 @@ class UpdateFile:
             named = ", ".join(f"edits[{i}]" for i in skipped)
             out.summary += f" · {named} skipped (identical strings)"
             out.content += f"\n({named} not applied: old_string and new_string are identical)"
-        return out
+        return _scratch_note(out, await asyncio.to_thread(keep_scratch_untracked, target, ctx.root))
 
 
 class _Refused(Exception):
@@ -463,6 +467,43 @@ def _mark_read(target: Path, ctx: ToolContext, mtime: float, text: str | None = 
         ctx.read_texts[target] = text if text is not None else target.read_text(encoding="utf-8", errors="replace")
     except OSError:
         ctx.read_texts.pop(target, None)
+
+
+_excluded: set[Path] = set()  # the repositories whose scratch was looked at once (per process)
+
+
+def keep_scratch_untracked(target: Path, root: Path) -> str | None:
+    """`.metro/scratch/` is throwaway scripts — never a change to commit — where `.metro/memory/` is the
+    project's to commit. Unless the project ignores the scratch itself, the first write under it puts
+    `/.metro/scratch/` into the repository's `.git/info/exclude`: this checkout's own file, so nothing
+    tracked changes and `git add -A` leaves the scripts alone. Returns the line to say, once, when the
+    line was added (`app.build_runtime` asks for a scratch that exists already)."""
+    top = repo_root(root)
+    if top in _excluded or not (top / ".git").is_dir() or not target.is_relative_to(top / ".metro" / "scratch"):
+        return None
+    _excluded.add(top)
+    try:
+        ignored = subprocess.run(
+            ["git", "-C", str(top), "check-ignore", "-q", ".metro/scratch/x"], capture_output=True, timeout=10
+        ).returncode
+        if ignored != 1:  # 0: ignored already; anything else: not a repository, or git's own trouble
+            return None
+        exclude = top / ".git" / "info" / "exclude"
+        text = exclude.read_text() if exclude.is_file() else ""
+        if any(line.strip() in ("/.metro/scratch/", ".metro/scratch/") for line in text.splitlines()):
+            return None
+        exclude.parent.mkdir(parents=True, exist_ok=True)
+        with exclude.open("a", encoding="utf-8") as f:
+            f.write(("" if not text or text.endswith("\n") else "\n") + "/.metro/scratch/\n")
+    except (OSError, subprocess.SubprocessError):
+        return None  # never a write's trouble: the exclusion is a courtesy
+    return "git: /.metro/scratch/ added to .git/info/exclude — scratch scripts stay out of commits"
+
+
+def _scratch_note(out: ToolOutput, note: str | None) -> ToolOutput:
+    if note:  # the line the repository just gained, said with the write that made it necessary
+        out.content += f"\n[{note}]"
+    return out
 
 
 async def _changed(target: Path, ctx: ToolContext, old: str, new: str, note: str = "") -> ToolOutput:

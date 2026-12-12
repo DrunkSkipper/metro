@@ -60,6 +60,7 @@ from metro.app import (
     build_skills,
     expand_slash,
     expand_slash_skill,
+    prompt_parts,
     resume_runtime,
     sandbox_settings,
 )
@@ -101,7 +102,7 @@ from metro.telegram_api import code_span
 from metro.telegram_ui import MCPBus, TelegramInbox, question_answer, question_done, question_post, question_reply, telegram_daemon_url
 from metro.text import cut, cwidth, display_tool_name, safe_text
 from metro.theme import BUILT_INS, theme_from_file
-from metro.tools import ReadOnlyView, ToolRegistry
+from metro.tools import ReadOnlyView, ToolRegistry, session_only
 from metro.tools.agent import SubAgent
 from metro.tools.skill import SkillTool
 from metro.transcript import (
@@ -172,6 +173,7 @@ _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript
 _AGENT_HISTORY = object()  # Enter in the sub-agent menu: open that sub-agent's transcript
 _RESTART = object()  # the turn task's end: the sources changed, the prompt returns this to restart
 _INPUT = object()  # a Telegram message arrived while the prompt was idle: the loop dispatches it before re-prompting
+_NOTICES = object()  # a background task ended while the prompt was idle: the loop prints its row and re-prompts
 _QUIT_AGAIN_S = 3.0  # Ctrl-C or Ctrl-D on an empty prompt warns once; the second press within this quits
 COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
 RESTART_ENV = "METRO_RESTART"  # set by a restarting metro for its successor: it skips drawing the transcript again
@@ -264,6 +266,13 @@ class _AgentHistorySignal(Exception):
 
 class _RestartSignal(Exception):
     """The prompt returned `_RESTART`: a `/restart`, or a turn changed the sources (`auto_restart`)."""
+
+    pass
+
+
+class _NoticesSignal(Exception):
+    """The prompt returned `_NOTICES`: a background task ended while the prompt was idle — its row is
+    printed and the prompt returns (never a turn of its own: a notice is the harness's word)."""
 
     pass
 
@@ -1939,6 +1948,40 @@ class Repl:
 
     # -- lifecycle ------------------------------------------------------------------------
 
+    def _show_notices(self) -> None:
+        """The loop's pending notices as kept rows — a background task that ended between prompts. Drained
+        here and in `_run_then_drain`; never a turn of its own (an injection is one)."""
+        for text in self.rt.loop.take_pending_notices():
+            self.printer.note(f"  ⏹ {safe_text(text)}")
+
+    def _watch_notices(self) -> None:
+        """The loop's notices wake an idle prompt: when one waits and no turn runs, the prompt returns
+        `_NOTICES` — as a taken Telegram message ends it (`_telegram_end_prompt`) — so the row lands at
+        once and the user's draft survives. Waits on the loop's `notice_event`, never a polling sleep (a
+        poll is a hot loop under the suite's `fast_sleep`); under a turn the notice rides the next tool
+        results, and the event stays set for the next idle prompt."""
+        loop = self.rt.loop
+        if loop.notice_event is None:
+            loop.notice_event = asyncio.Event()
+
+        async def watch() -> None:
+            while not self.exiting:
+                await loop.notice_event.wait()
+                if self.exiting:
+                    return
+                app = self.pt.app
+                if not loop.pending_notices or self._turn_running() or not app.is_running:
+                    # under a turn: the next tool results carry it, and `_turn_over` ends the prompt again
+                    await self._idle.wait()
+                    continue
+                if app.future is not None and not app.future.done():
+                    app.exit(result=_NOTICES)
+                await asyncio.sleep(0)  # let the loop's iteration print the row before the next look
+
+        task = asyncio.ensure_future(watch())
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
     async def run(self) -> int:
         if self.restarted and self.metro_scroll:
             self.printer.hard_clear()  # the window has the whole transcript: the predecessor's last frame is not worth the scrollback
@@ -1961,6 +2004,8 @@ class Repl:
                 self.printer.note(f"metro: {note}")
             if (sandbox_note := startup_note(sandbox_settings(self.rt.cfg, self.cwd, trusted=self.rt.trusted))) is not None:
                 self.printer.note(f"metro: {sandbox_note}")  # where Bash runs, said once at the start
+            if (budget_note := self._context_budget_note()) is not None:
+                self.printer.note(f"metro: {budget_note}")  # a fresh request over the budget: the largest part named
             self._refresh_mcp_status()
             self._anchor_head()  # the banner, the MCP and hook notes: the head
             if self._tail_line is not None:  # the resumed or restarted line, under `metro`: after the transcript, not above it
@@ -1968,6 +2013,7 @@ class Repl:
                 self._tail_line = None
             self._start_inbox()
             self.viewer.schedule_warm()  # the viewer's rows, rendered before the first Ctrl-O
+            self._watch_notices()  # a background task ending while the prompt is idle: its row at once
             while not self.exiting:
                 if self.serialize_prompts:
                     await self._wait_idle()
@@ -2046,6 +2092,9 @@ class Repl:
                     continue
                 except _AgentHistorySignal:
                     await self._show_agent_history()
+                    continue
+                except _NoticesSignal:
+                    self._show_notices()  # a background task ended: its row, and the prompt again
                     continue
                 if not text or not text.strip():
                     continue
@@ -2429,6 +2478,9 @@ class Repl:
         if result is _TRANSCRIPT:
             self._draft = self.pt.default_buffer.text  # what was typed survives the detour
             raise _TranscriptSignal from None
+        if result is _NOTICES:
+            self._draft = self.pt.default_buffer.text  # what was typed survives, as the detours' does
+            raise _NoticesSignal from None
         if result is _AGENT_HISTORY:
             self._draft = self.pt.default_buffer.text
             raise _AgentHistorySignal from None
@@ -2662,6 +2714,8 @@ class Repl:
             self._telegram_end_prompt()
         if self.telegram is not None:
             self.telegram.kick()
+        if self.rt.loop.pending_notices and self.rt.loop.notice_event is not None:
+            self.rt.loop.notice_event.set()  # a notice that waited under the turn: the idle prompt's row, at once
 
     def _enqueue(self, text: str) -> None:
         """Enter during a turn: a command waits behind it — silently. The toolbar counts it; its
@@ -2705,6 +2759,8 @@ class Repl:
         run here can itself collect injections, a queued `/compact` or `/btw` too."""
         if self.btw_tasks:  # the drain renders through `handle` — one live buffer — so a side
             await asyncio.gather(*self.btw_tasks, return_exceptions=True)  # question goes first
+        for text in self.rt.loop.take_pending_notices():  # a task that ended between prompts: a row, never a turn
+            self.printer.note(f"  ⏹ {safe_text(text)}")
         while not self.exiting:
             progress = False
             for text in self.rt.loop.take_pending_injections():  # sent mid-turn, never delivered
@@ -3300,6 +3356,57 @@ class Repl:
         await self._rebuild(build_runtime(self.cfg, self.cwd, on_activity=self._on_activity), reason="clear")
         self.printer.message("started a new session")
         self._anchor_head()
+        return False
+
+    def _context_report(self):
+        """The report `/context` prints and the start's budget note reads: the parts as composed now, the
+        instructions by file, the tools by owner, the conversation as the wire sends it."""
+        from metro.context import build_report, conversation_chars, spec_chars, tool_groups
+        from metro.instructions import load_instructions
+
+        return build_report(
+            prompt_parts(
+                self.rt.cfg,
+                self.cwd,
+                skills=self.rt.skills,
+                frontend="terminal",
+                check=project_check(self.cfg, self.cwd, trusted=self.rt.trusted),
+            ),
+            [(d.path, d.kind, d.text) for d in load_instructions(self.cwd)],
+            tool_groups(self.rt.loop.tools.specs(), spec_chars),
+            deferred=len(self.rt.loop.tools.deferred()),
+            conversation_chars=conversation_chars(self.rt.loop.wire()),
+            limit=self.rt.cfg.active_provider().context_limit,
+            used=self.rt.loop.context_used,
+        )
+
+    def _context_budget_note(self) -> str | None:
+        """`metro.context.start_note`: said once at the start when a fresh request is over `PROMPT_BUDGET`.
+        A runtime whose skills cannot be listed (a test's stand-in registry) says nothing: the note is a
+        courtesy, never a reason for a start to fail."""
+        from metro.context import start_note
+
+        if not callable(getattr(self.rt.skills, "model_listing", None)):
+            return None
+        try:
+            return start_note(self._context_report())
+        except Exception:
+            return None  # a note that cannot be built is skipped: the session starts the same
+
+    def _cmd_context(self, args: str) -> bool:
+        """`/context`: what one request is made of — the system prompt's parts, the instructions by file, the
+        tools by owner, the conversation as the wire sends it — in estimated tokens (`metro.context`), the
+        model's own count beside them. The parts are composed as they are now; a session resumed on an
+        older prompt is told the two differ (a `/reload` since). B1 of the gaps sweep (2026-12-11)."""
+        from metro.context import format_report
+
+        report = self._context_report()
+        for line in format_report(report, turn=self.rt.loop.turn):
+            self.printer.message(safe_text(line))
+        frozen = self.rt.loop.system
+        if frozen and sum(p.chars for p in report.prompt) + len(report.prompt) - 1 != len(frozen):
+            # composed as they are now, beside the frozen one: a resume's prompt predates a later `/reload`
+            self.printer.message("  (the session's prompt was composed before a later change — /reload refreshes it)")
         return False
 
     async def _cmd_usage(self, args: str) -> bool:
@@ -3898,6 +4005,7 @@ class Repl:
                 and t.name != "Agent"
                 and not callable(getattr(t, "question", None))
                 and not getattr(t, "shows_progress", False)
+                and not session_only(t)  # `Task`: the session's tasks are not the reader's to follow or stop
             ),
             permissions=policy,
             # the project is the reader's root: a relative `Read` resolves against it (the live probe, 2026-12-10:
@@ -4137,6 +4245,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "restart": Repl._cmd_restart,
     "clear": Repl._cmd_clear,
     "usage": Repl._cmd_usage,
+    "context": Repl._cmd_context,
     "skills": Repl._cmd_skills,
     "permissions": Repl._cmd_permissions,
     "model": Repl._cmd_model,

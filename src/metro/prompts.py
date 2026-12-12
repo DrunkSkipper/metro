@@ -90,9 +90,13 @@ Write code that reads like the surrounding code: match its comment density, nami
 MEMORY_CONTRACT = """\
 # Memory
 
-You have a persistent file-based memory directory (one file per fact, with frontmatter):
+You have two persistent file-based memory directories (one file per fact, with frontmatter):
 
-    {memory_dir}
+    {project_dir}      the project's — what is true of this repository: its goals, constraints,
+                       the maps and the pointers you had to look up. It lives in the project, under its
+                       `.metro/`, so it stays with the code and is the project's to commit or ignore.
+    {global_dir}       the global one — what is true of the user and of how to work in any project:
+                       role, preferences, corrections. No project's.
 
 Each memory file looks like:
 
@@ -109,23 +113,33 @@ Each memory file looks like:
   corrections and confirmed approaches, with the why. `project`: ongoing work, goals, constraints
   not derivable from the code. `reference`: pointers to external resources (URLs, dashboards,
   tickets).
+- Which directory: a fact about this repository — its goals, its layout, who owns what here — is
+  the project's; a fact about the user, or a way of working that holds in every project, is the
+  global one.
 - Write on your own initiative, the moment you learn something worth keeping — do not wait to be
   asked: a preference or correction from the user (feedback, with the why), a project goal or
   constraint the code does not show, a pointer you had to look up. A lesson about how *you*
   should work has a second sink — metro's own code (see "Changing metro itself"): a rule, tool
   or default encoded there needs no recalling.
-- The index `MEMORY.md` in that directory is loaded below at the start of every session: one
+- The index `MEMORY.md` in each directory is loaded below at the start of every session: one
   pointer line per memory (`- [Title](file.md) — hook`). Add a pointer whenever you write a file.
 - Before saving, check for an existing file that covers it; update rather than duplicate; delete
   memories that turn out to be wrong. Do not save what the repo already records or what only
   matters to this conversation.
 - Read individual memory files with `Read` when they look relevant; write them with
-  `Write`/`Update` — the memory directory never triggers permission prompts.
+  `Write`/`Update` — the memory directories never trigger permission prompts.
 """
 
 # a prompt the user sent while the turn ran rides along with the step's tool results
 # (`AgentLoop.inject`), marked so the model knows it is not the transcript's next turn
 INJECTED_NOTE = "The user sent this while you were working: {text}"
+
+# a notice of the harness's own rides the same way (`AgentLoop.notify`) — a background task that ended —
+# marked as no user's word: the model reads it, and does not answer it as a request
+NOTICE_NOTE = (
+    "A background task of this session ended (not a message from the user — no reply is needed; read its "
+    "output if the work needs it): {text}"
+)
 
 # a prompt that came from Telegram, not the terminal: marked on its first line — the model knows
 # the user is at a phone (short answers, no path to click; the answer goes back to the chat). A label,
@@ -203,10 +217,8 @@ with a note to the user (below).
   The system prompt is composed once per session: `prompts.py` reaches the next session, or `/reload`.
 - The tree must stay startable: no syntax error or failing import left behind — a restart into a
   tree that does not import is refused and said so, and the REPL goes on.
-{check}- A throwaway script is a file under `notes/scratch/` (gitignored), run as `uv run python
-  notes/scratch/<name>.py` — never a heredoc, never `/tmp`: the auto-mode classifier can read a
-  file there, and a script you can re-run is a script you can fix. 45-56 heredocs a day were
-  written against the memory rule saying this (measured, 2026-12-05).
+{check}- In metro's own checkout a throwaway script is a file under `notes/scratch/` (gitignored),
+  its tests run as
 - End every self-change with a note in your reply that summarises it: what changed and
   why (the files, a line or two each), what it fixes or adds, that the checks passed, and that
   it is live in the next turn (the restart the turn's end brings).
@@ -304,7 +316,23 @@ def environment_block(cwd: Path, *, frontend: str = "terminal", now: dt.datetime
         lines.append("- Search: no ripgrep installed; the `Grep` tool uses its Python fallback")
     if check:
         lines.append(f"- Check: this project's check is `{check}`")  # what "a check" is here — the Working rule says when
+    scratch = project_root(cwd) / ".metro" / "scratch"
+    lines.append(
+        f"- Project notes: what belongs to this project — memos, throwaway scripts, scratch output — goes under "
+        f"`{project_root(cwd) / '.metro'}/` (`{scratch}/` for a script you will re-run), never a heredoc and never "
+        "`/tmp`: the auto-mode classifier can read a file there, and a script you can re-run is a script you "
+        "can fix. What is global — the user's own facts, ways of working that hold anywhere — lives in metro's home."
+    )
     return "\n".join(lines) + "\n"
+
+
+def project_root(cwd: Path) -> Path:
+    """The project's top directory — where its `.metro/` is (`config.repo_root`: a repository's root, a
+    plain directory's itself). Imported here and not at the module's head: `config` imports nothing of
+    `prompts` at import time, and `default_permissions` imports `prompts.own_checkout` lazily."""
+    from metro.config import repo_root
+
+    return repo_root(cwd)
 
 
 def skills_block(skills: list[tuple[str, str]]) -> str:
@@ -354,6 +382,49 @@ def own_source_block(package_file: Path | None = None) -> str:
     return SELF_MODIFICATION.format(where=where, check=check)
 
 
+def system_prompt_parts(
+    *,
+    cwd: Path,
+    instructions: str,
+    memory_dir: Path,
+    memory_index: str | None,
+    skills: list[tuple[str, str]],
+    frontend: str = "terminal",
+    now: dt.datetime | None = None,
+    check: str | None = None,
+    global_memory_dir: Path | None = None,
+) -> list[tuple[str, str]]:
+    """The system prompt as its named parts, in order — what `compose_system_prompt` joins (their sum is
+    the prompt, byte for byte) and what `/context` sizes: the base rules, the environment, metro's own
+    block when it runs from a checkout, the instructions, the memory contract, the memory indexes, the
+    skills. Until 2026-12-11 only `doctor` could say what a request weighed (B1)."""
+    parts = [
+        ("base rules", BASE_SYSTEM_PROMPT),
+        ("environment", environment_block(cwd, frontend=frontend, now=now, check=check)),
+        ("changing metro itself", own_source_block()),
+    ]
+    parts = [(name, text) for name, text in parts if text]
+    if instructions.strip():
+        parts.append(("instructions (METRO.md, rules)", instructions.strip() + "\n"))
+    parts.append(
+        (
+            "memory contract",
+            MEMORY_CONTRACT.format(
+                project_dir=memory_dir,
+                global_dir=global_memory_dir
+                if global_memory_dir is not None
+                else memory_dir,  # a call that names none: one directory, named twice
+            ),
+        )
+    )
+    if memory_index:
+        parts.append(("memory index (MEMORY.md)", "# Memory index (MEMORY.md)\n\n" + memory_index.strip() + "\n"))
+    block = skills_block(skills)
+    if block:
+        parts.append(("skills", block))
+    return parts
+
+
 def compose_system_prompt(
     *,
     cwd: Path,
@@ -364,18 +435,17 @@ def compose_system_prompt(
     frontend: str = "terminal",
     now: dt.datetime | None = None,
     check: str | None = None,
+    global_memory_dir: Path | None = None,
 ) -> str:
-    parts = [
-        BASE_SYSTEM_PROMPT,
-        environment_block(cwd, frontend=frontend, now=now, check=check),
-        own_source_block(),
-    ]
-    if instructions.strip():
-        parts.append(instructions.strip() + "\n")
-    parts.append(MEMORY_CONTRACT.format(memory_dir=memory_dir))
-    if memory_index:
-        parts.append("# Memory index (MEMORY.md)\n\n" + memory_index.strip() + "\n")
-    block = skills_block(skills)
-    if block:
-        parts.append(block)
-    return "\n".join(parts)
+    parts = system_prompt_parts(
+        cwd=cwd,
+        instructions=instructions,
+        memory_dir=memory_dir,
+        memory_index=memory_index,
+        skills=skills,
+        frontend=frontend,
+        now=now,
+        check=check,
+        global_memory_dir=global_memory_dir,
+    )
+    return "\n".join(text for _, text in parts)

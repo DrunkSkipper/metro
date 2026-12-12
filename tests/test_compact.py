@@ -148,6 +148,40 @@ async def test_forced_compaction_with_focus(tmp_path: Path) -> None:
     assert events == []  # nothing left to compact
 
 
+async def test_a_cut_step_is_weighed_as_the_wire_sends_it(tmp_path: Path) -> None:
+    """A call cut at max_tokens keeps its partial input in the transcript, under `_raw`; the wire sends an
+    empty input for it, and the compaction's `after` weighs that: 2026-12-11, one degenerate `Update`
+    streamed 64k output tokens of whitespace (32.5M chars) and `/compact` read "compacted 441.4k → 8.3M
+    tokens"."""
+    raw = ToolUseBlock("c0", "Update", {"_raw": " " * 400_000})
+    answered = user_message(blocks=[ToolResultBlock("c0", "tool input truncated at max_tokens; re-issue with smaller args", True)])
+    hist = [
+        user_message("question 0"),
+        Message(role=Role.ASSISTANT, content=[TextBlock("answer 0")], stop_reason=StopReason.END_TURN),
+        user_message("question 1"),
+        Message(role=Role.ASSISTANT, content=[raw], stop_reason=StopReason.MAX_TOKENS),
+        answered,
+    ]
+    assert estimate_tokens(hist) < 100
+    whole = Message(role=Role.ASSISTANT, content=[ToolUseBlock("c1", "Update", {"text": "x" * 4000})], stop_reason=StopReason.TOOL_USE)
+    assert estimate_tokens([whole]) > 1000  # a call that ran whole is weighed by its input: the cut step is the exception
+    loop = make_loop(FakeProvider([Say("x")]), tmp_path)
+    loop.messages[:] = hist
+    loop.context_used = 500_000
+    events = [ev async for ev in Compactor(limit=10**9, keep_turns=1).compact(loop)]
+    finished = events[-1]
+    assert isinstance(finished, CompactionFinished)
+    assert finished.before == 500_000 and finished.after < 100 and loop.context_used == finished.after
+    rec = next(r for r in read_records(loop.session.path) if r["type"] == "compaction")
+    assert rec["after"] == finished.after
+    runaway = [
+        user_message("q"),
+        Message(role=Role.ASSISTANT, content=[ToolUseBlock("c2", "Update", {"_raw": " " * 400_000})], stop_reason=StopReason.DEGENERATE),
+        user_message(blocks=[ToolResultBlock("c2", "cut", True)]),
+    ]
+    assert estimate_tokens(runaway) < 100  # the guard's cut of a runaway input weighs as the endpoint's
+
+
 def test_expected_summary_chars_follows_the_measured_curve() -> None:
     """The three real compactions (2.5k → 1.3k, 310k → 4.8k, 1.17M → 7.0k chars) fall within a
     tenth of the power law, and the summary's own `max_tokens` caps it."""

@@ -51,7 +51,7 @@ SANDBOX_HOME = Path("/home/metro")  # HOME inside the container: never the user'
 # skills — never the credentials. `settings.json` holds the provider key in its `env` (and the hooks — the
 # reason the whole home was mounted read-only until 2026-12-10, when a `cat` of it was a static allow inside),
 # `mcp.json` the servers' tokens in its headers, `mcp/` the Telegram daemon's
-HOME_MOUNTS = ("config.toml", "METRO.md", "skills", "plugins", "projects", "themes", "sessions", "hooks")
+HOME_MOUNTS = ("config.toml", "METRO.md", "skills", "plugins", "projects", "themes", "sessions", "hooks", "memory")
 BUILD_TIMEOUT = 900.0
 WARM_TIMEOUT = 900.0
 GATE_DIR = "/run/gate"  # the daemon's socket is mounted here; the gate makes the directory root's alone
@@ -288,11 +288,24 @@ class Plan:
     image_gate: bool | None = None  # what was asked of the daemon about the image's gate, when it was asked (a cache for the caller)
 
 
-def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bool | None = None, image_gate: bool | None = None) -> Plan:
+def plan(
+    command: str,
+    root: Path,
+    settings: SandboxSettings,
+    *,
+    image_ready: bool | None = None,
+    image_gate: bool | None = None,
+    name: str | None = None,
+    detach: bool = False,
+) -> Plan:
     """The `docker run …` argv for a command, or a fallback to the host with the reason. A missing image
     is not an error to the model (it cannot build it): the call says so, once, and runs on the host as
     before — the note is the user's to act on. With the daemon's socket and `[sandbox] docker = "read"`,
-    the container starts as the gate's root (`relay.py` is PID 1) and the command is its child."""
+    the container starts as the gate's root (`relay.py` is PID 1) and the command is its child.
+    `name` with `detach` is a background task (`Bash(background: true)`, `tools.tasks`): `-d` for an
+    answer at once, `--name` for `--rm` — the container is the registry's to read (`logs`, `wait`) and
+    remove (`rm -f`), metro's own calls; probed on the real daemon with the gate's wrapper as PID 1
+    (2026-12-11: detached, ended by itself, its exit 7 read back)."""
     if not settings.enabled:
         return Plan(why="the sandbox is off for this project")
     if not (image_ready if image_ready is not None else image_exists(settings.image)):
@@ -322,7 +335,8 @@ def plan(command: str, root: Path, settings: SandboxSettings, *, image_ready: bo
     argv = [
         "docker",
         "run",
-        "--rm",
+        *(["-d"] if detach else []),
+        *([f"--name={name}"] if name else ["--rm"]),  # a background task's container is named and stays until the registry removes it
         "--network",
         "default" if settings.network else "none",
         "--user",

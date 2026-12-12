@@ -43,6 +43,21 @@ def test_partial_tool_input_is_wrapped() -> None:
     assert isinstance(b, ToolUseBlock) and b.input == {"_raw": "not-a-dict"}
 
 
+def test_a_cut_inputs_raw_is_bounded_new_and_old() -> None:
+    """A partial input is kept under `_raw`, to its head and tail; a record written before the bound is read
+    back bounded too — the one real one is 32.5M chars of whitespace (2026-12-11)."""
+    from metro.types import RAW_KEEP, cut_input
+
+    assert cut_input('{"a": 1}') == {"a": 1}
+    assert cut_input('{"a": "x' + " " * 1000) == {"_raw": '{"a": "x' + " " * 1000}  # under the bound: whole
+    raw = cut_input("y" * (2 * RAW_KEEP + 500))["_raw"]
+    assert raw.startswith("y" * RAW_KEEP) and "[500 chars omitted …]" in raw and len(raw) < 2 * RAW_KEEP + 60
+    again = block_from_dict(block_to_dict(ToolUseBlock("c", "Update", {"_raw": raw})))
+    assert again.input == {"_raw": raw}  # its own fixed point: the record's read-back bounds nothing again
+    old = block_from_dict({"type": "tool_use", "id": "1", "name": "Update", "input": {"_raw": " " * 32_478_584}})
+    assert len(old.input["_raw"]) < 2 * RAW_KEEP + 60 and old.input["_raw"].endswith(" " * RAW_KEEP)
+
+
 def test_message_round_trip_and_helpers() -> None:
     m = Message(
         role=Role.ASSISTANT,

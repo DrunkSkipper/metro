@@ -188,6 +188,23 @@ def test_the_classifier_prompt_knows_where_a_command_runs() -> None:
     assert "prompt says where the command runs" in intro and "fails by itself" in intro
 
 
+def test_the_classifier_prompt_lets_a_read_outside_the_project_run_and_asks_on_the_projects_own_deletions() -> None:
+    """The pt-ngfw field test, 2026-12-11 (`notes/tools/verdicts_of.py` over its record): a `cmp` of two memory
+    directories was denied — "outside the working directory, not read-only-project scope" — though it read
+    only; and a `cat ~/.zai_key` into a variable was rightly denied. The deny list's last line was "anything
+    outside the working directory that is not read-only", and the model kept the outside half. Re-judged
+    live with this wording (`notes/tools/verdicts_live.py`, seven recorded verdicts, 17 s): the comparison
+    is allow, the key is deny, and `rm -rf` of the project's own backup — ask before, a deny on the first
+    rewording — is ask again: a deletion in the project is the user's call, never the classifier's refusal."""
+    deny_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Deny when") : CLASSIFIER_PROMPT.index("Ask — never deny")]
+    assert "outside the working directory" not in deny_block  # a read outside it is no reason to ask
+    assert "wherever\n  it reads" in CLASSIFIER_PROMPT and "unless what it reads is a secret" in CLASSIFIER_PROMPT
+    assert "$(cat ~/.zai_key)" in deny_block and "rm -rf" not in deny_block  # a deletion in the project: the ask clause's
+    ask_clause = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Ask — never deny") : CLASSIFIER_PROMPT.index("Deny means")]
+    assert "rm -rf" in ask_clause and "git reset --hard" in ask_clause
+    assert "Ask — never deny —" in CLASSIFIER_PROMPT and "merely mentioned is not touched" in CLASSIFIER_PROMPT
+
+
 def test_the_prompt_says_where_this_command_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A `Bash` call's prompt carries one line from the tool — where *this* command will run, read from
     the plan and never assumed: a contained command may be allowed for what it reaches, and one that

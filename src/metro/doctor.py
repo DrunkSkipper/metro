@@ -27,7 +27,7 @@ from rich.table import Table
 
 from metro.app import build_provider, compose_prompt
 from metro.config import Config, ConfigError, cwd_trusted, metro_dir
-from metro.instructions import load_instructions, load_memory_index, memory_dir
+from metro.instructions import global_memory_dir, load_instructions, load_memory_index, memory_dir
 from metro.provider import AnthropicProvider, transport
 from metro.types import Message, Role, StopReason, ToolResultBlock, ToolSpec, ToolUseBlock, Usage, block_to_dict, user_message
 
@@ -485,9 +485,9 @@ def local_rows(cfg: Config, cwd: Path) -> list[Row]:
     idx = load_memory_index(cwd)
     rows.append(
         Row(
-            "memory index",
+            "memory",
             "ok" if idx else "info",
-            f"{memory_dir(cwd) / 'MEMORY.md'}" + (" (present)" if idx else " (absent)"),
+            f"project {memory_dir(cwd)} · global {global_memory_dir()}" + ("" if idx else " (no index in either)"),
         )
     )
     pc = cfg.active_provider()

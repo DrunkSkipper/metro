@@ -32,7 +32,8 @@ class ConfigError(Exception):
 def metro_dir() -> Path:
     """metro's home (`METRO_DIR`, default `~/.metro`): the sessions and logs, and the user-level
     setup — `METRO.md` (metro's own instructions file), `settings.json` (hooks, enabled plugins,
-    `env`), `mcp.json`, `skills/`, `plugins/`, `projects/<slug>/memory/`, and metro's own `config.toml`
+    `env`), `mcp.json`, `skills/`, `plugins/`, `memory/` (the global one; a project's is its own
+    `.metro/memory`, 2026-12-11), `projects/` (the trust markers), and metro's own `config.toml`
     with its `themes/` (2026-12-03: everything metro owns under the one roof — the XDG directory was
     the odd one out). The layout is Claude Code's, the files are metro's own: nothing of another
     tool's is read (2026-12-05, the user). An absolute path; `~` is expanded (the `allow_paths`
@@ -54,7 +55,7 @@ def repo_home(cwd: Path) -> Path:
     Trust, memory and the project's slug are the repository's, not the checkout's. No git, not a repository, a
     bare one, a directory below either: `cwd`."""
     cwd = Path(cwd).expanduser().resolve()
-    if not (cwd / ".git").is_file():
+    if not (cwd / ".git").exists():
         return cwd
     try:
         out = subprocess.run(
@@ -70,6 +71,28 @@ def repo_home(cwd: Path) -> Path:
     if common is None or common.name != ".git" or common.parent == cwd:
         return cwd
     return common.parent if (common.parent / ".git").is_dir() else cwd
+
+
+@functools.lru_cache(maxsize=256)
+def repo_root(cwd: Path) -> Path:
+    """The repository's top directory: where a project's `.metro/` lives (its memory, its scratch), so a
+    session in a subdirectory finds the project's and grows none of its own. A linked worktree's is the
+    main tree's (`repo_home`); no git or not a repository: `cwd` — a plain directory is its own project."""
+    cwd = Path(cwd).expanduser().resolve()
+    try:
+        out = subprocess.run(
+            ["git", "-C", str(cwd), "rev-parse", "--show-toplevel"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return cwd
+    if out.returncode != 0 or not out.stdout.strip():
+        return cwd
+    top = repo_home(Path(out.stdout.strip()))
+    return top if top.is_dir() else cwd
 
 
 def project_slug(path: Path) -> str:
@@ -255,7 +278,7 @@ def default_permissions() -> dict[str, list[str]]:
     home = metro_dir()
     own = own_checkout()
     perms["allow_paths"] = [
-        f"{home}/projects/*/memory/*",
+        f"{home}/memory/*",  # the global memory (`~/.metro/memory`); the project's joins per session (`build_permissions`)
         *_allow_patterns(home, METRO_CONFIG),
         *(_allow_patterns(own, OWN_SOURCE) if own is not None else []),
         *perms["allow_paths"],
@@ -350,7 +373,8 @@ class Config:
     # whose text's last 200 lines draw on fewer than 40 distinct ones, ends the turn (`degenerate output`)
     # with the sound text before the loop kept. "text": the answer text alone; "off". Measured over the
     # record first (`guard_level`): the vocabulary rule fires on the 2026-12-07 runaway alone; the phrase
-    # rule on one real text loop and on seven thoughts, all one session quoting fixtures.
+    # rule on one real text loop and on seven thoughts, all one session quoting fixtures. A call's input that
+    # runs away into whitespace is cut under every level but "off", and the turn goes on (`loop.INPUT_WHITESPACE_RUN`).
     degenerate_guard: str = "both"
     # A response with more tool calls than this ends the turn as degenerate output, none of them run — cut as
     # the (cap + 1)-th call starts: nothing a parallel batch does (of 10,162 recorded responses the largest

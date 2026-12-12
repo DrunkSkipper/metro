@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import json
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -34,7 +35,7 @@ class StopReason(StrEnum):
     REFUSAL = "refusal"
     UNKNOWN = "unknown"
     INTERRUPTED = "interrupted"  # metro's own, as UNKNOWN: a stream cut by Ctrl-C, its text kept (`AgentLoop._keep_cut_text`)
-    DEGENERATE = "degenerate"  # … a stream the guard stopped for repeating itself: what came before the loop is kept
+    DEGENERATE = "degenerate"  # … a stream the guard stopped: for repeating itself, or a runaway tool input (`_guard_input`)
 
     @classmethod
     def parse(cls, value: str | None) -> StopReason:
@@ -171,7 +172,9 @@ def block_from_dict(d: dict[str, Any]) -> Block:
             return ThinkingBlock(d.get("thinking", ""), d.get("signature", ""))
         case "tool_use":
             inp = d.get("input")
-            if not isinstance(inp, dict):
+            if isinstance(inp, dict) and len(inp) == 1 and isinstance(inp.get("_raw"), str):
+                inp = {"_raw": bound_raw(inp["_raw"])}  # a record written before the bound
+            elif not isinstance(inp, dict):
                 # the SDK's tolerant parser can hand back a partial/scalar value at max_tokens
                 inp = {"_raw": inp}
             return ToolUseBlock(d.get("id", ""), d.get("name", ""), inp)
@@ -197,6 +200,32 @@ def block_from_dict(d: dict[str, Any]) -> Block:
             )
         case other:
             return RawBlock(other or "unknown", dict(d))
+
+
+RAW_KEEP = 2000  # a cut call's partial input keeps this many characters at each end
+RAW_LIMIT = 2 * RAW_KEEP + 64  # a bounded one is shorter, its note counted: bounding twice is a no-op
+
+
+def bound_raw(text: str) -> str:
+    """A cut call's partial input, kept to its head and tail around a note of how much is left out — at
+    the assembler, and again when a record is read back (`block_from_dict`), so it is its own fixed point
+    (`RAW_LIMIT`). Nothing reads it back — the wire sends the step as a stand-in pair and the call is
+    answered as cut — and a runaway one is huge: 32.5M chars of whitespace in a session file of 40 MB
+    (2026-12-11)."""
+    if len(text) <= RAW_LIMIT:
+        return text
+    return f"{text[:RAW_KEEP]}\n… [{len(text) - 2 * RAW_KEEP} chars omitted …]\n{text[-RAW_KEEP:]}"
+
+
+def cut_input(joined: str) -> dict[str, Any]:
+    """A tool call's input from its JSON as the stream sent it, in pieces: the value when it is an object; a
+    cut one — the response ended inside it, or the guard closed the stream on a runaway — the text under
+    `_raw`, bounded (`bound_raw`)."""
+    try:
+        value = json.loads(joined)
+    except ValueError:
+        value = None
+    return value if isinstance(value, dict) else {"_raw": bound_raw(joined)}
 
 
 # --- usage / cost ---------------------------------------------------------------
@@ -507,6 +536,14 @@ class UserInjected:
 
 
 @dataclass(slots=True)
+class NoticeDelivered:
+    """A notice delivered to the model with the step's tool results (`AgentLoop.notify`): the harness's
+    own word, not the user's — a background task that ended. The frontends keep it as a row."""
+
+    text: str
+
+
+@dataclass(slots=True)
 class ToolCallStarted:
     id: str
     name: str
@@ -721,6 +758,7 @@ UIEvent = (
     | TurnStep
     | StepUsage
     | UserInjected
+    | NoticeDelivered
     | TextDelta
     | ThinkingDelta
     | ToolCallStarted

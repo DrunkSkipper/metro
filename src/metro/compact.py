@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 from metro.prompts import SUMMARY_PROMPT
 from metro.provider import retry_call
+from metro.prune import _collapse_cut_steps
 from metro.types import (
     CompactionFinished,
     CompactionProgress,
@@ -69,8 +70,11 @@ def render_transcript(messages: Sequence[Message]) -> str:
 
 
 def estimate_tokens(messages: Sequence[Message]) -> int:
+    """Chars ÷ 4 over the messages' blocks, a cut step as the wire sends it (`_collapse_cut_steps`): its
+    partial input never rides, and a degenerate one is huge — 2026-12-11, 64k output tokens of whitespace
+    in one `Update`, and `/compact` read "compacted 441.4k → 8.3M tokens"."""
     total = 0
-    for m in messages:
+    for m in _collapse_cut_steps(messages):
         for b in m.content:
             total += len(json.dumps(block_to_dict(b), ensure_ascii=False, default=str)) // 4
     return total

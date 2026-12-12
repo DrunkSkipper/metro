@@ -108,6 +108,24 @@ def test_a_cut_step_is_one_stand_in_pair_on_the_wire_whatever_the_keeps() -> Non
         ToolResultBlock("c0", "[2 tool calls cut at max_tokens — none ran; re-issue with smaller args]", True),
         prompt,
     ]
+
+
+def test_a_runaway_input_step_is_the_same_stand_in_pair() -> None:
+    """The guard's cut of a runaway input (`AgentLoop._guard_input`, 2026-12-11) is a cut step on the wire too:
+    one pair, its note saying what cut it."""
+    from metro.loop import RUNAWAY_INPUT_NOTE
+
+    msgs = [
+        user_message("q"),
+        assistant(ToolUseBlock("c0", "Update", {"_raw": " " * 1000}), stop_reason=StopReason.DEGENERATE),
+        user_message(blocks=[ToolResultBlock("c0", RUNAWAY_INPUT_NOTE, True)]),
+    ]
+    wire = wire_messages(msgs)
+    assert wire[1].content == [ToolUseBlock("c0", "Update", {})]
+    (r,) = wire[2].tool_results()
+    assert r.content == "[1 tool call cut — its input ran away into whitespace; none ran; re-issue the call]"
+    assert wire_messages(msgs, keep_thinking_turns=0, keep_results_turns=0)[1:3] == wire[1:3]
+    assert msgs[1].tool_uses()[0].input == {"_raw": " " * 1000}  # the transcript's own
     # a step that stopped ordinarily keeps its calls, cut-sized or not
     plain = transcript()
     assert wire_messages(plain)[1].tool_uses() == plain[1].tool_uses()

@@ -277,13 +277,38 @@ def test_always_prefix_and_the_question_s_wording() -> None:
 
 def test_allow_paths_for_memory_dir(tmp_path: Path) -> None:
     p = policy()
-    mem = tmp_path / "home" / "projects" / "p" / "memory"
+    mem = tmp_path / "home" / "memory"
     mem.mkdir(parents=True)
     ctx = ToolContext(root=tmp_path, write_roots=[tmp_path, mem])
     p.allow_paths = [str(mem) + "/*"]
     w = call("Write", path=str(mem / "note.md"), content="x")
     assert p.decide(w, write, ctx).source == "rule"
     assert isinstance(p.decide(call("Write", path="local.md", content="x"), write, ctx), Ask)
+
+
+def test_a_projects_memory_and_scratch_under_dot_metro_never_ask(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The user, 2026-12-11: ".metro dir inside project should be used for all notes, scratch scripts & memos
+    regarding particular project". Per session (`build_permissions`) the project's `.metro/memory` and
+    `.metro/scratch` join `allow_paths` — a write there never asks, as the old memory under the home never
+    did — and `.metro/scratch` joins `scratch_paths`: an `rm`/`mv` whole inside it never asks. The rest of
+    `.metro/` (a project's settings, its trust-shaped files) is not opened. The global memory's pattern is
+    the config's own."""
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "home"))
+    work = tmp_path / "work"
+    work.mkdir()
+    (work / ".metro").mkdir()
+    p = build_permissions(Config(), work)
+    rules = list(p.allow_paths)
+    assert f"{work / '.metro' / 'memory'}/*" in rules and f"{work / '.metro' / 'scratch'}/*" in rules
+    assert f"{tmp_path / 'home' / 'memory'}/*" in rules  # the global memory: `default_permissions`'s
+    assert f"{work / '.metro'}/*" not in rules and p.scratch_paths[-1] == str(work / ".metro" / "scratch")
+    ctx = ToolContext(root=work, write_roots=[work])
+    for name, tool in (("memory", "Write"), ("scratch", "Write")):
+        target = work / ".metro" / name / "x.md"
+        assert p.decide(call(tool, path=str(target), content="x"), write, ctx).source == "rule"
+    assert isinstance(p.decide(call("Write", path=str(work / ".metro" / "settings.json"), content="{}"), write, ctx), Ask)
+    rm = call("Bash", command=f"rm -rf {work / '.metro' / 'scratch'}/*")
+    assert p.decide(rm, bash, ctx).source == "rule"  # scratch is unasked ground
 
 
 def test_allow_paths_patterns_resolve_their_prefix(tmp_path: Path) -> None:

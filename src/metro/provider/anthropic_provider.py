@@ -12,7 +12,7 @@ What the assembler carries that the frames only imply (the wire recorded raw, `t
 - **usage is split**: `message_start` may report zeros (z.ai does) and `message_delta` the real counts —
   merged at the end;
 - a **tool call's input** comes in `input_json_delta` pieces; a cut one (`max_tokens`) is a partial value,
-  kept as such (`ToolUseBlock.input = {"_raw": …}`, `types.block_from_dict`);
+  kept as such, bounded (`ToolUseBlock.input = {"_raw": …}`, `types.cut_input`);
 - the endpoint's **own tool blocks** (`mcp_tool_use`, `mcp_tool_result`, `server_tool_use`) are `RawBlock`s,
   answered by nobody here;
 - a **stream that ends without a `message_stop`** is a failure, never a finished message.
@@ -47,6 +47,7 @@ from metro.types import (
     Usage,
     block_from_dict,
     block_to_dict,
+    cut_input,
 )
 
 # the endpoint's own tools (ProviderConfig.server_tools): run server-side, their blocks in the answer
@@ -172,18 +173,15 @@ class _Assembler:
 
     def message(self) -> Message:
         """The finished message: each block as it grew, a tool call's input its pieces joined and parsed —
-        a cut one (`max_tokens` mid-JSON) is the joined text under `_raw`, as `block_from_dict` keeps a
-        value that is not an object."""
+        a cut one (`max_tokens` mid-JSON) is the joined text under `_raw`, bounded (`types.cut_input`), as
+        `block_from_dict` keeps a value that is not an object."""
         blocks = []
         for b in self.blocks:
             out = {k: v for k, v in b.items() if not k.startswith("_")}
             if out.get("type") == "tool_use":
                 joined = b.get("_json", "")
                 if joined:
-                    try:
-                        out["input"] = json.loads(joined)
-                    except ValueError:
-                        out["input"] = {"_raw": joined}
+                    out["input"] = cut_input(joined)
             blocks.append(out)
         return Message(
             role=Role.ASSISTANT,

@@ -441,6 +441,37 @@ async def test_a_stream_closed_early_closes_its_response() -> None:
     assert body.closed
 
 
+async def test_a_cut_tool_input_is_kept_bounded() -> None:
+    """A response cut inside a call's JSON keeps its partial input under `_raw` — bounded to its head and tail
+    (2026-12-11: one runaway `Update` left 32.5M chars of whitespace in a session file of 40 MB)."""
+    from metro.types import RAW_KEEP
+
+    head = '{"content": "' + "x" * 500
+    spaces = " " * 10_000
+    start = {
+        "type": "content_block_start",
+        "index": 0,
+        "content_block": {"type": "tool_use", "id": "toolu_1", "name": "Write", "input": {}},
+    }
+    pieces = [head, spaces[:6000], spaces[6000:]]
+    deltas = [
+        ("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": p}})
+        for p in pieces
+    ]
+    evs = [text_events("", stop="max_tokens")[0], ("content_block_start", start), *deltas, *text_events("", stop="max_tokens")[4:]]
+    provider = make_provider(Recorder(ok(*evs)))
+    final = None
+    async for ev in provider.stream(model="m", system="s", messages=[user_message("hi")], tools=[], max_tokens=16):
+        if isinstance(ev, MessageDone):
+            final = ev.message
+    assert final is not None and final.stop_reason is StopReason.MAX_TOKENS
+    (call,) = final.tool_uses()
+    raw = call.input["_raw"]
+    omitted = len(head) + len(spaces) - 2 * RAW_KEEP
+    assert call.input.keys() == {"_raw"} and len(raw) == 2 * RAW_KEEP + len(f"\n… [{omitted} chars omitted …]\n")
+    assert raw.startswith(head) and f"[{omitted} chars omitted" in raw and raw.endswith(" " * RAW_KEEP)
+
+
 async def test_complete_non_stream() -> None:
     rec = Recorder(json_message("Hi"))
     provider = make_provider(rec)

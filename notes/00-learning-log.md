@@ -3803,3 +3803,98 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: `.metro/` in a project holds what is the project's — notes, scratch, memos; the global stays in
   `~/.metro` (the user, 2026-12-11).
 
+## 2026-12-11 (night) — the project's `.metro/`; `v0.2.0`
+- did: the release (0.2.0 in three places, the tests reading `__version__`, `verify_index.sh` and the tag
+  on the host, pushed). Then the user's rule: what is the project's lives in the project. A project's
+  memory is `<repository>/.metro/memory` (`config.repo_root`, new: a subdirectory's session finds the
+  repository's), `.metro/scratch` its scripts — both unasked ground per session; the global memory is
+  `~/.metro/memory`, read in every project; `migrate_memory` moves the old place once (a dry run on a copy
+  of the real home: 34 files, the index merged, the old directory gone). Metro's own tracked `notes/` stays
+  where it is (the user: notes are global) — the scratch under `notes/scratch` stays with it for this
+  checkout; other projects get `.metro/scratch`.
+- learned: a dry run on real data found what the unit test could not — twice, because my fake layout was
+  not the real one (the old directory is filed under the slug of the directory a session ran in, and the
+  copy's slug is the copy's path); and it exposed a real gap, a session in a subdirectory had its own old
+  memory, looked up now under the root's slug too. An `lru_cache`d function that is probed in a test world
+  where directories appear between calls needs the cache cleared — the probe plugin printed the answer and
+  the name of the function actually called, and `memory_dir` was still on `repo_home`: the rename had
+  landed in one of its two call sites.
+- broke: an edit that left a helper's body headless for one step; a probe written through a heredoc
+  against the rule, rewritten with the file tool.
+- after: the move ran for real — a probe that built a runtime migrated this checkout's memory (33 files
+  and the index into `.metro/memory`). Its first version left the merged `MEMORY.md` and a `.migrated`
+  marker in the old directory: fixed (the merged index is deleted once every pointer is in the new one,
+  the old directory goes when empty); the leftover duplicate under
+  `~/.metro/projects/-Users-vfedyaev-work-ml-metro/memory/` is the user's to delete — marked, never swept.
+- learned (after): a slug is no path — a sibling (`metro-probe`) and a subdirectory (`metro/probe`) slug
+  alike, and the test written for the sibling caught the prefix claiming it. A candidate is claimed only
+  where a directory's slug matches it, as deep as the slug says (`MIGRATE_DEPTH` 3): a walk of pt-ngfw
+  whole was 165k paths and 9.7 s a start, its first three levels are 530. And in yolo only the
+  sandbox-exiting calls ask: four `host: true` calls asked four times (the user: "why are you asking me
+  in yolo mode?") — the record says `yolo` on every other call.
+
+## 2026-12-11 (late) — what the field test asked for
+- did: the classifier's false denial (a read outside the project is no deny; a `cat ~/.zai_key` still
+  is; `rm -rf` of the project's own is the user's question), re-judged live on the seven recorded verdicts
+  (`notes/tools/verdicts_of.py`, `verdicts_live.py`). `/context` (`metro.context`, the prompt's named
+  parts). Background tasks, phase 1, on an agreed design
+  (`notes/reviews/background-tasks-2026-12-11.md`): the registry, `Bash(background)`, the `Task` tool,
+  the notice, `aclose`; a real-terminal scenario for each end.
+- learned: the design's two unknowns were probed on the real daemon in ten minutes before any code —
+  `docker run -d` under the gate's wrapper as PID 1, `docker wait`/`logs` — and both held. A stop that
+  signals the shell alone leaves `sleep` holding the pipes: `kill_group`, as a cancelled call does. A
+  notice that wakes an idle prompt must be an event, never a polling sleep: under `fast_sleep` the poll
+  was a hot loop, one test hung for three minutes and the whole suite took 135 s. A tool whose subject is
+  the session's (`Task`) needs a capability (`session_only`) read by every fresh loop — the sub-agent's
+  and `/init`'s reader's lists caught it before a sub-agent could stop its parent's task. `make_loop`
+  takes a list of tools, not a registry (a test's silent none).
+- broke: a class body left without its `always_asks` for one step (an anchor swallowed its `def`); a
+  circular import (`bash` ↔ `tasks`) fixed by a `TYPE_CHECKING` import; an empty heredoc appended to this
+  log against the rule.
+- next: the restart's hand-over of a sandboxed task (phase 3) if the first use shows tasks dying with the
+  auto-restart; the row under the status block and `/tasks` (phase 2); project permission rules and the
+  headless JSON mode from the list.
+
+## 2026-12-11 (late) — "compacted 441.4k → 8.3M tokens"
+- did: `compact.estimate_tokens` weighs a cut step as the wire sends it (`prune._collapse_cut_steps`):
+  a partial input (`_raw`) is not counted, so `/compact`'s row, the record's `after` and the context the
+  toolbar shows until the next response are a drop again.
+- learned: the row's arithmetic was right and its subject was not the context — one `Update` in session
+  `15b6398c` degenerated at char 168 of its JSON into whitespace and streamed 64k output tokens (16.8
+  minutes) before `max_tokens` cut it: 32.5M chars kept as `_raw`, 33 MB of a 40 MB transcript. The
+  degenerate guard reads the text, and a call's input is not drawn until whole — nothing cut the stream;
+  the wire collapsed the step (the next request read 370k cached), and only the estimate, which reads the
+  transcript, saw the 8.3M.
+- then (the user's choice, "Both"): `AgentLoop._guard_input` — a run of 1,000 whitespace characters in a
+  call's input closes the stream; the step is answered as a `max_tokens` cut is and the turn goes on
+  (stop reason `degenerate`, the wire's stand-in pair, twice in a row ends the turn); `types.cut_input`
+  bounds a partial input to its head and tail, at the assembler and when an old record is read back.
+- learned: the census first (`notes/scratch/cut_calls_census.py`): 25,942 recorded calls, the one cut
+  call is this incident's, and the longest whitespace run in a whole call's input is 68 chars — the rule
+  sits 15× above it. A stream the loop cuts brings no final message and no usage: the loop builds the
+  cut one, with `usage=None` — `_steps` reads a message's usage as the context's count, and zeros would
+  have shown the context as 0 until the next response, the same kind of wrong number the day began
+  with (the scenario asserts the `TurnStep` counts).
+- broke: a docstring's and a method body's anchors retyped from memory, each four spaces of indentation
+  short, three times over; the tool's one-miss-writes-nothing kept the file whole for each retry. Count
+  the leading spaces off the Read, never off the nesting one assumes. And the bound was not its own fixed
+  point: bounded at the assembler (4,026 chars, still over the limit), it was bounded again when the
+  block was built, and the read-back rewrote the first note to "26 chars omitted" — the provider test
+  caught it; `RAW_LIMIT` leaves a bounded one under the threshold.
+
+## 2026-12-11 (late) — the field test, from the pt-ngfw session
+- did: five small ones that session asked for. `Glob` takes an absolute pattern (searched from where its
+  literal head points; its matches come back absolute). `resolve_write`'s refusal names the roots. A
+  resume on a prompt that names another memory place is told so at the start
+  (`instructions.prompt_memory_dir`; the prompt itself stays as composed). `/.metro/scratch/` goes into
+  this checkout's `.git/info/exclude` on the first write under it (`tools.files.keep_scratch_untracked`);
+  the memory stays the project's to commit. `Git` deletes a remote-tracking ref unasked (`branch` +
+  `args.action: delete`); a local branch is not its to delete.
+- learned: a session resumed on a prompt composed before the memory moved wrote to the old place, was
+  refused, and nothing said where the memory was — and the field list had one item wrong until this
+  checkout's own `.gitignore` comment was read (`.metro/` whole was to be excluded; the memory is meant
+  to be committed). Read a tree's uncommitted work before building on it.
+- not done (proposed, not built): after a resume a result that repeats one no longer in context comes
+  back as a stub (`prune.py`) — five of that session's first six results; an MCP result cut at the cap
+  (`mcp_client.py`) keeps no copy of the whole.
+

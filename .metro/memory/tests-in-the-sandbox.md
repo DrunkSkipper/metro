@@ -1,0 +1,12 @@
+---
+name: tests-in-the-sandbox
+description: metro's suite runs in the Bash sandbox since 2026-12-10 (`make check` there, no `!host` and no question: ~41 s); only the Docker tests need the host; a test that passes on one side and fails on the other is a world leak — the rule belongs in conftest
+metadata:
+  type: project
+---
+
+Since 2026-12-10 `make fast` / `make check` run in the sandbox like any other command — no `!host`, no question (792 green in 41 s there; the host's own run ~27 s). The plan's env carries `UV_NO_SYNC=1` and `PYTHONPATH=<repo>/src`; `tests/conftest.py` keeps the suite's world off the machine: pytest's tmp on `/dev/shm` where the system tmp is the policy's scratch ground, files for the default cues, a key that opens no door, `config.SHELL` (zsh on a Mac, bash on the image).
+
+**Why:** the user's "fix 1" (2026-12-10) — until then every check was a `!host` tap, because the suite leaned on the Mac: `/tmp` as scratch ground, `/bin/zsh`, `/System/Library/Sounds`, the developer's own `~/.zai_key`.
+
+**How to apply:** iterate with `make fast` and run `make check` once before done, both sandboxed. Only `tests/test_sandbox.py` needs the host (the Docker tests, skipped elsewhere): `!host uv run pytest tests/test_sandbox.py -m slow` after a change to `sandbox.py`'s plan or the image. A test green on the host and red in the sandbox (or the reverse) is a world leak: add the rule to `conftest`, never a `!host` around the check.

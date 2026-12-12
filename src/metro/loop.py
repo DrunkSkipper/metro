@@ -4,8 +4,8 @@ Invariants: every tool_use gets exactly one tool_result in the immediately follo
 (success, error, denial or interruption); a stream cut by Ctrl-C leaves its text as a message whose stop
 reason is `interrupted` — never its thinking, never a half-written call (`_keep_cut_text`); a stream that
 repeats itself ends the turn (`DegenerateOutput`), the text before the loop kept; a response that bursts
-into tool calls ends it the same way, none run (`ToolBurst`); the pairing is
-asserted before every API call.
+into tool calls ends it the same way, none run (`ToolBurst`); a call's input that runs away into whitespace
+is cut, answered as cut, and the turn goes on (`_RunawayInput`); the pairing is asserted before every API call.
 """
 
 from __future__ import annotations
@@ -27,6 +27,7 @@ from metro.permissions import PermissionPolicy
 from metro.prompts import (
     HOOK_CONTEXT_NOTE,
     INJECTED_NOTE,
+    NOTICE_NOTE,
     SIDE_QUESTION_PROMPT,
     STOP_HOOK_CONTINUATIONS,
     STOP_HOOK_NOTE,
@@ -59,6 +60,7 @@ from metro.types import (
     MessageDone,
     MessageStart,
     ModeChanged,
+    NoticeDelivered,
     PermissionDecided,
     PermissionRequest,
     Prices,
@@ -79,6 +81,7 @@ from metro.types import (
     ToolOutput,
     ToolResultBlock,
     ToolSpec,
+    ToolUseBlock,
     ToolUseStart,
     TurnFinished,
     TurnStarted,
@@ -86,6 +89,7 @@ from metro.types import (
     UIEvent,
     Usage,
     UserInjected,
+    cut_input,
     preview_of,
     user_message,
 )
@@ -150,6 +154,12 @@ VOCAB_DISTINCT = 40
 DEFAULT_MAX_TOOL_CALLS = 32  # `Config.max_tool_calls`'s default: a response with more tool calls than this ends the turn
 BURST_SAMPLE = 5  # a `tool_burst` record keeps this many of a burst's calls: a name and an input
 BURST_SAMPLE_CHARS = 200  # …an input cut at this many characters
+# A call's input that runs away into whitespace (2026-12-11, session 15b6398c): one `Update` turned into
+# spaces at char 168 of its JSON and streamed 64k output tokens — 16.8 minutes — before `max_tokens` cut it.
+# The guard read the text and the thinking alone, and its rules want a word: a run of spaces has none. Of
+# 25,941 whole recorded calls the longest run of whitespace in an input is 68 chars (a diagram in a `Write`).
+INPUT_WHITESPACE_RUN = 1000
+RUNAWAY_INPUT_NOTE = "tool input cut: it ran away into whitespace; re-issue the call"
 
 
 def _has_word(s: str) -> bool:
@@ -298,6 +308,33 @@ def _cut_response(st: _TurnState) -> Message:
     return Message(role=Role.ASSISTANT, content=[TextBlock(text)] if text.strip() else [], usage=Usage())
 
 
+class _RunawayInput(Exception):
+    """A call's input ran away into whitespace (`INPUT_WHITESPACE_RUN`): the guard closed the stream on it.
+    Never leaves `_stream` — the step is answered as a cut one and the turn goes on (`_cut_input_response`)."""
+
+    def __init__(self, name: str, run: int) -> None:
+        super().__init__(f"{name}: a run of {run} whitespace characters in its input")
+        self.name = name
+        self.run = run
+
+
+def whitespace_run(run: int, piece: str) -> int:
+    """The run of whitespace the input channel ends on once `piece` follows a run of `run` characters."""
+    return run + len(piece) if not piece.rstrip() else len(piece) - len(piece.rstrip())
+
+
+def _cut_input_response(st: _TurnState) -> Message:
+    """What the step holds for the transcript when the guard closed its stream on a runaway input: the text
+    it had written and its calls — a finished one as it was, the runaway one its partial input under `_raw`,
+    bounded (`types.cut_input`) — the stop reason `degenerate`, and no usage: the endpoint reports a
+    response's with its end, and the loop reads a message's as the context's count. Answered as a
+    `max_tokens` cut is (`_steps`): nothing runs, the model re-issues."""
+    text = "".join(st.text)
+    blocks: list[Block] = [TextBlock(text)] if text.strip() else []
+    blocks += [ToolUseBlock(call_id, name, cut_input(joined)) for call_id, name, joined in st.calls]
+    return Message(role=Role.ASSISTANT, content=blocks, stop_reason=StopReason.DEGENERATE)
+
+
 @dataclass
 class _TurnState:
     final: Message | None = None
@@ -315,6 +352,7 @@ class _TurnState:
     text_offset: int = 0  # where it starts in the step's text
     unchecked: int = 0  # characters since the guard last looked
     calls: list[list[str]] = field(default_factory=list)  # the current response's calls as they start: `[id, name, input json]`
+    input_runs: dict[str, int] = field(default_factory=dict)  # the whitespace run each call's input ends on, by call id (`_guard_input`)
     extra_usage: Usage = field(default_factory=Usage)  # not this loop's own requests:
     # compaction summaries, sub-agents (the Agent tool's `ToolOutput.usage`)
     extra_cost: float = 0.0
@@ -393,6 +431,8 @@ class AgentLoop:
         self._active_tools = 0
         self._on_activity = on_activity
         self._injected: list[str] = []  # prompts sent mid-turn, not yet delivered
+        self._notices: list[str] = []  # the harness's own (`notify`): a background task that ended, not yet delivered
+        self.notice_event: asyncio.Event | None = None  # set when one lands: the frontends' idle prompt waits on it (never a poll)
         self.running = False  # a turn is under way (`run_turn`): what the frontend's notes say
         self._gate = resume_gate  # None for the session's own loop: it is never paused
         self.hooks = hooks
@@ -483,6 +523,30 @@ class AgentLoop:
 
     def clear_injections(self) -> None:
         self._injected.clear()
+
+    def notify(self, text: str) -> None:
+        """A notice of the harness's own — a background task that ended (`tools.tasks`). While a turn runs
+        it reaches the model with the next tool results, after the user's, in its own words (`NOTICE_NOTE`):
+        it is not the user's and must not read as a prompt. Unlike an injection it never starts a turn: one
+        that lands between prompts waits in the same list for the frontends (`pending_notices`), a row.
+        The frontends are woken by `notice_event` — an event, never a polling sleep: under the suite's
+        `fast_sleep` a poll is a hot loop that starves the event loop (2026-12-11, a test hung)."""
+        self._notices.append(text)
+        if self.notice_event is not None:
+            self.notice_event.set()
+
+    @property
+    def pending_notices(self) -> list[str]:
+        """The notices not yet delivered: with the next tool results while a turn runs, else the frontends' rows."""
+        return list(self._notices)
+
+    def take_pending_notices(self) -> list[str]:
+        """The waiting notices, and the wake cleared — atomically with the take: one that lands after is
+        the next wake, never lost between the take and the clear."""
+        pending, self._notices = self._notices, []
+        if self.notice_event is not None:
+            self.notice_event.clear()
+        return pending
 
     # -- saved contexts: /save <name>, /resume <name> -------------------------------------------
 
@@ -730,25 +794,18 @@ class AgentLoop:
                 self.context_used = msg.usage.next_context
             stop = msg.stop_reason or StopReason.UNKNOWN
             calls = [ToolCall(b.id, b.name, b.input) for b in msg.tool_uses()]
-            if stop is StopReason.MAX_TOKENS:
+            runaway = stop is StopReason.DEGENERATE and bool(calls)  # the guard's cut (`_RunawayInput`): never the endpoint's own
+            if stop is StopReason.MAX_TOKENS or runaway:
                 consecutive_bad += 1
                 if not calls:
                     st.stop = stop
                     return
                 # a truncated tool input must never run: answer with errors, let the model re-issue
-                self._append(
-                    user_message(
-                        blocks=[
-                            ToolResultBlock(
-                                c.id,
-                                "tool input truncated at max_tokens; re-issue with smaller args",
-                                True,
-                            )
-                            for c in calls
-                        ]
-                    )
-                )
+                note = RUNAWAY_INPUT_NOTE if runaway else "tool input truncated at max_tokens; re-issue with smaller args"
+                self._append(user_message(blocks=[ToolResultBlock(c.id, note, True) for c in calls]))
                 if consecutive_bad >= 2:
+                    if runaway:
+                        raise ProviderError("two consecutive responses were cut on a runaway tool input")
                     raise ProviderError("two consecutive responses hit max_tokens")
                 continue
             if stop is StopReason.PAUSE_TURN and not calls:
@@ -807,6 +864,7 @@ class AgentLoop:
             shown = False
             stream: AsyncIterator[ProviderEvent] | None = None
             st.calls.clear()  # each attempt is a response of its own
+            st.input_runs.clear()
             try:
                 if activity:
                     self._activity("thinking…")
@@ -834,6 +892,7 @@ class AgentLoop:
                         for call in reversed(st.calls):
                             if call[0] == ev.id:
                                 call[2] += ev.partial_json
+                                self._guard_input(st, ev)  # may end the stream: the input ran away
                                 break
                     if isinstance(ev, MessageStart):
                         yield StepUsage(ev.usage, done=False)
@@ -854,6 +913,13 @@ class AgentLoop:
                         if isinstance(ev, (TextDelta, ThinkingDelta)):
                             self._guard(st, ev)  # may end the stream: it is repeating itself
                             yield ev
+                return
+            except _RunawayInput:
+                # the guard closed the stream on a runaway input (`_guard_input`): a cut step, as `max_tokens`
+                # leaves one — answered, never run, the model re-issues — and the turn goes on
+                st.final = _cut_input_response(st)
+                yield StepUsage(Usage(), done=True)
+                st.chars = 0
                 return
             except ProviderError as e:
                 err = wrap_stream_error(e, shown)
@@ -1081,6 +1147,9 @@ class AgentLoop:
         for text in self.take_pending_injections():  # after the results: the pairing comes first
             blocks.append(TextBlock(INJECTED_NOTE.format(text=text)))
             yield UserInjected(text)
+        for text in self.take_pending_notices():  # then the harness's own, in its own words
+            blocks.append(TextBlock(NOTICE_NOTE.format(text=text)))
+            yield NoticeDelivered(text)
         self._append(user_message(blocks=blocks))
 
     async def _pre_tool_use(
@@ -1224,7 +1293,8 @@ class AgentLoop:
     def _guard(self, st: _TurnState, ev: TextDelta | ThinkingDelta) -> None:
         """The degenerate-stream guard: every `GUARD_EVERY_CHARS` of a channel, is its tail repeating
         itself — and the text's, has its vocabulary thinned out? `degenerate_guard`: "off" never;
-        "text" the answer text alone; "both" (a bare `True`) the thinking too."""
+        "text" the answer text alone; "both" (a bare `True`) the thinking too. A call's input has its
+        own look, `_guard_input`."""
         level = self.degenerate_guard
         if not level or level == "off":
             return
@@ -1251,6 +1321,17 @@ class AgentLoop:
             raise DegenerateOutput(unit, "text" if in_text else "thinking")
         if in_text and len(st.text_lines) >= VOCAB_LINES and thin_vocabulary(st.text_lines) >= 0:
             raise DegenerateOutput.thin(st.text_lines)
+
+    def _guard_input(self, st: _TurnState, ev: ToolInputDelta) -> None:
+        """A call's input that runs away into whitespace (`INPUT_WHITESPACE_RUN`): the stream is closed
+        there, as a burst's is — under every level but "off", for no sane input comes near it. The text
+        guard's repeat rules are not applied to inputs: code being written repeats legitimately."""
+        if not self.degenerate_guard or self.degenerate_guard == "off":
+            return
+        run = whitespace_run(st.input_runs.get(ev.id, 0), ev.partial_json)
+        st.input_runs[ev.id] = run
+        if run >= INPUT_WHITESPACE_RUN:
+            raise _RunawayInput(next((c[1] for c in st.calls if c[0] == ev.id), ""), run)
 
     def _close_open_tool_uses(self, reason: str) -> None:
         """Guarantee the transcript never ends in unanswered tool_use blocks (resume safety)."""

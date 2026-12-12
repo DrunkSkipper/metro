@@ -25,18 +25,22 @@ from metro.config import (
     project_check,
     project_deny_paths,
     project_sandbox,
+    repo_root,
 )
 from metro.hooks import Hooks
 from metro.instructions import (
+    global_memory_dir,
     load_instructions,
     load_memory_index,
     memory_dir,
+    migrate_memory,
+    prompt_memory_dir,
     render_instructions,
 )
 from metro.loop import AgentLoop
 from metro.mcp_client import MCPManager, MCPTool, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
-from metro.prompts import compose_system_prompt, own_checkout
+from metro.prompts import own_checkout, system_prompt_parts
 from metro.provider import AnthropicProvider
 from metro.redact import known_secrets
 from metro.sandbox import SandboxSettings, settings_of
@@ -47,7 +51,7 @@ from metro.tools.agent import Agent, AgentRegistry
 from metro.tools.bash import Bash
 from metro.tools.deferred import NAME as LOADER
 from metro.tools.deferred import LoadArguments
-from metro.tools.files import builtin_tools, seed_read_files
+from metro.tools.files import builtin_tools, keep_scratch_untracked, seed_read_files
 from metro.tools.git import Git
 from metro.tools.mcp_resources import ListMcpResources, ReadMcpResource
 from metro.tools.plan import ExitPlanMode
@@ -55,6 +59,8 @@ from metro.tools.progress import Progress
 from metro.tools.question import Question
 from metro.tools.search import search_tools
 from metro.tools.skill import SkillTool
+from metro.tools.tasks import LOG_DIR as TASK_LOG_DIR
+from metro.tools.tasks import TaskRegistry, TaskTool
 from metro.types import ImageBlock, Message, Usage
 
 
@@ -70,6 +76,9 @@ class Runtime:
     mcp: MCPManager | None = None
     mcp_notes: list[str] = field(default_factory=list)
     agents: AgentRegistry = field(default_factory=AgentRegistry)  # sub-agents in flight, for the UI
+    tasks: TaskRegistry = field(
+        default_factory=lambda: TaskRegistry(log_root=Path.cwd() / TASK_LOG_DIR)
+    )  # the background tasks (`Bash(background: true)`)
     hooks: Hooks | None = None  # Claude Code's lifecycle hooks; None with --no-hooks
     trusted: bool = True  # the project's executable config loads (cwd_trusted): the gate `reload_mcp` keeps
     hook_notes: list[str] = field(default_factory=list)  # malformed settings entries, start notes
@@ -80,6 +89,7 @@ class Runtime:
     )  # the servers `/mcp off` switched off for this session: connected, their tools off the list
     _closed: bool = False  # aclose() ran: a second call is a no-op (a frontend's second finally, a test)
     _weighed: bool = False  # the `tool_weight` record is written once
+    last_task_rows: list[str] = field(default_factory=list)  # what `aclose` stopped: the frontends' rows on the way out
 
     async def connect_mcp(self) -> list[str]:
         """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""
@@ -254,10 +264,12 @@ class Runtime:
         """The one way a runtime ends. With a `reason` the `session_end` record and the SessionEnd
         hooks come first — exit, a restart, a `/clear` or `/resume` that leaves this transcript, the
         Telegram front-end's `/new`, `/cd` and shutdown — then MCP, the provider and the session
-        file. Without one, only the closes."""
+        file. Without one, only the closes. The background tasks are stopped first of all: a runtime
+        that ends leaves no child behind (`tasks.aclose`, each stop bounded)."""
         if self._closed:
             return
         self._closed = True
+        self.last_task_rows = await self.tasks.aclose()
         if reason is not None:
             self.session.append("session_end", reason=reason)
             await self.session_end(reason)
@@ -292,6 +304,7 @@ def project_roots(cfg: Config, cwd: Path) -> list[Path]:
     roots = [
         cwd.resolve(),
         memory_dir(cwd).resolve(),
+        global_memory_dir().resolve(),
         SCRATCH.resolve(),
         *[p.resolve() for p in cfg.write_roots],
         *[p.resolve() for p in metro_config_paths()],
@@ -331,6 +344,7 @@ def build_tools(
     agents: AgentRegistry | None = None,
     check: str | None = None,
     trusted: bool = True,
+    tasks: TaskRegistry | None = None,
 ) -> ToolRegistry:
     ctx.skills = skills
     agent = Agent(cfg.max_agents, registry=agents, max_turns_cap=cfg.max_agent_turns) if cfg.max_agents > 0 else None  # 0 = none at all
@@ -338,7 +352,8 @@ def build_tools(
         [
             *builtin_tools(),
             *search_tools(),
-            Bash(check=check, sandbox=sandbox_settings(cfg, cwd, trusted=trusted)),
+            Bash(check=check, sandbox=sandbox_settings(cfg, cwd, trusted=trusted), tasks=tasks),
+            *([TaskTool(tasks)] if tasks is not None else []),
             Git(),
             ExitPlanMode(),
             Progress(),
@@ -376,6 +391,11 @@ def build_permissions(cfg: Config, cwd: Path, *, trusted: bool = False) -> Permi
         for p in [*rules.get("deny_paths", []), *project_deny_paths(cwd, trusted=trusted)]
     ]
     trust = {name: str(spec["trust"]) for name, spec in cfg.mcp_servers.items() if isinstance(spec, dict) and spec.get("trust")}
+    # the project's own ground, per session: its memory and its scratch under `.metro/` — a write there
+    # never asks (as the old memory under the home never did), and an `rm`/`mv` in scratch never does
+    project = repo_root(cwd) / ".metro"
+    rules["allow_paths"] = [*rules.get("allow_paths", []), f"{project}/memory/*", f"{project}/scratch/*"]
+    rules["scratch_paths"] = [*rules.get("scratch_paths", []), str(project / "scratch")]
     return PermissionPolicy(mode=cfg.permission_mode, trust=trust, **rules)
 
 
@@ -388,12 +408,28 @@ def compose_prompt(
     now: dt.datetime | None = None,
     check: str | None = None,
 ) -> str:
+    return "\n".join(text for _, text in prompt_parts(cfg, cwd, skills=skills, frontend=frontend, now=now, check=check))
+
+
+def prompt_parts(
+    cfg: Config,
+    cwd: Path,
+    *,
+    skills: SkillRegistry | None = None,
+    frontend: str = "terminal",
+    now: dt.datetime | None = None,
+    check: str | None = None,
+) -> list[tuple[str, str]]:
+    """The system prompt's named parts as composed now (`prompts.system_prompt_parts`) — `/context` sizes
+    them. `compose_prompt` is their join; a resumed session's frozen prompt is compared against their sum
+    and the command says when the two differ (a `/reload` since)."""
     docs = load_instructions(cwd)
-    return compose_system_prompt(
+    return system_prompt_parts(
         cwd=cwd,
         instructions=render_instructions(docs),
         memory_dir=memory_dir(cwd),
         memory_index=load_memory_index(cwd),
+        global_memory_dir=global_memory_dir(),
         skills=(skills or SkillRegistry([])).model_listing(),
         frontend=frontend,
         now=now,
@@ -441,6 +477,11 @@ def build_runtime(
     )
     ctx = build_context(cfg, cwd)
     agents = AgentRegistry()  # before the tools: the Agent tool registers its sub-agents here
+    # the background tasks, before the loop too: `Bash` starts them, `Task` reads them, and a task's end is
+    # injected into a running turn — the hook is bound once the loop exists
+    tasks = TaskRegistry(log_root=repo_root(cwd) / TASK_LOG_DIR)
+    memory_notes: list[str] = []
+    moved = migrate_memory(cwd, notes=memory_notes)  # what lived under the home until 2026-12-11: moved once
     permissions = build_permissions(cfg, cwd, trusted=trusted)
     ctx.deny_paths = tuple(permissions.deny_paths)  # a sweep leaves out what the policy refuses: one list
     permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model)  # resolved by `active_provider`
@@ -458,6 +499,9 @@ def build_runtime(
     hook_notes = list(hooks.problems) if hooks is not None else []
     if hooks is not None and hooks.skipped:  # said at the start, with the MCP notes
         hook_notes.append(f"hooks: not loaded, the directory is not trusted (/trust): {', '.join(hooks.skipped)}")
+    # a scratch that exists already: the first write under one does the same
+    if note := keep_scratch_untracked(memory_dir(cwd).parent / "scratch", cwd):
+        hook_notes.append(note)
     redactor = known_secrets(cfg, specs=specs)  # the declared secrets: named in a result, never shown
     loop = AgentLoop(
         provider=provider,
@@ -465,7 +509,7 @@ def build_runtime(
         fast_model=pc.fast_model,
         system=system_prompt,
         session=session,
-        tools=build_tools(cfg, cwd, ctx, skills, agents, check=check, trusted=trusted),
+        tools=build_tools(cfg, cwd, ctx, skills, agents, check=check, trusted=trusted, tasks=tasks),
         permissions=permissions,
         compactor=Compactor(
             limit=pc.context_limit,
@@ -488,6 +532,9 @@ def build_runtime(
         max_tool_calls=cfg.max_tool_calls,
     )
     attach_agent(loop.tools, loop)
+    tasks.on_finish = lambda task: loop.notify(
+        _task_finished_note(task)
+    )  # a finished task: with the next tool results while a turn runs, else a row between prompts — never a turn of its own
     list_models = getattr(provider, "list_models", None)  # a provider that lists none leaves /model its configured names
     return Runtime(
         cfg=cfg,
@@ -503,9 +550,15 @@ def build_runtime(
         mcp=mcp,
         mcp_notes=notes,
         agents=agents,
+        tasks=tasks,
         hooks=hooks,
-        hook_notes=hook_notes,
+        hook_notes=[*memory_notes, *(f"memory: {len(moved)} file(s) moved into {memory_dir(cwd)}" if moved else []), *hook_notes],
     )
+
+
+def _task_finished_note(task) -> str:
+    """What a finished task says when it is injected (`AgentLoop.inject`): its row, and where its whole log is."""
+    return "background " + task.row() + (f" · log: {task.log}" if getattr(task, "log", None) else "")
 
 
 def resume_runtime(
@@ -542,6 +595,14 @@ def resume_runtime(
         trusted=trusted,
         meta_check=None if reload_prompt else meta.check,
     )
+    # a prompt composed before the memory moved into the project (2026-12-11) names the old place: a write
+    # there is refused, and until now only that refusal said where the memory is now
+    was = None if system_prompt is None else prompt_memory_dir(system_prompt)
+    if was is not None and was != memory_dir(cwd):
+        rt.hook_notes.append(
+            f"memory: this session's prompt was composed when it was at {was}; it is {memory_dir(cwd)} now — "
+            "/reload composes the prompt again"
+        )
     # what the next prompt will carry, and the session totals so far, from the transcript
     last = next((m for m in reversed(messages) if m.usage is not None), None)
     if last is not None:

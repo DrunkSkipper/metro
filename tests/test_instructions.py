@@ -1,21 +1,49 @@
-"""The METRO.md hierarchy, @imports, memory slug/directory — from metro's home and the project's dir.
+"""The METRO.md hierarchy, @imports, memory — the project's under its `.metro/`, the global under the home.
 Claude Code's files are not read (2026-12-05, the user): `CLAUDE.md` is no fallback, `.claude/` no
 project dir."""
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 
 import pytest
 
 from metro.instructions import (
     expand_imports,
+    global_memory_dir,
     load_instructions,
     load_memory_index,
     memory_dir,
+    migrate_memory,
     render_instructions,
     slug,
 )
+
+_GIT_ENV = {
+    "GIT_CONFIG_GLOBAL": "/dev/null",
+    "GIT_CONFIG_SYSTEM": "/dev/null",
+    "GIT_AUTHOR_NAME": "t",
+    "GIT_AUTHOR_EMAIL": "t@x",
+    "GIT_COMMITTER_NAME": "t",
+    "GIT_COMMITTER_EMAIL": "t@x",
+    "PATH": "/usr/bin:/bin:/usr/local/bin",
+}
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(["git", "-C", str(repo), *args], capture_output=True, check=True, env=_GIT_ENV)
+
+
+def _repo(root: Path) -> Path:
+    """A small repository with one commit."""
+    repo = root / "repo"
+    repo.mkdir(parents=True)
+    _git(repo, "init", "-q")
+    (repo / "f.txt").write_text("1")
+    _git(repo, "add", "f.txt")
+    _git(repo, "commit", "-q", "-m", "first")
+    return repo
 
 
 def make_tree(root: Path) -> tuple[Path, Path]:
@@ -113,26 +141,106 @@ def test_expand_imports_relative_and_depth(tmp_path: Path) -> None:
     assert expand_imports("top\n@./home.md", base, depth=0) == "top\n<!-- from " + str(tmp_path / "home.md") + " -->\nfrom home\n"
 
 
-def test_memory_slug_and_dir(tmp_path: Path) -> None:
-    metro = tmp_path / "metro"
-    metro.mkdir()
-    proj = tmp_path / "work" / "my.project"
+def test_a_projects_memory_is_its_own_under_dot_metro(tmp_path: Path) -> None:
+    """The user, 2026-12-11: ".metro dir inside project should be used for all notes, scratch scripts & memos
+    regarding particular project". A project's memory is `<project>/.metro/memory` — not under metro's home
+    (`projects/<slug>/memory` until that day), so it stays with the code. A plain directory is its own
+    project; the `home` argument is accepted and unused (the memory is the project's whatever the home is)."""
+    proj = tmp_path / "work" / "proj"
     proj.mkdir(parents=True)
-    assert slug(proj) == str(proj.resolve()).replace("/", "-").replace(".", "-")
-    assert slug(proj).startswith("-")
-    d = memory_dir(proj, metro)
-    assert d == metro / "projects" / slug(proj) / "memory"
-    assert load_memory_index(proj, metro) is None
+    assert memory_dir(proj) == proj / ".metro" / "memory"
+    assert memory_dir(proj, tmp_path / "metro") == proj / ".metro" / "memory"
+    assert load_memory_index(proj) is None
+    d = memory_dir(proj)
     d.mkdir(parents=True)
     (d / "MEMORY.md").write_text("- [x](x.md)\n")
-    assert load_memory_index(proj, metro) == "- [x](x.md)\n"
+    assert load_memory_index(proj) is not None and "- [x](x.md)" in load_memory_index(proj)
 
 
-def test_memory_dir_follows_metro_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without a home the memory lives under `METRO_DIR` — the one knob, so the tests' tmp dir
-    isolates it as it does the sessions."""
+def test_the_global_memory_is_under_metros_home_and_read_in_every_project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ "global memory & stuff still goes to ~/.metro" (the user, 2026-12-11): the global memory is
+    `~/.metro/memory` — the one knob, `METRO_DIR`, isolates it as it does the sessions — and its index is
+    loaded in every project, under the project's own."""
     monkeypatch.setenv("METRO_DIR", str(tmp_path / "home"))
-    assert memory_dir(tmp_path) == tmp_path / "home" / "projects" / slug(tmp_path) / "memory"
+    assert global_memory_dir() == tmp_path / "home" / "memory"
+    proj = tmp_path / "work" / "proj"
+    proj.mkdir(parents=True)
+    (global_memory_dir()).mkdir(parents=True)
+    (global_memory_dir() / "MEMORY.md").write_text("- [Terse](terse.md) — the user wants short answers\n")
+    (memory_dir(proj)).mkdir(parents=True)
+    (memory_dir(proj) / "MEMORY.md").write_text("- [Layout](layout.md) — src/ is generated\n")
+    index = load_memory_index(proj)
+    assert index is not None
+    assert "## Project memory (" in index and "- [Layout](layout.md)" in index and "## Global memory (" in index
+    assert index.index("- [Layout]") < index.index("- [Terse]")  # the project's first: nearer the work
+    other = tmp_path / "work" / "other"
+    other.mkdir()
+    assert "- [Terse]" in (load_memory_index(other) or "")  # the global one is read in every project
+
+
+def test_the_memory_of_a_subdirectory_is_the_repositorys(tmp_path: Path) -> None:
+    """A session in `utils/cli` finds the repository's memory and grows no `.metro/` of its own: the
+    project's `.metro/` is the repository's top directory's (`config.repo_root`)."""
+    repo = _repo(tmp_path)
+    sub = repo / "utils" / "cli"
+    sub.mkdir(parents=True)
+    assert memory_dir(sub) == repo / ".metro" / "memory" and memory_dir(repo) == repo / ".metro" / "memory"
+    assert slug(sub)  # the old place's name is still computable (the move reads it)
+
+
+def test_the_memory_that_lived_under_the_home_is_moved_into_the_project_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`migrate_memory`: what was at `~/.metro/projects/<slug>/memory` is moved into `<repo>/.metro/memory`
+    once — a file the new place lacks, the two indexes merged by unique lines, a newer file there never
+    overwritten. The old directory goes when it is empty; outside a repository nothing moves (a stray
+    `.metro/` on disk is worse than a memory left behind)."""
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "home"))
+    repo = _repo(tmp_path)
+    old = tmp_path / "home" / "projects" / slug(repo) / "memory"
+    old.mkdir(parents=True)
+    (old / "MEMORY.md").write_text("- [A](a.md) — one\n- [B](b.md) — two\n")
+    (old / "a.md").write_text("---\nname: a\n---\nold text\n")
+    (old / "b.md").write_text("---\nname: b\n---\nold b\n")
+    new = memory_dir(repo)
+    new.mkdir(parents=True)
+    (new / "MEMORY.md").write_text("- [B](b.md) — two\n- [C](c.md) — three\n")
+    (new / "b.md").write_text("---\nname: b\n---\nnewer, kept\n")
+    notes: list[str] = []
+    moved = migrate_memory(repo, notes=notes)
+    assert sorted(p.name for p in moved) == ["MEMORY.md", "a.md", "b.md"] and notes == []  # handled: moved, merged, or kept
+    assert (new / "a.md").exists() and not (old / "a.md").exists()  # moved
+    assert "newer, kept" in (new / "b.md").read_text() and (old / "b.md").exists()  # never overwritten: the old one stays put
+    assert not (old / "MEMORY.md").exists()  # the merged index: every pointer is in the new one, the old copy is a duplicate
+    assert (old / ".migrated").is_file()  # b.md was left behind: marked, never swept again
+    assert (new / "MEMORY.md").read_text() == "- [B](b.md) — two\n- [C](c.md) — three\n- [A](a.md) — one\n"
+    assert migrate_memory(repo) == [] and (old / "b.md").exists()  # once: the second run sweeps nothing
+    # nothing left behind: the old directory goes whole — until 2026-12-11 the merged index stayed in it
+    repo2 = _repo(tmp_path / "second")
+    old2 = tmp_path / "home" / "projects" / slug(repo2) / "memory"
+    old2.mkdir(parents=True)
+    (old2 / "MEMORY.md").write_text("# Memory index\n\n- [X](x.md) — the one\n")
+    (old2 / "x.md").write_text("---\nname: x\n---\ntext\n")
+    migrate_memory(repo2)
+    assert not old2.exists() and (memory_dir(repo2) / "x.md").exists() and (memory_dir(repo2) / "MEMORY.md").is_file()
+    # a subdirectory's own old memory is found too (each directory had a slug of its own until 2026-12-11)
+    (repo / "utils").mkdir()
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "utils")
+    sub_old = tmp_path / "home" / "projects" / slug(repo / "utils") / "memory"
+    sub_old.mkdir(parents=True)
+    (sub_old / "s.md").write_text("---\nname: s\n---\nfrom a subdirectory's session\n")
+    assert any(p.name == "s.md" for p in migrate_memory(repo)) and not sub_old.exists()
+    # a sibling whose name merely begins the same is another project's: its memory is never claimed
+    sibling = tmp_path / "home" / "projects" / (slug(repo) + "-probe")
+    (sibling / "memory").mkdir(parents=True)
+    (sibling / "memory" / "p.md").write_text("---\nname: p\n---\nnot this project's\n")
+    assert migrate_memory(repo) == [] and (sibling / "memory" / "p.md").exists()
+    assert not (memory_dir(repo) / "p.md").exists()
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    stray = tmp_path / "home" / "projects" / slug(plain) / "memory"
+    stray.mkdir(parents=True)
+    (stray / "x.md").write_text("x\n")
+    assert migrate_memory(plain) == [] and (stray / "x.md").exists() and not (plain / ".metro").exists()
 
 
 def test_empty_when_nothing_exists(tmp_path: Path) -> None:

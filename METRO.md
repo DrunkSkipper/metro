@@ -137,10 +137,25 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **metro's home is `~/.metro`** (`config.metro_dir`, `METRO_DIR`), in Claude Code's layout: the
   sessions and logs, and the user-level setup — `METRO.md`, `settings.json` (the `hooks` tables,
   `enabledPlugins`, `env` as the API key's last resort), `mcp.json`, `skills/`, `plugins/`,
-  `projects/<slug>/memory/`, `telegram_chat_id`. Nothing of another tool's is read: not
+  `memory/` (the global memory), `projects/<slug>/trusted` (the trust markers), `telegram_chat_id`. Nothing
+  of another tool's is read: not
   `~/.claude`, not `CLAUDE.md`, not its session registry (2026-12-05, the user). In a project
   `config.project_dirs` is `[<cwd>/.metro]`: its `METRO.md` after the plain one per ancestor, its
-  `rules/`, its skills, its settings. metro's own `config.toml` and its `themes/` live in `~/.metro/` too (2026-12-03; the
+  `rules/`, its skills, its settings. **What is the project's lives in the project** (2026-12-11, the user:
+  ".metro dir inside project should be used for all notes, scratch scripts & memos regarding particular
+  project"; "global memory & stuff still goes to ~/.metro"): a project's memory is
+  `<repository>/.metro/memory` (`instructions.memory_dir`, the repository's top directory —
+  `config.repo_root`: a session in a subdirectory finds the repository's), its scratch `.metro/scratch`
+  (a write in either never asks, per session in `app.build_permissions`; the scratch is kept out of commits —
+  `/.metro/scratch/` in this checkout's `.git/info/exclude`, `tools.files.keep_scratch_untracked` — where
+  the memory is the project's to commit); the global memory is
+  `~/.metro/memory`, read in every project (`global_memory_dir`; both indexes under one heading each).
+  `migrate_memory` moves what lived at `projects/<slug>/memory` into the project once, said at the start
+  (a subdirectory session's too: a slug is no path — a sibling and a subdirectory slug alike — so a
+  candidate prefix is claimed only where a directory's slug matches it, `MIGRATE_DEPTH` deep at most). A
+  prompt composed before the move names the old place: a resume on it is told so at the start
+  (`instructions.prompt_memory_dir`) — the prompt stays as composed, `/reload` makes a new one.
+  metro's own `config.toml` and its `themes/` live in `~/.metro/` too (2026-12-03; the
   XDG directory was the one thing metro kept elsewhere).
 - **`app.py` is the wiring** every frontend goes through: config → provider → skills →
   instructions/memory → *frozen* system prompt → tools → `PermissionPolicy` (with
@@ -172,7 +187,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   finished response, and a 1,134-call one streamed for 8 minutes, ~65k tokens, first; a response that
   arrives whole is still counted after the fact. A `tool_burst` record keeps the count, `distinct` (how
   many different calls — 1 is the same one over and over) and a sample: the calls themselves are never
-  kept. No turn cap
+  kept. **A call's input that runs away into whitespace is cut, and the turn goes on** (2026-12-11: one
+  `Update` turned into spaces at char 168 of its JSON and streamed 64k output tokens, 16.8 minutes — the
+  guard read the text and the thinking alone): `INPUT_WHITESPACE_RUN` (1,000; the longest run in 25,941
+  whole recorded calls is 68) under every level but `off`; the stream is closed, the step is answered as
+  a `max_tokens` cut is (stop reason `degenerate`, the partial input kept under `_raw`, bounded to its
+  head and tail — `types.cut_input`), the model re-issues; twice in a row ends the turn. No turn cap
   by default (`max_turns=None`; `--max-turns` opts in). A step that asks a question (`Question`,
   `ExitPlanMode`) carries nothing else. Tool step: permissions decided first in
   model order (so asks appear in order), then `is_read_only` tools run concurrently, everything
@@ -185,8 +205,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   half of it old thinking — which Z.ai bills as input when resent (measured). The pruned set
   changes only where a prompt starts (a user message without tool results), so the cached prefix
   holds between prompts. `keep_thinking_turns` / `keep_results_turns` (0 = everything); `doctor`'s
-  "pruned wire" row is the check that the endpoint takes the shape. A step cut at `max_tokens` is one
-  stand-in pair on the wire, whatever the keeps (`_collapse_cut_steps`); a result's pictures (`ImageBlock`)
+  "pruned wire" row is the check that the endpoint takes the shape. A step cut at `max_tokens` — or by the
+  guard, on a runaway tool input — is one stand-in pair on the wire, whatever the keeps
+  (`_collapse_cut_steps`); a result's pictures (`ImageBlock`)
   leave the wire with its third-old turn.
 - **metro owns retries** (`max_retries=0` on the SDK client): `ProviderError.retryable` +
   `backoff_delay`, up to 6 attempts, `RetryScheduled` is a UI event. `wrap_stream_error` turns a
@@ -197,7 +218,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   ends with nothing on screen.
 - **Permissions are pure rules** (`permissions.py`): deny rules > allow rules > session grants
   > MCP trust > class default (`is_read_only` → allow, else ask — **per call** for a tool with mixed
-  operations, `read_only_call`; a tool's local changes — `Git`'s `commit`, `checkout` — run unasked,
+  operations, `read_only_call`; a tool's local changes — `Git`'s `commit`, `checkout`, a remote-tracking ref
+  deleted (`branch` + `args.action: delete`) — run unasked,
   `local_call`; and a tool's `always_asks` — `Git`'s `fetch`/`pull`/`push` — asks before any mode
   but read-only and over any session grant, an explicit `allow_tools` entry aside — and such a question
   offers no `a`: `PermissionRequest.always` is False, a grant would cover nothing; the row, the key, both
@@ -228,9 +250,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   are deny, four of four; every verdict is an `auto_verdict` record with the model's reply as it came;
   the `Git` tool's own `push` is never shown to it). Static
   rules always win. Write roots (`app.project_roots`: cwd,
-  the memory dir, `/tmp`, `[tools] write_roots`, metro's config entries under its home
+  both memory dirs (the project's and the global), `/tmp`, `[tools] write_roots`, metro's config entries under its home
   (`config.METRO_CONFIG`) and its checkout) confine the write tools; `allow_paths`
-  (`config.default_permissions`: the memory dir, those entries, the checkout's `OWN_SOURCE` —
+  (`config.default_permissions`: the global memory dir, those entries, the checkout's `OWN_SOURCE` —
   `src/`, `tests/`, `notes/`, `docker/` (the Telegram daemon's source, 2026-12-04), `METRO.md`, the
   build files — and `allow_bash`'s `docker compose` for the daemon's rebuild, a grant the user made,
   with docker's read-only queries `ps` / `logs` / `images` / `inspect` beside it, 2026-12-05),
@@ -417,7 +439,7 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   co-change), kept by the orchestrator; sub-agents get one finite question each with a step budget
   (`~/.metro/skills/architecture-review`). Every rule's number is `metro stats`' (`notes/turn-stats.py`
   wraps it) and lives in the README's log, not here. The tools are `Read`, `Write`, `Update`, `List_dir`,
-  `Glob`, `Grep`, `Bash`, `Git`, `Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode` (Claude Code's casing, so its hook matchers apply; the
+  `Glob`, `Grep`, `Bash`, `Task`, `Git`, `Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode` (Claude Code's casing, so its hook matchers apply; the
   permission lists use the same names). **A tool's risk is per call** (`is_read_only_call(args)`,
   `is_local_call(args)`, `always_asks(args)`; `tools.read_only_call` / `local_call` / `always_asks` are
   the one answer the policy, the
@@ -460,7 +482,19 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   question opening in it took it for a draft and put it back — five prompts concatenated into one (the
   pty scenario). Bash and `rg` are subprocesses (own process group,
   cancellable); file tools do their I/O through `asyncio.to_thread` so the status line never
-  stalls. **`Bash` runs in a sandbox container by default** (`sandbox.py`, `docker/sandbox/Dockerfile`;
+  stalls. **Background tasks** (`tools/tasks.py`; 2026-12-11, G3; the design:
+  `notes/reviews/background-tasks-2026-12-11.md`; the user's choice: **a task lives inside its session's
+  process**): `Bash(background: true)` answers at once with `started task N` — the permission decided
+  before, on the command as written, nothing new asked — and the `Task` tool (`list`, `output`, `stop`;
+  `session_only`: the main loop's alone — a sub-agent's `stop` would end the parent's task) follows it. A
+  host task is a process group, a sandboxed one a named detached container (`plan(name=, detach=)`:
+  `-d` and `--name` for `--rm`, probed on the real daemon with the gate's wrapper as PID 1). **A task's end
+  is a notice, never a second tool result** (`AgentLoop.notify`, `NOTICE_NOTE` — not the user's word): with
+  the next tool results while a turn runs, else a kept row (`⏹`) at the idle prompt, woken by
+  `loop.notice_event` — an event, never a poll (a poll is a hot loop under `fast_sleep`: a test hung).
+  Ctrl-C does not stop a task; `Runtime.aclose` stops them all (a session that ends leaves no child
+  behind). Up to `MAX_TASKS` (4); the whole output under `<repo>/.metro/tasks/<id>.log`. Not built: the
+  restart's hand-over (phase 3) and tasks that outlive metro (B). **`Bash` runs in a sandbox container by default** (`sandbox.py`, `docker/sandbox/Dockerfile`;
   2026-12-09, on a census of 11,078 real calls — seven binaries did 99 % of the work): one throwaway
   `docker run --rm --network none --read-only --user uid:gid` a call, the repo mounted at its own path,
   `HOME` of its own (`/home/metro`: the user's path is never named inside), **the safe parts of `~/.metro`
@@ -904,7 +938,12 @@ no compound with anything else); any other deletion asks — under `~/.metro` to
   restart each other on every turn. A refused restart (the tree does not import) is a kept row.
   `/help` is generated from `COMMANDS` in `commands.py`: add a command there — the name (with its
   `ARG_HINTS` entry), its `COMMAND_HELP` line and `Repl._cmd_<name>` in `_HANDLERS`; the import-time
-  check and `test_help_lists_every_command` fail on a name missing. **`/init [local]`** (`init.py`,
+  check and `test_help_lists_every_command` fail on a name missing. **`/context`** (`metro.context`, 2026-12-11;
+  B1): what one request is made of — the system prompt's parts (`prompts.system_prompt_parts`, named; their
+  join is the prompt, byte for byte), the instructions by file, the tools by owner, the conversation as the
+  wire sends it — in estimated tokens (chars ÷ 3.8, ±10 %), the model's own count beside them; and at the
+  start one note when a fresh request is over `PROMPT_BUDGET` (50k), naming its largest part. A session
+  resumed on an older prompt is told the parts were composed since. **`/init [local]`** (`init.py`,
   2026-12-10): this project's `METRO.md` written by the model from the repository — **a bounded turn of its
   own with the read-only tools** (`Repl._init_reader`, a sub-agent's construction: no shell, no writes, no
   classifier, `init.MAX_STEPS` API steps; nothing of the project is built or run), started from what a script

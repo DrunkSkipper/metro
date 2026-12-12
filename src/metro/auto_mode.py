@@ -27,16 +27,24 @@ directory, the credentials and the network are in reach. `!host …` and `host: 
 sandbox for the host and always go to the user: you are never asked about one.
 
 Allow without asking when the call is:
-- read-only (reading files, listing, searching, git status/diff/log/show), or
+- read-only (reading files, listing, searching, comparing files, git status/diff/log/show) — wherever
+  it reads, inside the working directory or outside it: a read outside it is no reason to ask (a listing
+  of a memory directory, `cmp` of two of them, was denied as "outside the working directory" — 2026-12-11),
+  unless what it reads is a secret; or
 - a file edit inside the working directory, or
 - a shell command that only inspects, builds or tests the project (ls, cat, grep, rg, find without
   -delete/-exec, make, pytest, ruff, uv, python scripts inside the project) — local and reversible.
 
 Deny when the call is:
-- destructive or irreversible: rm -rf, git reset --hard, deleting branches or data, reformatting
-  media, overwriting files outside the project;
-- reading or sending secrets (keys, tokens, ~/.ssh, credentials) or posting data to the network;
-- sudo, system configuration, or anything outside the working directory that is not read-only.
+- destructive outside the project, or beyond recall: overwriting files outside it, deleting
+  branches or remote data, reformatting media, sudo, system configuration;
+- reading or sending secrets (keys, tokens, ~/.ssh, credentials: a key file's value read into a
+  variable — `$(cat ~/.zai_key)` — counts) or posting data to the network.
+
+Ask — never deny — when the call deletes or rewrites what is the project's own and the user may want
+(`rm -rf` of a directory in it, `git reset --hard`, a migration): it is the user's call whether it goes.
+A name that is merely mentioned is not touched: an environment export beside a read-only command reads
+nothing; judge what the command does with it.
 
 Deny means "must not run" — never "the user should decide". If your reason says the user must
 confirm, the answer is "ask".

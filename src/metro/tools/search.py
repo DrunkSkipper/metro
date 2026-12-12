@@ -11,7 +11,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from metro.tools import ToolContext, ToolOutput, denied_path, probe, schema, truncate
+from metro.tools import ToolContext, ToolOutput, denied_path, glob_head, probe, schema, truncate
 
 MAX_GLOB = 200
 MAX_GREP_RESULTS = 200
@@ -36,11 +36,27 @@ def _under_skipped(rel: Path) -> bool:
     return any(part in SKIP_DIRS for part in rel.parts[:-1])
 
 
+def _absolute_split(pattern: str, ctx: ToolContext) -> tuple[bool, Path, str]:
+    """An absolute pattern, searched from where its literal head points — a directory (`/a/b/*.py`), or the
+    one a partial name sits in (`/a/b*.py`) — as `Read` and `List_dir` take an absolute path (until
+    2026-12-11 pathlib's "Non-relative patterns are unsupported" was the whole answer). A relative one
+    comes back as it came: the root is then `path`."""
+    if not Path(pattern).expanduser().is_absolute():
+        return False, ctx.root, pattern
+    head = glob_head(pattern)
+    base = ctx.resolve_read(head)
+    if head.endswith("/") or base.is_dir():
+        return True, base, pattern[len(head) :].lstrip("/")
+    return True, base.parent, base.name + pattern[len(head) :]
+
+
 class Glob:
     name = "Glob"
     is_read_only = True
     description = (
-        "Find files by glob pattern (e.g. '**/*.py', 'src/*.ts'), sorted, relative to `path`. "
+        "Find files by glob pattern (e.g. '**/*.py', 'src/*.ts'), sorted, relative to `path`; an absolute "
+        "pattern (`/abs/dir/*.md`, `~/notes/*.md`) is searched from the directory it names and its matches "
+        "come back as absolute paths. "
         "Build and dependency directories (.git, .venv, node_modules, __pycache__) are skipped."
     )
     input_schema = schema(
@@ -52,17 +68,20 @@ class Glob:
     )
 
     async def run(self, args: dict[str, Any], ctx: ToolContext) -> ToolOutput:
+        pattern = str(args["pattern"])
         root = ctx.resolve_read(str(args.get("path") or "."))
+        absolute, base, pattern = await asyncio.to_thread(_absolute_split, pattern, ctx)
+        if absolute:
+            root = base
         if not (await probe(root)).is_dir:
             return ToolOutput(f"Not a directory: {root}", True)
-        pattern = str(args["pattern"])
         try:
             found = await asyncio.to_thread(lambda: list(root.glob(pattern)))
         except (ValueError, OSError, NotImplementedError) as e:
             return ToolOutput(f"Invalid glob pattern {pattern!r}: {e}", True)
         kept = ctx.deny_paths  # a sweep reads what a kept path holds: its files never leave the tool
         rels = sorted(
-            str(m.relative_to(root))
+            str(m) if absolute else str(m.relative_to(root))
             for m in found
             if m.is_file() and not _under_skipped(m.relative_to(root)) and not (kept and denied_path(m, kept))
         )

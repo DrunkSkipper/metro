@@ -145,7 +145,9 @@ class ToolContext:
                     return target, None
             except OSError:
                 continue
-        return None, f"path escapes the write roots: {arg}"
+        # the roots are named: a memory directory that moved left a session's prompt pointing at the old
+        # one, and the refusal alone could not say where to write instead (pt-ngfw, 2026-12-11)
+        return None, "path escapes the write roots: {} — writable: {}".format(arg, ", ".join(map(str, self.write_roots)))
 
     def denied(self, arg: str) -> str | None:
         """The pattern a path — as a tool's argument names it — is kept from the model by, if any."""
@@ -211,6 +213,14 @@ def exits_plan(tool: Tool) -> bool:
     """Does this tool end plan mode when its question is approved? Declared with `exits_plan`, as `question`
     declares the asking: the loop reads the capability, never a name — and a sub-agent is not offered it."""
     return bool(getattr(tool, "exits_plan", False))
+
+
+def session_only(tool: Tool) -> bool:
+    """A tool the session's main loop alone offers (declared with `session_only`): its subject is the
+    session's — `Task` lists and stops the *parent's* background tasks, so a sub-agent's `Task(stop)` would
+    end a task it never started, and a side loop has no task of its own to follow. Read by every fresh
+    loop built from the session's tools (`tools.agent`, `/init`'s reader), never a name."""
+    return bool(getattr(tool, "session_only", False))
 
 
 def local_call(tool: Tool, args: dict[str, Any]) -> bool:

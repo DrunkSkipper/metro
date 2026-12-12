@@ -160,6 +160,14 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
             c.Call("Read", {"path": "README.md"}),
             c.Say("All **done** here."),
         ]
+    if mode == "task":
+        # the turn starts a background task, follows it with the Task tool, and ends; the task ends after
+        # the turn, so its notice is a row between prompts (never a turn of its own)
+        script = [
+            c.Call("Bash", {"command": "sleep 2; echo built", "background": True}),
+            c.Call("Task", {"action": "list"}),
+            c.Say("The build runs in the background."),
+        ]
     if mode in ("init", "offer"):
         # the reader's turn: one read (its row on screen), then the draft the confirm menu takes
         script = [c.Call("Read", {"path": "README.md"}), c.Say(INIT_DRAFT)]
@@ -1258,6 +1266,28 @@ INIT_DRAFT = (  # longer than half a screen: the draft's box is cut at its cap, 
     "# work\n\nA project with one command and a test.\n\n## Commands\n\n- `make test` — the tests\n\n## Layout\n\n"
     + "".join(f"- `src/part{i:02}/` the part {i:02} side of it, read in `src/part{i:02}`\n" for i in range(1, 21))
 )
+
+
+def run_task(width: int = 80, height: int = 24, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """A background task from the prompt (`child(mode="task")`): the call answers at once (`started task 1`),
+    the turn's answer lands while the task still runs, and its end is a kept row (`⏹ background ✓ task 1 ·
+    exit 0`) between prompts — never a turn of its own. Snapshots: `started`, `row`."""
+    t = _Pty(width, height, mode="task")
+    t.settle = 0.1  # every wait here is under the turn task: the block redraws every 0.25 s
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("start the build")
+        t.wait("started", "started task 1 · sleep 2; echo built", timeout=timeout)  # the call's result: at once
+        t.wait("answer", "runs in the background", timeout=timeout)
+        t.wait("row", "task 1 · exit 0", timeout=timeout)  # the task ended after the turn: a row
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
 
 
 def run_collapse(width: int = 80, height: int = 22, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:

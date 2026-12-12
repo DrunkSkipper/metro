@@ -11,8 +11,8 @@ output) and old tool results, which the model fetched again anyway when it neede
 set changes only where a prompt starts — a user message carrying no tool results — so the cached
 prefix holds between prompts; a new prompt pays one uncached prefill of what precedes it.
 
-A step the endpoint cut at `max_tokens` is one stand-in pair on the wire, whatever the keeps
-(`_collapse_cut_steps`).
+A step cut at `max_tokens` — by the endpoint, or by the guard on a call's input that ran away into whitespace
+(`AgentLoop._guard_input`) — is one stand-in pair on the wire, whatever the keeps (`_collapse_cut_steps`).
 """
 
 from __future__ import annotations
@@ -30,10 +30,13 @@ DEFAULT_KEEP_RESULTS_TURNS = 2  # the current and the previous turn's results st
 
 OMITTED = "… [{n} chars from an earlier turn omitted; call the tool again if you need them]"
 CUT_NOTE = "[{n} tool call{s} cut at max_tokens — none ran; re-issue with smaller args]"
+RUNAWAY_NOTE = "[{n} tool call{s} cut — its input ran away into whitespace; none ran; re-issue the call]"
 
 
 def _collapse_cut_steps(messages: Sequence[Message]) -> list[Message]:
-    """A step the endpoint cut at `max_tokens`, its calls answered as cut: on the wire one stand-in pair stands
+    """A step the endpoint cut at `max_tokens` — or the guard did, on a call's input that ran away
+    (`AgentLoop._guard_input`, 2026-12-11: 32.5M chars of whitespace kept under `_raw`, seen by the estimate
+    alone) — its calls answered as cut: on the wire one stand-in pair stands
     for the lot — the first call's id and name, an empty input, one result saying how many were cut. The
     partial inputs are never worth reading back, and a degenerate response is not worth carrying
     (2026-12-05: 4,648 calls in one response, and their errors ~128k tokens on each of the session's next 815
@@ -41,7 +44,9 @@ def _collapse_cut_steps(messages: Sequence[Message]) -> list[Message]:
     repair closed is a cut step too. The list given is not touched."""
     out = list(messages)
     for i, m in enumerate(messages):
-        calls = m.tool_uses() if m.role is Role.ASSISTANT and m.stop_reason is StopReason.MAX_TOKENS else []
+        # `degenerate` with calls is never the endpoint's: the guard's cut of a runaway input
+        cut = m.stop_reason in (StopReason.MAX_TOKENS, StopReason.DEGENERATE)
+        calls = m.tool_uses() if m.role is Role.ASSISTANT and cut else []
         if not calls or i + 1 >= len(out):
             continue
         after = out[i + 1]
@@ -55,7 +60,8 @@ def _collapse_cut_steps(messages: Sequence[Message]) -> list[Message]:
             elif not isinstance(b, ToolUseBlock):
                 blocks.append(b)
         out[i] = replace(m, content=blocks)
-        note = ToolResultBlock(calls[0].id, CUT_NOTE.format(n=len(calls), s="" if len(calls) == 1 else "s"), True)
+        template = RUNAWAY_NOTE if m.stop_reason is StopReason.DEGENERATE else CUT_NOTE
+        note = ToolResultBlock(calls[0].id, template.format(n=len(calls), s="" if len(calls) == 1 else "s"), True)
         out[i + 1] = replace(after, content=[note, *[b for b in after.content if not isinstance(b, ToolResultBlock)]])
     return out
 

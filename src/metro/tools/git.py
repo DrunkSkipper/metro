@@ -11,7 +11,8 @@ The risk classes, each declared by the call (`is_read_only_call`, `is_local_call
 ones the policy, the loop's grouping and the sub-agent's view share):
   read     status, diff, log, show, branch (the list)  — free
   local    add, commit, checkout, stash, branch <name>  — run unasked: the worktree and the local
-           history are the agent's to change (the user, 2026-12-09)
+           history are the agent's to change (the user, 2026-12-09); a remote-tracking ref deleted
+           with them — the server's state as cached here, no commit lost with it
   remote   fetch, pull, push                             — ask always, whatever the mode
 A sub-agent gets the read operations alone (`ReadOnlyView`).
 """
@@ -32,6 +33,8 @@ MAX_OUTPUT_CHARS = 10_000
 PAGE_ROOM = 80  # a paged diff's footer and its elapsed line, left free under the cap
 _REF = re.compile(r"^(?!-)[A-Za-z0-9._/^@~:\-]{1,160}$")  # a revision, a branch, a path: no option-injection
 _NAME = re.compile(r"^(?!-)[A-Za-z0-9._\-]{1,80}$")  # a remote's name
+# `origin/<name>`: a remote-tracking ref — one path component after the remote, none starting with a dot
+_TRACKING = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*(?:/[A-Za-z0-9_][A-Za-z0-9._@~-]*)+")
 # a diff the model reads is git's own: an external driver or a textconv filter is the user's, for their eyes
 _OWN_DIFF = ("--no-ext-diff", "--no-textconv")
 
@@ -87,7 +90,8 @@ class Git:
     description = (
         "Git operations on the working directory's repository — a fixed operation with named "
         "arguments, never a raw git command line. `status`, `diff`, `log`, `show` and `branch` are "
-        "read-only and run without asking; `add`, `commit`, `checkout`, `stash` and a branch made run "
+        "read-only and run without asking; `add`, `commit`, `checkout`, `stash`, a branch made and a "
+        "remote-tracking ref deleted (`branch: origin/<name>`, `args.action: delete`) run "
         "without asking too — they change the worktree and the local history only; `fetch`, `pull` and "
         "`push` always ask: they reach the upstream. For anything outside this list use the `Bash` "
         "tool with a `git …` command."
@@ -113,7 +117,8 @@ class Git:
             "args": {
                 "type": "object",
                 "description": (
-                    "operation extras as data: diff `staged`; log `stat`; stash `action` (list, pop, apply, drop); "
+                    "operation extras as data: branch `action` (delete — a remote-tracking ref); diff `staged`; "
+                    "log `stat`; stash `action` (list, pop, apply, drop); "
                     "push `remote`, `set_upstream`, `force_with_lease`"
                 ),
             },
@@ -159,6 +164,7 @@ class Git:
         if not isinstance(extra, dict):
             raise ValueError("Git: `args` must be an object")
         known: dict[str, set[str]] = {
+            "branch": {"action"},
             "diff": {"staged"},
             "log": {"stat"},
             "stash": {"action"},
@@ -187,6 +193,14 @@ class Git:
         if op == "show":
             return ["show", *_OWN_DIFF, "--stat", "--format=fuller", rev or "HEAD"], "git show"
         if op == "branch":
+            if extra.get("action") == "delete":
+                # a remote-tracking ref alone — what `fetch --prune` drops too, no commit lost with it. A local
+                # branch is not deleted here: that can lose work, and stays the `Bash` tool's question
+                if not branch or not _TRACKING.fullmatch(branch):
+                    raise ValueError("Git: `branch` delete takes a remote-tracking ref, as `origin/<name>`")
+                return ["update-ref", "-d", f"refs/remotes/{branch}"], f"git update-ref -d refs/remotes/{branch}"
+            if "action" in extra:
+                raise ValueError("Git: branch `action` must be delete")
             return (["branch", branch], "git branch <name>") if branch else (["branch", "--list", "-vv"], "git branch")
         if op == "add":
             return ["add", *(paths or ["-A"])], "git add"

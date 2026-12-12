@@ -256,8 +256,8 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
         "  /btw <question>   ask a side question outside the session, nothing kept",
         "  /clear            start a new session",
         "  /compact [focus]  summarise the transcript, optionally focusing on a topic",
-        "  /effort [level]   show or set the effort level (Ctrl-T)",
-        "  /exit             leave the REPL ↓",
+        "  /context          what one request is made of: the prompt's parts, the tools …",
+        "  /effort [level]   show or set the effort level (Ctrl-T) ↓",
     ]  # alphabetical, six rows, ↓ = the list continues below
     assert above_rule(open_) == full
     # the output above gave way: the recap's three rows are all of the transcript left above the list
@@ -585,6 +585,19 @@ def test_a_finished_turn_folds_its_tool_rows_into_one_line() -> None:
     assert "● Bash (sleep 0.6)" in live  # the rows are live while the turn runs
     assert "2 tool calls · Bash 1 · Read 1 (README.md)" in folded and "done here" in folded  # the answer, its one line
     assert "● Bash (" not in folded and "● Read (" not in folded and "⎿" not in folded  # folded
+
+
+@pytest.mark.slow
+def test_a_background_task_answers_at_once_and_its_end_is_a_row() -> None:
+    """A background task from the prompt (`child(mode="task")`): `Bash(background: true)` answers at once with
+    `started task 1`, the turn's answer lands while the task still runs, and when the task ends — after the
+    turn — its notice is a kept row (`⏹ background ✓ task 1 · exit 0`), never a turn of its own (the design:
+    `notes/reviews/background-tasks-2026-12-11.md`)."""
+    shots = _fixture().run_task(80, 24)
+    started, answer, row = (" ".join(_rows(shots[name])) for name in ("started", "answer", "row"))
+    assert "started task 1 · sleep 2; echo built" in started  # the call's result: at once, not after 2 s
+    assert "⏳ task 1 · running" in answer and "runs in the background" in answer  # Task(list) read it running
+    assert "background ✓ task 1 · exit 0" in row  # ended after the turn: a row between prompts
 
 
 @pytest.mark.slow

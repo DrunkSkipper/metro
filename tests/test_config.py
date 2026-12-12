@@ -161,7 +161,7 @@ def test_default_allow_paths_follow_metro_dir(tmp_path: Path, monkeypatch: pytes
     own = own_checkout()
     assert own is not None  # the suite runs from a checkout
     assert cfg.permissions["allow_paths"] == [
-        f"{other}/projects/*/memory/*",
+        f"{other}/memory/*",  # the global memory; a project's joins per session (`build_permissions`)
         f"{other}/METRO.md",
         f"{other}/settings.json",
         f"{other}/mcp.json",

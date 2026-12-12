@@ -108,6 +108,31 @@ def test_the_operations_on_a_real_repository(tmp_path: Path) -> None:
     assert "second" in out.content
 
 
+def test_a_remote_tracking_ref_is_deleted_unasked_a_local_branch_is_not(tmp_path: Path) -> None:
+    """`git fetch origin refs/merge-requests/3407/head:refs/remotes/origin/mr-3407-head` — how a merged MR's
+    head is read once its branch is gone — leaves a remote-tracking ref nothing prunes, and removing it was
+    a shell line that asked (pt-ngfw, 2026-12-11). A remote-tracking ref is the server's state as cached
+    here: deleted unasked, as a branch made is. A local branch can hold unpushed commits — not this tool's."""
+    git, ctx = repo(tmp_path)
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=tmp_path, capture_output=True, text=True, check=True)
+    subprocess.run(["git", "update-ref", "refs/remotes/origin/mr-3407-head", head.stdout.strip()], cwd=tmp_path, check=True)
+    call = {"operation": "branch", "branch": "origin/mr-3407-head", "args": {"action": "delete"}}
+    assert not read_only_call(git, call) and local_call(git, call)
+    assert isinstance(PermissionPolicy().decide(ToolCall("c", "Git", call), git, ctx), Allow)
+    out = run(git, ctx, **call)
+    assert not out.is_error, out.content
+    gone = subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/remotes/origin/mr-3407-head"], cwd=tmp_path)
+    assert gone.returncode != 0
+    assert "first" in run(git, ctx, operation="log", limit=1).content  # the commit itself stays
+    assert run(git, ctx, operation="branch", branch="feature").is_error is False
+    for bad in ("feature", "origin", "../origin/x", "-origin/x"):
+        out = run(git, ctx, operation="branch", branch=bad, args={"action": "delete"})
+        assert out.is_error, bad
+    assert "feature" in run(git, ctx, operation="branch").content  # a local branch refused above is still there
+    out = run(git, ctx, operation="branch", branch="origin/x", args={"action": "rebase"})
+    assert out.is_error and "must be delete" in out.content
+
+
 def test_a_diff_too_long_for_one_result_is_paged_never_cut(tmp_path: Path) -> None:
     """A diff over the 10k cap is shown by windows, each ending in the next offset — never head + tail
     with the middle dropped, which is what a review reads (2026-12-07: ten recorded reviewers, and a

@@ -11,6 +11,7 @@ from conftest import Call, Calls, FakeProvider, FakeTool, Say, collect, make_loo
 
 from metro.app import build_runtime, resume_runtime
 from metro.config import Config
+from metro.instructions import load_memory_index, memory_dir
 from metro.loop import PairingError, assert_pairing
 from metro.session import (
     INTERRUPTED,
@@ -285,6 +286,30 @@ async def test_resume_runtime_appends_to_same_transcript(tmp_path: Path) -> None
     types = [r["type"] for r in read_records(rt2.session.path)]
     assert "session_resume" in types and types.count("turn_end") == 2
     assert find_session("latest", cwd=tmp_path).turns == 2
+
+
+async def test_a_resume_on_a_prompt_that_names_another_memory_place_says_so(tmp_path: Path) -> None:
+    """The memory moved into the project on 2026-12-11. A session whose prompt was composed before names the
+    old place under the home: a write there is refused, and the session came back with nothing said
+    (pt-ngfw, that day). A start note names both places; a prompt naming this one, or no memory at all,
+    says nothing."""
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("one")]))
+    await collect(rt.loop, "hi")
+    await rt.aclose()
+    meta = find_session("latest", cwd=tmp_path)
+    old = replace(meta, system_prompt=f"## Project memory ({tmp_path}/elsewhere)\n\n- a note\n")
+    stale = resume_runtime(Config(), old, provider=FakeProvider([]))
+    try:
+        said = [n for n in stale.hook_notes if n.startswith("memory: this session's prompt")]
+        assert len(said) == 1 and f"{tmp_path}/elsewhere" in said[0] and str(memory_dir(tmp_path)) in said[0]
+    finally:
+        await stale.aclose()
+    same = resume_runtime(Config(), meta, provider=FakeProvider([]))  # the prompt it composed names this very place
+    try:
+        assert not any(n.startswith("memory: this session's prompt") for n in same.hook_notes)
+    finally:
+        await same.aclose()
+    assert load_memory_index(tmp_path) is None or "Project memory" in load_memory_index(tmp_path)
 
 
 async def test_a_resume_comes_back_on_the_prompt_the_session_composed_last(tmp_path: Path) -> None:

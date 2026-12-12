@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -58,8 +60,30 @@ async def test_write_confined_to_roots(ctx: ToolContext, tmp_path: Path) -> None
     assert out.is_error and "escapes" in out.content
     out = await WriteFile().run({"path": str(tmp_path.parent / "abs.txt"), "content": "x"}, ctx)
     assert out.is_error and "escapes" in out.content
+    assert str(tmp_path / "mem") in out.content  # the roots are named: a refusal alone could not say where to write
     out = await WriteFile().run({"path": "mem/notes.md", "content": "ok"}, ctx)
     assert not out.is_error and (tmp_path / "mem" / "notes.md").read_text() == "ok"
+
+
+def test_the_project_s_scratch_stays_out_of_commits(tmp_path: Path) -> None:
+    """`.metro/scratch/` is throwaway scripts and `.metro/memory/` the project's to commit. A first write
+    under the scratch adds `/.metro/scratch/` to this checkout's `.git/info/exclude`: nothing tracked
+    changes, and `git add -A` leaves the scripts alone (2026-12-11: both came out untracked together)."""
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+
+    async def writes() -> list[str]:
+        ctx = ToolContext(root=tmp_path, write_roots=[tmp_path])
+        paths = (".metro/scratch/probe.py", ".metro/scratch/another.py", ".metro/memory/MEMORY.md")
+        return [(await WriteFile().run({"path": p, "content": "x\n"}, ctx)).content for p in paths]
+
+    first, again, memory = asyncio.run(writes())
+    assert "info/exclude" in first and "info/exclude" not in again  # said once
+    assert "info/exclude" not in memory  # the memory is the project's to commit, and stays visible
+    assert (tmp_path / ".git" / "info" / "exclude").read_text().splitlines()[-1:] == ["/.metro/scratch/"]
+    status = subprocess.run(
+        ["git", "status", "--porcelain", "--untracked-files=all"], cwd=tmp_path, capture_output=True, text=True, check=True
+    )
+    assert status.stdout.splitlines() == ["?? .metro/memory/MEMORY.md"]
 
 
 async def test_write_requires_read_for_existing(ctx: ToolContext) -> None:

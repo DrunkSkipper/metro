@@ -181,7 +181,30 @@ class Burst:
         self.closed = False
 
 
-Step = Say | Call | Calls | Stop | Fail | FailAfter | Hold | Burst
+class Runaway:
+    """A call whose input runs away into whitespace (2026-12-11: one `Update` turned into spaces at char 168
+    of its JSON and streamed 64k output tokens): its `head`, then `spaces` whitespace characters in pieces,
+    then (`end`) the `tail` that makes the JSON whole and a response as the fake always ends one — or the
+    stream held open for good, and the degenerate guard is what cuts it. `streamed` counts the pieces the
+    loop took; `closed` is set when it left the stream before the end."""
+
+    def __init__(
+        self,
+        name: str = "Update",
+        *,
+        head: str = '{"text": "a',
+        tail: str = 'b"}',
+        spaces: int = 4_000,
+        text: str = "",
+        end: bool = False,
+    ) -> None:
+        self.name, self.head, self.tail, self.text = name, head, tail, text
+        self.spaces, self.end = spaces, end
+        self.streamed = 0
+        self.closed = False
+
+
+Step = Say | Call | Calls | Stop | Fail | FailAfter | Hold | Burst | Runaway
 
 
 class FakeProvider:
@@ -249,16 +272,37 @@ class FakeProvider:
                 await asyncio.Event().wait()  # the response never ends: the burst cap is what cuts it
             finally:
                 step.closed = True
+        announced = False  # a Runaway's call was announced as its input streamed, not at the response's end
+        if isinstance(step, Runaway):
+            self._n += 1
+            tid = f"toolu_{self._n}"
+            yield ToolUseStart(tid, step.name)
+            pieces = [step.head, *(" " * 500 for _ in range(step.spaces // 500))]
+            if step.spaces % 500:
+                pieces.append(" " * (step.spaces % 500))
+            done = False
+            try:
+                for piece in pieces:
+                    yield ToolInputDelta(tid, piece)
+                    step.streamed += 1
+                if not step.end:
+                    await asyncio.Event().wait()  # the input never comes back: the guard is what cuts it
+                done = True
+            finally:
+                step.closed = not done
+            calls = [(step.name, json.loads(step.head + " " * step.spaces + step.tail))]
+            announced = True
         blocks: list[Any] = []
         if think:
             blocks.append(ThinkingBlock(think))
         if text:
             blocks.append(TextBlock(text))
         for name, inp in calls:
-            self._n += 1
-            tid = f"toolu_{self._n}"
-            yield ToolUseStart(tid, name)
-            yield ToolInputDelta(tid, json.dumps(inp))
+            if not announced:
+                self._n += 1
+                tid = f"toolu_{self._n}"
+                yield ToolUseStart(tid, name)
+                yield ToolInputDelta(tid, json.dumps(inp))
             blocks.append(ToolUseBlock(tid, name, inp))
         stop = step.stop if isinstance(step, Say) else step.reason if isinstance(step, Stop) else StopReason.TOOL_USE
         msg = Message(

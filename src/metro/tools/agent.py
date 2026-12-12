@@ -24,7 +24,7 @@ from metro.loop import MAX_TURNS_REACHED, AgentLoop
 from metro.prompts import BUDGET_NOTE, SUBAGENT_PROMPT
 from metro.provider import ProviderError
 from metro.session import NullSession
-from metro.tools import ReadOnlyView, ToolContext, ToolOutput, ToolRegistry, exits_plan, schema, summary_of, truncate
+from metro.tools import ReadOnlyView, ToolContext, ToolOutput, ToolRegistry, exits_plan, schema, session_only, summary_of, truncate
 from metro.types import (
     LoopError,
     PermissionRequest,
@@ -282,6 +282,7 @@ class Agent:
                         and not callable(getattr(t, "question", None))  # a sub-agent cannot ask the user
                         and not getattr(t, "shows_progress", False)  # …nor publish the turn's plan: it is not this turn
                         and not exits_plan(t)  # …nor end plan mode: that is the user's turn's
+                        and not session_only(t)  # …nor the session's own tools: `Task` stops the parent's tasks
                     ),
                     permissions=policy,
                     context=dataclasses.replace(ctx, read_files={}, read_texts={}),  # its reads are not the parent's:

@@ -44,6 +44,7 @@ from metro.types import (
     ToolResultBlock,
     ToolUseBlock,
     TurnFinished,
+    TurnStep,
     Usage,
     UserInjected,
     block_to_dict,
@@ -908,6 +909,90 @@ async def test_a_burst_that_arrives_whole_is_still_caught_after_the_fact(tmp_pat
     assert kept.text == "Bursting." and kept.usage.output_tokens == 5 and finished(events).usage.output_tokens == 5
     (burst,) = [r for r in read_records(loop.session.path) if r["type"] == "tool_burst"]
     assert (burst["count"], burst["cut"], burst["distinct"]) == (CAP + 8, False, CAP + 8)
+
+
+def test_whitespace_run_counts_what_the_input_ends_on() -> None:
+    from metro.loop import whitespace_run
+
+    run = 0
+    for piece, expected in [('{"a":', 0), ('"x  ', 2), (" \t", 4), ('"', 0), ("  ", 2)]:
+        run = whitespace_run(run, piece)
+        assert run == expected
+
+
+async def test_a_runaway_tool_input_is_cut_and_the_turn_goes_on(tmp_path: Path) -> None:
+    """The regression of 2026-12-11: one `Update` turned into spaces at char 168 of its JSON and streamed 64k
+    output tokens — 16.8 minutes — before `max_tokens` cut it; the guard read the text and the thinking
+    alone. A run of whitespace in a call's input closes the stream where it is, and the step is answered as
+    a `max_tokens` cut is: nothing runs, the model re-issues, the turn goes on. The transcript keeps the
+    partial input under `_raw`, the wire sends the stand-in pair, and the context count stays where the last
+    response left it — a cut stream brings no usage."""
+    from conftest import Runaway
+
+    from metro.loop import INPUT_WHITESPACE_RUN, RUNAWAY_INPUT_NOTE
+    from metro.prune import RUNAWAY_NOTE
+
+    step = Runaway(spaces=4 * INPUT_WHITESPACE_RUN, text="Editing.")  # never ends: the guard is what cuts it
+    tool = FakeTool("Update")
+    fake = FakeProvider([Call("Update", {"text": "first"}), step, Call("Update", {"text": "again"}), Say("done")])
+    loop = make_loop(fake, tmp_path, tools=[tool])
+    events = await asyncio.wait_for(collect(loop, "hi"), 5)
+    assert not any(isinstance(e, LoopError) for e in events) and finished(events).stop_reason is StopReason.END_TURN
+    assert step.closed and step.streamed == 2 and len(fake.requests) == 4  # the head, the first piece: the second trips it
+    assert tool.calls == [{"text": "first"}, {"text": "again"}] and assert_pairing(loop.messages) is None
+    cut = loop.messages[3]
+    (call,) = cut.tool_uses()
+    assert cut.text == "Editing." and cut.stop_reason is StopReason.DEGENERATE and cut.usage is None
+    assert call.input == {"_raw": step.head + " " * INPUT_WHITESPACE_RUN}
+    (result,) = loop.messages[4].tool_results()
+    assert result.tool_use_id == call.id and result.is_error and result.content == RUNAWAY_INPUT_NOTE
+    wire = fake.requests[2]["messages"]  # the next request: the step is one stand-in pair
+    assert wire[3].tool_uses()[0].input == {} and wire[4].tool_results()[0].content == RUNAWAY_NOTE.format(n=1, s="")
+    assert [(e.api_turn, e.context_used) for e in events if isinstance(e, TurnStep)] == [(1, 0), (2, 155), (3, 155), (4, 155)]
+    assert not [r for r in read_records(loop.session.path) if r["type"] == "turn_error"]
+
+
+async def test_two_runaway_inputs_in_a_row_end_the_turn(tmp_path: Path) -> None:
+    """As two `max_tokens` cuts in a row do: the model could not get a call out twice, and the turn ends with
+    the reason — no third request."""
+    from conftest import Runaway
+
+    fake = FakeProvider([Runaway(), Runaway()])
+    loop = make_loop(fake, tmp_path, tools=[FakeTool("Update")])
+    events = await asyncio.wait_for(collect(loop, "hi"), 5)
+    (err,) = [e for e in events if isinstance(e, LoopError)]
+    assert "two consecutive responses were cut on a runaway tool input" in err.message
+    assert len(fake.requests) == 2 and finished(events).stop_reason is StopReason.UNKNOWN
+    assert [m.stop_reason for m in loop.messages if m.role is Role.ASSISTANT] == [StopReason.DEGENERATE] * 2
+    assert assert_pairing(loop.messages) is None
+
+
+async def test_only_a_long_run_is_a_runaway_and_off_leaves_it_alone(tmp_path: Path) -> None:
+    """The rule sits far above what sane inputs do — 68 chars is the longest run in 25,941 recorded whole
+    calls — and it is the guard's: under "off" the same stream runs to its end, as before."""
+    from conftest import Runaway
+
+    from metro.loop import INPUT_WHITESPACE_RUN
+
+    sane = Runaway(spaces=68, end=True)
+    tool = FakeTool("Update")
+    loop = make_loop(FakeProvider([sane, Say("done")]), tmp_path, tools=[tool])
+    await collect(loop, "hi")
+    assert tool.calls == [{"text": "a" + " " * 68 + "b"}] and sane.streamed == 2  # the head, then the run in one piece
+    assert not [m for m in loop.messages if m.stop_reason is StopReason.DEGENERATE]
+
+    runaway = Runaway(spaces=4 * INPUT_WHITESPACE_RUN, end=True)
+    loose_tool = FakeTool("Update")
+    loose = make_loop(FakeProvider([runaway, Say("done")]), tmp_path, tools=[loose_tool])
+    loose.degenerate_guard = "off"
+    await collect(loose, "hi")
+    assert runaway.streamed == 1 + 8 and loose_tool.calls == [{"text": "a" + " " * (4 * INPUT_WHITESPACE_RUN) + "b"}]
+
+    text_level = Runaway()  # never ends: cut under "text" too — no level but "off" leaves an input unguarded
+    cut_loop = make_loop(FakeProvider([text_level, Say("done")]), tmp_path, tools=[FakeTool("Update")])
+    cut_loop.degenerate_guard = "text"
+    events = await asyncio.wait_for(collect(cut_loop, "hi"), 5)
+    assert text_level.closed and not any(isinstance(e, LoopError) for e in events)
 
 
 async def test_the_project_s_check_is_recorded_as_one(tmp_path: Path) -> None:

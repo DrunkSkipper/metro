@@ -52,6 +52,7 @@ from metro.types import (
     LoopError,
     Message,
     ModeChanged,
+    NoticeDelivered,
     PermissionDecided,
     PermissionRequest,
     Prices,
@@ -940,6 +941,9 @@ class Printer:
         elif isinstance(ev, HookNotice):
             self._flush_text()
             self._keep(self._c(self.theme.warn_code, f"  ⚠ {safe_text(ev.text)}"), dim=False, kind=WARN)
+        elif isinstance(ev, NoticeDelivered):  # a background task that ended: a kept row, dim, where it happened
+            self._flush_text()
+            self._keep(self._c(self.theme.dim_code, f"  ⏹ {safe_text(ev.text)}"), dim=True)
         elif isinstance(ev, TurnFinished):
             self._flush_text()
             self._bullets.clear()

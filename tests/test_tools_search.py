@@ -37,12 +37,29 @@ async def test_glob_sorted_capped_and_skipping(ctx: ToolContext) -> None:
     assert "node_modules" not in out.content and "big.dat" in out.content
     out = await Glob().run({"pattern": "*.py"}, ctx)
     assert out.content.startswith("No files match")
-    out = await Glob().run({"pattern": "/absolute"}, ctx)
-    assert out.is_error and "Invalid glob" in out.content
     for i in range(250):
         (ctx.root / f"f{i:03}.txt").write_text("")
     out = await Glob().run({"pattern": "f*.txt"}, ctx)
     assert out.content.count("\n") == 200 and "50 more" in out.content
+
+
+async def test_an_absolute_pattern_is_searched_from_where_it_points(ctx: ToolContext) -> None:
+    """Until 2026-12-11 an absolute pattern got pathlib's "Non-relative patterns are unsupported" — while
+    `Read`, `Grep` and `List_dir` take an absolute path, so a memory directory outside the working one
+    could be listed by none of them (pt-ngfw, that day). The matches come back as the pattern spelled
+    them: absolute."""
+    out = await Glob().run({"pattern": f"{ctx.root}/src/**/*.py"}, ctx)
+    assert out.content.splitlines() == [str(ctx.root / "src" / "b.py"), str(ctx.root / "src" / "pkg" / "a.py")]
+    out = await Glob().run({"pattern": f"{ctx.root}/src/b*.py"}, ctx)  # a name that begins in its last component
+    assert out.content == str(ctx.root / "src" / "b.py")
+    out = await Glob().run({"pattern": f"{ctx.root}/notes.md"}, ctx)  # no wildcard: the one file it names
+    assert out.content == str(ctx.root / "notes.md")
+    out = await Glob().run({"pattern": f"{ctx.root}/nope/*.py"}, ctx)
+    assert out.is_error and "Not a directory" in out.content
+    out = await Glob().run({"pattern": "/absolute"}, ctx)  # nothing there: no match, and no error
+    assert not out.is_error and out.content.startswith("No files match")
+    out = await Glob().run({"pattern": ""}, ctx)
+    assert out.is_error and "Invalid glob" in out.content
 
 
 @pytest.mark.parametrize("use_rg", [True, False])

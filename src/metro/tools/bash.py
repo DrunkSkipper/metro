@@ -14,11 +14,14 @@ import re
 import signal
 import time
 from collections import deque
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from metro import sandbox as sandbox_mod
 from metro.config import SHELL
 from metro.tools import ToolContext, ToolOutput, schema, summary_of, truncate
+
+if TYPE_CHECKING:  # not at runtime: `tools.tasks` imports this module's `kill_group`
+    from metro.tools.tasks import TaskRegistry
 
 DEFAULT_TIMEOUT = 120
 MAX_TIMEOUT = 600
@@ -31,6 +34,16 @@ CHECK_RE = re.compile(r"^(?:make\s+(?:check|test|lint|fast)|(?:uv run )?(?:pytho
 HOST_PREFIX = re.compile(r"^!host\s+")  # the way out for one command: on the host, as before the sandbox
 SHELL_NAME = SHELL.rsplit("/", 1)[-1]  # the description's word for the shell: `zsh` on a Mac, `bash` on the sandbox image
 _said: set[str] = set()  # the sandbox's fallback reasons, said once a session each
+
+
+def tasks_session_tag() -> str:
+    """The container name's random half (`metro-task-<8 hex>-<n>`): two sessions of one repository never
+    share a task's container name, and a name is never the model's to choose."""
+    import secrets
+
+    return secrets.token_hex(4)
+
+
 ON_HOST = "Runs on the host, outside the sandbox: the home directory, the credentials and the network are in reach"
 
 
@@ -175,9 +188,40 @@ class Bash:
                 "type": "boolean",
                 "description": "run on the host, outside the sandbox — for what only the host has; asks the user every time",
             },
+            "background": {
+                "type": "boolean",
+                "description": (
+                    "start the command in the background and answer at once with a task id: for a build, a test "
+                    "run, a server — anything past the timeout (max 600 s). No timeout applies to it. Follow it "
+                    "with the Task tool (list, output, stop); it is announced when it ends. The whole output is "
+                    "kept under .metro/tasks/<id>.log; it is stopped when the session ends"
+                ),
+            },
         },
         ["command"],
     )
+
+    async def _start_background(self, argv: list[str], command: str, where: str, note: str) -> ToolOutput:
+        """`background: true`: the registry starts the task and this call answers at once — its result is the
+        task's id (`tools.tasks`). The permission was decided before `run`, on this command, as for a
+        foreground call; nothing new is asked. The host task runs with the session's own environment (no
+        `METRO=1`): it is not in a container."""
+        assert self.tasks is not None
+        try:
+            if where == "sandbox":
+                task = await self.tasks.start_container(argv, command)
+            else:
+                task = await self.tasks.start_host(argv, command, cwd=None, env=None)
+        except RuntimeError as e:  # the cap, or docker's own words
+            return ToolOutput(str(e), True)
+        except OSError as e:
+            return ToolOutput(f"cannot start the task: {e}", True)
+        where_note = f"[{note}] " if note else ""
+        return ToolOutput(
+            f"{where_note}started task {task.id} · {task.head} — Task(list) to follow it, Task(output) to read "
+            f"it, Task(stop) to end it; it is announced when it ends",
+            summary=f"started task {task.id} · {task.head}",
+        )
 
     def always_asks(self, args: dict[str, Any]) -> bool:
         """A command that leaves the sandbox asks the user in every mode and under any session grant, as
@@ -212,9 +256,15 @@ class Bash:
         network = "the network on (this project's setting)" if self.sandbox.network else "the network off"
         return f"Runs in the sandbox: a container reaching {reaches}, {network} — a write anywhere else is refused"
 
-    def __init__(self, check: str | None = None, sandbox: sandbox_mod.SandboxSettings | None = None) -> None:
+    def __init__(
+        self,
+        check: str | None = None,
+        sandbox: sandbox_mod.SandboxSettings | None = None,
+        tasks: TaskRegistry | None = None,
+    ) -> None:
         self.check = check  # the project's check command (`config.project_check`): a run of it is recorded as one
         self.sandbox = sandbox  # None: no sandbox configured (the tests', `--no-sandbox`); else the settings in force
+        self.tasks = tasks  # the background tasks (`background: true`): None in a test's bare tool — then none can start
         self._image_ready: bool | None = None  # asked of the daemon once a process: a missing image does not cost a call
         self._image_gate: bool | None = None  # …and whether that image carries the docker gate (its label)
 
@@ -228,19 +278,29 @@ class Bash:
         timeout = min(timeout, MAX_TIMEOUT)
         shell = str(ctx.env.get("shell") or SHELL)
         command, on_host = host_command(command)
+        background = args.get("background") is True
+        if background and self.tasks is None:
+            return ToolOutput("background tasks are not available in this session", True)
         argv, cwd, note = [shell, "-c", command], ctx.root, ""
         if self.sandbox is not None and not on_host and not args.get("host"):
             # the sandbox: one throwaway container a call (`metro.sandbox`). A plan that falls back to the
             # host says why — once a session: the user's to act on (`metro sandbox build` / `warm`), never the model's.
-            plan = sandbox_mod.plan(command, ctx.root, self.sandbox, image_ready=self._image_ready, image_gate=self._image_gate)
+            name = f"metro-task-{tasks_session_tag()}-{len(self.tasks.tasks) + 1}" if background else None
+            plan = sandbox_mod.plan(
+                command, ctx.root, self.sandbox, image_ready=self._image_ready, image_gate=self._image_gate, name=name, detach=background
+            )
             if plan.why is None:
                 argv, cwd = plan.argv, None
                 self._image_ready = True
                 self._image_gate = plan.image_gate if plan.image_gate is not None else self._image_gate
                 note = "sandboxed"
+                if background:
+                    return await self._start_background(argv, command, "sandbox", note)
             elif plan.why not in _said:
                 _said.add(plan.why)
                 note = f"metro: {plan.why}; this command ran on the host"
+        if background:
+            return await self._start_background(argv, command, "host", note)
         start = time.monotonic()
         try:
             proc = await asyncio.create_subprocess_exec(
