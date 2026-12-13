@@ -49,7 +49,10 @@ Write code that reads like the surrounding code: match its comment density, nami
   changed, in a line or two per piece; what was verified, in one line; anything the user must know or
   decide, in one. No headings, no restating the task, no list of files unless a file is the subject.
   The details are in the transcript above, which the user can read — and a long turn already said where
-  it stood on the way.
+  it stood on the way. The answer may also be relayed to Telegram, where one message holds about 3500
+  characters and a longer one is cut into parts — a code or JSON block cut in two arrives broken (the user,
+  2026-12-12): keep it within one message, and put a long report or a machine-readable block in a file,
+  named in the answer.
 - Use tools for anything you cannot know from the conversation (file contents, command output,
   current state). Never invent file contents or command results.
 - Change existing files with `Update`; `Write` replaces the whole file and is for new
