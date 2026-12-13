@@ -4190,3 +4190,34 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the delimiter row's alignment (`---:`) is rich's to ignore — offered, not built; Telegram's tables
   unchanged (`telegram_api._tables`: a `<pre>` of aligned rows; a frame there is the daemon's, a rebuild to
   go live).
+
+
+## 2026-12-12 (night, last) — "agent output is not rendered as markdown": a tool says its result is prose
+- did: `ToolOutput.markdown` → `ToolResultBlock.markdown` → the record (`block_to_dict(for_wire=False)`, a new
+  key only where true); the Agent tool sets it on its report and on findings over an ended-early result;
+  `transcript._result_rows` draws such a result through `markdown_lines` as the model's own text — whole, as a
+  diff is. Tests: the window's rows (the heading, the emphasis, the code, twenty items past
+  `MAX_RESULT_LINES`, no "more lines"), the loop's plumbing (the wire never sees it, a replay reads the same,
+  a tool that says nothing leaves no key), the Agent tool's three paths.
+- learned: **a result was its lines, always** — a report arrived as `**bold**` and pipes because nothing
+  between the tool and the window knew it was prose; the precedent was already in the code (`diff`: "the tool
+  said so; no sniffing of its output"). **Whole, not cut**: at `MAX_RESULT_LINES` (12) a rendered report
+  would show a heading and a blank row — the fix would be invisible. The printed REPL's live `⎿` row is the
+  summary alone (`_result_preview`: two lines) — left as it is. `notes/scratch/agent_report_probe.py` is the
+  before and after through the real renderer.
+- broke: nothing. `make check`: 977 passed.
+- next: uncommitted until the user's word; the summary row still carries the report's markup as written.
+
+
+## 2026-12-12 (night, last) — "what is missing for harness?" → "generate documentation for you to use": the list checked against the tree
+- did: `notes/reviews/harness-gaps-2026-12-12.md`: the 12-10 list item by item, 25 still missing with
+  `file:line`, size and first step; the experiments re-read on tonight's numbers (`notes/tools/harness_gaps.py`,
+  `metro stats`); an order. A memory pointer beside it (`.metro/memory/harness-gaps-2026-12-12.md`).
+- learned: **a sub-agent's findings are leads, and cheap to confirm**: 27 verdicts, every decisive line re-read
+  in one batch — all stood; what the re-read added was the number the audit left unmeasured (the invented rows
+  in `metro stats`: dozens, and two spellings unmapped). **Two numbers did not come in two tries and were left
+  out, dated**: sessions by directory (the listing is a boxed table; `--sessions` is the top-level flag, not
+  `sessions --all`). **An old reading turned on its number**: C1's "40 of 40 verdicts were allow" is 894 allow,
+  19 ask, 4 deny in the sandbox era — the classifier still catches one in forty.
+- broke: nothing.
+- next: the order in the document's §5 — C0 first; the list is true as of `f36b251` and drifts from there.

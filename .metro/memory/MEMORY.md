@@ -38,3 +38,4 @@
 - [Global memory index was never created](global-memory-index-was-never-created.md) — nothing in metro writes a `MEMORY.md`: after a memory file's `Write`, its pointer line goes into that directory's index in the same turn
 - [Trimming METRO.md](trimming-metro-md.md) — measure first; two fresh readers audit a trim for lost rules (a first pass dropped 25); the tool list is the larger lever (`mcp.disabled`); `home` in `instructions.py` is metro's home
 - [CI workflow waits for a token scope](ci-workflow-waits-for-a-token-scope.md) — the push token has no `workflow` scope: `.github/workflows/check.yml` sits untracked; stage by explicit paths until the token changes
+- [Harness gaps 2026-12-12](harness-gaps-2026-12-12.md) — "what is missing for harness" starts at `notes/reviews/harness-gaps-2026-12-12.md`: 25 open items with file:line and an order; re-check the one chosen before designing
