@@ -9,6 +9,7 @@ from dataclasses import replace
 import pytest
 
 from metro.render import Printer
+from metro.text import ANSI
 from metro.theme import MONOKAI
 from metro.types import (
     HookNotice,
@@ -224,6 +225,42 @@ async def test_markdown_code_blocks_use_the_configured_theme(
     await p.handle(TextDelta("```python\nx = 1\n```\n"))
     await p.handle(END)
     assert seen == ["dracula"]
+
+
+async def test_a_table_is_a_grid_in_the_printed_answer(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A model's table prints as the grid the transcript window draws (`test_transcript`): the frame, a rule
+    between rows, a divider between columns (the user's call, 2026-12-12: "it needs borders & row/column
+    separators"); the frame in one colour — the theme's border rule as rich reads it at 256 colours, its exact
+    colour the window test's — the header bold, a cell in the answer's own colour; and the same rows without
+    colour."""
+    monkeypatch.setenv("TERM", "xterm-256color")
+    monkeypatch.delenv("COLORTERM", raising=False)
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    table = "| Lever | Saved |\n|---|---|\n| A | 27k tokens |\n| B | 50k tokens |\n"
+    grid = [
+        "╭───────┬────────────╮",
+        "│ Lever │ Saved      │",
+        "├───────┼────────────┤",
+        "│ A     │ 27k tokens │",
+        "├───────┼────────────┤",
+        "│ B     │ 50k tokens │",
+        "╰───────┴────────────╯",
+    ]
+    out = _Tty()
+    p = Printer(out=out, color=True)
+    await p.handle(TextDelta(table))
+    await p.handle(END)
+    text = out.getvalue()
+    is_frame = ("╭", "│", "├", "╰")
+    assert [row for row in (ANSI.sub("", line) for line in text.split("\n")) if row.startswith(is_frame)] == grid
+    frame = re.search(rf"(\x1b\[38;5;\d+m){grid[0]}\x1b\[0m\n\1│\x1b\[0m", text)
+    assert frame  # the frame in one colour: rich's reading of the theme's border rule
+    assert "\x1b[1mLever\x1b[0m" in text  # the header bold
+    assert "\x1b[0m A     \x1b[38;5;" in text[frame.end() :]  # a cell: no style of its own between two frame pieces
+    plain = Printer(out=io.StringIO(), color=False)
+    await plain.handle(TextDelta(table))
+    await plain.handle(END)
+    assert "\n".join(grid) in plain.out.getvalue()
 
 
 # --- questions to the user: bold ------------------------------------------------------------------

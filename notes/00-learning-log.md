@@ -4152,3 +4152,41 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   it is committed the day the token has the scope, and its first run (unvalidated here: no actionlint, no
   runner) is that push; `--debug` is not carried across `/restart`; the venv fix reaches other projects at
   their next warm.
+
+## 2026-12-12 (evening) — "this json got broken in tg": the answer rule names the mirror's one message
+- did: the first Working rule says the answer may be relayed to Telegram — one message holds about 3500
+  characters, a longer one is cut into parts and a code or JSON block cut in two arrives broken — so: keep it
+  within one message, and put a long report or a machine-readable block in a file, named in the answer. Own
+  initiative, one sentence, `prompts.py`.
+- learned: `split_parts` flushes the text before a block and hard-cuts a paragraph that alone exceeds a part, so
+  a block larger than `MAX_PART` cannot be delivered whole however the text is cut — the writer's to keep short,
+  and `split_parts(text, header)` on a draft is the measure. A fenced block with a blank line inside is still
+  split at that line (a paragraph split blind to fences): left as it is, said to the user.
+- broke: nothing. `make check`: 982 passed, 1 failed — `test_sandbox_venv.py` expects the plain shebang where
+  `rehome` wrote the `sh` trampoline (a tmp path of 152 characters); unrelated to this change (the test reads
+  `sandbox.rehome`, the change is one prompt string) and not touched.
+- next: that test's threshold against the shebang limit; a fence-aware paragraph split if a block ever needs it.
+
+## 2026-12-12 (night, last) — "your table graphics: it needs borders & row/column separators"
+- did: `text._GridTable` (rich's `table_open` element for `text.Markdown`): the `Table` rich builds, restyled
+  as it renders — `box.ROUNDED`, `show_lines`, `pad_edge`, no collapsed padding — so every renderer of the
+  model's text draws a grid: the printed REPL, the transcript window, the viewer, the `/btw` box. Tests at both
+  ends: `test_transcript.py` (the rows exact, the frame `MONOKAI.dim`, the header bold, a cell plain, a wrapped
+  row closed on every line, a too-wide table inside its width) and `test_render.py` (the printed rows). Also
+  fixed: `test_sandbox_venv.py`, red on this Mac since the papercuts round — found by another session's `make
+  check`, written up in its entry above.
+- learned: **rich reads a `Table`'s look off its attributes as it renders** (box, lines, padding): restyle the
+  one it built, never rebuild it. **A table's `style` is its frame's, never its cells'**. **`collapse_padding`
+  drops a non-first column's left padding** — right beside a blank divider, wrong beside a real one. **`row[:1]
+  in "╭│├╰"` is true of an empty row** (one string `in` another): a `startswith` of a tuple. **Two
+  nearest-colour algorithms disagree by one entry**: rich maps the dim to xterm-256's 241, metro's `xterm256()`
+  to 242 — the printed test asserts one colour run, the window test the exact rule in truecolour. **A test
+  that depends on a path's length is a world leak**: pytest's tmp is 16 characters in the sandbox, 152 on a Mac.
+  **Another session worked in the same tree** (its `prompts.py` sentence, its entry here): each shared file
+  read again before the edit, its entry left where it wrote it. **A number is the probe's, not arithmetic in the
+  head**: "six columns wider" was derived and written into the README row and the report; `table_width.py`
+  measures n + 1 (3 at two columns, 4 at three, 9 at eight) — caught before the commit, the row corrected.
+- broke: nothing at a run; a probe's imports wrong twice and one garbled edit of my own, each caught by its run.
+- next: the delimiter row's alignment (`---:`) is rich's to ignore — offered, not built; Telegram's tables
+  unchanged (`telegram_api._tables`: a `<pre>` of aligned rows; a frame there is the daemon's, a rebuild to
+  go live).

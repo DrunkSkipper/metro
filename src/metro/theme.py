@@ -200,7 +200,7 @@ class Theme:
         rich's weight per level kept (h1 bold underlined, h2 underlined, h3 bold, h4 italic);
         inline code is `code` (the scheme's blue: a function or a variable named in prose — the
         user's call, 2026-12-03; `ok` before) on the prompt's ground; a quote is `dim`, a
-        comment; an ordered list's numbers `warn`; table rules `dim`. Rich's syntax: a ground is
+        comment; an ordered list's numbers `warn`; a table's frame and rules `dim`. Rich's syntax: a ground is
         `on <colour>`, where prompt_toolkit says `bg:<colour>`."""
         code = f"{self.code or self.ok} on {self.prompt_bg}".rstrip()
         return {

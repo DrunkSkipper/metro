@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 from metro.sandbox import SHEBANG_MAX, WARM_PREFIX, entry_points, interpreter, rehome
@@ -42,9 +43,9 @@ def test_the_venv_s_scripts_name_the_interpreter_where_the_venv_is_mounted(tmp_p
     (venv / "bin" / "mcp").write_text("#!/somewhere/else/bin/python\nimport sys\n")
     (venv / "bin" / "ruff").write_bytes(b"\x7fELF" + bytes(64))
     assert rehome(venv, root) == 2
-    python = f"#!{root / '.venv' / 'bin' / 'python'}\n"
-    assert (venv / "bin" / "pytest").read_text() == python + "import sys\n"
-    assert (venv / "bin" / "uvicorn").read_text() == python + "import sys\n"
+    shebang = interpreter(root)  # the plain path — or the shell's trampoline where tmp_path outgrows a shebang (a Mac's: 152 characters)
+    assert (venv / "bin" / "pytest").read_text() == shebang + "import sys\n"
+    assert (venv / "bin" / "uvicorn").read_text() == shebang + "import sys\n"
     assert (venv / "bin" / "mcp").read_text().startswith("#!/somewhere/else/bin/python\n")  # not the warm's: another's to judge
     assert (venv / "bin" / "ruff").read_bytes() == b"\x7fELF" + bytes(64) and (venv / "bin" / "python").is_symlink()
     assert rehome(venv, root) == 0
@@ -63,17 +64,22 @@ def test_the_shebang_is_the_plain_path_or_the_shell_trampoline_by_its_length() -
 
 
 def test_a_rehomed_script_runs_whatever_its_path_s_length(tmp_path: Path) -> None:
-    """Both shebangs are the shell's to run: the script gets its own path for `argv[0]` and its arguments."""
+    """Both shebangs are the shell's to run: the script gets its own path for `argv[0]` and its arguments. The
+    short root is a directory of the system's own tmp, its length known: `tmp_path` is too long for a plain shebang
+    on a Mac (152 characters), where this test ran the trampoline twice and the plain form never."""
     code = "import sys\nprint(sys.argv[1:])\n"
-    for name, deep in (("venv-deep", True), ("venv", False)):
-        root = tmp_path / (("x" * 90 + "/y" * 60) if deep else "proj")
-        venv = _venv(tmp_path / name, root)
-        script = venv / "bin" / "tool"
-        script.write_text(interpreter(root) + code)
-        script.chmod(0o755)
-        assert (b"exec'" in script.read_bytes()) is (len(str(root / ".venv" / "bin" / "python")) >= SHEBANG_MAX - 2)
-        done = _as_the_kernel_would(script, "a b", "--x")
-        assert (done.returncode, done.stdout, done.stderr) == (0, "['a b', '--x']\n", "")
+    with tempfile.TemporaryDirectory() as short:
+        roots = [tmp_path / ("x" * 90 + "/y" * 60), Path(short)]
+        for where, root in zip(("venv-deep", "venv"), roots, strict=True):
+            venv = _venv(tmp_path / where, root)
+            script = venv / "bin" / "tool"
+            script.write_text(interpreter(root) + code)
+            script.chmod(0o755)
+            trampolined = len(str(root / ".venv" / "bin" / "python")) >= SHEBANG_MAX - 2
+            assert (b"exec'" in script.read_bytes()) is trampolined
+            done = _as_the_kernel_would(script, "a b", "--x")
+            assert (done.returncode, done.stdout, done.stderr) == (0, "['a b', '--x']\n", "")
+        assert [len(str(root / ".venv" / "bin" / "python")) >= SHEBANG_MAX - 2 for root in roots] == [True, False]  # both forms ran
 
 
 def test_the_project_s_console_scripts_are_written_and_run_off_the_project_s_sources(tmp_path: Path) -> None:

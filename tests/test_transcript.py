@@ -13,6 +13,7 @@ from metro.text import display_tool_name
 from metro.theme import MONOKAI, Theme
 from metro.transcript import (
     echo_lines,
+    markdown_lines,
     note_lines,
     render_transcript,
     render_transcript_lines,
@@ -341,6 +342,54 @@ def test_markdown_rules_follow_the_theme() -> None:
     plain = render_transcript_lines([Message(role=Role.ASSISTANT, content=[TextBlock("Run `Bash`.")])], color="truecolor", theme=MONOKAI)
     plain_styles = {f[0] for line in plain for f in line if fragment_list_to_text([f]) == "Bash"}
     assert plain_styles and all(MONOKAI.code in s and "bold" not in s for s in plain_styles)  # not a known tool: plain code
+
+
+def test_a_table_is_a_grid_frame_rules_and_dividers() -> None:
+    """A model's table is a grid — the frame, a rule between rows, a divider between columns (the user's call,
+    2026-12-12: "it needs borders & row/column separators"; rich's own is a rule under the header alone): the
+    rounded frame of metro's other boxes, a cell's padding on both sides of a divider, a frame that hugs a small
+    table. The frame is the theme's `markdown.table.border`, the header bold, a cell in the answer's own colour.
+    A cell that wraps closes its row on every line; a table too wide for the screen keeps its frame, its cells cut
+    inside their columns. No palette value is spelled out: the rule is read off the theme."""
+    table = "| Lever | Saved |\n|---|---|\n| A | 27k tokens |\n| B | 50k tokens |\n"
+    grid = [
+        "╭───────┬────────────╮",
+        "│ Lever │ Saved      │",
+        "├───────┼────────────┤",
+        "│ A     │ 27k tokens │",
+        "├───────┼────────────┤",
+        "│ B     │ 50k tokens │",
+        "╰───────┴────────────╯",
+    ]
+    lines = render_transcript_lines([Message(role=Role.ASSISTANT, content=[TextBlock(table)])], color="truecolor", theme=MONOKAI)
+    texts = _texts(lines)
+    is_frame = ("╭", "│", "├", "╰")
+    assert [t for t in texts if t.startswith(is_frame)] == grid and texts[-1] == grid[-1]
+    assert texts[texts.index(grid[0]) - 1] == ""  # a blank row above it, as above any block
+    by_text = {fragment_list_to_text(line): line for line in lines}
+    assert _styles(by_text[grid[0]]) - {""} == {MONOKAI.dim}  # the frame: the theme's border rule
+    header = {fragment_list_to_text([f]): f[0] for f in by_text[grid[1]]}
+    assert header["│"] == MONOKAI.dim and header[" Lever "] == header[" Saved      "] == "bold"  # bold, not dim
+    cells = {fragment_list_to_text([f]): f[0] for f in by_text[grid[3]]}
+    assert cells["│"] == MONOKAI.dim and cells[" A     "] == cells[" 27k tokens "] == ""  # the answer's own colour
+    wrapped = _texts(
+        markdown_lines(
+            "| A | B |\n|---|---|\n| x | a cell long enough to wrap inside its column |\n", color="truecolor", width=44, theme=MONOKAI
+        )
+    )
+    body = [row for row in wrapped if row.startswith("│")]
+    assert len(body) == 3 and {len(row) for row in body} == {41} and all(row.endswith("│") for row in body)  # closed on every line
+    wide = _texts(
+        markdown_lines(
+            "| a | b | c | d | e | f | g | h |\n|" + "---|" * 8 + "\n| one | two | three | four | five | six | seven | eight |\n",
+            color="truecolor",
+            width=40,
+            theme=MONOKAI,
+        )
+    )
+    assert all(len(row) <= 37 for row in wide)  # rich's console: three short of the width
+    assert wide[1].startswith("╭") and wide[1].endswith("╮") and wide[-1].startswith("╰") and wide[-1].endswith("╯")
+    assert all(row.startswith("│") and row.endswith("│") for row in wide[2:-1] if row.startswith("│"))
 
 
 def test_questions_to_the_user_are_bold_and_the_thinking_s_is_not() -> None:

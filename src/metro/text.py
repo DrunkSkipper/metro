@@ -11,10 +11,14 @@ from __future__ import annotations
 import re
 import shutil
 from functools import lru_cache
-from typing import Any
+from typing import Any, ClassVar
 
 from markdown_it.token import Token
+from rich import box
+from rich.console import Console, ConsoleOptions, RenderResult
 from rich.markdown import Markdown as _RichMarkdown
+from rich.markdown import TableElement as _RichTableElement
+from rich.table import Table
 from rich.theme import Theme as RichTheme
 
 from metro.theme import Theme
@@ -350,13 +354,30 @@ def is_question(line: str) -> bool:
     return bool(_QUESTION.search(line.rstrip()))
 
 
+class _GridTable(_RichTableElement):
+    """rich's table element, its table a grid: the frame, a rule between rows and a divider between
+    columns — rich's own is `box.SIMPLE`, a rule under the header and nothing else (the user's call,
+    2026-12-12: "it needs borders & row/column separators"). rich still reads the cells into a `Table`,
+    which takes its look from its attributes as it renders, so the one it built is restyled here: frame
+    and rules in the theme's `markdown.table.border`, the header bold, the cells as they were."""
+
+    def __rich_console__(self, console: Console, options: ConsoleOptions) -> RenderResult:
+        for renderable in super().__rich_console__(console, options):
+            if isinstance(renderable, Table):
+                renderable.box, renderable.show_lines, renderable.pad_edge = box.ROUNDED, True, True
+                renderable.collapse_padding = False  # a cell flush against its divider (`│Saved`) reads as one word with it
+            yield renderable
+
+
 class Markdown(_RichMarkdown):
     """rich's `Markdown` with one more inline tag: `tool`, for a tool named in prose (`model_markdown`
     sets a `code_inline` token's tag to it; rich builds its style name, `markdown.<tag>`, from the tag,
     and only renders a tag that is in `inlines` — outside the set the text is dropped, which is what
-    a bare `tag = "tool"` did). The rule is the theme's (`Theme.markdown_styles`)."""
+    a bare `tag = "tool"` did), and its tables as grids (`_GridTable`). The rules are the theme's
+    (`Theme.markdown_styles`)."""
 
     inlines = _RichMarkdown.inlines | {"tool"}
+    elements: ClassVar[dict[str, type]] = {**_RichMarkdown.elements, "table_open": _GridTable}
 
 
 def model_markdown(

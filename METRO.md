@@ -484,7 +484,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   is read off the theme (`MONOKAI.ok[1:]` — the hex without its `#`), or the renderer is its own
   oracle; the one exception is `theme.fg()`'s own test. The model's markdown: inline code is `code`;
   a tool named in prose is `markdown.tool` — the tool colour, bold, as the call line
-  (`text.model_markdown`); a diff's code is tokenised in its file's language (`text.highlight_diff`).
+  (`text.model_markdown`); a diff's code is tokenised in its file's language (`text.highlight_diff`);
+  **a table is a grid** (`text._GridTable` over rich's `SIMPLE`): the rounded frame of metro's boxes, a rule
+  between rows, a divider between columns — the frame in `markdown.table.border`, the header bold.
   **A call's `●` carries its outcome** in the window and the viewer as in the printed REPL:
   `transcript.ok` when it succeeded, `transcript.error` when it failed, the tool colour while it runs;
   the name stays `tool` (`tool_outcomes`, passed whole-list to a per-message render; a viewer entry
