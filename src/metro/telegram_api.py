@@ -322,6 +322,27 @@ class TelegramAPI:
         except TelegramError:
             return False  # informational only
 
+    async def send_document(self, chat_id: str, name: str, content: bytes, caption: str = "") -> int:
+        """A file to the chat, as a document (a turn's diff, 2026-12-12): multipart — the one request that is
+        not JSON — with the same error shape as `_call`. Returns the message's id."""
+        data: dict[str, Any] = {"chat_id": chat_id, "disable_web_page_preview": "true"}
+        if caption:
+            data["caption"] = caption
+        try:
+            r = await self._client.post(
+                API.format(token=self._token, method="sendDocument"),
+                data=data,
+                files={"document": (name, content, "text/plain; charset=utf-8")},
+            )
+        except httpx2.HTTPError as e:
+            raise TelegramError(f"sendDocument: {type(e).__name__}") from None
+        if r.status_code != 200:
+            raise TelegramError(f"sendDocument: HTTP {r.status_code}")
+        answer = r.json()
+        if not answer.get("ok"):
+            raise TelegramError(f"sendDocument: {answer.get('description') or 'unknown error'}")
+        return int((answer.get("result") or {}).get("message_id") or 0)
+
     async def set_message_reaction(self, chat_id: str, message_id: int, emoji: str) -> bool:
         """A reaction on a message — the bot's receipt. Bots may use a fixed emoji set (🫡 is on it,
         ✅ is not); an old or already-reacted message answers 4xx, which is only worth a False."""

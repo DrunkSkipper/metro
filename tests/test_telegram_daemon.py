@@ -41,6 +41,11 @@ class FakeAPI:
         self.calls.append(("edit", {"chat": chat_id, "id": message_id}))
         return {"message_id": message_id}
 
+    async def send_document(self, chat_id, name, content, caption=""):
+        self.calls.append(("document", {"chat": chat_id, "name": name, "bytes": content}))
+        self.next_id += 1
+        return self.next_id
+
     async def answer_callback_query(self, callback_id, text=None):
         self.calls.append(("answer", {"id": callback_id, "text": text}))
         return True
@@ -886,3 +891,29 @@ async def test_the_poller_holds_a_short_poll(tmp_path: Path) -> None:
         await poller
     (call,) = [c for c in api.calls if c[0] == "getUpdates"]
     assert call[1]["long_poll"] == tg.LONG_POLL_S == 3  # the daemon's default, and a short one
+
+
+@pytest.mark.asyncio
+async def test_send_file_is_one_document_and_a_reply_to_it_routes_home(tmp_path: Path) -> None:
+    """`send_file` (2026-12-12, `/diff` to the chat): the text as one document — never a message in parts — with
+    its name; `session` records the send as `send_telegram` does, so a reply to the file comes back to the
+    instance that sent it. A failure on the wire is the tool's error, the token never in it."""
+    api = FakeAPI()
+    tg.Store(tmp_path).write("chats.json", {"1": "1"})
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    out = await _tool(d, "send_file", {"name": "metro-diff-ab12cd34.patch", "text": "diff --git a/a b/a\n-1\n+2\n", "session": "today"})
+    (kind, sent), *rest = [c for c in api.calls if c[0] == "document"]
+    assert not rest and kind == "document" and sent["chat"] == "1" and sent["name"] == "metro-diff-ab12cd34.patch"
+    assert sent["bytes"] == b"diff --git a/a b/a\n-1\n+2\n"  # the text, as bytes: a file, not Markdown
+    assert "sent as metro-diff-ab12cd34.patch (message" in out
+    assert d.router.sent == {api.next_id: "today"} and json.loads((tmp_path / "sent.json").read_text()) == {str(api.next_id): "today"}
+
+    async def down(chat_id, name, content, caption=""):
+        raise tg.TelegramError("sendDocument: HTTP 502")
+
+    api.send_document = down  # type: ignore[method-assign]
+    with pytest.raises(tg.ToolError, match="sendDocument: HTTP 502"):  # in-process the SDK raises the tool's error
+        await d.mcp.call_tool("send_file", {"name": "x.patch", "text": "x"})
+    empty = tg.TelegramDaemon(FakeAPI(), store_dir=tmp_path / "none", seed_users=("9",))  # type: ignore[arg-type]
+    with pytest.raises(tg.ToolError, match="message it once"):
+        await empty.mcp.call_tool("send_file", {"name": "x.patch", "text": "x"})

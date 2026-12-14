@@ -10,8 +10,7 @@ one-shot / REPL) that can also be driven headlessly from Telegram. It has its ow
 in a project it reads `<cwd>/.metro/` (`@path` imports are inlined one level deep), so **this file
 is metro's.** Another tool's `CLAUDE.md` and `.claude/` are not read: a repo works under metro through
 its own `METRO.md`.
-Keep it useful for both metro and Claude Code, and short — under about 75k chars: every step re-sends it, and it grows back unless each cut holds (49k chars on
-2026-12-03, 52.9k on 12-05, 104k on 12-12, cut each time by this rule). Invariants, contracts and
+Keep it useful for both metro and Claude Code, and short — under about 75k chars: every step re-sends it, and it grows back unless each cut holds. Invariants, contracts and
 traps belong here, a rule at its rule; a rule's measurements, the story of the day it broke and the
 tour of a finished feature belong in the README's decisions log — state the rule, not the incident.
 
@@ -289,9 +288,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   tree hash through a temporary index (`GIT_INDEX_FILE`), no trace in `git status`, metro's own files
   (`.metro/tasks`, `.metro/scratch`, a session's home) left out; the restore touches **only the paths
   the turn changed** and **refuses, naming them, while the user changed one of those since**
-  (`git diff <tree>` alone compares to the index, where an untracked file reads as deleted: every
-  question is two trees against a third). The transcript is not rewound. Outside a git tree: silent
-  until asked. A new session's file is created by its first record (`SessionStore.create` keeps the
+  (every question is two trees against a third — a tree against the index reads an untracked
+  file as deleted). The transcript is not rewound. Outside a git tree: silent
+  until asked. **`/diff` reads that pair** (`rewind.patch`, not spent): the terminal to `SHOW_MAX` chars, then a
+  file under `.metro/scratch`; **the chat one document** (`send_file`, the one multipart request), never text —
+  a diff in parts lands mid-hunk; a daemon without it gets the head as text.
+  A new session's file is created by its first record (`SessionStore.create` keeps the
   header in memory): one that ran no turn and saved no context is never saved. An id is
   `YYYYMMDDTHHMMSS-<8 hex>`; `find_session` (every resume path) takes it by a prefix of the whole id
   or of its random half — the date half is every session of that day's, so the random half is the one
@@ -343,9 +345,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`Runtime.reload_mcp`): the specs re-read from the files as they are now — every server reconnected
   with its new spec (the stack is one anyio scope: a single server cannot be closed alone), the old
   `mcp__*` wrappers discarded, the tools re-registered, the trust re-seeded, what changed said by
-  name; between prompts only (a turn holds the old wrappers). **`tools/list_changed` is honoured between two
-  steps** (`loop.before_step` → `Runtime._apply_tool_changes`), never inside one: the tool list heads the
-  cache. **A dead transport is marked, not
+  name; between prompts only (a turn holds the old wrappers). **`tools/list_changed` applies between two
+  steps** (`loop.before_step`), never inside one: the tool list heads the cache. **A dead transport is marked, not
   fatal**: `call` sets `dead` on `CONNECTION_CLOSED` — the client has no reconnect — and
   `connect_all()` drops the dead stack first (the close in the owner task, bounded by `DEAD_CLOSE_S`)
   and reconnects; `aclose()` on a dead manager is bounded the same way; the REPL's inbox calls
@@ -506,9 +507,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   toolbar `StatusTheme`; `[markdown] code_theme` drives rich code blocks. `[providers.<name>] effort`
   (`EFFORT_LEVELS`, default `medium`) is sent as `output_config.effort` per streamed request, read per
   request so the REPL can change it live (Ctrl-T), while `complete()` (classifier, compaction
-  summaries) is pinned to `utility_effort=low`. `debug` (`--debug`) is one JSON line per provider request in
-  `~/.metro/logs/wire.log` (`provider/debug.py`): its shape, its time and its usage, never a body — the
-  utility calls too, which no record holds. `keep_thinking_turns` / `keep_results_turns` are the
+  summaries) is pinned to `utility_effort=low`. `debug` (`--debug`) is never a body — and covers
+  the utility calls too, which no record holds. `keep_thinking_turns` / `keep_results_turns` are the
   wire view's; `compact_at` / `keep_turns` the compactor's; `degenerate_guard` the degenerate guard's
   level and `max_tool_calls` (32) the burst cap; `check` a project's check command where its
   `.metro/settings.json` (trusted) names none. The classifier's model is `auto_mode_model` —

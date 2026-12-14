@@ -9,10 +9,12 @@ from __future__ import annotations
 import asyncio
 import io
 import subprocess
+from functools import partial
 from pathlib import Path
+from typing import Any
 
 import pytest
-from conftest import Call, FakeProvider, FakeTool, Say, ScriptedRepl, collect, make_loop
+from conftest import Call, FakeMCP, FakeProvider, FakeTool, Say, ScriptedRepl, collect, make_loop
 
 from metro import rewind
 from metro.app import build_runtime
@@ -150,3 +152,143 @@ async def test_the_snapshots_ride_the_turn_and_the_command_reports(tmp_path: Pat
     assert rt.loop.rewind is not None and (tmp_path / "a").read_text() == "2\n"
     await repl._cmd_rewind("")
     assert "rewound the last turn: 1 path put back" in out.getvalue() and (tmp_path / "a").read_text() == "1\n"
+
+
+# --- `/diff`: the last turn's patch, of its two trees -------------------------------------------------
+
+
+def test_a_patch_is_two_trees_and_what_came_after_is_not_in_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`rewind.patch` reads the pair, never the worktree: the user's later edit of the same file is not in it,
+    and the pair is not spent by reading (a `/rewind` still has it). Past its limit the tail is said."""
+    repo(tmp_path, "a=1", "b=1")
+    loop = make_loop(FakeProvider([Say("one")]), tmp_path)
+    loop.ctx.root = tmp_path
+    loop._rewind_said = False
+    asyncio.run(loop._snapshot_start())
+    edit(tmp_path / "a", "2")
+    (tmp_path / "c").write_text("made by the turn\n")
+    asyncio.run(loop._snapshot_end())
+    edit(tmp_path / "a", "3 — the user, after")
+    patch, paths = asyncio.run(loop.diff_last())
+    assert paths == ["a", "c"] and loop.rewind is not None  # read, not spent
+    assert "-1" in patch and "+2" in patch and "+made by the turn" in patch
+    assert "3 — the user" not in patch and "diff --git a/a b/a" in patch and "new file mode" in patch
+    assert "\x1b" not in patch  # --no-color: a file, not a screen
+    cut, was_cut = rewind.patch(tmp_path, loop.rewind.start, loop.rewind.end, limit=50)
+    assert was_cut and len(cut) < 200 and cut.endswith("chars of " + str(len(patch)))
+    full, was_cut = rewind.patch(tmp_path, loop.rewind.start, loop.rewind.end)
+    assert not was_cut and full == patch
+
+
+async def test_the_command_shows_the_patch_and_keeps_a_long_one_whole(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`/diff` in the terminal: the head names the files, the patch under it. Past `SHOW_MAX` the terminal gets
+    its head and the whole patch is a file under `.metro/scratch`, its path said — scratch is unasked ground.
+    A turn with no snapshot, or one that changed no file, says so."""
+    from metro import repl as repl_mod
+
+    repo(tmp_path, "a=1")
+
+    async def edit_it() -> None:
+        (tmp_path / "a").write_text("2\n")
+
+    cfg = Config()
+    cfg.no_hooks, cfg.no_mcp = True, True
+    cfg.permissions = {**cfg.permissions, "allow_tools": ["edit"]}
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Call("edit", {"text": "a"}), Say("edited")]))
+    rt.loop.tools.add(FakeTool("edit", on_run=edit_it))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    try:
+        await repl._cmd_diff("")
+        assert "nothing to diff" in out.getvalue()
+        await repl._turn("edit it")
+        assert rt.loop.rewind is not None
+        await repl._cmd_diff("")
+        text = out.getvalue()
+        assert "the last turn's diff · 1 file: a" in text and "+2" in text and "-1" in text
+        assert not list((tmp_path / ".metro" / "scratch").glob("diff-*.patch"))  # short: shown whole, no file
+        monkeypatch.setattr(repl_mod, "SHOW_MAX", 40)
+        await repl._cmd_diff("")
+        text = out.getvalue()
+        kept = list((tmp_path / ".metro" / "scratch").glob("diff-*.patch"))
+        assert len(kept) == 1 and kept[0].read_text() == rewind.patch(tmp_path, rt.loop.rewind.start, rt.loop.rewind.end)[0]
+        assert f"cut at 40 chars — the whole patch: {kept[0]}" in text
+        assert rt.loop.rewind is not None  # read, not spent
+    finally:
+        await rt.aclose("test")
+
+
+async def test_to_the_chat_the_patch_is_one_document(tmp_path: Path) -> None:
+    """Asked from the chat, or with the mirror on: the whole patch as one `send_file` — never text (a hunk's `**`
+    is Markdown's, and a diff in parts is unreadable on a phone). Typed in the terminal with the mirror off,
+    nothing is sent. A daemon without the tool (one built before it) gets the head as text and a note; an
+    error from it the same."""
+
+    async def edit_it(root: Path) -> None:
+        (root / "a").write_text("2\n")
+
+    miss = "the diff was not sent"
+    for mode, sent, note in (
+        ("terminal", 0, ""),
+        ("telegram", 1, ""),
+        ("mirror", 1, ""),
+        ("old-daemon", 0, miss),
+        ("old-daemon-raises", 0, miss),  # the same daemon, its error raised instead of returned
+    ):
+        root = tmp_path / mode  # a repository of its own: one edited twice in a row has nothing left to change
+        root.mkdir()
+        repo(root, "a=1", "b=1")
+        cfg = Config()
+        cfg.no_hooks, cfg.no_mcp = True, True
+        cfg.permissions = {**cfg.permissions, "allow_tools": ["edit"]}
+        rt = build_runtime(cfg, root, provider=FakeProvider([Call("edit", {"text": "a"}), Say("edited")]))
+        rt.loop.tools.add(FakeTool("edit", on_run=partial(edit_it, root)))
+
+        class Chat(FakeMCP):
+            """The daemon's client as a fake. `how` is bound per instance: a closure over the loop's `mode`
+            would read the last one for every run (ruff's B023)."""
+
+            dead = False
+
+            def __init__(self, how: str = "") -> None:
+                super().__init__()
+                self.calls: list[tuple[str, dict]] = []
+                self.how = how
+
+            async def call(self, server: str, name: str, args: dict) -> Any:
+                from metro.types import ToolOutput
+
+                self.calls.append((name, args))
+                if name == "send_file" and self.how == "raise":  # a daemon built before the tool: the error raised
+                    raise RuntimeError("Unknown tool: send_file")
+                if name == "send_file" and self.how == "error":  # the same daemon: an error result instead
+                    return ToolOutput("Unknown tool: send_file", True)
+                return ToolOutput("sent")
+
+            async def aclose(self) -> None:
+                return None
+
+        rt.mcp = Chat({"old-daemon": "error", "old-daemon-raises": "raise"}.get(mode, ""))  # type: ignore[assignment]
+        out = io.StringIO()
+        repl = ScriptedRepl(cfg, root, script=[], runtime=rt, out=out, history=None)
+        try:
+            await repl._turn("edit it")
+            assert rt.loop.rewind is not None
+            if mode.startswith(("telegram", "old-daemon")):
+                repl.turn_origin = "telegram"  # what `/diff` taken from the chat runs under
+            elif mode == "mirror":
+                repl.tg_mirror = True
+            await repl._cmd_diff("")
+        finally:
+            await rt.aclose("test")
+        files = [a for n, a in rt.mcp.calls if n == "send_file"]
+        texts = [a for n, a in rt.mcp.calls if n == "send_telegram"]
+        whole = rewind.patch(root, rt.loop.rewind.start, rt.loop.rewind.end)[0]  # the repo of this run
+        # `send_file` is asked for whenever the chat is the reply's: what differs is whether it got through — a
+        # daemon without it answers with the head as text (and a note here), never with a second try at the file
+        assert len(files) == (1 if sent or note else 0) and len(texts) == (1 if note else 0), (mode, [n for n, _ in rt.mcp.calls])
+        if sent:
+            assert files[0]["text"] == whole and files[0]["name"].startswith("metro-diff-") and files[0]["name"].endswith(".patch")
+            assert "the diff sent as" in out.getvalue() and "+2" in out.getvalue()  # said here; the terminal has it too
+        elif note:
+            assert "1 file: a" in texts[0]["text"] and note in out.getvalue()  # the head as text, the miss said

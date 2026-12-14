@@ -5,7 +5,8 @@ metadata:
   type: project
 ---
 
-The harness's open gaps as of 2026-12-12: `notes/reviews/harness-gaps-2026-12-12.md` — the 12-10 list item by item (what became of each), 25 still-missing items each with its evidence (`file:line`), size and first step, the experiments re-read on that night's numbers, and an order (§5). **Before morning six were built (1, 2, 8, 9, 13, 14) and 15 measured and skipped: nineteen stand.**
+The harness's open gaps as of 2026-12-12: `notes/reviews/harness-gaps-2026-12-12.md` — the 12-10 list item by item (what became of each), 25 still-missing items each with its evidence (`file:line`), size and first step, the experiments re-read on that night's numbers, and an order (§5). **Before morning six were built (1, 2, 8, 9, 13, 14) and 15 measured and skipped: nineteen stand.** Later the
+same night, on "other features missing?", ten the list never asked joined as H26–H35; `/diff` (26) was built before morning — twenty-seven stand.
 
 **Why:** the question has been asked three times in five days ("what else harness might need", "what's next for harness features", "what is missing for harness"), and each answer was rebuilt by reading the code. The next one starts from the list.
 

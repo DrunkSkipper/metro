@@ -4245,6 +4245,29 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   **A test's clock is its own**: `tick(now=…)` stamped its claim with the wall clock, so the suite held only
   before 09:00 — green all evening, red when the commit's turn began after it. The staged tree's check
   (`verify_index.sh`) is what caught it; a second entry's cron would have fired on New Year's Day.
+
+
+## 2026-12-12 (night, last) — `/diff`: what a turn changed, to the chat as a document
+
+- did: the gaps list's H26, on the user's "go" ("the chat diff only", of the ten offered). `rewind.patch`
+  and `loop.diff_last` read the turn's two trees; `/diff` in the terminal (`SHOW_MAX`, then a file under
+  `.metro/scratch`); to the chat the whole patch as one document — `send_file` on the daemon over
+  `TelegramAPI.send_document`, the one multipart request — with its message id recorded for routing.
+- learned: **a test that passes for the wrong reason is worse than one that fails.** Three of the chat
+  test's four modes went green while the feature was unproven: each run re-edited the *same* repository, so
+  the third turn had nothing left to change and "nothing sent" was the right answer to a different question.
+  A repository of one's own per mode, and the four counts printed on one line (`files texts lacks calls`),
+  were what showed the feature working — until then five readings of the code found five different causes.
+  **The count to assert is the outcome, not the attempt**: `send_file` *is* asked for against a daemon that
+  lacks it; what differs is whether a document arrived and whether the head went out as text.
+- learned: the SDK raises a tool's `ToolError` in-process (`call_tool` direct), where over a transport it is
+  an `is_error` result — a daemon test asserts `pytest.raises`, a client test `is_error`.
+- broke: nothing at a run. Of mine: two heredocs in the Bash tool against the rule (no file left behind),
+  three test runs against a file name that does not exist, a `finally: pass`, a `ToolError` imported from
+  the wrong module.
+- next: the daemon is rebuilt for `send_file` to be live (a terminal turn, never a Telegram one); the first
+  `/diff` from the phone is the proof. H27 (a status line of the user's own) and H28 (a desktop notification)
+  are next in the document's order.
 - broke: nothing at a run; a syntax error of mine in a new module (a regex's closing quote) left the tree
   unimportable for one step; three test runs went to file names that do not exist.
 - next: nineteen of the gaps document's twenty-five stand; a first real schedule on the record;

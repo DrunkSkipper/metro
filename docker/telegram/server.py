@@ -598,6 +598,22 @@ class Daemon(TelegramState):
             raise ToolError(summary)
         return summary
 
+    async def send_file(self, name: str, text: str, session: str = "") -> str:
+        """One file as a document (a turn's diff, 2026-12-12): never split — a diff in parts is unreadable. Its
+        message id is recorded for routing as a send's is, so a reply to the file comes back to `session`."""
+        if not (text or "").strip():
+            raise ToolError("error: empty file")
+        chat_id = self.current_chat_id()
+        if not chat_id:
+            raise ToolError("error: no whitelisted user has written to the bot yet — message it once")
+        try:
+            mid = await self.api.send_document(chat_id, name, text.encode("utf-8"))
+        except TelegramError as e:
+            raise ToolError(f"error: {redact(str(e))}") from None
+        if session and mid:
+            self.router.record_send(mid, session)
+        return f"sent as {name} (message {mid})"
+
 
 class TelegramDaemon:
     """The HTTP app: the SDK's `MCPServer` over streamable HTTP, its tools over a `Daemon`, and the
@@ -841,6 +857,13 @@ class TelegramDaemon:
             summary = await daemon.send(text, header)
             if session:
                 _touch(router, sessions, session, (header or "metro").strip(), daemon.current_chat_id() or "")
+            return summary
+
+        @self.mcp.tool(name="send_file", description="Send a file to the chat as a document (a turn's diff): its name, its text.")
+        async def send_file(name: str, text: str, session: str = "") -> str:
+            summary = await daemon.send_file(name, text, session=session)
+            if session:  # as `send_telegram`'s: the session is live, under the instance's name
+                _touch(router, sessions, session, (daemon.header_for(None) or "metro").strip(), daemon.current_chat_id() or "")
             return summary
 
         @self.mcp.tool(name="edit_telegram", description="Edit a sent message in place (one part); `clear_keyboard` drops its buttons.")

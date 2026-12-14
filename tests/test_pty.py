@@ -243,7 +243,7 @@ def test_slash_completion_popup_above_the_prompt_rule() -> None:
         "  /clear            start a new session",
         "  /compact [focus]  summarise the transcript, optionally focusing on a topic",
         "  /context          what one request is made of: the prompt's parts, the tools …",
-        "  /effort [level]   show or set the effort level (Ctrl-T) ↓",
+        "  /diff             the last turn's patch — to the chat as a file when asked … ↓",
     ]  # alphabetical, six rows, ↓ = the list continues below
     assert above_rule(open_) == full
     # the output above gave way: the recap's three rows are all of the transcript left above the list

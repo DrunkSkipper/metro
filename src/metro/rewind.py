@@ -30,6 +30,8 @@ SAID_IGNORED = "rewind: snapshots keep what git tracks and what it would add; ig
 # grow while the turn runs and would make every rewind refuse (2026-12-12, found by a test: `metro/sessions/…`).
 # The suite's isolated home is `<tmp>/metro`; `~/.metro` is outside any tree and needs nothing here.
 OWN_PATHS = (".metro/tasks", ".metro/scratch", "metro")
+PATCH_MAX = 400_000  # a diff over the wire to the chat as one file: Telegram takes 50 MB, this is plenty and bounded
+SHOW_MAX = 30_000  # what `/diff` shows in the terminal: beyond it the patch is kept whole and its path said
 
 
 def own_excludes(root: Path) -> list[str]:
@@ -83,6 +85,19 @@ def _paths(root: Path, *args: str) -> set[str]:
 def between(root: Path, a: str, b: str) -> set[str]:
     """The paths that differ between two trees — the only question this module asks of git."""
     return _paths(root, "diff", "--name-only", a, b)
+
+
+def patch(root: Path, a: str, b: str, *, limit: int = PATCH_MAX) -> tuple[str, bool]:
+    """`git diff` of two trees as a patch, cut at `limit` chars with its tail said (True returned) — the whole
+    text, never a path the caller must clean up. A tree pair is not the worktree: what changed after the
+    turn is not in it, and a later turn's edits do not move it (`/diff`, 2026-12-12)."""
+    try:
+        text = _git(root, "diff", "--no-color", "--no-ext-diff", a, b)
+    except RuntimeError as e:
+        return f"(no diff: {e})", False
+    if len(text) > limit:
+        return text[:limit] + f"\n… cut at {limit} chars of {len(text)}", True
+    return text, False
 
 
 def conflict(root: Path, start: str, end: str, now: str) -> set[str]:

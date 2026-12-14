@@ -137,6 +137,11 @@ class FakeTelegram:
 
     def __call__(self, request: httpx2.Request) -> httpx2.Response:
         method = request.url.path.rsplit("/", 1)[-1]
+        if method == "sendDocument":  # the one multipart call: the parts as the wire carries them
+            body = request.content.decode("utf-8", "replace")
+            self.posts.append((method, {"content_type": request.headers.get("content-type", ""), "body": body}))
+            self.next_message_id += 1
+            return httpx2.Response(200, json={"ok": True, "result": {"message_id": self.next_message_id}})
         payload = json.loads(request.content or b"{}")
         self.posts.append((method, payload))
         if method == "getUpdates":
@@ -304,3 +309,42 @@ async def test_no_learning_by_default(tmp_path: Path, monkeypatch: pytest.Monkey
         r = await client.call_tool("poll_telegram", {})
     # a stranger messaging first must not become the trusted chat
     assert json.loads(r.content[0].text) == [] and not chat_file.exists()
+
+
+async def test_send_document_is_multipart_with_the_text_as_the_file() -> None:
+    """`TelegramAPI.send_document` — the one request that is not JSON (2026-12-12, `/diff` to the chat): a
+    multipart body whose file part carries the name and the bytes as sent, the chat id as a form field; a
+    non-200 is a `TelegramError` naming the method and the status, never the token-bearing URL."""
+    fake = FakeTelegram()
+    api = TelegramAPI("TOK", transport=fake.transport)
+    try:
+        mid = await api.send_document("42", "metro-diff-ab12.patch", b"diff --git a/a b/a\n-1\n+2\n", caption="the last turn's diff")
+        assert mid == fake.next_message_id
+        method, sent = fake.posts[-1]
+        assert method == "sendDocument" and sent["content_type"].startswith("multipart/form-data; boundary=")
+        body = sent["body"]
+        for part in (
+            'name="chat_id"',
+            "42",
+            'name="caption"',
+            "the last turn's diff",
+            'name="document"; filename="metro-diff-ab12.patch"',
+            "Content-Type: text/plain; charset=utf-8",
+            "diff --git a/a b/a",
+        ):
+            assert part in body, part
+        assert "TOK" not in body
+
+        async def gateway(request: object) -> object:
+            return httpx2.Response(502, text="bad gateway")
+
+        broken = TelegramAPI("123:ABC", transport=httpx2.MockTransport(gateway))
+        try:
+            await broken.send_document("42", "x.patch", b"x")
+        except TelegramError as e:
+            assert str(e) == "sendDocument: HTTP 502" and "123:ABC" not in str(e)
+        else:
+            raise AssertionError("no error")
+        await broken.close()
+    finally:
+        await api.close()

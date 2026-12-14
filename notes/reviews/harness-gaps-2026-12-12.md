@@ -149,6 +149,38 @@ that do not exist.
 **25. Under `scroll = terminal` the printed REPL draws no rows for the endpoint's own tool calls.** The window
 and the viewer do (`transcript.py:500`); `Printer.handle` has no branch.
 
+### Asked later the same night: what the list above never asked (H26–H35)
+
+The user: "other features missing in metro?" — so the ones **not** in items 1–25 (`@file`, path completion,
+history search and a session fork are items 3 and 12, and are not repeated). Each a search of `src/` and
+`docker/` that found nothing, 2026-12-12:
+
+- **The chat sees what a turn changed — built 2026-12-12, `/diff`** (the rest of this entry is as it stood):
+  `_answer_to_chat` sent the answer's text alone; from the phone a turn's edits were invisible, and the
+  workaround, `! git diff --stat`, makes a turn of it. `rewind.py` already held a tree per turn: `/diff` is
+  `git diff` of the two, to the chat as one document (`send_file`). One turn deep, as `/rewind` is — an older
+  turn's diff would need the pairs kept.
+- **A document sent to the chat** — item 4 gains a clause: the daemon fetches photos alone (`get_file`,
+  `docker/telegram/server.py:742`); a log forwarded from the phone reaches nothing.
+- **A status line of the user's own** (S). The toolbar's palette is that of the user's own
+  `~/.claude/statusline-command.sh` (`status.py:3`), but its segments are fixed; `[status]` recolours them.
+  Claude Code's `/statusline` is a command of the user's, run every second, JSON on stdin.
+- **A desktop notification** (S) when a turn ends or asks while the terminal is not frontmost: a cue is
+  sound (`sound.py`) or the chat today.
+- **Custom keybindings** (S): `[keys]` names `vi` or `emacs` alone.
+- **Structured output** (S–M): `--json-schema` for a headless run — nothing in `provider/` sends an output
+  schema. After `metro doctor` says whether the endpoint takes one.
+- **A spend cap** (S) per session, turn or day: `max_turns` and `max_agent_turns` alone.
+- **Hooks at four more moments** (S each): a question asked, a background task's end, a config change, an
+  instructions reload — `hooks.py` names none of `PreQuestion`, `TaskCompleted`, `ConfigChange`,
+  `InstructionsLoaded`.
+- **Sub-agents that write** (L, an architecture pass first): the Agent tool is read-only by design and the
+  loop runs write tools one at a time; a writer of its own needs a worktree of its own.
+- **A remote tree** (L, the same): a session whose files and shell are on another machine — `sbx` is reached
+  today by `ssh` commands from `Bash`, each a host call.
+- **A benchmark** (M, after 1): the same recorded tasks against two prompts or two efforts, counted in steps
+  and tokens. A prompt edit is judged by the next live sessions alone; the JSON mode is what makes it runnable.
+
 ## 3. The experiments, re-read on tonight's numbers
 
 - **C0 — sessions in another tree.** Still first. On 12-10, 40 of 43 real sessions ran in this checkout, and
@@ -190,6 +222,8 @@ and the viewer do (`transcript.py:500`); `Printer.handle` has no branch.
 3. 8 and 9, 14 and 13 — the MCP follow-ups and the record's blind spots: an hour or two each.
 4. 15, after its measurement.
 5. 20–22, when the token carries the workflow and a release is cut.
+6. Of the later ten (the last part of §2): 26 is built (`/diff`); 27 and 28 — an evening; 35 when a prompt edit
+   is next judged; 33 and 34 after an architecture pass.
 
 Medium and large ones get the architecture pass first (the user's rule); none is started by this file.
 
@@ -234,7 +268,17 @@ Medium and large ones get the architecture pass first (the user's rule); none is
     {"id": "H22", "title": "A stale sandbox venv says so", "tier": "project", "size": "S", "evidence": "no stamp beside the venv: a changed uv.lock is unnoticed", "touches": ["sandbox.py"]},
     {"id": "H23", "title": "The daemon's refused list names /export and /doctor", "tier": "smaller", "size": "S", "evidence": "BLOCKED_COMMANDS", "touches": ["docker/telegram/server.py"]},
     {"id": "H24", "title": "The sound cues' pty scenario", "tier": "smaller", "size": "S", "evidence": "the pty child is always silenced", "touches": ["tests/test_pty.py", "tests/pty_harness.py"]},
-    {"id": "H25", "title": "scroll = terminal: rows for the endpoint's own tool calls", "tier": "smaller", "size": "S", "evidence": "the window and the viewer draw them; Printer.handle has no branch", "touches": ["render.py"]}
+    {"id": "H25", "title": "scroll = terminal: rows for the endpoint's own tool calls", "tier": "smaller", "size": "S", "evidence": "the window and the viewer draw them; Printer.handle has no branch", "touches": ["render.py"]},
+    {"id": "H26", "status": "built 2026-12-12", "title": "The chat never sees what a turn changed", "tier": "next", "size": "S-M", "evidence": "_answer_to_chat sends the answer's text alone; no diff in telegram_ui.py or telegram_mcp.py; rewind.py holds a tree per turn", "touches": ["repl.py", "rewind.py", "telegram_api.py"]},
+    {"id": "H27", "title": "A status line of the user's own", "tier": "smaller", "size": "S", "evidence": "status.py: the toolbar's segments are fixed; [status] recolours them, no command feeds them", "touches": ["status.py", "config.py"]},
+    {"id": "H28", "title": "A desktop notification when a turn ends or asks", "tier": "smaller", "size": "S", "evidence": "no osascript or terminal-notifier in src: a cue is sound or the chat", "touches": ["sound.py", "repl.py"]},
+    {"id": "H29", "title": "Custom keybindings", "tier": "smaller", "size": "S", "evidence": "[keys] names vi or emacs alone", "touches": ["config.py", "layout.py", "repl.py"]},
+    {"id": "H30", "title": "Structured output for a headless run", "tier": "smaller", "size": "S-M", "evidence": "no output_schema or response_format in provider/", "touches": ["cli.py", "json_ui.py", "provider/"], "before": "a doctor probe of the endpoint"},
+    {"id": "H31", "title": "A spend cap: a session, a turn, a day", "tier": "smaller", "size": "S", "evidence": "max_turns and max_agent_turns alone; no cost limit in config.py", "touches": ["config.py", "loop.py"]},
+    {"id": "H32", "title": "Hooks at four more moments: a question, a task's end, a config change, a reload", "tier": "smaller", "size": "S each", "evidence": "hooks.py names none of PreQuestion, TaskCompleted, ConfigChange, InstructionsLoaded", "touches": ["hooks.py", "loop.py", "tools/tasks.py"]},
+    {"id": "H33", "title": "Sub-agents that write, in a worktree of their own", "tier": "larger", "size": "L", "evidence": "tools/agent.py: the read-only tools only; the loop runs write tools one at a time", "touches": ["tools/agent.py", "loop.py"], "before": "an architecture pass"},
+    {"id": "H34", "title": "A remote tree: the tools over ssh", "tier": "larger", "size": "L", "evidence": "ssh is in src as ~/.ssh alone; sbx is reached by ssh commands from Bash, each a host call", "touches": ["tools/", "sandbox.py", "permissions.py"], "before": "an architecture pass"},
+    {"id": "H35", "title": "A benchmark: recorded tasks against two prompts or two efforts", "tier": "larger", "size": "M", "evidence": "no bench or eval verb; a prompt edit is judged by the next live sessions", "touches": ["cli.py", "stats.py", "json_ui.py"], "after": "H1"}
   ]
 }
 ```

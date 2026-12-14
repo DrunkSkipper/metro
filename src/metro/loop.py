@@ -778,6 +778,16 @@ class AgentLoop:
             f"rewound the last turn: {len(wrote)} path{'s' if len(wrote) != 1 else ''} put back (the transcript keeps what was undone)",
         )
 
+    async def diff_last(self) -> tuple[str, list[str]]:
+        """`/diff`: the last finished turn's patch (`rewind.patch` of its pair) and the paths it names. The pair
+        is not spent: a diff reads. Empty paths — a turn that changed no file — are an empty patch."""
+        pair = self.rewind
+        if pair is None or pair.end is None:
+            return "", []
+        paths = sorted(await asyncio.to_thread(rewind.between, self.ctx.root, pair.start, pair.end))
+        text, _ = await asyncio.to_thread(rewind.patch, self.ctx.root, pair.start, pair.end)
+        return text, paths
+
     async def ask(self, text: str) -> AsyncIterator[UIEvent]:
         """A side question (`/btw`): one streamed answer under this loop's system prompt and model,
         no tools, no transcript — nothing is appended or recorded, and no turn's totals move: its

@@ -105,6 +105,7 @@ from metro.restart import RESTART_MODE_ENV as RESTART_MODE_ENV
 from metro.restart import RESTART_TG_ENV as RESTART_TG_ENV
 from metro.restart import RESTART_TG_RUN_ENV as RESTART_TG_RUN_ENV
 from metro.restart import RestartCarry
+from metro.rewind import SHOW_MAX
 from metro.sandbox import startup_note
 from metro.scroll import Scroll, WindowReader
 from metro.session import NullSession, SessionError, find_session, format_usage, list_sessions
@@ -4193,6 +4194,73 @@ class Repl:
         await self._report(text)
         return False
 
+    async def _cmd_diff(self, args: str) -> bool:
+        """`/diff`: the last finished turn's patch — of the turn's two trees (`rewind.patch`), so what changed
+        after it is not in it and nothing is read from the worktree. In the terminal up to `SHOW_MAX` chars,
+        then the path of the whole patch kept under `.metro/scratch` (a file, for `Read` or a `git apply`).
+        To the chat — asked from there, or the mirror on — the whole patch as **one document**, never text:
+        a diff in parts is unreadable on a phone, and `**` in a hunk is Markdown's (the user, 2026-12-12:
+        "the chat never sees what a turn changed"). A daemon without `send_file` (one built before it) gets
+        the paths' row and a note, never a silence."""
+        patch, paths = await self.rt.loop.diff_last()
+        if not patch and not paths:
+            await self._report("nothing to diff: no finished turn with a snapshot")
+            return False
+        if not paths:
+            await self._report("the last turn changed no file")
+            return False
+        shown, kept = patch, ""
+        if len(patch) > SHOW_MAX:
+            stamp = self.rt.session.id[-8:] if self.rt.session.id else "turn"
+            target = self.rt.loop.ctx.root / ".metro" / "scratch" / f"diff-{stamp}.patch"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(patch, encoding="utf-8")
+            shown, kept = patch[:SHOW_MAX], f"\n… cut at {SHOW_MAX} chars — the whole patch: {target}"
+        head = (
+            f"the last turn's diff · {len(paths)} file{'s' if len(paths) != 1 else ''}: "
+            + ", ".join(paths[:12])
+            + (f", and {len(paths) - 12} more" if len(paths) > 12 else "")
+        )
+        self.printer.message(head)
+        for line in shown.splitlines():
+            self.printer.message(line)
+        if kept:
+            self.printer.note(kept.strip())
+        if self._reply_goes_to_chat()[0]:
+            await self._diff_to_chat(patch, paths, head)
+        return False
+
+    async def _diff_to_chat(self, patch: str, paths: list[str], head: str) -> None:
+        """The patch as one document; its row (the head) under it as the caption. A daemon without the tool, or
+        a send that fails, is said — never fatal, the terminal has the diff."""
+        from metro.rewind import PATCH_MAX
+
+        mcp = self.rt.mcp
+        if mcp is None:
+            self.printer.note("telegram: no connection to the daemon — the diff is the terminal's")
+            return
+        if mcp.dead:
+            try:
+                await asyncio.wait_for(self.rt.reconnect_mcp(), 10)
+            except Exception as e:
+                self.printer.note(f"telegram: the daemon is not back — {type(e).__name__}: {e}")
+                return
+        if len(patch) > PATCH_MAX:
+            self.printer.note(f"telegram: the diff is {len(patch)} chars, over the {PATCH_MAX} sent as a file — the terminal's alone")
+            return
+        name = f"metro-diff-{self.rt.session.id[-8:] if self.rt.session.id else 'turn'}.patch"
+        try:
+            out = await mcp.call("telegram", "send_file", {"name": name, "text": patch, "session": self._tg_session()})
+        except Exception as e:
+            self.printer.note(f"telegram: the diff was not sent — {type(e).__name__}: {e}")
+            await self._answer_to_chat(head, None)
+            return
+        if out.is_error:
+            self.printer.note(f"telegram: the diff was not sent — {out.content.strip()}")
+            await self._answer_to_chat(head, None)
+            return
+        self.printer.note(f"telegram: the diff sent as {name}")
+
     async def _cmd_compact(self, args: str) -> bool:
         compactor = self.rt.loop.compactor
         if compactor is None:
@@ -4661,6 +4729,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "reload": Repl._cmd_reload,
     "retry": Repl._cmd_retry,
     "rewind": Repl._cmd_rewind,
+    "diff": Repl._cmd_diff,
     "sessions": Repl._cmd_sessions,
     "resume": Repl._cmd_resume,
     "compact": Repl._cmd_compact,
