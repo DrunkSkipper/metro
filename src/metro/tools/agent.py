@@ -457,6 +457,7 @@ class Agent:
             return ToolOutput(
                 body,
                 is_error=not partial,
+                markdown=partial,  # findings on it: prose for the reader
                 truncated=truncated,
                 summary=summary_of(body),
                 usage=usage,
@@ -468,6 +469,7 @@ class Agent:
         content, truncated = truncate(answer, MAX_RESULT_CHARS)
         return ToolOutput(
             content,
+            markdown=True,  # the sub-agent's report: prose for the reader, drawn as the model's own text
             truncated=truncated,
             summary=summary_of(answer),
             usage=usage,

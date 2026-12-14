@@ -323,13 +323,33 @@ def _image_rows(m: Message) -> list[StyleAndTextTuples]:
     return _marked(_plain(lines, USER), "  ", USER) if lines else []
 
 
-def _result_rows(r: ToolResultBlock, *, paths: dict[str, str], code_theme: str = "ansi_dark") -> list[StyleAndTextTuples]:
-    """A result's rows under its call: a write tool's diff whole in its box, else the summary and its
-    lines (cut at MAX_RESULT_LINES); an error's under its `✗`. A picture it carries is a line first."""
+def _result_rows(
+    r: ToolResultBlock,
+    *,
+    paths: dict[str, str],
+    code_theme: str = "ansi_dark",
+    color: str | None = None,
+    theme: Theme | None = None,
+    tool_names: frozenset[str] = frozenset(),
+) -> list[StyleAndTextTuples]:
+    """A result's rows under its call: a write tool's diff whole in its box, a tool's markdown report
+    whole as the model's own text, else the summary and its lines (cut at MAX_RESULT_LINES); an error's
+    under its `✗`. A picture it carries is a line first."""
     cls = ERROR if r.is_error else RESULT
     head = _marked(_plain([image_line(i) for i in r.images], RESULT), "⎿ ", RESULT)
     if not r.is_error and r.diff:  # the tool said so; no sniffing of its output
         return [*head, *_diff_block(r, path=paths.get(r.tool_use_id, ""), code_theme=code_theme)]
+    if r.markdown and not r.is_error:
+        # the tool said so, as with the diff: prose for the reader, drawn as the model's text and never
+        # cut — the report is the point (the user, 2026-12-12: "agent output is not rendered as markdown")
+        rows = markdown_lines(
+            r.content, color=color, code_theme=code_theme, theme=theme, tool_names=tool_names, width=shutil.get_terminal_size().columns - 3
+        )
+        while rows and not fragment_list_to_text(rows[0]).strip():
+            rows.pop(0)
+        while rows and not fragment_list_to_text(rows[-1]).strip():
+            rows.pop()
+        return [*head, *_marked(rows, "⎿ ", RESULT)]
     lines = r.content.strip("\n").split("\n") if r.content.strip() else ["(no output)"]
     out = _marked(_plain(lines[:MAX_RESULT_LINES], cls), "✗ " if r.is_error else "⎿ ", cls)
     if len(lines) > MAX_RESULT_LINES:
@@ -495,7 +515,7 @@ def render_transcript_lines(
                 # reads under its own Update, never under the Bash call that followed it
                 res = blocks.get(b.id)
                 if res is not None:
-                    out += _result_rows(res, paths=paths, code_theme=code_theme)
+                    out += _result_rows(res, paths=paths, code_theme=code_theme, color=color, theme=theme, tool_names=names)
                     out.append([("", "")])  # the pair stands alone; the next call starts clean
             elif isinstance(b, RawBlock) and not fold and b.type in ("mcp_tool_use", "server_tool_use"):
                 # the endpoint's own call, its result beside it in the same message: the rows of a call

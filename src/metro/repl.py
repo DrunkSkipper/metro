@@ -163,6 +163,7 @@ from metro.widgets import (
     answer_height,
     effort_slider,
     question_box,
+    queue_menu,
 )
 from metro.worktree import (
     Worktree,
@@ -329,6 +330,18 @@ class Popups:
         self.current, self.index = "agents", index
 
     @property
+    def queue(self) -> int | None:
+        return self.index if self.current == "queue" else None
+
+    @queue.setter
+    def queue(self, index: int | None) -> None:
+        if index is None:
+            if self.current == "queue":
+                self.current = None
+            return
+        self.current, self.index = "queue", index
+
+    @property
     def btw(self) -> bool:
         return self.current == "btw"
 
@@ -490,6 +503,7 @@ class Repl:
         self.exiting = False
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
         self._tasks: set[asyncio.Task] = set()
+        self._schedules_task: asyncio.Task[None] | None = None  # the session's tick over the schedules, one a session
         self._draft = ""  # typed text kept across the Ctrl-O detour
         self.popups = Popups()  # the effort slider, the sub-agents menu and the /btw answer box, one at a time
         self.btw_answer: list[StyleAndTextTuples] = []  # the /btw box's rows (markdown fragments), empty = nothing to show
@@ -530,7 +544,7 @@ class Repl:
             rule_style=self.theme.pt_style("dim"),
             footer=self._footer,
             label=self._showmode,
-            floats=[self._effort_float(), self._agents_float(), self._btw_float()],
+            floats=[self._effort_float(), self._agents_float(), self._btw_float(), self._queue_float()],
             menu=self._completion_menu(),
             agents_bar=self._agents_bar_widget(),
             # the rows the open `/btw` box wants: the block reserves them (a float cannot leave the block)
@@ -607,6 +621,14 @@ class Repl:
     def agents_pick(self, index: int | None) -> None:
         self.popups.agents = index
 
+    @property
+    def queue_pick(self) -> int | None:
+        return self.popups.queue
+
+    @queue_pick.setter
+    def queue_pick(self, index: int | None) -> None:
+        self.popups.queue = index
+
     # -- the restart's carry: the names the class and the tests read, over the one object (`metro.restart`) --
 
     @property
@@ -659,6 +681,7 @@ class Repl:
         kb = KeyBindings()
         slider = Condition(lambda: self.effort_pick is not None)  # the effort popup is open
         agents = Condition(lambda: self.agents_pick is not None)  # the sub-agent menu is open
+        queue = Condition(lambda: self.queue_pick is not None)  # the queue picker is open
         plain = ~slider & ~agents  # the bindings a modal popup must not let through
         emacs = Condition(lambda: self.pt.app.editing_mode == EditingMode.EMACS)
 
@@ -758,6 +781,41 @@ class Repl:
         @kb.add("c-a", filter=~slider)
         def _ctrl_a(event: Any) -> None:
             self._toggle_agents_menu()
+
+        @kb.add("j", filter=queue)
+        @kb.add("down", filter=queue)
+        def _queue_down(event: Any) -> None:
+            self._queue_move(1)
+
+        @kb.add("k", filter=queue)
+        @kb.add("up", filter=queue)
+        def _queue_up(event: Any) -> None:
+            self._queue_move(-1)
+
+        @kb.add("enter", filter=queue)
+        def _queue_enter(event: Any) -> None:
+            self._queue_edit()
+
+        @kb.add("x", filter=queue)
+        @kb.add("d", filter=queue)
+        def _queue_drop_key(event: Any) -> None:
+            self._queue_drop_picked()
+
+        @kb.add("c", filter=queue)
+        def _queue_clear_key(event: Any) -> None:
+            self._queue_clear_all()
+            self.queue_pick = None
+            self._invalidate()
+
+        @kb.add("escape", filter=queue)
+        @kb.add("c-c", filter=queue)
+        def _queue_close(event: Any) -> None:
+            self.queue_pick = None
+            self._invalidate()
+
+        @kb.add(Keys.Any, filter=queue)  # modal: nothing reaches the buffer behind the picker
+        def _swallow_queue(event: Any) -> None:
+            pass
 
         @kb.add("j", filter=agents)
         @kb.add("down", filter=agents)
@@ -1237,6 +1295,107 @@ class Repl:
         out.append((t.dim, "   ↓ or Ctrl-A manage"))
         return out
 
+    def _queue_float(self) -> Float:
+        """The queue picker (`/queue`): a menu over the input block, one row an input waiting behind the turn
+        (the user, 2026-12-12: "add a feature to edit queued prompt messages"). Its keys are bound under the
+        condition of its being open, so nothing is swallowed while it is closed."""
+        popup = queue_menu(self._queue_menu_rows, self.printer.theme.dim)
+        open_ = Condition(lambda: self.queue_pick is not None)
+        return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
+
+    def _queue_items(self) -> list[tuple[bool, int, str]]:
+        """What waits behind the turn, as `/queue` numbers it: the prompts handed to it and not yet shown to the
+        model (their place in the loop's list, and what was typed), then the inputs queued for after it."""
+        pending = self.rt.loop.pending_injections
+        return [(True, i, self._injected_raw.get(t, t)) for i, t in enumerate(pending)] + [(False, i, t) for i, t in enumerate(self.queue)]
+
+    def _queue_menu_rows(self) -> list[StyleAndTextTuples]:
+        """One row an item, each cut to the box's inner width so no row wraps or clips; the picked one in
+        reverse video."""
+        items = self._queue_items()
+        inner = shutil.get_terminal_size().columns - 4
+        pick = min(self.queue_pick or 0, len(items) - 1)
+        return (
+            [
+                [("reverse" if n == pick else self.printer.theme.fg, cut(f" {n + 1}. {text}", inner).ljust(inner))]
+                for n, (_pending, _i, text) in enumerate(items)
+            ]
+            if items
+            else []
+        )
+
+    def _queue_move(self, delta: int) -> None:
+        items = self._queue_items()
+        if self.queue_pick is None or not items:
+            return
+        self.queue_pick = max(0, min(len(items) - 1, self.queue_pick + delta))
+        self._invalidate()
+
+    def _queue_edit(self) -> None:
+        """enter: the picked item goes on the prompt line as `/queue edit <n> <its text>` — the line is the editor
+        (metro's one real text input, all its keys) — and the picker closes; saved, the command opens it again."""
+        items = self._queue_items()
+        if self.queue_pick is None or not items:
+            self.queue_pick = None
+            return
+        n = min(self.queue_pick, len(items) - 1) + 1
+        self.queue_pick = None
+        self._prefill(f"/queue edit {n} {items[n - 1][2]}")
+        self._invalidate()
+
+    def _prefill(self, text: str) -> None:
+        """A command's words on the prompt line, ready to be changed and sent — the way a restart's draft comes back."""
+        self.pt.default_buffer.insert_text(text)
+
+    def _queue_drop_picked(self) -> None:
+        items = self._queue_items()
+        if self.queue_pick is not None and items and self._queue_drop(min(self.queue_pick, len(items) - 1) + 1):
+            self.queue_pick = 0 if self._queue_items() else None
+        self._invalidate()
+
+    def _queue_set(self, number: int, text: str) -> bool:
+        """`/queue edit <n> <text>`: item n in its place with other words. False: there is no item n."""
+        items = self._queue_items()
+        if not 1 <= number <= len(items):
+            return False
+        pending, i, _old = items[number - 1]
+        if pending:
+            self._injected_raw.pop(self.rt.loop.pending_injections[i], None)
+            self.rt.loop.replace_injection(i, text)
+            self._injected_raw[text] = text
+        else:
+            self.queue[i] = text
+        self._invalidate()
+        return True
+
+    def _queue_drop(self, number: int) -> bool:
+        """`/queue drop <n>`, and the picker's x: item n taken back before the model or the drain reads it."""
+        items = self._queue_items()
+        if not 1 <= number <= len(items):
+            return False
+        pending, i, _old = items[number - 1]
+        if pending:
+            self._injected_raw.pop(self.rt.loop.pending_injections[i], None)
+            self.rt.loop.remove_injection(i)
+        else:
+            del self.queue[i]
+            self.model.queued = len(self.queue)
+        if not self._queue_items():
+            self.queue_pick = None  # the list is empty: nothing left to pick, the box goes
+        self._invalidate()
+        return True
+
+    def _queue_clear_all(self) -> int:
+        """`/queue clear`, and the picker's c: both kinds dropped — how many."""
+        dropped = len(self.queue) + len(self.rt.loop.pending_injections)
+        self.queue.clear()
+        self.rt.loop.clear_injections()
+        self._injected_raw.clear()
+        self.model.queued = 0
+        self.queue_pick = None  # the box goes with the list
+        self._invalidate()
+        return dropped
+
     def _agents_float(self) -> Float:
         """The sub-agent menu as a full-width Float over the input block's bottom rows, like the
         effort slider: as tall as its rows (the title, one per sub-agent, the key hint)."""
@@ -1295,6 +1454,7 @@ class Repl:
         stalled until the box was closed (the `/btw` sweep, A1; 2026-12-09)."""
         if self.popups.btw:
             self._close_btw()
+        self.queue_pick = None  # the picker too: over a waiting ask its swallow-all would eat the y/n
 
     def _btw_show_deferred(self) -> None:
         """The ask is answered: a side answer that ended under it is shown now."""
@@ -2105,6 +2265,7 @@ class Repl:
             self._start_inbox()
             self.viewer.schedule_warm()  # the viewer's rows, rendered before the first Ctrl-O
             self._watch_notices()  # a background task ending while the prompt is idle: its row at once
+            self._watch_schedules()  # a schedule due while this session is open: fired, its row here
             while not self.exiting:
                 if self.serialize_prompts:
                     await self._wait_idle()
@@ -2862,6 +3023,7 @@ class Repl:
                     break
                 await self._turn(text)  # a turn of its own now, already echoed
                 progress = True
+            self.queue_pick = None  # the queue is being run: a picker over it closes
             while self.queue and not self.exiting:
                 item = self.queue.popleft()
                 self.model.queued = len(self.queue)
@@ -3784,25 +3946,138 @@ class Repl:
         self.printer.message("reloaded instructions, memory index and skills (the prompt cache resets)")
         return False
 
+    def _queue_rows(self) -> list[str]:
+        """The numbered rows, as `/queue list` prints them and the chat is sent (a pending prompt with its note)."""
+        return [
+            f"{n}. {text[:60]}  ({self._injection_note()})" if pending else f"{n}. {text}"
+            for n, (pending, _i, text) in enumerate(self._queue_items(), 1)
+        ]
+
     async def _cmd_queue(self, args: str) -> bool:
+        """`/queue`: the picker over what waits behind the turn — j/k, enter to edit an item (it goes on the prompt
+        line as `/queue edit <n> <text>`; saved, the picker opens again), x to drop it, c to clear all, esc to
+        close. `edit <n> <text>` and `drop <n>` are the same without the picker, `list` the numbered rows — and
+        from the chat the bare form is the list, sent back there: a picker has no screen in a chat."""
         p = self.printer
-        if args.strip() == "clear":
-            dropped = len(self.queue) + len(self.rt.loop.pending_injections)
-            self.queue.clear()
-            self.rt.loop.clear_injections()
-            self._injected_raw.clear()
-            self.model.queued = 0
-            p.note(f"queue cleared ({dropped} dropped)")
-        else:
-            pending = self.rt.loop.pending_injections
-            for i, item in enumerate(pending, 1):
-                shown = self._injected_raw.get(item, item)
-                p.note(f"{i}. {shown[:60]}  ({self._injection_note()})")
-            for i, item in enumerate(self.queue, 1 + len(pending)):
-                p.message(f"{i}. {item}")
-            if not self.queue and not pending:
+        word, _, rest = args.strip().partition(" ")
+        rest = rest.strip()
+        if word == "clear":
+            p.note(f"queue cleared ({self._queue_clear_all()} dropped)")
+        elif word == "drop" and rest.isdigit():
+            p.note(f"queue: dropped item {rest}" if self._queue_drop(int(rest)) else f"queue: no item {rest} — /queue lists them")
+        elif word == "edit" and rest[:1].isdigit():
+            number, _, text = rest.partition(" ")
+            if not text.strip():
+                p.note("usage: /queue edit <n> <text>  — or /queue, and enter on the item")
+            elif self._queue_set(int(number), text.strip()):
+                p.note(f"queue: item {number} → {text.strip()[:80]}")
+                if self._queue_items():  # the list again: another one to change
+                    self.queue_pick = min(int(number) - 1, len(self._queue_items()) - 1)
+            else:
+                p.note(f"queue: no item {number} — /queue lists them")
+        elif word == "list" or (word == "" and self.turn_origin == "telegram"):
+            rows = self._queue_rows() or ["queue is empty"]
+            for row in rows:
+                p.message(row)
+            if self.turn_origin == "telegram":  # typed in the chat: no picker to see there — the list goes back
+                body = "\n".join(rows)
+                await self._answer_to_chat(
+                    f"```\n{body}\n```" if self._queue_items() else body, None
+                )  # a code block: a queued prompt may hold Markdown's own characters
+        elif word == "":
+            self.queue_pick = 0 if self._queue_items() else None  # the picker, on the first of them
+            if self.queue_pick is None:
                 p.message("queue is empty")
+            self._invalidate()
+        else:
+            p.note("usage: /queue [edit <n> <text>|drop <n>|list|clear]")
         return False
+
+    async def _cmd_schedule(self, args: str) -> bool:
+        """`/schedule`: the list. `"<cron>" <prompt>`: one added to the user's file, and the session's tick
+        started. `rm`, `on` and `off` take its number in the list or its name. The words go to whoever asked
+        (`_report`): the chat too."""
+        from metro import schedules
+
+        words = args.split()
+        try:
+            home = metro_dir()
+            entries = schedules.load(home, self.cwd, trusted=self.rt.trusted)
+            if words[:1] in (["rm"], ["on"], ["off"]):
+                key = " ".join(words[1:]).strip()
+                picked = [s for s in entries if s.name == key] or (
+                    [entries[int(key) - 1]] if key.isdigit() and 1 <= int(key) <= len(entries) else []
+                )
+                if not picked:
+                    await self._report(f"schedule: no entry {key!r}" + (" — /schedule lists them" if entries else ""))
+                    return False
+                for s in picked:
+                    if words[0] == "rm":
+                        schedules.remove(s)
+                    else:
+                        s.enabled = words[0] == "on"
+                        schedules.save(s)
+                await self._report(
+                    "; ".join(f"schedule {s.name}: {words[0] if words[0] == 'rm' else ('on' if s.enabled else 'off')}" for s in picked)
+                )
+            elif args.strip():
+                cron, prompt = schedules.parse_add(args)
+                base = schedules.slug(prompt)
+                name, n = base, 2
+                while any(s.name == name for s in entries):
+                    name, n = f"{base}-{n}", n + 1
+                mode = self.cfg.permission_mode if self.cfg.permission_mode in ("auto", "yolo") else "auto"
+                added = schedules.Schedule(
+                    name, cron, prompt, str(self.cwd), mode, created=schedules.stamp(), path=home / schedules.FILENAME
+                )
+                schedules.save(added)
+                self._watch_schedules()
+                nxt = added.next()
+                when = f"{nxt:%a %d %b %H:%M}" if nxt is not None else "never"
+                await self._report(f"schedule {name}: {cron} · next {when} · in {self.cwd} · {mode}")
+            else:
+                rows = schedules.listing(entries)
+                self._watch_schedules()  # a file edited by hand: looked at from now on
+                for row in rows or ['no schedules — /schedule "<cron>" <prompt> adds one (minute hour day month weekday)']:
+                    await self._report(row)
+        except ValueError as e:
+            await self._report(f"schedule: {e}")
+        return False
+
+    def _watch_schedules(self) -> None:
+        """The session's tick over the schedules (`schedules.watch`), one task a session: started when an
+        entry exists, cancelled on the way out with the other tasks. A fire's row is a kept row here and —
+        the inbox on — the answer to the chat: a schedule is how the harness wakes the user (2026-12-12)."""
+        from metro import schedules
+
+        if self._schedules_task is not None and not self._schedules_task.done():
+            return
+        try:
+            if not any(s.enabled for s in schedules.load(metro_dir(), self.cwd, trusted=self.rt.trusted)):
+                return
+        except ValueError as e:
+            self.printer.note(f"schedules: {e}")
+            return
+        task = asyncio.create_task(
+            schedules.watch(
+                metro_dir(),
+                self.cwd,
+                trusted=self.rt.trusted,
+                on_fire=self._schedule_fired,
+                on_error=self.printer.note,
+            )
+        )
+        self._schedules_task = task
+        self._tasks.add(task)
+        task.add_done_callback(self._tasks.discard)
+
+    async def _schedule_fired(self, row: str, answer: str, session_id: str) -> None:
+        self.printer.message(row)  # a kept row, where it happened
+        if answer:
+            self.printer.note("  " + answer.strip().splitlines()[0][:200])
+        if self.telegram is not None:
+            back = f"\n\nresume: metro --resume {session_id}" if session_id else ""
+            await self._answer_to_chat(f"{row}\n\n{answer[:1500]}{back}" if answer else row, None)
 
     async def _cmd_mcp(self, args: str) -> bool:
         mcp = self.rt.mcp
@@ -4402,6 +4677,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "hooks": Repl._cmd_hooks,
     "trust": Repl._cmd_trust,
     "untrust": Repl._cmd_untrust,
+    "schedule": Repl._cmd_schedule,
     "init": Repl._cmd_init,
 }
 _unhandled = set(COMMANDS) - set(_HANDLERS)

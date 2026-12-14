@@ -12,6 +12,7 @@ from metro.commands import shell_echo, shell_prompt
 from metro.text import display_tool_name
 from metro.theme import MONOKAI, Theme
 from metro.transcript import (
+    MAX_RESULT_LINES,
     echo_lines,
     markdown_lines,
     note_lines,
@@ -372,6 +373,28 @@ def test_a_table_is_a_grid_frame_rules_and_dividers() -> None:
     assert header["│"] == MONOKAI.dim and header[" Lever "] == header[" Saved      "] == "bold"  # bold, not dim
     cells = {fragment_list_to_text([f]): f[0] for f in by_text[grid[3]]}
     assert cells["│"] == MONOKAI.dim and cells[" A     "] == cells[" 27k tokens "] == ""  # the answer's own colour
+
+
+def test_a_tool_s_markdown_report_is_drawn_as_the_model_s_text_and_whole() -> None:
+    """A tool says its result is prose (`ToolResultBlock.markdown`, the Agent tool's report): the window and
+    the viewer draw it as the model's own text — `⎿` on its first row, the heading, the emphasis and the
+    code rendered — and whole, never cut at MAX_RESULT_LINES: the report is the point, as a diff is. The
+    user, 2026-12-12: "agent output is not rendered as markdown". A result that did not say so is its
+    lines, cut, as before."""
+    report = "## Findings\n\n**18 still missing** in `cli.py:194`.\n\n" + "\n".join(f"- item {n}" for n in range(1, 21))
+    call = Message(role=Role.ASSISTANT, content=[ToolUseBlock("a1", "Agent", {"prompt": "audit"})])
+
+    def rows(block: ToolResultBlock) -> list[str]:
+        return _texts(render_transcript_lines([call, user_message(blocks=[block])], color="truecolor", theme=MONOKAI))
+
+    drawn = rows(ToolResultBlock("a1", report, markdown=True))
+    body = [t for t in drawn[next(i for i, t in enumerate(drawn) if t.startswith("⎿ ")) :] if t.strip()]
+    assert body[0] == "⎿ Findings"  # the heading rendered: its markup is gone
+    said = " ".join(body)
+    assert "**" not in said and "`" not in said and sum("item " in t for t in body) == 20
+    assert len(body) > MAX_RESULT_LINES and "more lines" not in said  # whole
+    as_before = rows(ToolResultBlock("a1", report))
+    assert any("## Findings" in t for t in as_before) and any("more lines" in t for t in as_before)
     wrapped = _texts(
         markdown_lines(
             "| A | B |\n|---|---|\n| x | a cell long enough to wrap inside its column |\n", color="truecolor", width=44, theme=MONOKAI

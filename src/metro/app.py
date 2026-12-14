@@ -96,6 +96,9 @@ class Runtime:
     carried_tasks: list[CarriedTask] = field(default_factory=list)
     # a restart's way out alone (`aclose(reason="restart")`): the sandboxed tasks handed to the successor
 
+    def __post_init__(self) -> None:
+        self.loop.before_step = self._apply_tool_changes  # bound once both exist, as the Agent tool is (`attach_agent`)
+
     async def connect_mcp(self) -> list[str]:
         """Start the MCP servers (once) and register their tools; returns notes/warnings to show."""
         if self.mcp is None or self.mcp.connected:
@@ -105,6 +108,39 @@ class Runtime:
         return list(self.mcp_notes) + (
             [f"mcp: {len(deferred)} tool(s) deferred — LoadArguments brings their arguments"] if deferred else []
         )
+
+    async def _apply_tool_changes(self) -> list[str]:
+        """What changed while the loop was away — a server that said its tool list changed
+        (`notifications/tools/list_changed`, `MCPManager._on_message`): the list is read again and its wrappers
+        re-registered here, between two requests (`AgentLoop.before_step`), for the tool list is the head of the
+        cache. Back: a word for the model, one a server."""
+        notes: list[str] = []
+        take = getattr(self.mcp, "take_changed", None)  # a manager that cannot say what changed (a test's) says nothing
+        if take is None:
+            return notes
+        for server in take():
+            prefix = f"mcp__{server}__"
+            old = {n for n in self.loop.tools.names() if n.startswith(prefix)}
+            try:
+                tools = await self.mcp.refresh(server)
+            except Exception as e:  # a list that cannot be read now is said; the server's next word retries it
+                notes.append(f"[{server}] said its tool list changed, but it could not be read again: {e}")
+                continue
+            if tools is None:
+                continue
+            self.loop.tools.discard_prefix(prefix)
+            self._register_mcp(tools)
+            for name in self.mcp_off:  # a server switched off this session stays off over the fresh registration
+                self.loop.tools.discard_prefix(f"mcp__{name}__")
+            new = {n for n in self.loop.tools.names() if n.startswith(prefix)}
+            added, gone = sorted(new - old), sorted(old - new)
+            said = f"[{server}] its tool list changed on the server's word: {len(new)} now"
+            if added:
+                said += f" — {', '.join(added)} added"
+            if gone:
+                said += f" — {', '.join(gone)} gone"
+            notes.append(said)
+        return notes
 
     def _register_mcp(self, tools: Sequence[Tool]) -> None:
         """What a connect or a reload hands back: the servers' tool wrappers, and the resource tools with

@@ -40,6 +40,7 @@ COMMANDS = (
     "resume",
     "compact",
     "queue",
+    "schedule",
     "effort",
     "sound",
     "tg",
@@ -64,7 +65,8 @@ ARG_HINTS = {
     "mcp": " [reload|off|on <server>]",
     "save": " <name>",
     "sessions": " [all]",
-    "queue": " [clear]",
+    "queue": " [edit <n> <text>|drop <n>|list|clear]",
+    "schedule": ' ["<cron>" <prompt>|rm <n>|on|off <n>]',
     "effort": " [level]",
     "sound": " [on|off]",
     "tg": " [on|off]",
@@ -99,7 +101,11 @@ COMMAND_HELP = {
     "sessions": "recent sessions for this directory (all: every one, with its directory)",
     "resume": "resume a session (the latest by default)",
     "compact": "summarise the transcript, optionally focusing on a topic",
-    "queue": "list the prompts joining the turn and the inputs queued behind it",
+    "queue": (
+        "pick what waits behind the turn: enter edits an item, x drops it, c clears "
+        "(edit <n> <text>, drop <n>, list, clear do the same on the line)"
+    ),
+    "schedule": 'a prompt that starts itself: "<cron>" <prompt> adds one; rm, on, off take its number',
     "effort": "show or set the effort level (Ctrl-T)",
     "sound": "show the cues; on or off mutes (Ctrl-S) — kept across restarts",
     "tg": "every reply to the Telegram chat as well as here; on or off (Ctrl-G)",
@@ -125,7 +131,7 @@ def help_text() -> str:
         "prompt (/mcp lists them; in Telegram /<server>_<prompt>); Tab completes commands, skills and "
         "argument values (↑/↓ or Tab cycle the popup, Enter runs what is in the input); Enter "
         "during a turn: a prompt joins it (echoed at once, the model reads it with the next tool "
-        "results) and a command queues behind it, echoed when it runs; /queue lists both at once; "
+        "results) and a command queues behind it, echoed when it runs; /queue picks among both (enter edits one); "
         "! command runs in the shell here and now, its output in full, and the command with its "
         "output go to the model as your prompt; Ctrl-C kills it; /save <name> keeps the context "
         "here and /resume <name> goes back to it (a session id resumes that session); "

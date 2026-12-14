@@ -1115,7 +1115,7 @@ async def test_queue_command_lists_and_clears(tmp_path: Path) -> None:
     repl = ScriptedRepl(
         Config(),
         tmp_path,
-        script=["/queue", "/queue clear", "/queue"],
+        script=["/queue list", "/queue clear", "/queue"],  # `list` is the numbered rows; the bare form is the picker (test_queue.py)
         runtime=rt,
         out=out,
         history=None,
@@ -1126,7 +1126,7 @@ async def test_queue_command_lists_and_clears(tmp_path: Path) -> None:
     text = out.getvalue()
     assert "1. first prompt" in text and "2. /usage" in text
     assert "queue cleared (2 dropped)" in text and "queue is empty" in text
-    assert not repl.queue and repl.model.queued == 0
+    assert not repl.queue and repl.model.queued == 0 and repl.queue_pick is None
 
 
 async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
@@ -1147,7 +1147,9 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         # two popups float over the block, anchored to its bottom rows: the effort slider and the
         # sub-agent menu (both cover the input); the completion list is a row of the block above
         # the input instead
-        assert isinstance(block, FloatContainer) and len(block.floats) == 3  # the effort slider, the sub-agents menu, the /btw box
+        assert (
+            isinstance(block, FloatContainer) and len(block.floats) == 4
+        )  # the effort slider, the sub-agents menu, the /btw box, the queue picker
         assert all(f.bottom == 0 and f.left == 0 and f.right == 0 for f in block.floats)
         inner = block.content
         assert isinstance(inner, ConditionalContainer)  # hidden until the rows below are known
@@ -2167,7 +2169,8 @@ async def test_the_sub_agent_bar_shows_in_flight_agents_and_the_menu_controls_th
 
 
 async def test_queue_commands_act_at_once_mid_turn(tmp_path: Path) -> None:
-    """/queue and /queue clear are never queued behind the turn: they act on it immediately."""
+    """/queue and /queue clear are never queued behind the turn: they act on it immediately (the bare form opens
+    the picker — `test_queue.py`, `test_pty.py`; `list` is its rows as text)."""
     gate = asyncio.Event()
     slow = FakeTool("slow", block=gate)
     fake = FakeProvider([Call("slow", {"text": "x"}), Say("never")])
@@ -2184,7 +2187,7 @@ async def test_queue_commands_act_at_once_mid_turn(tmp_path: Path) -> None:
     repl = LiveRepl(
         cfg,
         tmp_path,
-        script=["one", "/queue", "/usage", "/queue", "/queue clear", "/queue"],
+        script=["one", "/queue", "/usage", "/queue list", "/queue clear", "/queue"],
         runtime=rt,
         out=out,
         history=None,
@@ -2980,7 +2983,7 @@ async def test_a_prompt_typed_during_a_turn_joins_it(tmp_path: Path) -> None:
     """A plain prompt typed while a tool runs is echoed at once with "(joins the running turn)"
     and handed to the loop: the model reads it with the tool's result, no turn is queued, and
     the drain finds nothing to run afterwards. A slash command still waits in the queue, and
-    `/queue` lists both kinds."""
+    `/queue list` lists both kinds (the bare form is the picker: `test_queue.py`)."""
     gate = asyncio.Event()
     fake = FakeProvider([Call("slow", {"text": "x"}), Say("done with both")])
     cfg = replace(Config(), permission_mode="yolo")
@@ -3000,7 +3003,7 @@ async def test_a_prompt_typed_during_a_turn_joins_it(tmp_path: Path) -> None:
     text = out.getvalue()
     assert "> also check the tests" in text and "(joins the running turn)" in text
     assert "unknown command or skill: /nope" in text
-    queue_cmd = parse_slash("/queue")
+    queue_cmd = parse_slash("/queue list")
     assert queue_cmd is not None
     await repl._command(queue_cmd)
     assert "1. also check the tests  (joins the running turn)" in out.getvalue()

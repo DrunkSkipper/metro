@@ -22,7 +22,7 @@ Python 3.12 + uv. The code uses PEP 695 generics (`def f[T]`), which macOS syste
 
 ```
 make bootstrap                                  # uv sync; first the bundled skills → ~/.metro/skills (`make skills`)
-metro stats [--since YYYYMMDD] [--verbose]      # turn economy over the recorded sessions (`metro.stats`, over `metro.records`)
+metro stats [--since YYYYMMDD] [--verbose]      # turn economy over the recorded sessions (`metro.stats`, over `metro.records`) — a name that is no tool is one row
 metro --worktree[=NAME]                         # the session in a git worktree of its own; /exit asks keep / merge / drop
 make test                                       # uv run python -m pytest -q  (~18 s under xdist, no network)
 make fast                                       # lint + the non-slow suite (~7 s on a Mac, 13 s in the sandbox) — the edit loop's check
@@ -47,9 +47,8 @@ Tests need no keys or network — on a Mac, in the sandbox, on a Linux host: `te
 door) and makes the player a no-op (`silent_cues`; the pty child too). **The suite's world is off
 the machine**: pytest's tmp goes to `/dev/shm` where the system tmp is the policy's scratch ground
 (Linux's `/tmp`: an `rm` under a `tmp_path` there never asks); the cues get files of their own; the
-shell is `config.SHELL` (zsh on a Mac, bash on the image). **Noexec**: a script written under pytest's tmp
-cannot be `exec`'d there — a test that must run one runs what the kernel would, the interpreter its shebang
-names and then the script's path (`test_sandbox_venv.py`).
+shell is `config.SHELL` (zsh on a Mac, bash on the image). **Noexec**: a script under pytest's tmp cannot
+be `exec`'d there — a test runs what the kernel would: its shebang's interpreter, then the script.
 
 ## Test harness (`tests/conftest.py`)
 
@@ -273,7 +272,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   at Z.ai's prices, so it is off (the user's choice). A token saving is priced, not counted.
 - **Sessions** are append-only JSONL under `$METRO_DIR/sessions/`: records `session_start`,
   `turn_start`, `message`, `tool_result`, `model` (`/model <id>`: what the session ended on and a resume
-  comes back on), `turn_end`, `turn_error` (every `LoopError`: the audit log says why a turn ended),
+  comes back on), `turn_end`, `turn_error` (every `LoopError`: the audit log says why a turn ended), `retry`,
   `hook_error`, `compaction`, `checkpoint`/`restore`, `session_resume`, `session_end`, `check` (a run of
   the project's check), `progress` (a published plan), `turn_kind` (what the turn was asked to be),
   `auto_verdict`, `prompt` (a recomposed system prompt — additive, as `model`), `tool_burst`,
@@ -344,7 +343,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (`Runtime.reload_mcp`): the specs re-read from the files as they are now — every server reconnected
   with its new spec (the stack is one anyio scope: a single server cannot be closed alone), the old
   `mcp__*` wrappers discarded, the tools re-registered, the trust re-seeded, what changed said by
-  name; between prompts only (a turn holds the old wrappers). **A dead transport is marked, not
+  name; between prompts only (a turn holds the old wrappers). **`tools/list_changed` is honoured between two
+  steps** (`loop.before_step` → `Runtime._apply_tool_changes`), never inside one: the tool list heads the
+  cache. **A dead transport is marked, not
   fatal**: `call` sets `dead` on `CONNECTION_CLOSED` — the client has no reconnect — and
   `connect_all()` drops the dead stack first (the close in the owner task, bounded by `DEAD_CLOSE_S`)
   and reconnects; `aclose()` on a dead manager is bounded the same way; the REPL's inbox calls
@@ -445,8 +446,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   interpreter, which the container cannot see — so the sandbox's own venv is mounted over `.venv`
   read-only (`metro sandbox warm`), and `uv sync` is a host operation: the plan's env sets
   `UV_NO_SYNC=1` and puts `src/` on the path (`PYTHONPATH`). **The venv's scripts name where it is mounted**
-  (`sandbox.rehome`: uv writes the warm container's path into every shebang, and until 2026-12-12 no Python
-  script in it started inside the sandbox), and the warm writes the project's console scripts (`entry_points`).
+  (`sandbox.rehome`: uv writes the warm container's path into every shebang), and the warm writes the
+  project's console scripts (`entry_points`).
   **Docker is in there read-only, behind a
   gate** (`docker/sandbox/relay.py`): the gate lives in the call's own container, starts as root for one
   act and drops to the user's uid for the command; **it reaps** — as PID 1 every orphan of the
@@ -462,7 +463,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `METRO_NO_SANDBOX=1` (conftest's autouse fixture, inherited by the pty child), lifted in
   `test_sandbox.py` alone.
 - `Write`/`Update` answer with a summary line and the hunks' line ranges — the hunks ride
-  `ToolOutput.summary`/`.diff` to the frontends and the record, never the wire. `Update` takes one
+  `ToolOutput.summary`/`.diff` to the frontends and the record, never the wire; **a result that says it is
+  prose** (`ToolOutput.markdown`: a sub-agent's report) is drawn as the model's text, whole. `Update` takes one
   pair or `edits: [{old_string, new_string}, …]` — all anchors located first, so one miss writes
   nothing; an identical pair is skipped and named, never a refusal; a failed anchor's error carries
   the nearest lines (`_nearest`); a file changed since its Read is refused with *what* changed
@@ -671,10 +673,16 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   collector** of a side question: the REPL's two paths and the headless client's `/oneshot` go through
   it, and no frontend writes its own loop over `ask`. The spend is the side questions' own
   (`loop.side_usage`; no record). `/oneshot <question>` is `/btw` in a REPL session.
+- **`--output-format json` is the third front-end** (`json_ui.py`): Claude Code's `stream-json` lines; with
+  `--input-format json` stdin's lines answer the asks and start turns until EOF. **`/schedule "<cron>"
+  <prompt>`** (`schedules.py`): `~/.metro/schedules.json`; an open session ticks and `metro schedule run` lets
+  the OS; a fire is a headless `--output-format json` run, **claimed in the file before it runs**.
 - Inputs during a turn: a prompt or skill *joins* the turn (`AgentLoop.inject`); a slash command
   queues (`_enqueue`, silent: the toolbar's `N queued`) and `_drain` runs it in order —
-  `_run_input(drain=…)` is the single dispatcher; `Popups` is one state (`effort`, `agents`, `btw` are
-  views over it). An MCP `/server:prompt` is a command there (under a turn it queues), and from the
+  `_run_input(drain=…)` is the single dispatcher; `Popups` is one state (`effort`, `agents`, `btw`, `queue` are
+  views over it). **`/queue` is a picker** over both kinds (`queue_pick`): enter puts the item on the prompt
+  line as `/queue edit <n> <text>`, x drops, c clears; it closes with its list and before a waiting ask;
+  from the chat it is the list. An MCP `/server:prompt` is a command there (under a turn it queues), and from the
   chat neither it nor a `/skill` is marked — what it fetches is the prompt. Both resolve **inside the
   turn task** (`Repl._resolved`): the prompt stays live for a slow fetch, Ctrl-C cancels it, and the
   resolved text goes to `_turn` directly.

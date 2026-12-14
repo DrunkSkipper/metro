@@ -334,7 +334,9 @@ async def test_a_sub_agent_killed_by_a_provider_failure_hands_back_what_it_wrote
         "Found: the trust rule lives in app.trust_of and load_server_specs.\n\n"
         "[ended early after 1 steps: ReadTimeout: read timed out — the text above is what it had found so far]"
     )
-    assert not found.is_error and found.summary.startswith("Found: the trust rule")
+    assert (
+        not found.is_error and found.markdown and found.summary.startswith("Found: the trust rule")
+    )  # findings on it: prose for the reader
     assert rt.loop.messages[-1].text == "done"  # the parent went on with what there was
     assert events[-1].usage.total_input == 450  # the call, the sub-agent's one step, `done`: 150 each
     assert rt.agents.records[0].state == "done" and rt.agents.records[0].api_turns == 2  # the request that died was made: it counts
@@ -351,7 +353,7 @@ async def test_a_sub_agent_killed_by_a_fault_is_an_error_with_its_notes_on_it(tm
     rt = _runtime(tmp_path, fake)
     await _run(rt)
     found = rt.loop.messages[2].tool_results()[0]
-    assert found.is_error
+    assert found.is_error and not found.markdown
     assert found.content == "Found: the trust rule lives in app.trust_of.\n\n[ended early after 1 steps: TypeError: boom in a tool]"
 
 
@@ -412,7 +414,8 @@ async def test_the_sub_agent_transcript_is_not_recorded(tmp_path: Path) -> None:
     records = read_records(rt.session.path)
     assert sum(1 for r in records if r["type"] == "turn_start") == 1
     assert sum(1 for r in records if r["type"] == "turn_end") == 1
-    assert "the answer" in rt.loop.messages[2].tool_results()[0].content
+    found = rt.loop.messages[2].tool_results()[0]
+    assert "the answer" in found.content and found.markdown  # the report: prose for the reader
 
 
 def test_the_tool_is_read_only_and_its_description_names_the_cap() -> None:

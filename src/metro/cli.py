@@ -10,10 +10,11 @@ import select
 import sys
 from dataclasses import replace
 from pathlib import Path
+from typing import TextIO
 
 from metro import __version__
 from metro.app import Runtime, build_runtime, expand_slash, resume_runtime
-from metro.config import EFFORT_LEVELS, PERMISSION_MODES, Config, ConfigError, cwd_trusted, load_config, repo_home
+from metro.config import EFFORT_LEVELS, PERMISSION_MODES, Config, ConfigError, load_config, repo_home
 from metro.render import Printer, make_terminal_ask, make_terminal_question
 from metro.session import SessionError, find_session
 from metro.types import TurnFacts
@@ -22,7 +23,7 @@ from metro.worktree import create as create_worktree
 from metro.worktree import linked as worktree_linked
 from metro.worktree import status as worktree_status
 
-VERBS = ("doctor", "sessions", "stats", "telegram", "mcp", "sandbox")
+VERBS = ("doctor", "sessions", "stats", "telegram", "mcp", "sandbox", "schedule")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -102,6 +103,18 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="log every provider request to ~/.metro/logs/wire.log: its shape, its time and its usage, never a body",
     )
+    p.add_argument(
+        "--output-format",
+        choices=("text", "json"),
+        default="text",
+        help="json: the turn as JSON lines on stdout, in Claude Code's stream-json shapes (a result line ends each turn)",
+    )
+    p.add_argument(
+        "--input-format",
+        choices=("text", "json"),
+        default="text",
+        help="json: stdin's JSON lines answer the asks and start further turns until EOF (needs --output-format json)",
+    )
     p.add_argument("--no-status", action="store_true", help="hide the status line")
     p.add_argument("--no-clear", action="store_true", help="REPL: do not clear the screen at start")
     p.add_argument(
@@ -162,32 +175,54 @@ def load_cfg(args: argparse.Namespace) -> Config:
     return apply_overrides(cfg, args)
 
 
-async def run_oneshot(cfg: Config, prompt: str, cwd: Path, *, runtime: Runtime | None = None) -> int:
+async def run_oneshot(
+    cfg: Config,
+    prompt: str,
+    cwd: Path,
+    *,
+    runtime: Runtime | None = None,
+    output_format: str = "text",
+    input_format: str = "text",
+    stdin: TextIO | None = None,
+) -> int:
+    """One prompt, one turn (`--output-format json`: the turn as JSON lines, `json_ui`; with `--input-format
+    json` the driver's stdin starts the turns and answers the asks — an empty prompt then waits for its
+    first line)."""
     rt = runtime or build_runtime(cfg, cwd)
-    printer = Printer(  # one-shot has no prompt line: thinking prints as grey markdown paragraphs
-        context_limit=rt.cfg.active_provider().context_limit,
-        ask=make_terminal_ask(rt.loop.permissions),
-        question=make_terminal_question(),
-        thinking="expanded",
-        code_theme=cfg.code_theme,
-        theme=cfg.theme,
-        ground=True,  # the theme's text colour and ground under every printed row
-    )
-    printer.tool_names = frozenset(rt.loop.tools.names())  # a tool named in prose wears the tool colour
     try:
         for note in await rt.connect_mcp():
             print(f"metro: {note}", file=sys.stderr)
-        printer.tool_names = frozenset(rt.loop.tools.names())  # the servers' names too: a tool named in prose wears the tool colour
-        # a `/skill` or an MCP `/server:prompt` as the prompt: resolved once the servers are up (it may ask one)
-        expanded = await expand_slash(rt, prompt)
-        if expanded is None:
-            print(f"metro: unknown command or skill: {prompt.split()[0]} — a skill, or /server:prompt", file=sys.stderr)
-            return 1
-        if expanded.error is not None:
-            print(f"metro: {expanded.error}", file=sys.stderr)
-            return 1
+        expanded = None
+        if prompt:  # with `--input-format json` the first turn may be the driver's first line
+            # a `/skill` or an MCP `/server:prompt` as the prompt: resolved once the servers are up (it may ask one)
+            expanded = await expand_slash(rt, prompt)
+            if expanded is None:
+                print(f"metro: unknown command or skill: {prompt.split()[0]} — a skill, or /server:prompt", file=sys.stderr)
+                return 1
+            if expanded.error is not None:
+                print(f"metro: {expanded.error}", file=sys.stderr)
+                return 1
         for note in await rt.session_start():
             print(f"metro: {note}", file=sys.stderr)
+        if output_format == "json":
+            from metro.json_ui import JsonFrontend  # the REPL and a text one-shot never need it
+
+            return await JsonFrontend(rt, input_json=input_format == "json", stdin=stdin).run(
+                None if expanded is None else (expanded.text, expanded.images)
+            )
+        if expanded is None:
+            print("metro: empty prompt", file=sys.stderr)
+            return 2
+        printer = Printer(  # one-shot has no prompt line: thinking prints as grey markdown paragraphs
+            context_limit=rt.cfg.active_provider().context_limit,
+            ask=make_terminal_ask(rt.loop.permissions),
+            question=make_terminal_question(),
+            thinking="expanded",
+            code_theme=cfg.code_theme,
+            theme=cfg.theme,
+            ground=True,  # the theme's text colour and ground under every printed row
+        )
+        printer.tool_names = frozenset(rt.loop.tools.names())  # metro's and the servers' names: a tool named in prose wears the tool colour
         facts = TurnFacts()
         async for ev in rt.loop.run_turn(expanded.text, images=expanded.images):
             facts.see(ev)
@@ -230,7 +265,12 @@ def main(argv: list[str] | None = None) -> int:
         print(f"metro: {e}", file=sys.stderr)
         return 2
     prompt = " ".join(args.prompt).strip()
-    if not prompt and sys.stdin.isatty():
+    if args.input_format == "json":
+        if args.output_format != "json":
+            print("metro: --input-format json needs --output-format json", file=sys.stderr)
+            return 2
+        # stdin is the driver's, read as the turn runs — never swallowed here as the prompt; empty: its first line is
+    elif not prompt and sys.stdin.isatty():
         prompt = None  # nothing typed at a terminal: the REPL
     elif not sys.stdin.isatty():  # piped stdin is the prompt, or appended to it
         extra = _piped_stdin().strip()
@@ -277,7 +317,7 @@ async def _run(cfg: Config, args: argparse.Namespace, prompt: str | None) -> int
 
         return await Repl(cfg, cwd, runtime=runtime, worktree=worktree).run()
     assert prompt is not None
-    code = await run_oneshot(cfg, prompt, cwd, runtime=runtime)
+    code = await run_oneshot(cfg, prompt, cwd, runtime=runtime, output_format=args.output_format, input_format=args.input_format)
     if worktree is not None:
         print(f"worktree kept: {worktree.branch} at {worktree.path} · {worktree_status(worktree)}")
     return code
@@ -312,6 +352,25 @@ def _verb(argv: list[str]) -> int:
             return telegram_main(rest[1:])
         print("usage: metro mcp telegram [--poll]", file=sys.stderr)
         return 2
+    if verb == "schedule":
+        from metro import schedules
+        from metro.config import cwd_trusted, load_config, metro_dir
+
+        load_config()  # the home is the config's: read before anything under it is
+        home, cwd = metro_dir(), Path.cwd().resolve()
+        try:
+            if [a for a in rest if not a.startswith("-")][:1] == ["run"]:  # a crontab or launchd line: what is due, now
+                rows = asyncio.run(schedules.tick(home, cwd, trusted=cwd_trusted(cwd)))
+                for row, _answer, _sid in rows:
+                    print(row)
+                print("nothing due" if not rows else f"{len(rows)} fired", file=sys.stderr)
+                return 0
+            for line in schedules.listing(schedules.load(home, cwd, trusted=cwd_trusted(cwd))):
+                print(line)
+            return 0
+        except ValueError as e:
+            print(f"metro: {e}", file=sys.stderr)
+            return 2
     if verb == "sandbox":
         from metro.sandbox import build, status, warm
 

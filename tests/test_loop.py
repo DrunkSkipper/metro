@@ -265,6 +265,23 @@ async def test_retry_before_any_delta(tmp_path: Path, fast_sleep: list) -> None:
     assert len(loop.provider.requests) == 2
 
 
+async def test_a_retry_leaves_a_record(tmp_path: Path, fast_sleep: list) -> None:
+    """Provider flakiness on the record (2026-12-12: `RetryScheduled` was a UI event alone — invisible to `metro
+    stats` and to a dump): a `retry` record an attempt — which, after how long, why — beside the frontends' event."""
+    from conftest import Fail
+
+    from metro.session import dump, read_records
+
+    loop = make_loop(FakeProvider([Fail(retryable("429")), Say("ok")]), tmp_path)
+    events = await collect(loop, "hi")
+    assert [e for e in events if isinstance(e, RetryScheduled)]  # the row, as before
+    records = read_records(loop.session.path)
+    retry = [r for r in records if r["type"] == "retry"]
+    assert len(retry) == 1 and retry[0]["turn"] == 1 and retry[0]["attempt"] == 1 and retry[0]["delay_s"] > 0
+    assert "429" in retry[0]["reason"]
+    assert any(line.startswith("--- turn 1 · retry 1 in ") and "429" in line for line in dump(records).splitlines())
+
+
 async def test_no_retry_after_deltas(tmp_path: Path, fast_sleep: list) -> None:
     from conftest import FailAfter
 
@@ -476,6 +493,25 @@ async def test_a_tools_summary_and_diff_reach_the_frontends_apart(tmp_path: Path
     events = await collect(loop, "hi")
     done = next(e for e in events if isinstance(e, ToolCallFinished))
     assert done.preview == "x\ny" and done.diff == ""  # a tool that declares nothing
+
+
+async def test_a_tool_s_markdown_reaches_the_result_block_and_the_record_apart_from_the_wire(tmp_path: Path) -> None:
+    """`ToolOutput.markdown` — the tool's word that its content is prose for the reader — is the result
+    block's and the record's (`for_wire=False`), never the API's; a tool that says nothing leaves no key
+    behind (an older record's shape), and a replayed record reads the same."""
+    tool = FakeTool("Agent", output="## Findings\n\n**three**", is_read_only=True, markdown=True)
+    loop = make_loop(FakeProvider([Call("Agent", {"text": "x"}), Say("done")]), tmp_path, tools=[tool])
+    await collect(loop, "hi")
+    block = loop.messages[2].tool_results()[0]
+    assert block.markdown is True
+    assert "markdown" not in block_to_dict(block)  # the API never sees it
+    assert block_to_dict(block, for_wire=False)["markdown"] is True
+    assert Message.from_dict(loop.messages[2].to_dict()).tool_results()[0] == block  # replayed
+    plain = FakeTool("Read", output="## not prose, its lines")
+    loop = make_loop(FakeProvider([Call("Read", {"text": "x"}), Say("done")]), tmp_path, tools=[plain])
+    await collect(loop, "hi")
+    block = loop.messages[2].tool_results()[0]
+    assert block.markdown is False and "markdown" not in block_to_dict(block, for_wire=False)
 
 
 async def test_a_request_sends_the_wire_and_the_transcript_keeps_everything(tmp_path: Path) -> None:

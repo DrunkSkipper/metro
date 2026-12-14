@@ -4221,3 +4221,32 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   19 ask, 4 deny in the sandbox era — the classifier still catches one in forty.
 - broke: nothing.
 - next: the order in the document's §5 — C0 first; the list is true as of `f36b251` and drifts from there.
+
+
+## 2026-12-12 (late night) — "go with 2, 3, 4, then add a feature to edit queued prompt messages"
+- did: (2) `--output-format json` and `--input-format json` (`json_ui.py`, Claude Code's `stream-json` shapes —
+  the user's pick of three); `/schedule` and `metro schedule run` (`schedules.py`: a cron, two store files, a
+  fire as a headless run claimed before it runs — the user's pick: an open session ticks and the OS can too).
+  (3) the four small ones: `tools/list_changed` between two steps, a `retry` record, `metro stats`' invented
+  rows folded, an empty call to a deferred tool refused. (4) measured and, on the user's word, not built. Then
+  the queue picker (`/queue`: j/k, enter puts the item on the prompt line as `/queue edit <n> <text>`, x, c) —
+  the user's pick over the one-line form. One design menu a medium feature, each built on its answer.
+- learned: **a listed "after its measurement" is the user's to decide on the numbers** — 3 of 298 checks; the
+  menu carried build-or-skip, and the answer was skip. **A cron's weekday is not Python's** (Sunday is 0):
+  the test caught it before a schedule could fire on the wrong day. **A picker over a live list must close
+  when the list empties** — it stayed open, invisible, swallowing keys. **A hook on the loop meets the tests'
+  fakes**: `before_step` assumed a manager that can say what changed; four tests fell — the boundary asks
+  now. **The pty dump is the evidence**: the scenario's own screen showed the picker's whole path working
+  while its last wait asked for a row that layout never draws. **`ls` and `echo` never ask** (the static
+  allow list): a test of an ask needs a command that is not on it. **A design menu costs one answer, not a
+  step**: each was asked at the end of the step that finished the previous build. **Re-read what was built as
+  its user will meet it, before the commit**: the completion popup still offered `/queue [clear]`, and a bare
+  `/queue` typed in the chat opened a picker nobody can see there — now the list, sent back as a code block.
+  **A test's clock is its own**: `tick(now=…)` stamped its claim with the wall clock, so the suite held only
+  before 09:00 — green all evening, red when the commit's turn began after it. The staged tree's check
+  (`verify_index.sh`) is what caught it; a second entry's cron would have fired on New Year's Day.
+- broke: nothing at a run; a syntax error of mine in a new module (a regex's closing quote) left the tree
+  unimportable for one step; three test runs went to file names that do not exist.
+- next: nineteen of the gaps document's twenty-five stand; a first real schedule on the record;
+  the JSON mode's first driver; the picker's numbers shift as pending items are delivered (its row says what
+  it changed).

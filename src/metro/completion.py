@@ -96,7 +96,12 @@ class SlashCompleter(Completer):
         if command == "theme":
             return [(name, "") for name in s.themes]
         if command == "queue":
-            return [("clear", "drop the queued inputs")]
+            return [
+                ("list", "the numbered rows"),
+                ("clear", "drop the queued inputs"),
+                ("edit ", "item n, then its new text"),
+                ("drop ", "item n"),
+            ]
         if command == "resume":
             return [("latest", "the newest session for this directory"), *s.sessions()]
         if command == "model":

@@ -446,6 +446,8 @@ def dump(records: list[dict[str, Any]]) -> str:
             lines.append(f"--- turn {rec.get('turn')} · auto mode {rec.get('decision')} · {rec.get('reason')}")
         elif kind == "check":  # the project's check, run: a tool's word (`ToolOutput.kind`), the loop's record
             lines.append(f"--- turn {rec.get('turn')} · check {'passed' if rec.get('ok') else 'FAILED'} · {rec.get('duration_ms')} ms")
+        elif kind == "retry":  # a provider failure retried: which attempt, after how long, why (`loop._stream`)
+            lines.append(f"--- turn {rec.get('turn')} · retry {rec.get('attempt')} in {rec.get('delay_s')}s · {rec.get('reason')}")
         elif kind == "turn_error":  # why a turn ended: the terminal's line, kept (loop._error)
             lines.append(f"--- turn {rec.get('turn')} · error · {rec.get('message')}")
         elif kind == "hook_error":

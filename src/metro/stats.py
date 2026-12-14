@@ -29,13 +29,46 @@ SHELL_READ_RE = re.compile(
     r"(?:^|[\s|;&(])(?:sed\s+-n\s+\S+\s+|(?:head|tail)\s+(?:-\S+\s+)?)([\w./-]+\.(?:py|md|toml|ts|js|go|c|cc|h|hpp|rs|sh|ya?ml))(?=[\s|;&)]|$)"
 )
 READS = ("Read", "Grep", "Glob", "List_dir", "glob", "list_dir")  # the old names too: recorded sessions carry them
+TOOLS = frozenset(
+    {
+        "Agent",
+        "Bash",
+        "ExitPlanMode",
+        "Git",
+        "Glob",
+        "Grep",
+        "List_dir",
+        "Progress",
+        "Question",
+        "Read",
+        "Skill",
+        "Update",
+        "Write",
+        "Task",
+        "LoadArguments",
+        "ListMcpResources",
+        "ReadMcpResource",
+    }
+)  # metro's own, as the records name them today — `test_stats.py` holds the set to the runtime's
+RENAMES = {
+    "bash": "Bash",
+    "read_file": "Read",
+    "update_file": "Update",
+    "edit_file": "Update",
+    "grep": "Grep",
+    "write_file": "Write",
+    "glob": "Glob",
+    "list_dir": "List_dir",
+}
+NOT_A_TOOL = "(not a tool)"
 
 
 def norm(name: str | None) -> str:
-    """Tool names across the renames (bash→Bash, read_file→Read, update_file/edit_file→Update …)."""
-    return {"bash": "Bash", "read_file": "Read", "update_file": "Update", "edit_file": "Update", "grep": "Grep", "write_file": "Write"}.get(
-        (name or "").lower(), name or "?"
-    )
+    """Tool names across the renames (bash→Bash, read_file→Read, glob→Glob, list_dir→List_dir …). A name that
+    is none of metro's and no server's is one row — `(not a tool)`: a degenerate response's leftovers
+    (`Bashashort`, `B Russia`, `Bash血的`) were dozens of rows in the calls table (2026-12-12)."""
+    name = RENAMES.get((name or "").lower(), name or "?")
+    return name if name in TOOLS or name.startswith("mcp__") else NOT_A_TOOL
 
 
 def target_of(c: Call) -> str | None:

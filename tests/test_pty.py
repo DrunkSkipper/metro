@@ -985,3 +985,34 @@ def test_down_opens_the_agents_menu_and_up_on_the_top_row_closes_it() -> None:
     assert "hold the line" in "\n".join(closed)  # the bar is still there: the sub-agent is still in flight
     done = "\n".join(rows(shots["done"]))
     assert "turn done" in done and "Ctrl-A manage" not in done and "[sub-agent cancelled by the user]" in done
+
+
+@pytest.mark.slow
+def test_queue_opens_a_picker_and_enter_puts_the_item_on_the_line() -> None:
+    """The real key path under a turn (the user, 2026-12-12: "add a feature to edit queued prompt messages",
+    and chose a picker): `/usage` typed during the call queues; `/queue` opens the picker — one row in a box
+    as wide as the terminal, the picked row in reverse video; enter puts the item on the prompt line as
+    `/queue edit 1 /usage` and the picker closes; Enter sends it, the row says what changed and the list opens
+    again; x drops the item, the box goes with the queue, and the turn ends."""
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    shots = pty_harness.run_queue_picker(80, 16)
+    queued = "\n".join(rows(shots["queued"]))
+    assert "1 queued" in queued and "> /usage" not in queued  # queued: the toolbar counts it, nothing is echoed
+    opened = rows(shots["open"])
+    frame = [i for i, r in enumerate(opened) if r[:1] and r[:1] in "╭│╰"]
+    assert len(frame) == 3 and opened[frame[0]].startswith("╭─ queue · 1 waiting")  # one item, one row
+    assert "1. /usage" in opened[frame[1]] and "enter edit" in opened[frame[2]]
+    body = shots["open"].buffer[frame[1]]
+    assert {c.reverse for i, c in body.items() if 2 <= i <= 12} == {True}  # the picked row in reverse video
+    editing = rows(shots["editing"])
+    assert not any(r[:1] and r[:1] in "╭│╰" for r in editing)  # the picker closed: the line is the editor
+    assert any(r.endswith("/queue edit 1 /usage") for r in editing)
+    reopened = "\n".join(rows(shots["reopened"]))
+    assert "queue: item 1 → /usage" in reopened and any(r.startswith("╭─ queue · 1 waiting") for r in reopened.splitlines())
+    dropped = "\n".join(rows(shots["dropped"]))
+    assert not any(r[:1] and r[:1] in "╭│╰" for r in dropped.splitlines()) and "queued" not in dropped
+    done = "\n".join(rows(shots["done"]))
+    assert "first with the addition" in done and "\n> /usage" not in done  # the turn answered; the dropped command was never dispatched

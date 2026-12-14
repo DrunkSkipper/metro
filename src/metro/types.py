@@ -78,6 +78,9 @@ class ToolResultBlock:
     images: tuple[
         ImageBlock, ...
     ] = ()  # pictures the model can see with the text (`Read` of an image, an MCP result); the record names their files
+    markdown: bool = (
+        False  # the content is prose for the reader (the Agent tool's report): the frontends draw it as the model's own text, whole
+    )
 
 
 @dataclass(slots=True)
@@ -142,7 +145,9 @@ def block_to_dict(b: Block, *, for_wire: bool = True) -> dict[str, Any]:
             return {"type": "thinking", "thinking": t, "signature": s}
         case ToolUseBlock(id=i, name=n, input=inp):
             return {"type": "tool_use", "id": i, "name": n, "input": inp}
-        case ToolResultBlock(tool_use_id=tid, content=c, is_error=err, summary=s, diff=d, duration_ms=ms, truncated=cut, images=imgs):
+        case ToolResultBlock(
+            tool_use_id=tid, content=c, is_error=err, summary=s, diff=d, duration_ms=ms, truncated=cut, images=imgs, markdown=prose
+        ):
             out: dict[str, Any] = {"type": "tool_result", "tool_use_id": tid, "content": c}
             if imgs and for_wire:
                 # the endpoint's shape (probed 2026-12-08): a result's content is a list when it carries pictures
@@ -160,6 +165,8 @@ def block_to_dict(b: Block, *, for_wire: bool = True) -> dict[str, Any]:
                     out["truncated"] = True
                 if imgs:
                     out["images"] = [block_to_dict(i, for_wire=False) for i in imgs]  # a new key, as the recap's: an older record has none
+                if prose:
+                    out["markdown"] = True  # a new key, as the images': an older record has none
             return out
     return {"type": "text", "text": ""}
 
@@ -197,6 +204,7 @@ def block_from_dict(d: dict[str, Any]) -> Block:
                     for i in d.get("images") or []
                     if isinstance(i, dict)
                 ),
+                bool(d.get("markdown", False)),
             )
         case other:
             return RawBlock(other or "unknown", dict(d))
@@ -434,6 +442,7 @@ class ToolOutput:
     images: list[ImageBlock] = field(
         default_factory=list
     )  # pictures the model can see (Read of an image, an MCP result): on the result, the wire and the record
+    markdown: bool = False  # the content is prose for the reader: the frontends render it as the model's text (the Agent tool's report)
 
 
 # --- permission decisions -------------------------------------------------------

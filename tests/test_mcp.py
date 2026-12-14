@@ -567,17 +567,30 @@ async def test_a_heavy_mcp_tool_is_deferred_unasked(tmp_path: Path) -> None:
 async def test_an_empty_call_to_a_deferred_tool_is_refused_with_its_whole_schema(tmp_path: Path) -> None:
     """The net under a deferred schema (the probe, 2026-12-10: with no schema in sight the model sends `{}` again
     and again): a call that fails validation carries the tool's whole schema with its refusal and nothing runs — a
-    tool that is not deferred is refused as ever. The call that follows, with the arguments, runs."""
-    heavy, plain = FakeTool("mcp__x__heavy", is_read_only=True), FakeTool("Write", is_read_only=True)
-    heavy.deferred = True
-    fake = FakeProvider([Call("mcp__x__heavy", {}), Call("Write", {}), Call("mcp__x__heavy", {"text": "x"}), Say("done")])
-    loop = make_loop(fake, tmp_path, tools=[heavy, plain])
+    tool that is not deferred is refused as ever. A deferred tool with nothing required, called empty, is refused
+    the same way (2026-12-12: it ran on its defaults, the model never seeing a field). The call that follows, with
+    the arguments, runs."""
+    heavy, plain, loose = (
+        FakeTool("mcp__x__heavy", is_read_only=True),
+        FakeTool("Write", is_read_only=True),
+        FakeTool("mcp__x__loose", is_read_only=True),
+    )
+    heavy.deferred = loose.deferred = True
+    loose.input_schema = {"type": "object", "properties": {"text": {"type": "string"}}}  # nothing required: `{}` validates
+    fake = FakeProvider(
+        [Call("mcp__x__heavy", {}), Call("Write", {}), Call("mcp__x__loose", {}), Call("mcp__x__heavy", {"text": "x"}), Say("done")]
+    )
+    loop = make_loop(fake, tmp_path, tools=[heavy, plain, loose])
     await collect(loop, "go")
     results = [b.content for m in loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
     whole = json.dumps(heavy.input_schema, ensure_ascii=False, separators=(",", ":"))
     assert results[0] == f"invalid arguments: missing required argument(s): text — its arguments: {whole}"
     assert results[1] == "invalid arguments: missing required argument(s): text"  # nothing deferred: no schema rides
-    assert results[2] == "ok" and heavy.calls == [{"text": "x"}] and plain.calls == []
+    assert results[2] == (
+        f"mcp__x__loose was called before its arguments were loaded — LoadArguments brings them — its arguments: "
+        f"{json.dumps(loose.input_schema, ensure_ascii=False, separators=(',', ':'))}"
+    )
+    assert results[3] == "ok" and heavy.calls == [{"text": "x"}] and plain.calls == [] and loose.calls == []
 
 
 @pytest.mark.slow
@@ -620,3 +633,54 @@ async def test_defer_tools_keeps_a_heavy_tool_s_arguments_behind_loadarguments(t
             assert rt2.loop.tools.get("LoadArguments") is None and not rt2.loop.tools.deferred()
         finally:
             await rt2.aclose("test")
+
+
+async def test_a_server_s_word_that_its_tools_changed_waits_for_the_next_step(echo_manager) -> None:
+    """`notifications/tools/list_changed` (`MCPManager._on_message`): the server is named, and nothing is read
+    on the SDK's read loop — `take_changed` hands the names to the runtime, once."""
+    from mcp.types import ToolListChangedNotification
+
+    on_message = echo_manager._on_message("echo")
+    await on_message(ToolListChangedNotification())
+    await on_message(RuntimeError("a stream's fault"))  # another notification is no list's change
+    assert echo_manager.take_changed() == ["echo"] and echo_manager.take_changed() == []
+    assert await echo_manager.refresh("echo") is None  # not connected: nothing to read
+
+
+@pytest.mark.slow
+async def test_a_changed_tool_list_is_read_again_between_two_steps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A server says its tools changed: before the next request the runtime reads the list again and
+    re-registers the wrappers (`AgentLoop.before_step`, `Runtime._apply_tool_changes`) — the tool list is the
+    head of the cache, so never inside a step — and the model is told with that step's results. `/mcp off`
+    stands over the fresh list."""
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "metro"))
+    home, cwd = tmp_path / "metro", tmp_path / "proj"
+
+    def write_spec() -> None:  # pathlib in a thread: the test is async (ASYNC240)
+        home.mkdir(exist_ok=True)
+        cwd.mkdir(exist_ok=True)
+        (home / "mcp.json").write_text(json.dumps({"mcpServers": {"echo": {"command": sys.executable, "args": [str(FIXTURE)]}}}))
+
+    await asyncio.to_thread(write_spec)
+    from mcp.types import ToolListChangedNotification
+
+    fake = FakeProvider([Call("mcp__echo__echo", {"text": "x"}), Say("done"), Say("again")])
+    rt = build_runtime(replace(Config(no_hooks=True), permission_mode="yolo", mcp_full=["echo"]), cwd, provider=fake)
+    try:
+        await rt.connect_mcp()
+        before = sorted(n for n in rt.loop.tools.names() if n.startswith("mcp__echo__"))
+        await rt.mcp._on_message("echo")(ToolListChangedNotification())
+        async for _ in rt.loop.run_turn("go"):
+            pass
+        assert any("[echo] its tool list changed on the server's word" in m.text for m in rt.loop.messages)
+        assert sorted(n for n in rt.loop.tools.names() if n.startswith("mcp__echo__")) == before
+        results = [b for m in rt.loop.messages for b in m.content if isinstance(b, ToolResultBlock)]
+        assert not results[0].is_error and "x" in results[0].content  # the re-registered wrapper runs
+        assert rt.mcp.take_changed() == []  # the word was consumed
+        await rt.mcp_switch("echo", on=False)
+        await rt.mcp._on_message("echo")(ToolListChangedNotification())
+        async for _ in rt.loop.run_turn("once more"):
+            pass
+        assert not any(n.startswith("mcp__echo__") for n in rt.loop.tools.names())  # off stays off
+    finally:
+        await rt.aclose("test")

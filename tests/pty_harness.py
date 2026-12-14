@@ -1550,6 +1550,39 @@ def run_inject(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> d
     return t.shots
 
 
+def run_queue_picker(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """The queue picker over the real prompt, under a turn (the `inject` turn's sleeping call): `/usage`
+    typed during the call queues — the toolbar counts it, nothing is echoed (snapshot `queued`); `/queue`
+    opens the picker, one row in a box as wide as the terminal, the picked row in reverse video (`open`);
+    enter puts the item on the prompt line as `/queue edit 1 /usage` and the picker closes (`editing`);
+    Enter sends it as it stands, the row says what changed and the list opens again (`reopened`); x drops
+    the item, the box goes with the queue (`dropped`), and the turn ends (`done`)."""
+    t = _Pty(width, height, mode="inject")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("slow", "sleep 4", timeout=timeout, settle=0.1)  # the call line: the turn is under way
+        t.type("/usage")  # a command under a turn queues: no echo, the toolbar counts it
+        t.wait("queued", "1 queued", timeout=timeout, settle=0.1)
+        t.type("/queue")  # and /queue itself runs now: the picker opens over the block
+        t.wait("open", "queue · 1 waiting", timeout=timeout, settle=0.1)
+        t.key(b"\r")  # enter: the item on the prompt line, the picker closed
+        t.wait("editing", "/queue edit 1 /usage", timeout=timeout, settle=0.1)
+        t.key(b"\r")  # sent as it stands: item 1 → the same words; the list opens again on it
+        t.wait("reopened", "queue: item 1 → /usage", timeout=timeout, settle=0.1)
+        t.raw("x")  # the picked one dropped: the queue is empty, the box goes with it
+        t.gone("dropped", "queue ·", timeout=timeout, settle=0.1)
+        t.wait("done", "first with the addition", timeout=timeout)  # the turn's answer: the dropped command never ran
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
 def run_inject_multiline(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
     """A prompt typed with Ctrl-J during a turn, two lines of it: echoed as two rows — `> got another`,
     the second line indented under it with "(joins the running turn)" — never one row with a raw

@@ -17,7 +17,7 @@ import itertools
 import json
 import re
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
@@ -437,6 +437,9 @@ class AgentLoop:
         self._active_tools = 0
         self._on_activity = on_activity
         self._injected: list[str] = []  # prompts sent mid-turn, not yet delivered
+        # the runtime's (`Runtime._apply_tool_changes`): what changed between two requests — a server's tool
+        # list — a word to the model with that step's results, and a row
+        self.before_step: Callable[[], Awaitable[Sequence[str]]] | None = None
         self._notices: list[str] = []  # the harness's own (`notify`): a background task that ended, not yet delivered
         self.notice_event: asyncio.Event | None = None  # set when one lands: the frontends' idle prompt waits on it (never a poll)
         self.running = False  # a turn is under way (`run_turn`): what the frontend's notes say
@@ -538,6 +541,14 @@ class AgentLoop:
 
     def clear_injections(self) -> None:
         self._injected.clear()
+
+    def replace_injection(self, index: int, text: str) -> None:
+        """One prompt waiting for the next step's results, in its place with other words (`/queue edit`)."""
+        self._injected[index] = text
+
+    def remove_injection(self, index: int) -> None:
+        """One waiting prompt taken back before the model reads it (`/queue drop`)."""
+        del self._injected[index]
 
     def notify(self, text: str) -> None:
         """A notice of the harness's own — a background task that ended (`tools.tasks`). While a turn runs
@@ -854,6 +865,9 @@ class AgentLoop:
                 raise MaxTurnsReached
             assert_pairing(self.messages)
             st.api_turns = api_turn
+            if self.before_step is not None:  # between two requests, never inside one: the tool list is the head of the cache
+                for note in await self.before_step():
+                    self.notify(note)
             yield TurnStep(api_turn, self.context_used)
             async for ev in self._stream(st):
                 yield ev
@@ -1018,6 +1032,9 @@ class AgentLoop:
                         wait = min(float(retry_after), MAX_RETRY_AFTER)
                     except ValueError:
                         pass
+                self.session.append(
+                    "retry", turn=self.turn, attempt=attempt, delay_s=round(wait, 1), reason=str(err)
+                )  # provider flakiness, on the record
                 yield RetryScheduled(attempt, round(wait, 1), str(err))
                 await asyncio.sleep(wait)
             finally:
@@ -1143,6 +1160,16 @@ class AgentLoop:
                     # loader in sight the model sends `{}` again and again): the schema travels with the refusal
                     why += f" — its arguments: {json.dumps(tool.input_schema, ensure_ascii=False, separators=(',', ':'))}"
                 results[i] = ToolResultBlock(call.id, why, True)
+            elif getattr(tool, "deferred", False) and not call.input:
+                # a deferred tool called empty — and nothing required, so the call validates: its schema never
+                # reached the model (the wire carries an empty one), `{}` is a guess. Refused, the schema riding
+                # with it as a missing key's does (2026-12-12: it ran on its defaults)
+                results[i] = ToolResultBlock(
+                    call.id,
+                    f"{tool.name} was called before its arguments were loaded — LoadArguments brings them"
+                    f" — its arguments: {json.dumps(tool.input_schema, ensure_ascii=False, separators=(',', ':'))}",
+                    True,
+                )
             else:
                 run.append(i)
         for i in run:
@@ -1202,7 +1229,15 @@ class AgentLoop:
                 st.extra_cost += out.usage.cost_usd(self.prices_for(self.model))
             st.extra_api_turns += out.api_turns
             results[i] = ToolResultBlock(
-                calls[i].id, out.content, out.is_error, out.summary, out.diff, ms, out.truncated, images=tuple(out.images)
+                calls[i].id,
+                out.content,
+                out.is_error,
+                out.summary,
+                out.diff,
+                ms,
+                out.truncated,
+                images=tuple(out.images),
+                markdown=out.markdown,
             )
             d = decisions[i]
             self.session.append(

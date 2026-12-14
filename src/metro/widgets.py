@@ -154,19 +154,37 @@ def menu_box(title: str, rows: Sequence[StyleAndTextTuples], hint: str, dim: str
     return out
 
 
-def agents_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> AnyContainer:
-    """The sub-agent menu as a Window as tall as its box (one row per sub-agent in flight, the
-    picked one in reverse video): the float that carries it spans the input block, like the effort
-    slider's. No rows — the last one finished while the menu was open — is said in the box."""
+def list_menu(
+    rows: Callable[[], Sequence[StyleAndTextTuples]], title: Callable[[int], str], hint: str, empty: str, dim: str
+) -> AnyContainer:
+    """A menu as a Window as tall as its box: `rows()` is read at every render, so a list that changes under
+    the menu (a sub-agent finishing, a queued input dispatched) is drawn as it is now; the picked row is the
+    caller's to mark. No rows — the last one went while the menu was open — is said in the box (`empty`)."""
 
     def text() -> StyleAndTextTuples:
         shown = list(rows())
-        title = f"sub-agents · {len(shown)} in flight"
         if not shown:
-            return menu_box(title, [[("", "(none in flight)")]], "", dim)
-        return menu_box(title, shown, AGENTS_HINT, dim)
+            return menu_box(title(0), [[("", empty)]], "", dim)
+        return menu_box(title(len(shown)), shown, hint, dim)
 
     return Window(FormattedTextControl(text), dont_extend_height=True)
+
+
+def agents_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> AnyContainer:
+    """The sub-agent menu: one row per sub-agent in flight, the picked one in reverse video. The float
+    that carries it spans the input block, like the effort slider's."""
+
+    return list_menu(rows, lambda n: f"sub-agents · {n} in flight", AGENTS_HINT, "(none in flight)", dim)
+
+
+QUEUE_HINT = " j/k select · enter edit · x drop · c clear all · esc close "
+
+
+def queue_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> AnyContainer:
+    """The queue picker (`/queue`): one row an input waiting behind the turn — a prompt handed to it and not
+    yet shown to the model, or one queued for after it — the picked one in reverse video."""
+
+    return list_menu(rows, lambda n: f"queue · {n} waiting", QUEUE_HINT, "(nothing waiting)", dim)
 
 
 ANSWER_HINT = " j/k scroll · esc close "

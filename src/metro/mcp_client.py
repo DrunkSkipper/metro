@@ -300,6 +300,10 @@ class MCPManager:
         # a server whose transport died (the daemon restarted under a call in flight): its client
         # answers `Connection closed` forever, so the stack is reopened by the next connect_all
         self._dead: set[str] = set()
+        # a server that said its tool list changed (`notifications/tools/list_changed`, the handler on its
+        # `Client`): named here, and the runtime reads the list again between two requests — never inside the
+        # SDK's read loop, which that handler runs on
+        self._changed: set[str] = set()
         # what each connected server offers beyond its tools, listed at connect (resources with their
         # templates, prompts); and a list that failed for another reason than `Method not found`, by server
         self.resources: dict[str, list[McpResource]] = {}
@@ -445,6 +449,7 @@ class MCPManager:
                 client = await asyncio.to_thread(self._http_client, spec)
             else:
                 client = self._stdio_client(spec)
+            client.message_handler = self._on_message(spec.name)  # the server's own word that its tools changed
             await self._stack.enter_async_context(client)
             self._clients[spec.name] = client
             self.status[spec.name] = ServerStatus(spec.name, "ok", connect_ms=(time.monotonic() - t0) * 1000)
@@ -495,6 +500,34 @@ class MCPManager:
         self._clients.pop(name, None)
         if self._warn is not None:
             self._warn(f"mcp: server '{name}' failed: {_describe(e)}")
+
+    def _on_message(self, server: str) -> Callable[[Any], Awaitable[None]]:
+        """The server's notifications. Its `tools/list_changed` names it here and nothing more: the handler
+        runs on the SDK's read loop, which a `list_tools` from inside it would park (the SDK's own warning) —
+        `refresh` reads the list again, between two requests."""
+
+        async def on_message(message: Any) -> None:
+            from mcp.types import ToolListChangedNotification  # lazy: the SDK is imported where it is used
+
+            if isinstance(message, ToolListChangedNotification):
+                self._changed.add(server)
+
+        return on_message
+
+    def take_changed(self) -> list[str]:
+        """The servers that said their tools changed, the list emptied."""
+        out = sorted(self._changed)
+        self._changed.clear()
+        return out
+
+    async def refresh(self, server: str) -> list[MCPTool] | None:
+        """One server's tools, read again as `connect_all` reads them. `None`: the server is not connected."""
+        client = self._clients.get(server)
+        if client is None:
+            return None
+        listed = await self._list_all(client)
+        self.status[server].tools = len(listed)
+        return [MCPTool(self, server, t) for t in listed]
 
     @staticmethod
     async def _list_all(client: Any) -> list[Any]:

@@ -411,9 +411,11 @@ class FakeTool:
         on_run: Any = None,
         summary: str = "",
         diff: str = "",
+        markdown: bool = False,
     ) -> None:
         self.name = name
         self.block, self.on_run = block, on_run
+        self.markdown = markdown
         self.summary, self.diff = summary, diff
         self.description = f"fake {name}"
         self.input_schema = {
@@ -436,7 +438,7 @@ class FakeTool:
             await self.block.wait()
         if self.error is not None:
             raise self.error
-        return ToolOutput(self.output, summary=self.summary, diff=self.diff)
+        return ToolOutput(self.output, summary=self.summary, diff=self.diff, markdown=self.markdown)
 
 
 class ReplDriver:
@@ -484,6 +486,18 @@ class ReplDriver:
 
     def escape_question(self) -> None:
         self.repl._question_escape()
+
+    def queue_move(self, delta: int) -> None:
+        self.repl._queue_move(delta)
+
+    def queue_enter(self) -> None:
+        self.repl._queue_edit()
+
+    def queue_drop(self) -> None:
+        self.repl._queue_drop_picked()
+
+    def queue_close(self) -> None:
+        self.repl.queue_pick = None
 
     async def rebuild(self, runtime: Any) -> None:
         await self.repl._rebuild(runtime)

@@ -12,6 +12,12 @@ the one item's `file:line` before designing it, and take its number again before
 found nothing, so a feature spelled another way would be missed. Lines drift: the file is the anchor.
 **Changed in the tree:** nothing but this file.
 
+**The same night, on the user's word** ("go with 2, 3, 4, then add a feature to edit queued prompt messages"):
+built — items **1** (the JSON mode, both halves), **2** (schedules), **8**, **9**, **13** and **14**, and, not in
+this list, the queue picker (`/queue`: edit what waits behind a turn). Item **15** was measured and skipped on
+the numbers (below, and README's log: 3 of 298 checks). Nineteen of the twenty-five stand; §5's order is now
+its items 3 and 5.
+
 ## 1. What the 12-10 list became
 
 | 12-10 | Tonight |
@@ -106,6 +112,9 @@ names outside the registry.
 **15. Diagnostics on an edit.** No `lint` beside `check` (`config.project_check`, `config.py:495`): a wrong
 anchor or an unused import is the next check's finding, a whole step. 486 failed `Update` calls of 4,865. S–M,
 **after a measurement** — what a lint on the edited file would have caught in the recorded failures.
+**The same night**: measured (`notes/scratch/lint_gap.py`) — 3 of 298 checks failed on a lint finding in a
+file metro had just edited; 10 of the 16 failures were checks killed at their timeout, all before a test may
+not hang. On the numbers, and on the user's word, **not built**: the lever is a tree with long builds.
 
 **16. `Git` stops at twelve operations** (`tools/git.py:41–43`): `restore`, `revert`, `tag`, `blame`, `merge`
 and `rebase` are the shell's.
@@ -201,21 +210,21 @@ Medium and large ones get the architecture pass first (the user's rule); none is
   "measured_with": ["notes/tools/harness_gaps.py", "metro stats", "notes/tools/tool_chars.py"],
   "built_by_this_document": [],
   "items": [
-    {"id": "H1", "title": "A headless JSON mode", "tier": "next", "size": "S-M", "evidence": "run_oneshot prints through the Printer; nothing follows a turn while it runs", "touches": ["cli.py", "render.py"]},
-    {"id": "H2", "title": "Scheduled turns", "tier": "next", "size": "M", "evidence": "no schedule in COMMANDS; 45 terminal and 29 Telegram kinded turns since 12-08", "touches": ["commands.py", "cli.py", "telegram_ui.py"], "after": "H1"},
+    {"id": "H1", "status": "built 2026-12-12", "title": "A headless JSON mode", "tier": "next", "size": "S-M", "evidence": "run_oneshot prints through the Printer; nothing follows a turn while it runs", "touches": ["cli.py", "render.py"]},
+    {"id": "H2", "status": "built 2026-12-12", "title": "Scheduled turns", "tier": "next", "size": "M", "evidence": "no schedule in COMMANDS; 45 terminal and 29 Telegram kinded turns since 12-08", "touches": ["commands.py", "cli.py", "telegram_ui.py"], "after": "H1"},
     {"id": "H3", "title": "The prompt line: @file, history search, paste, # to remember", "tier": "smaller", "size": "S each", "evidence": "completion is slash-only; FileHistory wired, no search key", "touches": ["completion.py", "layout.py", "repl.py"]},
     {"id": "H4", "title": "Telegram out: a picture or a file; a voice note in", "tier": "smaller", "size": "S-M", "evidence": "text alone goes out; a photo in is built", "touches": ["telegram_api.py", "docker/telegram/server.py", "telegram_ui.py"]},
     {"id": "H5", "title": "A second provider adapter (OpenAI-compatible)", "tier": "smaller", "size": "M", "evidence": "provider/ holds one assembler; zai and anthropic share it", "touches": ["provider/"]},
     {"id": "H6", "title": "context_limit per model", "tier": "smaller", "size": "S", "evidence": "the limit is the provider's; ModelInfo has no window", "touches": ["config.py", "types.py", "repl.py"]},
     {"id": "H7", "title": "A fallback model", "tier": "smaller", "size": "S", "evidence": "six attempts, then the turn ends; nine turns lost all time", "touches": ["loop.py", "config.py"]},
-    {"id": "H8", "title": "MCP tools/list_changed", "tier": "next", "size": "S", "evidence": "tools are read at connect and at /mcp reload alone", "touches": ["mcp_client.py"]},
-    {"id": "H9", "title": "An empty call to a deferred tool with no required argument", "tier": "next", "size": "S", "evidence": "passes validation and runs on its defaults; the schema never shown", "touches": ["mcp_client.py", "tools/deferred.py"]},
+    {"id": "H8", "status": "built 2026-12-12", "title": "MCP tools/list_changed", "tier": "next", "size": "S", "evidence": "tools are read at connect and at /mcp reload alone", "touches": ["mcp_client.py"]},
+    {"id": "H9", "status": "built 2026-12-12", "title": "An empty call to a deferred tool with no required argument", "tier": "next", "size": "S", "evidence": "passes validation and runs on its defaults; the schema never shown", "touches": ["mcp_client.py", "tools/deferred.py"]},
     {"id": "H10", "title": "MCP sampling, elicitation, roots, OAuth", "tier": "smaller", "size": "S-M each", "evidence": "the client declares no capabilities; no server in use needs one", "touches": ["mcp_client.py", "config.py"]},
     {"id": "H11", "title": "Permission rules in a project; settings.json permissions", "tier": "smaller", "size": "S-M", "evidence": "a project can add deny_paths alone; allow, deny and ask live in config.toml", "touches": ["config.py", "permissions.py"], "note": "the user's to change: it shapes the guards"},
     {"id": "H12", "title": "Sessions: titles, search, fork, retention", "tier": "smaller", "size": "S each", "evidence": "first_prompt alone; 115 transcripts, 67 residue", "touches": ["session.py", "cli.py", "repl.py"]},
-    {"id": "H13", "title": "A retry leaves a record", "tier": "next", "size": "S", "evidence": "RetryScheduled is a UI event alone", "touches": ["loop.py", "session.py", "stats.py"]},
-    {"id": "H14", "title": "metro stats: invented tool names in one row; two spellings mapped", "tier": "next", "size": "S", "evidence": "dozens of rows like Bashashort tonight; glob and list_dir beside List_dir", "touches": ["stats.py"]},
-    {"id": "H15", "title": "Diagnostics on an edit", "tier": "experiment", "size": "S-M", "evidence": "no lint beside check; 486 failed Updates of 4,865", "touches": ["config.py", "tools/files.py"], "before": "a measurement on the recorded failures"},
+    {"id": "H13", "status": "built 2026-12-12", "title": "A retry leaves a record", "tier": "next", "size": "S", "evidence": "RetryScheduled is a UI event alone", "touches": ["loop.py", "session.py", "stats.py"]},
+    {"id": "H14", "status": "built 2026-12-12", "title": "metro stats: invented tool names in one row; two spellings mapped", "tier": "next", "size": "S", "evidence": "dozens of rows like Bashashort tonight; glob and list_dir beside List_dir", "touches": ["stats.py"]},
+    {"id": "H15", "status": "measured, not built", "title": "Diagnostics on an edit", "tier": "experiment", "size": "S-M", "evidence": "no lint beside check; 486 failed Updates of 4,865", "touches": ["config.py", "tools/files.py"], "before": "a measurement on the recorded failures"},
     {"id": "H16", "title": "Git: restore, revert, tag, blame, merge, rebase", "tier": "smaller", "size": "S each", "evidence": "twelve operations", "touches": ["tools/git.py"]},
     {"id": "H17", "title": "Read of a PDF", "tier": "smaller", "size": "S", "evidence": "binary, not displayed", "touches": ["tools/files.py"]},
     {"id": "H18", "title": "Skill frontmatter: allowed-tools, when_to_use, context", "tier": "smaller", "size": "S-M", "evidence": "parsed and used nowhere", "touches": ["skills.py"]},
