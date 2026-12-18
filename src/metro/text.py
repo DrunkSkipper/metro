@@ -440,17 +440,19 @@ def thinking_lines(text: str, width: int, max_rows: int) -> list[str]:
     return lines
 
 
-_HOOK_NOTE = re.compile(r"\n\nContext from a (\w+) hook, not typed by the user:\n")  # `HOOK_CONTEXT_NOTE`
+_NOTE_HEAD = re.compile(
+    r"\n\n(?:Context from a (?P<event>\w+) hook|Note from the harness), not typed by the user:\n"
+)  # `HOOK_CONTEXT_NOTE`, then `prompts.DATE_NOTE`
 
 
 def split_hook_note(text: str) -> tuple[str, list[str]]:
-    """A user message with the hooks' context under it (what the model reads — a SessionStart note
-    follows the UserPromptSubmit one in the first message after a restart): the typed words, and each
-    context as its own row — `<event> hook: <text>` — so no renderer shows the plumbing as the
-    user's prompt."""
-    parts = _HOOK_NOTE.split(text)  # the typed words, then event, context, event, context…
+    """A user message with the harness's notes under it — the hooks' context (`HOOK_CONTEXT_NOTE`; a SessionStart
+    note follows the UserPromptSubmit one in the first message after a restart), the date's (`DATE_NOTE`): the
+    typed words, and each note as its own row — `<event> hook: <text>`, a harness note's text alone — so no
+    renderer shows the plumbing as the user's prompt."""
+    parts = _NOTE_HEAD.split(text)  # the typed words, then event, context, event, context…
     notes = []
     for i in range(1, len(parts), 2):
         context = " ".join(part.strip() for part in parts[i + 1].split("\n") if part.strip())
-        notes.append(f"{parts[i]} hook: {context}")
+        notes.append(f"{parts[i]} hook: {context}" if parts[i] else context)
     return parts[0], notes

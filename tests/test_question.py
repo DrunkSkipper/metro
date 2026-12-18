@@ -90,7 +90,36 @@ def test_the_box_keeps_the_sentence_whole_wraps_each_option_and_pages_them() -> 
     sentence = [t for s, t in styled if s == "bold fg-style"]
     assert len(sentence) >= 3 and sentence[0].startswith("Which") and "  2 · option 2" in labels and labels[-1] == "0 · Type something"
     styled = question_box(with_context, 0, 0, "dim-style", width=64, fg="fg-style")
-    assert next(t for s, t in styled if s == "fg-style").startswith("Why: fact")  # the context too
+    # the context is the model's markdown: its plain words carry no style of their own — the box's text colour shows through
+    assert [t for s, t in styled if t.startswith("Why: fact")] and not any(s for s, t in styled if t.startswith("Why: fact"))
+
+
+def test_the_question_box_renders_its_context_as_markdown() -> None:
+    """The user, 2026-12-18: "text inside question box is not markdown rendered - raw symblos". The context is
+    the model's text as the transcript draws it: bold, inline code on its ground, a list's markers — never `**`
+    or a backtick on show; its blank rows left out (every row of the box counts), the one before the sentence
+    kept; the whole box one width, never past the one it was given."""
+    from metro.theme import MONOKAI
+    from metro.types import QuestionOption, QuestionSpec
+    from metro.widgets import question_box
+
+    spec = QuestionSpec("Which?", [QuestionOption("a", ""), QuestionOption("b", "")], "", "**Bold lead.** And `code`.\n\n1. one\n2. two")
+    box = question_box(spec, 0, 0, "dim-style", width=64, fg="fg-style", color="truecolor", theme=MONOKAI)
+    text = fragment_list_to_text(box)
+    assert "**" not in text and "`" not in text
+    flat = [(s, t) for s, t, *_ in box]
+    assert ("bold", "Bold lead.") in flat  # strong: bold, no colour of its own
+    assert (f"{MONOKAI.code} bg:{MONOKAI.prompt_bg}", "code") in flat  # inline code: the scheme's blue on the prompt's ground
+    assert ("bold fg-style", "Which?") in flat and ("fg-style", "0 · Type something") in flat  # the rest as before
+    rows = [r.strip(" │") for r in text.split("\n")]
+    assert rows[1 : rows.index("Which?")] == [
+        "Bold lead. And code.",
+        "1 one",
+        "2 two",
+        "",
+    ]  # no blank row inside the context, one before the sentence
+    lines = text.split("\n")
+    assert len({len(r) for r in lines}) == 1 and len(lines[0]) <= 64
 
 
 def test_the_transcript_lists_what_was_offered_under_the_call_and_the_result_under_it() -> None:

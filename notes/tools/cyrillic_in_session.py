@@ -50,7 +50,8 @@ def scan(path: Path) -> list[tuple[str, str, int]]:
 def main(argv: list[str]) -> int:
     sessions = metro_dir() / "sessions"
     sid = argv[1] if len(argv) > 1 else ""
-    path = find_session(sid, root=sessions) if sid else max(sessions.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
+    meta = find_session(sid, root=metro_dir()) if sid else None  # the root is the home: `list_sessions` adds `sessions`
+    path = meta.path if meta is not None else max(sessions.glob("*.jsonl"), key=lambda p: p.stat().st_mtime)
     found = scan(Path(path))
     print(f"{Path(path).name}: {len(found)} assistant text block(s) with Cyrillic")
     for ts, first, n in found:

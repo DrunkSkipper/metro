@@ -103,6 +103,7 @@ class Theme:
     fg: str = ""  # the text colour
     bg: str = ""  # the ground under everything metro prints; the REPL pads every row with it
     dim: str = ""  # notes, usage lines, frames — always with the dim attribute
+    result: str = ""  # a tool call's result rows; "" = the theme's text colour
     accent: str = ""  # the thinking marker, headings and links in the model's text (bold)
     tool: str = ""  # tool names (bold); "" = accent
     ok: str = ""  # a finished call's ●
@@ -135,6 +136,10 @@ class Theme:
     @property
     def dim_code(self) -> str:
         return "\x1b[2m" + fg(self.dim)
+
+    @property
+    def result_code(self) -> str:
+        return fg(self.result or self.fg)
 
     @property
     def accent_code(self) -> str:
@@ -229,6 +234,7 @@ MONOKAI = Theme(
     fg="#f8f8f2",
     bg="#272822",
     dim="#75715e",
+    result="#c2c0b7",  # the model's text a few shades darker: #f8f8f2 blended 25 % toward the page's #272822
     accent="#66d9ef",
     tool="#66d9ef",  # blue — the scheme's class names (the user, 2026-12-05; it was the function names'
     # green, the same as `ok`: a succeeded call's ● could not be told from its own name)

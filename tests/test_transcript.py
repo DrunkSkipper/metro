@@ -10,7 +10,7 @@ from prompt_toolkit.formatted_text import StyleAndTextTuples, fragment_list_to_t
 
 from metro.commands import shell_echo, shell_prompt
 from metro.text import display_tool_name
-from metro.theme import MONOKAI, Theme
+from metro.theme import MONOKAI, TERMINAL, Theme, fg
 from metro.transcript import (
     MAX_RESULT_LINES,
     echo_lines,
@@ -312,6 +312,14 @@ def test_markdown_rules_follow_the_theme() -> None:
     # the rules are the theme's roles, whichever the palette: the tool class is `tool`, h3 the accent bold
     assert viewer_style(MONOKAI)["transcript.tool"] == MONOKAI.tool and MONOKAI.markdown_styles()["markdown.h3"] == f"bold {MONOKAI.accent}"
     assert viewer_style(MONOKAI)["transcript.ok"] == MONOKAI.ok  # green for a succeeded call, as the printed REPL's ●
+    # a result's rows, a few shades darker than the model's text (the user, 2026-12-18): the class wears the role in the
+    # viewer, `result_code` in the printed REPL; a theme without one falls back to its text colour, and to none
+    assert viewer_style(MONOKAI)["transcript.result"] == MONOKAI.result == "#c2c0b7" and MONOKAI.fg != MONOKAI.result
+    no_role = replace(MONOKAI, result="")
+    assert (
+        no_role.result_code == fg(MONOKAI.fg) and no_role.result_code != TERMINAL.result_code == ""
+    )  # no role: the text colour; neither: no code
+    assert viewer_style(TERMINAL)["transcript.result"] == ""  # no role, no text colour: the terminal's own
     # `/` in the viewer (prompt_toolkit's top-level `search` / `incsearch` classes): a match is the
     # accent's ground with the theme's ink on it; under the cursor the same, reversed and bold
     searched = viewer_style(MONOKAI)
@@ -592,6 +600,21 @@ def test_a_hook_note_under_a_prompt_is_the_viewers_row() -> None:
     window = "\n".join(fragment_list_to_text(line) for line in render_transcript_lines([user_message(text)], thinking=False))
     assert "> scroll is not smooth" in window and "⚙" not in window and "Session status" not in window
     assert "not typed by the user" not in lines and "⚙" not in render_transcript([user_message("plain")])
+
+
+def test_the_date_note_is_the_viewers_row_never_the_prompt() -> None:
+    """`prompts.DATE_NOTE` rides under a prompt as a hook's context does (N2, 2026-12-18): the window shows the
+    typed words, the viewer one `⚙` row of its text — no `event hook:` prefix, it is no hook's."""
+    text = (
+        "ship it\n\nNote from the harness, not typed by the user:\n"
+        "Today is 2026-12-18. The system prompt was composed on 2026-12-12, and its `Date:` still says so: date your "
+        "work, and anything you write, by today.\n"
+    )
+    lines = render_transcript([user_message(text)])
+    assert "> ship it" in lines and lines.count("⚙") == 1 and "⚙ Today is 2026-12-18." in lines
+    assert "hook:" not in lines and "not typed by the user" not in lines
+    window = "\n".join(fragment_list_to_text(line) for line in render_transcript_lines([user_message(text)], thinking=False))
+    assert "> ship it" in window and "Today is" not in window
 
 
 def test_a_compaction_summary_is_a_note_not_a_prompt() -> None:

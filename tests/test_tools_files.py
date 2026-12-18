@@ -203,6 +203,38 @@ async def test_update_file_edits_apply_in_one_pass(ctx: ToolContext) -> None:
     assert out.is_error and "overlap" in out.content and (ctx.root / "e.txt").read_text() == "a\nb\na\n"
 
 
+async def test_a_missing_anchor_is_shown_where_it_stops_matching_the_file(ctx: ToolContext) -> None:
+    """N4 of the gap list, by its experiment (2026-12-18, `notes/tools/edit_anchor_experiment.py`): of 172 recorded
+    near-misses the anchor's first line was in the file for 106, and what differed was a later line — 43 within the
+    three an excerpt could show, a long anchor's tail in the replay; only 17 had the first line's indentation off.
+    The refusal centres its excerpt on the first line that differs and quotes the anchor's own; a first line off by
+    indentation alone says so; a misspelt first line keeps the file's closest line."""
+    text = "def f(x):\n    total = 0\n    for i in range(x):\n        total += i\n    return total\n"
+    (ctx.root / "g.txt").write_text(text)
+    await ReadFile().run({"path": "g.txt"}, ctx)
+
+    async def miss(old: str) -> str:
+        out = await UpdateFile().run({"path": "g.txt", "old_string": old, "new_string": "x"}, ctx)
+        assert out.is_error and (ctx.root / "g.txt").read_text() == text  # one miss writes nothing
+        return out.content
+
+    tail = await miss("def f(x):\n    total = 0\n    for i in range(x):\n        total = total + x\n")
+    assert tail.startswith(
+        "old_string not found in g.txt; the anchor's first 3 lines are at 1-3; its next line differs from the file's 4 "
+        "— the anchor says 'total = total + x' — copy the exact text (as Read shows it, whole lines):\n"
+        "     2\t    total = 0\n     3\t    for i in range(x):\n     4\t        total += i\n     5\t    return total\n"
+    )
+    indent = await miss("  def f(x):\n    total = 0")
+    assert indent.startswith("old_string not found in g.txt; the anchor's first line is line 1 with another indentation — copy")
+    blank = await miss("def f(x):\n\n    total = 0")
+    assert "; the anchor's first line is at 1; its next line differs from the file's 2 — the anchor's is blank — copy" in blank
+    leading = await miss("\ndef f(x):\n    total = 0")
+    assert leading.startswith(
+        "old_string not found in g.txt; the anchor's lines are at 1-2; only the 1 blank line(s) it starts with are not "
+        "the file's, drop them:\n     1\tdef f(x):\n     2\t    total = 0\n"
+    )
+
+
 async def test_update_file_skips_a_pair_that_changes_nothing(ctx: ToolContext) -> None:
     """A pair whose old_string and new_string are identical is left out and named, and the rest apply: until
     2026-12-09 it refused the whole call, and the batch retyped by hand was where an edit went missing. With

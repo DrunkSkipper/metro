@@ -95,7 +95,7 @@ def viewer_style(theme: Theme) -> dict[str, str]:
         f"transcript.{USER}": f"bold {theme.user}".rstrip(),
         f"transcript.{THINK}": theme.accent,
         f"transcript.{TOOL}": theme.tool or theme.accent,
-        f"transcript.{RESULT}": "",
+        f"transcript.{RESULT}": theme.result,
         f"transcript.{ERROR}": theme.error,
         f"transcript.{WARN}": theme.warn,
         f"transcript.{OK}": theme.ok,

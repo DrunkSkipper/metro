@@ -13,6 +13,7 @@ from metro.restart import (
     RESTART_TASKS_ENV,
     RESTART_TG_ENV,
     RESTART_TG_RUN_ENV,
+    RESTART_TG_SESSION_ENV,
     CarriedTask,
     RestartCarry,
 )
@@ -23,12 +24,18 @@ def test_the_carry_round_trips_and_pops_what_it_takes() -> None:
     environment is left clean — nothing of the predecessor's is carried twice. Until 2026-12-12 the writer
     (`Repl._restart`) and the reader (`Repl.__init__`) were two hand-kept lists 2,300 lines apart."""
     carry = RestartCarry(
-        draft="half a pro", effort="high", tg_mirror=True, mode="yolo", mcp_off=["wiki", "echo"], tg_run={"4242": 447, "99": 3}
+        draft="half a pro",
+        effort="high",
+        tg_mirror=True,
+        mode="yolo",
+        mcp_off=["wiki", "echo"],
+        tg_run={"4242": 447, "99": 3},
+        tg_session="old-key",
     )
     env = {**carry.to_env(default_mode="auto", default_effort="medium"), "KEEP": "me"}
     back = RestartCarry.from_env(env)
     assert back.restarted and (back.draft, back.effort, back.tg_mirror, back.mode) == ("half a pro", "high", True, "yolo")
-    assert back.mcp_off == ["echo", "wiki"] and back.tg_run == {"4242": 447, "99": 3}
+    assert back.mcp_off == ["echo", "wiki"] and back.tg_run == {"4242": 447, "99": 3} and back.tg_session == "old-key"
     assert env == {"KEEP": "me"}  # popped: every name of the carry is gone
 
 
@@ -43,9 +50,14 @@ def test_nothing_is_carried_that_the_successor_would_find_by_itself() -> None:
 def test_a_malformed_carry_never_stops_the_successor() -> None:
     """A message id that is not a number, a part without a colon, an empty list: dropped, never an error — the
     successor starts whatever the predecessor managed to write."""
-    env = {RESTART_TG_RUN_ENV: "4242:447,bad,9:x,:7", RESTART_MCP_ENV: ",,", RESTART_TASKS_ENV: "c1;sleep 9;4.5,junk,c2;no-number;here"}
+    env = {
+        RESTART_TG_RUN_ENV: "4242:447,bad,9:x,:7",
+        RESTART_MCP_ENV: ",,",
+        RESTART_TASKS_ENV: "c1;sleep 9;4.5,junk,c2;no-number;here",
+        RESTART_TG_SESSION_ENV: "",
+    }
     back = RestartCarry.from_env(env)
-    assert back.tg_run == {"4242": 447} and back.mcp_off == [] and not back.restarted
+    assert back.tg_run == {"4242": 447} and back.mcp_off == [] and not back.restarted and back.tg_session is None
     assert [(t.container, t.command, t.seconds) for t in back.tasks] == [("c1", "sleep 9", 4.5)]
 
 

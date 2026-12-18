@@ -1,6 +1,6 @@
 ---
 name: tg-inbox-live-state
-description: How to tell whether the REPL's Telegram inbox is really connected to the daemon (sockets on both sides — the log says nothing), why a probe must never poll with a synthetic session id, how to verify that a Telegram command reached the REPL and in what order (the session's records + the daemon log's UTC stamps), and where a swept button press routes (`sent.json`) — read before the router's TTLs
+description: How to tell whether the REPL's Telegram inbox is really connected to the daemon (sockets on both sides — the log says nothing), why a probe must never poll with a synthetic session id, how to verify that a Telegram command reached the REPL and in what order (the session's records + the daemon log's UTC stamps), and where a swept button press routes (`sent.json`) — read before the router's TTLs; and the shape of a dead chat default after a restart that followed a `/clear` (2026-12-18)
 metadata:
   type: feedback
 ---
@@ -109,3 +109,34 @@ call through the session's own client that changes nothing in the chat — `answ
 never issued (`answerCallbackQuery … query ID is invalid`): any answer proves the client. A call refused by the
 argument check proves nothing (six empty `edit_telegram` invokes did exactly that). The daemon's state dir does
 not help: `sessions.json` is the chat defaults, `offset.json` the update offset — no beat is on disk.
+
+**"its session is no longer live" ten minutes after a restart that followed a `/clear`** (2026-12-18 18:50;
+the key is carried since, `RESTART_TG_SESSION_ENV`). Not a dead heartbeat, not a rebuild: the chat's *default*
+was the predecessor's inbox key — a `/clear` leaves the inbox polling under the first session's id — and the
+successor, a new process, polled under the resumed session's; `Router.register` never displaces a default the
+TTL still counts live, so the chat's messages were routed to a key nothing polled until `Sessions.live()` aged it
+out. The signature, readable without a socket: the daemon up for hours, the message *routed* (the log's "its
+session"), the "unclaimed" line exactly `SESSION_TTL_S` (600 s) after the predecessor's `session_end` in the
+session file, and a `session_end, reason: clear` earlier in that process's life. Without the `/clear` there is no
+hole: the key is the resumed session's id and the successor refreshes the same row two seconds in. The daemon's
+log has no heartbeats — a `menu:` line is the moment a default changed (the menu refreshes on the default's beat
+alone); `docker logs -t` is UTC, as is the sandbox's `date`; a session record's `ts` and a session's id are
+local (+3).
+
+**`is not connected` once a minute, a lone `CLOSE_WAIT`, half an hour after a rebuild** (2026-12-18 19:55;
+reopened again since: `TelegramInbox._cut`, `MCPManager.is_connected`). Not the silent death and not the dead
+mark: the reopen had *failed* — it landed in the replacement daemon's start-up window, which listened three
+seconds after its container started — and `_connect_all` clears the mark whether or not the server came back. The
+loop looked for the mark alone: neither dead nor connected, never reopened. `lsof` said it in one line:
+ESTABLISHED on the busy REPL, CLOSE_WAIT alone on the idle one. The row names the state: `MCP error … Connection
+closed` is a dead transport (reopened at once); `MCP server 'telegram' is not connected` is a client that is
+gone. After a rebuild wait for `listening` in the daemon's log (≈3 s after `Started`) before expecting a client
+back — `--build` has that window by design — and say the restart at the turn's end to a REPL still on old code.
+
+**A keyboard goes out and nothing comes back — the inbox's own connection** (2026-12-18 20:30–20:50; cause of
+that night's silence not found: no row, no log line). The REPL posts with one MCP client and the inbox polls with
+another (`MCPBus`, its own manager): a keyboard in the chat proves the first and nothing about the second. The
+daemon's queue is the fact: `poll_telegram(session=<this session's key>, poll_seconds=1)` over the main client —
+what it returns was not being taken (four taps, ten minutes). A sessionless poll is no listing: it claims unclaimed
+updates. `docker logs` shows the taps arriving and never who took them. Since 20:50 the loop says a fault, an end and
+a reconnect, and `/tg` prints the inbox's key, polling or stopped, and its last poll — read that first.

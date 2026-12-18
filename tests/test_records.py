@@ -77,3 +77,17 @@ def test_the_reading_over_those_turns(recorded: Path, capsys: pytest.CaptureFixt
         and step_kind(Step([], text=300)) == "answer"
         and step_kind(Step([], text=10)) == "think-only"
     )
+
+
+async def test_a_refused_call_is_an_error_in_the_reading(tmp_path: Path) -> None:
+    """A call the loop refuses — invalid arguments, a denial — gets its error block and no `tool_result` record
+    (`loop.py`: the calls that ran are recorded as one). The reading took `is_error` from that record alone, so a
+    refused check read as a passed one to the fold that says an edit went unchecked (2026-12-18, a probe:
+    `edits unchecked: 0 of 1`). The block says it."""
+    loop = make_loop(
+        FakeProvider([Calls(("echo", {"wrong": "x"})), Say("done")]), tmp_path, tools=[FakeTool("echo")]
+    )  # `Call` here is the reading's, not the script's
+    await collect(loop, "go")
+    loop.session.close()
+    (call,) = read_turns(loop.session.path)[0].calls
+    assert call.is_error and "invalid arguments" in call.result

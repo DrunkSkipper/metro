@@ -15,6 +15,9 @@ summary): on the real turns the opening was the status opener, not the result ("
 the answer is on screen — never on the prompt's path — and the line is kept on the final assistant
 message (`Message.recap`, in the record), so the renderers read it back as they read the usage. A
 turn whose summary has not landed yet, or never will (a provider down), shows the old opening.
+
+One warning row closes the ledger of a turn whose last edit went unchecked (`UNCHECKED`,
+`unchecked_edit`): said only where the project names a check — and never a `✓` for a checked one.
 """
 
 from __future__ import annotations
@@ -22,13 +25,14 @@ from __future__ import annotations
 import asyncio
 import json
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Protocol
 
 from metro.prompts import RECAP_PROMPT
-from metro.text import display_tool_name
+from metro.text import display_tool_name, split_hook_note
+from metro.tools.bash import is_check
 from metro.types import Message, RawBlock, Role, ToolResultBlock, ToolUseBlock, is_prompt, user_message
 
 _SUMMARY_LINES = 3  # the answer's opening: this many lines, the first paragraph at most
@@ -98,6 +102,39 @@ def breakdown_line(messages: Sequence[Message]) -> str | None:
     return line + " · " + " · ".join(parts) + (" · …" if len(order) > _MAX_TOOLS else "")
 
 
+EDITS = ("Write", "Update")  # the tools whose success is a changed file — a created one carries no hunks (`diff`), so the name is read
+UNCHECKED = "⚠ last edit unchecked"
+
+
+def edit_unchecked(calls: Iterable[tuple[bool, bool]]) -> bool:
+    """Over a turn's calls in order, each `(edited, checked)`: is an edit still open at the end — did no check
+    that passed come after it? One fold for both readers, the live messages (`unchecked_edit`) and the
+    records (`stats`)."""
+    open_edit = False
+    for edited, checked in calls:
+        if edited:
+            open_edit = True
+        elif checked:
+            open_edit = False
+    return open_edit
+
+
+def unchecked_edit(messages: Sequence[Message], check: str | None) -> bool:
+    """Did the turn's last edit go unchecked — said only where the project declares a check (`check`; None:
+    nothing is claimed, whatever ran)? Read off the transcript: an edit is a write tool's result that is not
+    an error, a check a `Bash` call that is one (`tools.bash.is_check`) and did not fail. Nothing for a turn
+    that only read, and no `✓` for a checked one (the user, 2026-12-05: no checks in the ledger)."""
+
+    def flags(call: ToolUseBlock, res: ToolResultBlock | None) -> tuple[bool, bool]:
+        if res is None or res.is_error:
+            return False, False  # refused, failed or never answered: nothing changed, nothing was checked
+        if call.name in EDITS:
+            return True, False
+        return False, call.name == "Bash" and is_check(str(call.input.get("command") or ""), check)
+
+    return bool(check) and edit_unchecked(flags(call, res) for call, res in _pairs(messages))
+
+
 def summary_lines(answer: str) -> list[str]:
     """The answer's opening, as it was written: the first paragraph, up to `_SUMMARY_LINES` lines and
     `_SUMMARY_CHARS` — a lead that is one long sentence is kept whole, one that runs past the budget is
@@ -125,8 +162,8 @@ def question_line(prompt: str) -> str | None:
     sentence's cut past `_QUESTION_CHARS` (the user, 2026-12-05: "what was the question being answered
     should be included"). A `> ` quote (the Claude-to-Claude convention) and the slash of a command
     are kept as written: the row is a quote. A Telegram prompt's mark (`[from telegram]`) is not: it is
-    for the model (2026-12-06)."""
-    prompt = _MARK.sub("", prompt.strip(), count=1)
+    for the model (2026-12-06) — as is a note the harness put under the prompt (`split_hook_note`)."""
+    prompt = _MARK.sub("", split_hook_note(prompt)[0].strip(), count=1)
     first = next((ln.strip() for ln in prompt.split("\n") if ln.strip()), "")
     if not first:
         return None
@@ -248,13 +285,18 @@ def parse_kind(text: str) -> tuple[str, str] | None:
 
 
 def recap_lines(
-    messages: Sequence[Message], prompt: str = "", *, count: Callable[[Sequence[Message]], str | None] = count_line
+    messages: Sequence[Message],
+    prompt: str = "",
+    *,
+    count: Callable[[Sequence[Message]], str | None] = count_line,
+    check: str | None = None,
 ) -> list[str]:
     """A finished turn's recap rows: the question asked, the count, then the summary — the fast model's
     line when the answer carries one, else the answer's own opening (`summary_rows`). A turn that only
     talked has none; a turn whose only tools were the endpoint's own (a server-side `web_search`: a
     `RawBlock`, not a `ToolUseBlock`) has the question and the summary and no count — it did work, and
-    the answer is worth its line (2026-12-05)."""
+    the answer is worth its line (2026-12-05). `check`, the project's declared check: a turn whose last
+    edit went unchecked ends with `UNCHECKED` (`unchecked_edit`)."""
     row = count(messages)  # the plain count; the conversation window's folded turn says what the calls were
     answer = _answer_of(messages)
     asked = [q] if (q := question_line(prompt)) else []
@@ -262,31 +304,53 @@ def recap_lines(
     if row is None:
         worked = any(isinstance(b, RawBlock) for m in messages for b in m.content)
         return [*asked, *summary] if worked else []  # the endpoint's tools alone: no count
-    return [*asked, row, *summary]
+    return [*asked, row, *summary, *([UNCHECKED] if unchecked_edit(messages, check) else [])]
 
 
-def turn_recaps(messages: Sequence[Message], *, count: Callable[[Sequence[Message]], str | None] = count_line) -> dict[int, list[str]]:
+def turn_recaps(
+    messages: Sequence[Message],
+    *,
+    count: Callable[[Sequence[Message]], str | None] = count_line,
+    check: str | None = None,
+    open_: bool = False,
+) -> dict[int, list[str]]:
     """Each turn's recap by the index of its last assistant message — the usage line's key, so the
     renderers draw the two together. A turn is prompt-to-prompt (`is_prompt`, the renderers'
-    boundary); a turn that only talked has no entry."""
+    boundary); a turn that only talked has no entry.
+
+    A turn whose last edit went unchecked ends with `UNCHECKED` (`check`, the project's declared check):
+    with its other rows under its answer, or alone under the turn's last message when a cancel left no
+    answer — where the usage line is. `open_`: the last turn is still running, and its warning waits for
+    the close as the usage line does."""
     out: dict[int, list[str]] = {}
     turn: list[Message] = []
-    last_i: int | None = None
     question = ""
+    answer_i: int | None = None  # the turn's answer — an assistant message without a call: the recap's key
+    last_i: int | None = None  # …its last assistant message, a call's included: the usage line's
+
+    def close(end: int, running: bool = False) -> None:
+        nonlocal answer_i
+        rows = recap_lines(turn, question, count=count, check=None if running else check) if answer_i is not None else []
+        if answer_i is None and not running and unchecked_edit(turn, check):
+            under = last_i  # `Printer.turn_usage_lines`' key: the results message, when the turn ended on a tool step
+            if last_i is not None and end == last_i + 1 and messages[end].tool_results():
+                under = end
+            rows, answer_i = [UNCHECKED], under
+        if rows and answer_i is not None:
+            out[answer_i] = rows
+
     for i, m in enumerate(messages):
         if is_prompt(m):
             if last_i is not None:
-                lines = recap_lines(turn, question, count=count)
-                if lines:
-                    out[last_i] = lines
-            turn, last_i = [], None
+                close(i - 1)
+            turn, answer_i, last_i = [], None, None
             question = m.text  # the turn's prompt: what the recap says was asked
             continue
         turn.append(m)
-        if m.role is Role.ASSISTANT and not any(isinstance(b, ToolUseBlock) for b in m.content):
-            last_i = i  # the turn's answer, never a call: a call's message is the recap of nothing yet
+        if m.role is Role.ASSISTANT:
+            last_i = i
+            if not any(isinstance(b, ToolUseBlock) for b in m.content):
+                answer_i = i  # the turn's answer, never a call: a call's message is the recap of nothing yet
     if last_i is not None:
-        lines = recap_lines(turn, question, count=count)
-        if lines:
-            out[last_i] = lines
+        close(len(messages) - 1, open_)
     return out

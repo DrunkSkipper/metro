@@ -653,11 +653,26 @@ class Printer:
         column, the truncation note on the last — a call's preview or a direct command's whole
         output."""
         lines = list(lines)
-        mark = self._c(self.theme.error_code, "✗") if is_error else "⎿"
-        lines[-1] += self._c(self.theme.dim_code, " · truncated") if truncated else ""
-        self._line(f"  {mark} {lines[0]}")  # like the call: only the notes are dim
-        for line in lines[1:]:
-            self._line(f"    {line}" if line else "")
+        # a result a few shades darker than the model's text (the user, 2026-12-18); an error's stays the plain
+        # text under its red mark. Each line carries its own code, so the dim note after the last never nests
+        code = "" if is_error else self.theme.result_code
+
+        def paint(text: str) -> str:  # no code: the text as before — `_c("", …)` would still reset
+            return self._c(code, text) if code else text
+
+        mark = self._c(self.theme.error_code, "✗") if is_error else paint("⎿")
+
+        def paint(text: str) -> str:  # an error's row: as before, no code at all — `_c("", …)` would still reset
+            return self._c(code, text) if code else text
+
+        first = (
+            f"  {mark} {paint(lines[0])}" if lines[0] else f"  {mark}"
+        )  # an empty preview: the mark alone, a blank row after it as before
+        rows = [first, *(paint(f"    {ln}") if ln else "" for ln in lines[1:])]
+        if truncated:
+            rows[-1] += self._c(self.theme.dim_code, " · truncated")
+        for row in rows:
+            self._line(row)
 
     def _duration_row(self, duration_ms: float) -> None:
         self._line(self._c(self.theme.dim_code, f"    {duration_ms / 1000:.1f}s"))  # its own line, under
@@ -707,19 +722,20 @@ class Printer:
         close_turn()
         return out
 
-    def replay(self, messages: Sequence[Message], *, prices: Prices | None = None) -> None:
+    def replay(self, messages: Sequence[Message], *, prices: Prices | None = None, check: str | None = None) -> None:
         """A transcript loaded into a fresh screen (`metro --resume`, `/resume <id>`) drawn into the
         scrollback the way the live REPL drew it, so the terminal can scroll it: each prompt its `> `
         line, each assistant message its text as markdown and its calls as finished `●` lines
         (coloured at once — nothing to recolour, the rows may be many screens up by the end), the
         results under the calls as the `⎿` previews with their diffs and durations, the usage line
-        closing each turn — its seconds the timestamps', its cost from `prices`. Thinking is not
+        closing each turn — its seconds the timestamps', its cost from `prices` — and the recap under it
+        (`check`: a turn whose last edit went unchecked ends with its warning). Thinking is not
         printed: the REPL never prints it, Ctrl-O has it; nor is a hook's context under a prompt —
         the typed words alone, as the live REPL echoed them. A compaction's summary is a `⚙` note and
         its text, as the model reads it."""
         results = {r.tool_use_id: r for m in messages for r in m.tool_results()}
         usage = self.turn_usage_lines(messages, prices)  # each turn's line, by the index of its last message
-        recaps = turn_recaps(messages)  # …and its ledger, the same key
+        recaps = turn_recaps(messages, check=check)  # …and its ledger, the same key
         pending: list[str] = []  # a closed turn's rows: under the next prompt of the user's own
 
         def close_turn() -> None:

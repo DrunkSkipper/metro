@@ -19,6 +19,10 @@ RESTART_TG_ENV = "METRO_RESTART_TG"  # … and the Telegram mirror's state (`/tg
 RESTART_MODE_ENV = "METRO_RESTART_MODE"  # … and the permission mode picked live (Shift+Tab, /plan, /mode): the successor starts in it
 RESTART_MCP_ENV = "METRO_RESTART_MCP_OFF"  # … and the servers switched off for the session (`/mcp off`): the successor starts without them
 RESTART_TG_RUN_ENV = "METRO_RESTART_TG_RUN"  # … and, `chat:id,…`, the last Telegram message it ran per chat: what ran is not run twice
+# … and the key its inbox polled under, when that is not the session resumed (a `/clear` leaves it the first one's).
+# The daemon's default for the chat is that key, kept while it counts the session live (600 s idle): a successor
+# polling under a new one cannot displace it, and the chat's messages are swept meanwhile (2026-12-18).
+RESTART_TG_SESSION_ENV = "METRO_RESTART_TG_SESSION"
 RESTART_TASKS_ENV = "METRO_RESTART_TASKS"  # … and, `container;command;seconds,…`, the sandboxed tasks still running
 
 
@@ -72,6 +76,9 @@ class RestartCarry:
     mode: str | None = None  # … and its live permission mode
     mcp_off: list[str] = field(default_factory=list)  # … and its `/mcp off`
     tg_run: dict[str, int] = field(default_factory=dict)  # … and, per chat, the last Telegram message it ran
+    tg_session: str | None = (
+        None  # … and its inbox's routing key, when a `/clear` left it another session's than the one resumed (`RESTART_TG_SESSION_ENV`)
+    )
     tasks: list[CarriedTask] = field(default_factory=list)  # … and its sandboxed tasks still running: re-attached by the successor
 
     @classmethod
@@ -87,6 +94,7 @@ class RestartCarry:
             mode=env.pop(RESTART_MODE_ENV, None),
             mcp_off=[x for x in env.pop(RESTART_MCP_ENV, "").split(",") if x],
             tg_run=_tg_run_of(env.pop(RESTART_TG_RUN_ENV, "")),
+            tg_session=env.pop(RESTART_TG_SESSION_ENV, None) or None,
             tasks=_tasks_of(env.pop(RESTART_TASKS_ENV, "")),
         )
 
@@ -107,6 +115,8 @@ class RestartCarry:
             out[RESTART_MCP_ENV] = ",".join(sorted(self.mcp_off))
         if self.tg_run:
             out[RESTART_TG_RUN_ENV] = ",".join(f"{chat}:{mid}" for chat, mid in sorted(self.tg_run.items()))
+        if self.tg_session:
+            out[RESTART_TG_SESSION_ENV] = self.tg_session
         if self.tasks:
             from urllib.parse import quote
 

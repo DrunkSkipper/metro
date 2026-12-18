@@ -18,7 +18,10 @@ import re
 from pathlib import Path
 from typing import Any
 
-from metro.records import Call, Step, read_turns, sessions
+from metro.recap import EDITS, edit_unchecked
+from metro.records import Call, Step, declared_check, read_records, sessions
+from metro.records import turns as turns_of
+from metro.tools.bash import is_check
 
 CHECK_RE = re.compile(r"\b(make check|make test|make lint|pytest|ruff)\b")  # a check by its command, in sessions before the `check` records
 GIT_STATUS_RE = re.compile(r"\bgit (status|diff|log|show|rev-parse|branch)\b")
@@ -123,13 +126,25 @@ def summary(since: str = "", *, verbose: bool = False, root: Path | None = None)
     count = 0
     for path in sessions(since, root):
         count += 1
-        for t in read_turns(path):
+        records = read_records(path)
+        declared = declared_check(records)  # the unchecked-edit warning is said only where a check is named
+        for t in turns_of(records):  # not `turns`: that name is the report's own list
             seq = t.calls
             names = [norm(c.tool) for c in seq]
             same = collections.Counter((n, json.dumps(c.input, sort_keys=True)) for n, c in zip(names, seq, strict=True))
             reads = collections.Counter(target_of(c) for c in seq if norm(c.tool) == "Read")
             edits = collections.Counter(target_of(c) for c in seq if norm(c.tool) == "Update")
-            checks = [c for c in seq if c.is_check or (norm(c.tool) == "Bash" and CHECK_RE.search(c.input.get("command", "")))]
+            check_at = {
+                i for i, c in enumerate(seq) if c.is_check or (norm(c.tool) == "Bash" and CHECK_RE.search(c.input.get("command", "")))
+            }
+            checks = [seq[i] for i in sorted(check_at)]
+            # what the live row counts as a check (`recap.unchecked_edit`): the tool's own word, else the command as
+            # `Bash` judges it with the declared one — never the loose pattern above, which 59 recorded turns read apart
+            passed_at = {
+                i
+                for i, c in enumerate(seq)
+                if c.is_check or (norm(c.tool) == "Bash" and is_check(str(c.input.get("command") or ""), declared))
+            }
             for c in seq:
                 name = norm(c.tool)
                 tools[name] += 1
@@ -169,6 +184,11 @@ def summary(since: str = "", *, verbose: bool = False, root: Path | None = None)
                     "one_edit_steps": sum(1 for s in t.steps if len(s.calls) == 1 and norm(s.calls[0].tool) == "Update"),
                     "kinds": collections.Counter(step_kind(s) for s in t.steps),
                     "files_edited": len(edits),
+                    "edited": bool(declared) and any(norm(c.tool) in EDITS and not c.is_error for c in seq),
+                    "unchecked": bool(declared)
+                    and edit_unchecked(
+                        (norm(c.tool) in EDITS and not c.is_error, i in passed_at and not c.is_error) for i, c in enumerate(seq)
+                    ),
                     "edits_in_often_edited": sum(n for n in edits.values() if n >= 3),
                     "agents": sum(1 for c in seq if norm(c.tool) == "Agent"),
                     "thinking": sum(s.thinking for s in t.steps),
@@ -228,6 +248,10 @@ def summary(since: str = "", *, verbose: bool = False, root: Path | None = None)
     errors, agents = total("errors"), total("agents")
     lines.append(f"checks: {total('checks')} runs · {check_h:.2f}h = {check_share}% of tool time · errors {errors} · Agent {agents}")
     lines.append(f"checks per 100 steps: {100 * total('checks') / max(steps, 1):.0f}")
+    lines.append(
+        f"edits unchecked: {total('unchecked')} of {total('edited')} turns that edited ended with the last edit "
+        "unchecked — sessions that name a check; the closing row's count (`recap.UNCHECKED`)"
+    )
     by_kind: dict[tuple[str, str], list[int]] = collections.defaultdict(list)
     for t in turns:
         if t["kind"]:
@@ -250,7 +274,7 @@ def summary(since: str = "", *, verbose: bool = False, root: Path | None = None)
         counts = f"{t['steps']:3d} · {t['calls']:3d} · {t['checks']:2d} · {t['rereads']:2d} · {t['read_after_edit']:2d} · {t['errors']:2d}"
         lines.append(f"  {counts} · {t['seconds'] / 60:5.1f} · {t['prompt'][:60]}")
     if verbose:
-        lines.append("\n== every turn (steps calls checks rereads read-after-edit one-read one-edit errors agents · prompt)")
+        lines.append("\n== every turn (steps calls checks rereads read-after-edit one-read one-edit errors agents unchecked · prompt)")
         for t in turns:
             row = (
                 t["steps"],
@@ -262,6 +286,7 @@ def summary(since: str = "", *, verbose: bool = False, root: Path | None = None)
                 t["one_edit_steps"],
                 t["errors"],
                 t["agents"],
+                int(t["unchecked"]),
             )
             lines.append("  " + " ".join(f"{v:3d}" for v in row) + f" · {t['prompt'][:70]}")
     return "\n".join(lines) + "\n"

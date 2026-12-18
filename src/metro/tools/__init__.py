@@ -20,6 +20,8 @@ from typing import Any, Protocol, runtime_checkable
 from metro.types import QuestionSpec, ToolOutput, ToolSpec
 
 _LINE = re.compile(r"[^\n\r]*\S[^\n\r]*")  # a non-blank line
+_INT = re.compile(r"[+-]?\d+\Z")
+_FLOAT = re.compile(r"[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?\Z")
 
 
 def summary_of(content: str, width: int = 160) -> str:
@@ -85,10 +87,41 @@ _TYPES: dict[str, tuple[type, ...]] = {
 }
 
 
+def coerce_args(tool: Tool, args: Any) -> Any:
+    """`args` with a number or a boolean the model wrote as text (`"10"`, `"true"`) in the type its property
+    declares: a new dict when one changed, `args` itself when none did — a call's dict is its transcript block's
+    too, left as sent. 2026-12-18: an MCP server's integer `offset`/`limit` came as strings and was refused a
+    whole session long; the same evening `poll_telegram`'s `busy` came as `"true"`."""
+    if not isinstance(args, dict):
+        return args
+    props = tool.input_schema.get("properties", {})
+    fixed: dict[str, Any] | None = None
+    for key, spec in props.items():
+        value = args.get(key)
+        declared = spec.get("type") if isinstance(spec, dict) else None
+        if not isinstance(value, str) or not isinstance(declared, str):
+            continue
+        text = value.strip()
+        if declared == "boolean" and text.lower() in ("true", "false"):
+            fixed = dict(args) if fixed is None else fixed
+            fixed[key] = text.lower() == "true"
+            continue
+        number: int | float | None = None
+        if declared == "integer" and _INT.match(text):
+            number = int(text)
+        elif declared == "number":
+            number = int(text) if _INT.match(text) else float(text) if _FLOAT.match(text) else None
+        if number is not None:
+            fixed = dict(args) if fixed is None else fixed
+            fixed[key] = number
+    return args if fixed is None else fixed
+
+
 def validate_args(tool: Tool, args: Any) -> str | None:
     """Required keys + basic JSON-Schema type check on untrusted model output."""
     if not isinstance(args, dict):
         return f"tool input is not an object: {args!r}"
+    args = coerce_args(tool, args)
     props = tool.input_schema.get("properties", {})
     required = tool.input_schema.get("required", [])
     missing = [k for k in required if k not in args]

@@ -259,3 +259,56 @@ def test_the_line_survives_the_record_and_comes_back_on_a_replay(tmp_path: Path)
     assert back.recap == "What was done, and what is open."
     assert turn_recaps(replayed)[3] == ["asked: q", "1 tool call", "What was done, and what is open."]
     assert "--- recap: What was done, and what is open." in dump(records)
+
+
+def test_an_edit_no_passed_check_followed_is_one_warning_row_and_a_checked_one_is_silence() -> None:
+    """N3 of the gap list (2026-12-18): 80 of 159 recorded code-editing turns ended with the last edit
+    unchecked, and nothing said so. One `⚠` row closes such a turn's ledger — never a `✓` for a checked one
+    (the user, 2026-12-05: no checks in the ledger) — and nothing at all where the project names no check.
+    Read off the transcript, so a resumed session says it as a live one does."""
+    from metro.recap import UNCHECKED, recap_lines, turn_recaps, unchecked_edit
+
+    edit = turn((use(1, "Update", path="a.py"), "Updated a.py", False))
+    created = turn((use(1, "Write", path="new.py"), "Created new.py", False))  # no hunks: still an edit
+    refused = turn((use(1, "Update", path="a.py"), "has not been read in this session", True))
+    read = turn((use(1, "Read", path="a.py"), "contents", False))
+    passed = turn((use(2, "Bash", command="make check"), "ok", False))
+    failed = turn((use(2, "Bash", command="make check"), "[exit 1]", True))
+    check = "make check"
+    assert unchecked_edit([*edit, *passed], check) is False  # the check came after the edit…
+    assert unchecked_edit([*passed, *edit], check) is True  # …and an edit after it opens it again
+    assert unchecked_edit([*edit, *failed], check) is True  # a failed check checks nothing
+    assert unchecked_edit([*created], check) is True
+    assert unchecked_edit([*refused], check) is False and unchecked_edit([*read], check) is False
+    assert unchecked_edit([*edit], None) is False and unchecked_edit([*edit], "") is False  # no check named: nothing claimed
+    answer = Message(Role.ASSISTANT, [TextBlock("done")])
+    assert recap_lines([user_message("fix it"), *edit, answer], "fix it", check=check) == [
+        "asked: fix it",
+        "1 tool call",
+        "done",
+        UNCHECKED,
+    ]
+    assert recap_lines([user_message("fix it"), *edit, answer], "fix it") == ["asked: fix it", "1 tool call", "done"]
+    checked = [user_message("fix it"), *edit, *passed, answer]
+    assert recap_lines(checked, "fix it", check=check) == ["asked: fix it", "2 tool calls", "done"]
+    assert turn_recaps([user_message("fix it"), *edit, answer], check=check)[3][-1] == UNCHECKED
+    assert turn_recaps(checked, check=check) == {5: ["asked: fix it", "2 tool calls", "done"]}
+
+
+def test_a_turn_cancelled_on_a_tool_step_carries_its_warning_alone_under_the_results() -> None:
+    """The warning matters most for a turn that never answered — a Ctrl-C on a tool step: nothing will check
+    it now. With no answer to carry a ledger, the row goes alone under the turn's last message, where the
+    usage line is; while the turn still runs it waits for the close (`open_`), as the usage line does."""
+    from metro.recap import UNCHECKED, turn_recaps
+
+    edit = turn((use(1, "Update", path="a.py"), "Updated a.py", False))
+    check = "make check"
+    cut = [user_message("fix it"), *edit]  # cancelled after the result: no answer
+    assert turn_recaps(cut, check=check) == {2: [UNCHECKED]} and turn_recaps(cut) == {}
+    assert turn_recaps(cut, check=check, open_=True) == {}  # still running: withheld
+    assert turn_recaps([*cut, user_message("and?")], check=check) == {2: [UNCHECKED]}  # the next prompt closes it
+    answered = [*cut, Message(Role.ASSISTANT, [TextBlock("cut")])]
+    assert turn_recaps(answered, check=check) == {3: ["asked: fix it", "1 tool call", "cut", UNCHECKED]}
+    assert turn_recaps(answered, check=check, open_=True) == {
+        3: ["asked: fix it", "1 tool call", "cut"]
+    }  # the answer's rows stand; the warning waits

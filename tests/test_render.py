@@ -10,7 +10,7 @@ import pytest
 
 from metro.render import Printer
 from metro.text import ANSI
-from metro.theme import MONOKAI
+from metro.theme import MONOKAI, TERMINAL
 from metro.types import (
     HookNotice,
     LoopError,
@@ -37,6 +37,7 @@ from metro.types import (
 END = TurnFinished(StopReason.END_TURN, Usage(), 0.0, 1, False, 0)
 ACCENT, OK, ERR, DIM = MONOKAI.accent_code, MONOKAI.ok_code, MONOKAI.error_code, MONOKAI.dim_code
 TOOL = MONOKAI.tool_code  # a call's name: the theme's function colour, not the accent
+RESULT = MONOKAI.result_code  # a result's rows: the theme's text a few shades darker (2026-12-18)
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
@@ -481,8 +482,29 @@ async def test_finished_call_prints_its_duration_on_its_own_line() -> None:
     await p.handle(ToolCallStarted("1", "Bash", {}, "sleep 1"))
     await p.handle(ToolCallFinished("1", "Bash", False, "", 1234.0, True))
     assert out.getvalue().endswith(
-        f"  ⎿ {DIM} · truncated\x1b[0m\n{DIM}    1.2s\x1b[0m\n\n"  # result, time, blank
+        f"  {RESULT}⎿\x1b[0m{DIM} · truncated\x1b[0m\n{DIM}    1.2s\x1b[0m\n\n"  # result, time, blank
     )
+
+
+async def test_a_result_is_a_few_shades_darker_than_the_model_s_text() -> None:
+    """The user, 2026-12-18: "tool call results should use color a few shades darker than model response".
+    The rows wear the theme's `result` colour and its `⎿` with them; the notes stay dim; an error stays the
+    error colour, its mark included; a theme with no `result` wears its text colour."""
+    out = io.StringIO()
+    p = Printer(out=out, color=True)
+    await p.handle(ToolCallStarted("1", "Bash", {}, "echo a; echo b"))
+    await p.handle(ToolCallFinished("1", "Bash", False, "a\nb", 20.0, False))
+    rows = out.getvalue().split("\n")
+    first = next(i for i, r in enumerate(rows) if "⎿" in r)  # the ● row above carries the redraw's cursor codes
+    assert rows[first].endswith(f"  {RESULT}⎿\x1b[0m {RESULT}a\x1b[0m") and rows[first + 1] == f"{RESULT}    b\x1b[0m"
+    await p.handle(ToolCallStarted("2", "Bash", {}, "false"))
+    await p.handle(ToolCallFinished("2", "Bash", True, "nope", 20.0, False))
+    assert out.getvalue().split("\n")[-4] == f"  {ERR}✗\x1b[0m nope"  # an error: the mark alone, the text plain
+    plain = Printer(out=io.StringIO(), color=True, theme=TERMINAL)
+    await plain.handle(ToolCallStarted("3", "Bash", {}, "true"))
+    await plain.handle(ToolCallFinished("3", "Bash", False, "done", 20.0, False))
+    last = plain.out.getvalue().split("\n")[-4:-1]  # `\n\n` ends the blank row and leaves one empty tail after it
+    assert last[0] == "  ⎿ done" and last[2] == ""  # no `result`, no `fg`: no code at all on the result's row
 
 
 async def test_a_two_line_summary_is_two_rows_then_the_time() -> None:
@@ -594,7 +616,9 @@ async def test_write_tool_results_show_their_diff_as_a_box(monkeypatch: pytest.M
     await p.handle(ToolCallStarted("1", "Update", {}, "a.py"))
     await p.handle(ToolCallFinished("1", "Update", False, "Updated a.py (2 replacements, +2 -2)", 5.0, False, diff=diff))
     text = out.getvalue()
-    rows = text[text.index("  ⎿") :].split("\n")
+    lines = text.split("\n")
+    at = next(i for i, r in enumerate(lines) if _ANSI.sub("", r).startswith("  ⎿"))  # the ⎿ wears the result colour now
+    rows = lines[at:]
     plain = [_ANSI.sub("", r) for r in rows]
     assert plain[0] == "  ⎿ Updated a.py (2 replacements, +2 -2)"
     box = plain[1:9]

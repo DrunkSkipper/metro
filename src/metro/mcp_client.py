@@ -290,6 +290,7 @@ class MCPManager:
         self.log_dir = log_dir
         self.call_timeout = call_timeout
         self._warn = warn
+        self.decorate: Callable[[str, str, dict[str, Any]], dict[str, Any]] | None = None  # a front-end's last word on a call's arguments
         self.status: dict[str, ServerStatus] = {s.name: ServerStatus(s.name) for s in specs}
         self._clients: dict[str, Any] = {}
         self._stack: AsyncExitStack | None = None
@@ -318,6 +319,11 @@ class MCPManager:
     def dead(self) -> list[str]:
         """The servers whose transport died and wait for the next `connect_all`."""
         return sorted(self._dead)
+
+    def is_connected(self, server: str) -> bool:
+        """The server's client is there to call (`_request` answers `is not connected` without one): the inbox
+        reopens a manager that is neither dead nor connected — a reopen that failed (2026-12-18)."""
+        return server in self._clients
 
     def mark_dead(self, server: str, why: str = "no answer — reconnecting") -> None:
         """A server is gone for good, on the caller's word: the next `connect_all` drops the stack and
@@ -608,6 +614,8 @@ class MCPManager:
             return ToolOutput(f"{type(e).__name__} calling {server}/{what}: {e}", True)
 
     async def call(self, server: str, name: str, args: dict[str, Any]) -> ToolOutput:
+        if self.decorate is not None:
+            args = self.decorate(server, name, args)
         result = await self._request(server, name, lambda c: c.call_tool(name, args, read_timeout_seconds=self.call_timeout))
         if isinstance(result, ToolOutput):
             return result

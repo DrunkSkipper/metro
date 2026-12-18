@@ -386,22 +386,57 @@ def _at_lines(text: str, old: str, count: int) -> str:
 
 
 def _nearest(text: str, old: str) -> str:
-    """The lines around the file's best match for a missing anchor: the retry copies the exact
-    text without a Read (turn-stats: 75 of phase 1's 156 tool errors were failed anchors). Whole
-    lines, indentation kept — they were cut at 100 characters and re-wrapped, and "copy the exact
-    text" could not be kept for a long one: 35 of the 68 anchors not found were followed by a Read
-    (2026-12-05)."""
+    """Where a missing anchor stops matching the file, so the retry copies the exact text without a Read
+    (turn-stats: 75 of phase 1's 156 tool errors were failed anchors). Its first line is looked for by exact
+    text, then with the indentation ignored; from there, the first line where the anchor and the file differ
+    is shown with its neighbours, and the anchor's own quoted — on the recorded near-misses
+    (`notes/tools/edit_anchor_experiment.py`, 2026-12-18: 172) the first line was in the file for 106, only
+    its indentation differed in 17, and 43 diverged within the three lines an excerpt could show: a long
+    anchor's tail. The excerpt used to centre on the first line, the differing one out of sight. No first
+    line to go by: the file's closest line to it, as before. Whole lines, indentation kept."""
     lines = text.split("\n")
-    anchor = next((ln.strip() for ln in old.split("\n") if ln.strip()), "")
-    if not anchor or len(lines) > 5000:
+    anchor = old.split("\n")
+    first = next((ln.strip() for ln in anchor if ln.strip()), "")
+    if not first or len(lines) > 5000:
         return "; re-read the file and copy the exact text"
     stripped = [ln.strip() for ln in lines]
-    match = difflib.get_close_matches(anchor, stripped, n=1, cutoff=0.5)
-    if not match:
-        return "; re-read the file and copy the exact text"
-    n = stripped.index(match[0]) + 1
-    excerpt = "".join(f"{i:>6}\t{lines[i - 1]}\n" for i in range(max(1, n - 2), min(len(lines), n + 2) + 1))
-    return f"; the closest line is {n} — copy the exact text (as Read shows it, whole lines):\n{excerpt}"
+
+    def excerpt(n: int) -> str:  # the lines around the file's n-th
+        return "".join(f"{j:>6}\t{lines[j - 1]}\n" for j in range(max(1, n - 2), min(len(lines), n + 2) + 1))
+
+    starts = [i for i, s in enumerate(stripped) if s == first]
+    if not starts:
+        match = difflib.get_close_matches(first, stripped, n=1, cutoff=0.5)
+        if not match:
+            return "; re-read the file and copy the exact text"
+        n = stripped.index(match[0]) + 1
+        return f"; the closest line is {n} — copy the exact text (as Read shows it, whole lines):\n{excerpt(n)}"
+    k0 = next(j for j, ln in enumerate(anchor) if ln.strip())
+
+    def prefix(i: int) -> int:  # how many of the anchor's lines from its first non-blank one equal the file's from line i
+        k = 0
+        while k0 + k < len(anchor) and i + k < len(lines) and anchor[k0 + k] == lines[i + k]:
+            k += 1
+        return k
+
+    i = max(starts, key=prefix)
+    k = prefix(i)
+    n = i + k + 1  # the file's line the anchor's next one should be
+    tail = " — copy the exact text (as Read shows it, whole lines):\n"
+    if k0 + k == len(anchor):  # every line matched: only the blank lines the anchor starts with are not the file's
+        return (
+            f"; the anchor's lines are at {i + 1}-{i + k}; only the {k0} blank line(s) it starts with are not the file's, "
+            f"drop them:\n{excerpt(i + 1)}"
+        )
+    said = anchor[k0 + k].strip()
+    if k == 0:
+        head = f"; the anchor's first line is line {n} with another indentation"
+    else:
+        where = f"the anchor's first {k} lines are at {i + 1}-{i + k}" if k > 1 else f"the anchor's first line is at {i + 1}"
+        head = f"; {where}; its next line differs from the file's {n}" + (
+            f" — the anchor says {said[:80]!r}" if said else " — the anchor's is blank"
+        )
+    return head + tail + excerpt(n)
 
 
 def _splice(text: str, spans: list[tuple[int, int, str]]) -> str:

@@ -6,8 +6,8 @@ metadata:
 ---
 
 The probes under `notes/scratch/` were deleted on 2026-12-07 (about 280 one-shot scripts; the twelve a
-memory named as tools moved to `notes/tools/`, tracked). Their verdicts live in the README, the
-decisions log and the code comments. These are the recipes behind the numbers that are still cited —
+memory named as tools moved to `notes/tools/`, tracked). Their verdicts live in `CHANGELOG.md` (the decisions
+log — the README's until 2026-12-18) and the code comments. These are the recipes behind the numbers that are still cited —
 recreate the script when a number must be re-measured, not before.
 
 **Over the recorded sessions** (`~/.metro/sessions/*.jsonl`; JSONL, one record a line: `message`

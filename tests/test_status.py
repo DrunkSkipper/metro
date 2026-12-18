@@ -51,16 +51,17 @@ def test_human_tokens() -> None:
 
 
 def test_toolbar_has_every_segment(tmp_path: Path) -> None:
-    """The bar: cwd, git, model, the turn's progress while something runs, context %, cost, mode,
-    MCP, the session — not what the turn is doing (`… thinking…`, `⏵ executing bash`) nor the
-    session's token totals: the first is the prompt block's row above the thinking line with the
-    turn's own count (`Repl._prompt_message`), the second `/usage`'s. Telegram's text has both."""
+    """The bar: cwd, git, model, the turn's progress while something runs, context %, cost, MCP,
+    the session — not what the turn is doing (`… thinking…`, `⏵ executing bash`), not the session's token
+    totals (the first is the prompt block's row above the thinking line with the turn's own count,
+    `Repl._prompt_message`, the second `/usage`'s), and not the permission mode (the footer's first words).
+    Telegram's text has the activity and the step's count."""
     m = sample(tmp_path)
     m.set_activity("⏵ bash ls")
     line = text(m)
     assert line.startswith("✻ harness git:(main)✗ glm-5.4 turn 3 · 2 12% $0.0123")
     assert "bash ls" not in line and "↓" not in line and "cache" not in line
-    assert " ask " in line and "mcp 2/3" in line and "#20261129" in line
+    assert "mcp 2/3" in line and "#20261129" in line and not any(s.text == "ask" for s in segments(m))  # the mode: the footer's
     assert all(isinstance(t, str) for _, t in render_toolbar(m))
     m.set_activity(None)
     assert "turn" not in text(m)  # the progress shows while something runs only

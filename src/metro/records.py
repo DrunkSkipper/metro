@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from metro.prompts import prompt_check
 from metro.session import read_records, sessions_dir
+from metro.text import split_hook_note
 
 PROMPT_CHARS = 200  # a turn's prompt as kept: its first line is what a reading names it by
 RESULT_CHARS = 500  # a result's text as the model saw it: enough to tell a refusal by its words
@@ -101,7 +103,9 @@ def turns(records: Sequence[dict[str, Any]]) -> list[Turn]:
                 if not cur.prompt:
                     text = " ".join(str(b.get("text", "")) for b in r.get("content", []) if b.get("type") == "text").strip()
                     cur.origin = "telegram" if text.startswith(_MARK) else "terminal"
-                    cur.prompt = text.removeprefix(_MARK).strip()[:PROMPT_CHARS]
+                    cur.prompt = split_hook_note(text.removeprefix(_MARK).strip())[0].strip()[
+                        :PROMPT_CHARS
+                    ]  # the typed words: a note under them is the harness's
                 for b in r.get("content", []):
                     if b.get("type") == "tool_result" and (c := calls.get(str(b.get("tool_use_id")))) is not None:
                         content = b.get("content")
@@ -111,6 +115,9 @@ def turns(records: Sequence[dict[str, Any]]) -> list[Turn]:
                             else " ".join(x.get("text", "") for x in (content or []) if isinstance(x, dict))
                         )[:RESULT_CHARS]
                         c.chars = len(c.result)
+                        # a refused call — denied, unknown, invalid arguments — gets its error block and no `tool_result`
+                        # record (`loop.py` records the calls that ran): the block is where the reading sees it
+                        c.is_error = c.is_error or bool(b.get("is_error"))
             elif r.get("role") == "assistant":
                 step = Step()
                 for b in r.get("content", []):
@@ -144,6 +151,19 @@ def turns(records: Sequence[dict[str, Any]]) -> list[Turn]:
     if cur is not None:
         out.append(cur)
     return out
+
+
+def declared_check(records: Sequence[dict[str, Any]]) -> str | None:
+    """The check the session's prompt names — its environment block's `Check:` line (`prompts.prompt_check`): the
+    last `prompt` record's, else the header's. None where the project declared none. The prompt is the witness:
+    the header has no key for it, and a `prompt` record exists only since 2026-12-09 (50 of the 51 real sessions
+    of that month's 18th carried it there alone). `stats` says a turn's last edit went unchecked only where there
+    is one."""
+    for r in reversed(records):
+        if r.get("type") == "prompt":
+            return prompt_check(str(r.get("system_prompt") or ""))
+    head = next((r for r in records if r.get("type") == "session_start"), {})
+    return prompt_check(str(head.get("system_prompt") or ""))
 
 
 def read_turns(path: Path) -> list[Turn]:
