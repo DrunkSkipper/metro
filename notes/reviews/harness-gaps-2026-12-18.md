@@ -25,7 +25,7 @@ paragraph and §1 say so.
 - **Built on 12-18, the same evening, on the user's "then go by their order": N2 and N3** (group 2 of §5), with
   N1 dropped by the user as minor.
 
-## 2. New since the lists — N1–N12
+## 2. New since the lists — N1–N15
 
 S is an hour or two, M a day or two.
 
@@ -113,19 +113,31 @@ queued with no repl line, if current turn is doing something with bash"). Enter 
 count was the only word — a recorded decision, two tests and a pty scenario pinning the silence. Now a dim
 `(queued #n: … — waits for the turn)` row at once (`Repl._enqueue`); the echo still only when the command runs.
 
+**N15. A home-brewed web fetch — a tool of metro's own, no MCP** (the user, 2026-12-19 02:20: "add homebrew web fetch
+to it"). Today the web is three foreigners: an MCP `webReader`/`web_search_prime` server when one is
+configured, and Z.ai's server-side `web_fetch`/`web_search` — whose step's usage carries the tool's own reads
+(1.76M tokens billed under a 346k prompt, the ngfw day) and whose result nothing in metro bounds. A `Fetch` tool
+(`tools/fetch.py`, `is_read_only`): `GET` a URL, the HTML → markdown (a reader of metro's own: the article, the
+code blocks kept), the result cut at `Bash`'s 10k with a hint toward a range; a robots/SSRF rule — private
+ranges refused; declared secrets redacted as every result is. It runs where `Bash` does (the sandbox is
+`--network none`: a host call, the daemon's relay, or a networked sandbox — a design choice to take first).
+Then the classifier's prompt names it (a fetch is a read), and the endpoint's own tools can be switched off per
+provider. S–M. Evidence: no `Fetch` in `tools/`, no URL tool in the registry; `web_fetch` is the endpoint's
+alone (`config.py:222`).
+
 **Not gaps — closed tonight by the numbers.** H11 (permission rules in a project): 478 asks, 0 denied, the last on
 12-12 — auto mode and the sandbox answered it. A smaller context for speed: the median step is 6–7 s from under
 100k to over 500k tokens (98 % cached); the p90 *falls* with size. Moving a timed-out foreground call to the
 background: 42 kills all time, 21 of them `uv run` runs — a live count by date before anything is built.
 `/compact [focus]`: built. A picture in the prompt from the terminal stays in H3.
 
-## 3. The 28 that stand
+## 3. The H list that stands (26 of 28 — H5 and H23 built)
 
 | id | what | tonight's evidence |
 |---|---|---|
 | H3 | `@file`, a pasted block, path completion, a picture in, `#` | `completion.py:63` completes `/` commands alone; `repl.py:493` `_turn_images` is Telegram's |
 | H4 | Telegram: a picture out, a document in, a voice note in | `send_file` is built (with `/diff`); the daemon fetches photos alone |
-| H5 | a second provider adapter (OpenAI-compatible) | `provider/` holds `anthropic_provider.py` alone |
+| H5 | a second provider adapter (OpenAI-compatible) | **built 2026-12-18**: `OpenAIProvider`, `ProviderConfig.wire`, the recorded ollama frames (`tests/fixtures/wire/openai/`) |
 | H6 | `context_limit` per model | `ProviderConfig.context_limit = 200_000`; `ModelInfo` is id, name, created_at |
 | H7 | a fallback model | six attempts, then the turn ends; nine turns lost all time |
 | H10 | MCP sampling, elicitation, roots, OAuth | no capability declared (`mcp_client.py`) |
@@ -177,6 +189,10 @@ background: 42 kills all time, 21 of them `uv run` runs — a live count by date
    `~/.metro/shadow/<session>.jsonl` samples). The switch (`auto_mode_provider`) is **not** built: qwen3:4b takes
    ~40 s a verdict against glm flash's ~2, and ollama says `stop` on a cut stream — the shadow gathers the data
    until a faster model or a trained one earns it. The measurement's tally: the log of 2026-12-19.
+   **Done since (2026-12-19):** the shadow answers in JSON with no thinking (`auto_mode_shadow_json`:
+   qwen3:4b at 0.7–1.3 s a verdict) and is on in `~/.metro/config.toml`; samples gather from the first session
+   in `auto`. The switch itself still waits on the data. **Next, the user's (02:20): N15, a home-brewed web
+   fetch.**
 1. C0 — a build day in pt-ngfw or FRR: the 17 turns so far only read. Its record re-ranks H15/N8, H34, the sandbox
    image and the host calls.
 2. N2 and N3 — two rows from state the harness already holds; an evening together.
@@ -224,9 +240,10 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "N12", "status": "the user's, 2026-12-18 20:38", "title": "Search in the viewer highlights and colours its matches", "tier": "smaller", "size": "S-M", "touches": ["viewer.py", "layout.py"]},
     {"id": "N13", "status": "built 2026-12-18 21:00", "title": "A tool call's result a few shades darker than the model's text", "tier": "smaller", "size": "S", "touches": ["theme.py", "render.py", "transcript.py"]},
     {"id": "N14", "status": "built 2026-12-18 21:45", "title": "A command queued under a turn said nothing: a dim row at Enter", "tier": "smaller", "size": "S", "touches": ["repl.py"]},
+    {"id": "N15", "status": "the user's, 2026-12-19 02:20", "title": "A home-brewed web fetch: a Fetch tool of metro's own, HTML to markdown, bounded", "tier": "next", "size": "S-M", "touches": ["tools/fetch.py", "tools/__init__.py", "auto_mode.py", "config.py"]},
     {"id": "H3", "status": "stands, smaller", "title": "The prompt line: @file, a pasted block, path completion, a picture in, #", "tier": "smaller", "size": "S each", "touches": ["completion.py", "layout.py", "repl.py"]},
     {"id": "H4", "status": "stands, half built", "title": "Telegram out and in: a picture out, a document in, a voice note in", "tier": "smaller", "size": "S-M", "touches": ["telegram_api.py", "docker/telegram/server.py"]},
-    {"id": "H5", "status": "stands", "title": "A second provider adapter (OpenAI-compatible)", "tier": "after an architecture pass", "size": "M", "touches": ["provider/"]},
+    {"id": "H5", "status": "built 2026-12-18: OpenAIProvider, ProviderConfig.wire, the recorded ollama frames", "title": "A second provider adapter (OpenAI-compatible)", "tier": "done", "size": "M", "touches": ["provider/"]},
     {"id": "H6", "status": "stands", "title": "context_limit per model", "tier": "smaller", "size": "S", "touches": ["config.py", "types.py", "repl.py"]},
     {"id": "H7", "status": "stands", "title": "A fallback model", "tier": "smaller", "size": "S", "touches": ["loop.py", "config.py"]},
     {"id": "H10", "status": "stands", "title": "MCP sampling, elicitation, roots, OAuth", "tier": "smaller", "size": "S-M each", "touches": ["mcp_client.py", "config.py"]},
@@ -240,7 +257,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "H20", "status": "stands", "title": "CI on a push", "tier": "project", "size": "S", "touches": [".github/workflows/check.yml"]},
     {"id": "H21", "status": "stands", "title": "The frozen build ships no sandbox Dockerfile", "tier": "project", "size": "S", "touches": ["metro.spec", "sandbox.py"]},
     {"id": "H22", "status": "stands", "title": "A stale sandbox venv says so", "tier": "project", "size": "S", "touches": ["sandbox.py"]},
-    {"id": "H23", "status": "stands", "title": "The daemon's refused list names /export and /doctor", "tier": "smaller", "size": "S", "touches": ["docker/telegram/server.py"]},
+    {"id": "H23", "status": "built 2026-12-19: /export and /doctor are off the refused list, /status routes to the session", "title": "The daemon's refused list names /export and /doctor", "tier": "done", "size": "S", "touches": ["docker/telegram/server.py"]},
     {"id": "H24", "status": "stands", "title": "The sound cues' pty scenario", "tier": "smaller", "size": "S", "touches": ["tests/test_pty.py", "tests/pty_harness.py"]},
     {"id": "H25", "status": "stands", "title": "scroll = terminal: rows for the endpoint's own tool calls", "tier": "smaller", "size": "S", "touches": ["render.py"]},
     {"id": "H27", "status": "stands", "title": "A status line of the user's own", "tier": "smaller", "size": "S", "touches": ["status.py", "config.py"]},
