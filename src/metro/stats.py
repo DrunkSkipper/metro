@@ -25,6 +25,10 @@ from metro.tools.bash import is_check
 
 CHECK_RE = re.compile(r"\b(make check|make test|make lint|pytest|ruff)\b")  # a check by its command, in sessions before the `check` records
 GIT_STATUS_RE = re.compile(r"\bgit (status|diff|log|show|rev-parse|branch)\b")
+# a compound command: another command joined to the first (`&&`, `;`, `|`), a heredoc, a loop, ssh or rsync — its
+# seconds are not the first command's (2026-12-19: an ngfw day's 2-minute sbx syncs were booked under `git-status`
+# because `git status` stood in their chain: 221 "git-status" calls, 1 of them plain)
+COMPOUND_RE = re.compile(r"(&&|;|\||<<|^\s*(for|while|if)\b|\bssh\b|\brsync\b)", re.M)
 LIST_RE = re.compile(r"^\s*(ls|find|tree|stat|wc|file)\b")
 CAT_RE = re.compile(r"^\s*(cat|head|tail|sed -n|less|bat)\b")
 # a shell segment that prints a range of one source file — what `Read` does (`sed -n 12,30p x.py`, `head -n 5 x.md`)
@@ -82,6 +86,8 @@ def target_of(c: Call) -> str | None:
 def cmd_category(cmd: str) -> str:
     if CHECK_RE.search(cmd):
         return "check"
+    if COMPOUND_RE.search(cmd):
+        return "compound"  # its seconds belong to the whole chain, never to one word of it
     if GIT_STATUS_RE.search(cmd):
         return "git-status"
     if CAT_RE.match(cmd):

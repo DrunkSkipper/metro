@@ -72,6 +72,14 @@ def test_the_reading_over_those_turns(recorded: Path, capsys: pytest.CaptureFixt
     assert (
         norm("read_file") == "Read" and cmd_category("git status --short") == "git-status" and cmd_category("uv run pytest -q") == "check"
     )
+    # a compound command is its own: its seconds belong to the whole chain, never to one word of it (2026-12-19:
+    # an ngfw day's 2-minute sbx syncs were booked under `git-status` — 221 "calls", 1 of them plain)
+    assert (
+        cmd_category("cd x && git status")
+        == cmd_category("ssh sbx 'git status'")
+        == cmd_category("rsync -a . sbx:x && git status")
+        == "compound"
+    )
     assert (
         step_kind(Step([Call("Bash", {"command": "make test"})])) == "check"
         and step_kind(Step([], text=300)) == "answer"

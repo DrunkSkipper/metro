@@ -51,6 +51,9 @@ geometry; `render.py` the `Printer` alone; `mouse.py` the wheel; `scroll.py` a s
 answer to "at its end?"; `transcript.py` the one renderer of a message list (window, viewer, replay);
 `viewer.py` Ctrl-O; `status.py` the toolbar and the chat's status text. **`types.py` is the only shared
 vocabulary** — no client library past `provider/`; `RawBlock` carries unknown blocks through untouched.
+A step that ran the endpoint's own tools (`server_tool_use`) reports *their* reads in its usage —
+`Message.context_count` is None there, `loop.context_used` keeps the last clean step's (one search billed
+1.76M tokens under a 346k prompt, 2026-12-19).
 
 **Providers.** No SDK: `provider/` is metro's own client over `httpx2`. `BaseProvider` is the loop, the
 failures, `complete`, the models' paging, the wire log; a wire is a specialization with five hooks

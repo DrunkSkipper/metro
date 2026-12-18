@@ -4695,3 +4695,29 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - open: the second auditor's 18 were judged by one reader (me), not two — a second pass over the second half
   in batches would make the audit even. The global `~/.metro/METRO.md` (12k) has no brief yet. METRO.md
   itself is untouched at 82k by design now — the reference may grow; the brief is what is held.
+
+## 2026-12-19 (02:10) — the ngfw day read; two fixes, two findings left alone
+
+- did: the user's ngfw session (a segfault hunt: `std::bad_variant_access` in `IpProcessor::close_flow`,
+  8.8 h, 27 turns, 1,053 steps, 8.8 h) read end to end — `metro stats` first, then the records directly.
+- learned: **`metro stats`' category is a search, its seconds the whole command's** — 221 "git-status"
+  calls were one plain `git status` and 220 chains (`cd … && git status && rsync … sbx`), their minutes
+  booked under the read. A compound command is its own category now (`COMPOUND_RE`): 928 of 936 Bash
+  calls that day. A category that is 99% of the calls is coarse but true; a split by the chain's first
+  command is the next step, not this one.
+- learned: **a server-tool step's usage is not the prompt's** — one `web_search` step reported 1.76M
+  cache-read tokens under a 346k prompt, and the compaction it triggered went 1,786k → 416k on a
+  transcript that did not need it. I stated the wrong cause first ("the search returned something the
+  size of a book" — its result was 19k + 35k chars, 15k tokens); the record said otherwise, and the fix
+  went where the record pointed: `Message.context_count` is None on such a step.
+- learned: **a hypothesis killed by its own measurement** — "the classifier is asked for commands a rule
+  could pass": with `cd` covered by a prefix, 22 of 755 allows would pass (3%); the rest carry a pipe, a
+  `$(…)`, a redirection, `ssh sbx`, `sed -i` — real asks. And the 856 verdicts were 855 distinct calls:
+  the cache holds. Nothing to fix; the shadow is the instrument for the classifier's cost.
+- learned: **four compactions in eight hours is the system working** — the summaries kept the case's thread
+  and grew with it (6k → 11k chars). A hard investigation accumulates context; no defect.
+- broke: a test's expectations twice in a row (`TurnStep` yields *before* each request; `collect` is one
+  call for the turn) and a `stream()` override that counted itself — the fake's scripted step is keyed by
+  its own content, never by a counter.
+- open: the stats' compound split by the chain's first command; the shadow's first samples (the session is
+  still in `yolo` — none until `auto`).

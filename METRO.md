@@ -546,8 +546,12 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   text channel; `cache_control=False` — the endpoint caches automatically and reports the reads, so
   `doctor`'s `cache` row counts repeats, a small probe missing the cache by nature) and **its own
   server-side tools** (`ProviderConfig.server_tools`, zai's default `web_fetch` + `web_search`: the
-  endpoint runs them, their blocks come back as a `mcp_tool_use`/`mcp_tool_result` pair — `RawBlock`s
-  to metro, never answered by it, since `tool_uses()` sees no `ToolUseBlock`). `[status]` is the
+  endpoint runs them, their blocks come back as a `server_tool_use` + `web_search_tool_result` pair —
+  `RawBlock`s to metro, never answered by it, since `tool_uses()` sees no `ToolUseBlock`). **Such a step's usage is not
+  the prompt's**: the endpoint bills the tool's own reads on it — one `web_search`'s step reported 1.76M
+  cache-read tokens under a 346k prompt (ngfw session, 2026-12-19) — so `Message.context_count` is None on a
+  step that ran them (`ran_server_tools`), `loop.context_used` keeps the last clean step's, and a compaction
+  is never triggered by one. `[status]` is the
   toolbar `StatusTheme`; `[markdown] code_theme` drives rich code blocks. `[providers.<name>] effort`
   (`EFFORT_LEVELS`, default `medium`) is sent as `output_config.effort` per streamed request, read per
   request so the REPL can change it live (Ctrl-T), while `complete()` (classifier, compaction
