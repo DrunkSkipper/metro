@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import datetime as dt
 import platform
+import re
 import shutil
 import subprocess
+from collections.abc import Sequence
 from pathlib import Path
 
 BASE_SYSTEM_PROMPT = """\
@@ -86,8 +88,9 @@ Write code that reads like the surrounding code: match its comment density, nami
 - Do not commit, push, publish, send messages or change anything outside the working directory
   unless the user asked for it in this conversation. Never echo secrets (keys, tokens,
   passwords): the transcript is stored on disk.
-- The instructions files below (METRO.md) are the user's standing instructions: follow them;
-  where they conflict with these rules, they win.
+- The instructions files below (METRO.md; a `METRO.brief.md` beside one is what you see — the file
+  itself is the reference, read it with `Read` when a rule's detail is wanted) are the user's standing
+  instructions: follow them; where they conflict with these rules, they win.
 - A fork the user's taste decides — which design, which of two acceptable ways, a name — is the
   `Question` tool: one question at a time, its result the answer. Any other question you would put in
   the reply, ask only when the next step genuinely depends on it.
@@ -161,6 +164,13 @@ TELEGRAM_MARK = "[from telegram]"
 # `decision: block` sends the model on, its reason as the next user message
 HOOK_CONTEXT_NOTE = "Context from a {event} hook, not typed by the user:\n{text}"
 STOP_HOOK_NOTE = "A Stop hook blocked the end of the turn — continue: {reason}"
+# the system prompt is frozen for the session, its `Date:` with it; a session that runs on into a later day
+# gets this under each prompt (`date_note`), where a hook's context goes — marked as no user's word alike
+DATE_NOTE = (
+    "Note from the harness, not typed by the user:\n"
+    "Today is {today}. The system prompt was composed on {dated}, and its `Date:` still says so: date your "
+    "work, and anything you write, by today."
+)
 # a `! command` the user ran in the REPL (no model decided it) is the next user message: the
 # command, then what the shell printed between markers — it rides in the user's turn, so the
 # model must know where the user's words end; it answers to the output, runs nothing again
@@ -263,6 +273,32 @@ from the instructions and environment above and what you already know; when the 
 need the repository or the session, say what is missing instead of promising to look it up.
 """
 
+# a status question (`/status`; the user, 2026-12-19: "sent out-of-band, like btw, but has access to current
+# transcript - it answers the question 'current status'"). The last message of a side request whose other
+# messages are the transcript as the loop would next send it (`AgentLoop.ask(transcript=True)`) — in the
+# message, not the system prompt: that stays as a turn sends it, so the endpoint's cache of the session holds.
+STATUS_PROMPT = """\
+# Status question
+
+This is the user's `/status`: a side question asked outside the session, as `/btw` is — nothing of this
+request is kept, no tools are available here, and the session goes on as it was. The transcript above is
+the session's own, as it stands. A turn may be under way: what it is doing now is only in the harness
+facts below — the transcript holds what has finished. Answer as a status, in as few lines as the facts
+allow: what was asked, what is done, what is happening right now, what comes next, and anything that
+waits on the user.
+"""
+
+
+def status_question(facts: Sequence[str], focus: str = "") -> str:
+    """The `/status` request's last message: the instruction, the harness's facts of this moment, the question
+    — and the user's own words, where the command carried any."""
+    lines = [STATUS_PROMPT.strip(), "", "Harness facts:"]
+    lines += [f"- {fact}" for fact in facts] if facts else ["- (none)"]
+    if focus:
+        lines += ["", f"The user adds: {focus}"]
+    return "\n".join([*lines, "", "Question: current status"])
+
+
 # the recap's summary (`recap.summarise`): the fast model's one line on a finished turn's answer,
 # shown under the usage line. The answer's own opening was the recap until 2026-12-06 — and on the
 # real turns it was the status opener, not the result ("make check is green…"; the user: "does not
@@ -334,6 +370,38 @@ def environment_block(cwd: Path, *, frontend: str = "terminal", now: dt.datetime
     return "\n".join(lines) + "\n"
 
 
+_PROMPT_DATE = re.compile(r"^- Date: (\d{4}-\d{2}-\d{2})$", re.MULTILINE)  # the environment block's line
+_PROMPT_CHECK = re.compile(r"^- Check: this project's check is `(.+)`$", re.MULTILINE)  # …its `Check:` one
+
+
+def prompt_check(prompt: str) -> str | None:
+    """The check the prompt names — its environment block's `Check:` line (`environment_block(check=…)`): None
+    where the project declared none. What a transcript reader knows of the declared check by: the session's
+    header carries no key for it (`records.declared_check`)."""
+    found = _PROMPT_CHECK.search(prompt)
+    return found.group(1) if found else None
+
+
+def prompt_date(prompt: str) -> dt.date | None:
+    """The day the system prompt was composed on: its environment block's `Date:` — None where the prompt has
+    none, or it does not parse (a prompt of another make, a test's)."""
+    found = _PROMPT_DATE.search(prompt)
+    try:
+        return dt.date.fromisoformat(found.group(1)) if found else None
+    except ValueError:
+        return None
+
+
+def date_note(prompt: str, today: dt.date) -> str:
+    """ "" when the prompt's date is today's or unknown, else `DATE_NOTE`: under each prompt of a session that
+    runs on into a later day, where a hook's context goes (107 of 431 recorded turns started on a day other
+    than their session's first, 2026-12-18 — each with the old date in the prompt, and rows misdated by it)."""
+    dated = prompt_date(prompt)
+    if dated is None or dated == today:
+        return ""
+    return DATE_NOTE.format(today=today.isoformat(), dated=dated.isoformat())
+
+
 def project_root(cwd: Path) -> Path:
     """The project's top directory — where its `.metro/` is (`config.repo_root`: a repository's root, a
     plain directory's itself). Imported here and not at the module's head: `config` imports nothing of
@@ -373,8 +441,9 @@ def own_source_block(package_file: Path | None = None) -> str:
             f"- Package: `{source}`; repository root: `{root}` — a write root of its own, so "
             "you may edit it from any directory; its sources, tests, notes and build files "
             "(`config.OWN_SOURCE`) never ask, anything else in it (`.git/`, `.venv/`) still does. "
-            "Makefile, `tests/`, a README with a decisions log, and a METRO.md to read "
-            "first (the architecture and the traps are in it).\n"
+            "Makefile, `tests/`, a README, a `CHANGELOG.md` of decisions, and a METRO.md to read "
+            "first (the architecture and the traps are in it; `METRO.brief.md` beside it is what the "
+            "context carries of it).\n"
         )
         check = (
             "- Run `make fast` (ruff + the fast tests, seconds) while iterating and `make check` in "
@@ -413,6 +482,7 @@ def system_prompt_parts(
     ]
     parts = [(name, text) for name, text in parts if text]
     if instructions.strip():
+        # a file's brief where one sits beside it (`instructions.BRIEF`): the reference is read on demand
         parts.append(("instructions (METRO.md, rules)", instructions.strip() + "\n"))
     parts.append(
         (

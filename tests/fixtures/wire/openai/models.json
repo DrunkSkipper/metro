@@ -1,0 +1,26 @@
+{
+ "status": 200,
+ "body": {
+  "object": "list",
+  "data": [
+   {
+    "id": "qwen3:4b",
+    "object": "model",
+    "created": 1797623540,
+    "owned_by": "library"
+   },
+   {
+    "id": "bge-m3-64k:latest",
+    "object": "model",
+    "created": 1792950516,
+    "owned_by": "library"
+   },
+   {
+    "id": "bge-m3:latest",
+    "object": "model",
+    "created": 1792945271,
+    "owned_by": "library"
+   }
+  ]
+ }
+}

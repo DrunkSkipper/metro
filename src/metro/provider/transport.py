@@ -72,6 +72,10 @@ ERROR_LABELS = {  # the loop's error lines: a status in words
 
 
 def auth_headers(key: str, auth: str) -> dict[str, str]:
+    """The credential as the endpoint takes it — bearer or `x-api-key`; none at all without a key (a server on
+    localhost asks none: the OpenAI-compatible wire, 2026-12-18)."""
+    if not key:
+        return {}
     return {"authorization": f"Bearer {key}"} if auth == "bearer" else {"x-api-key": key}
 
 
@@ -81,20 +85,22 @@ def build_request(
     *,
     key: str,
     auth: str,
-    api_version: str = DEFAULT_API_VERSION,
+    api_version: str | None = DEFAULT_API_VERSION,  # a wire's version header; None on a wire without one
     json_body: dict[str, Any] | None = None,
     params: dict[str, Any] | None = None,
     accept: str = "application/json",
 ) -> httpx2.Request:
-    """One request as the endpoint takes it: bearer or `x-api-key` by `auth`, `anthropic-version`, JSON in
-    -- and no telemetry: the SDK's dozen `X-Stainless-*` headers were its own, not the API's."""
+    """One request as the endpoint takes it: bearer or `x-api-key` by `auth` (nothing without a key),
+    `anthropic-version` when the wire has one, JSON in -- and no telemetry: the SDK's dozen `X-Stainless-*`
+    headers were its own, not the API's."""
     headers = {
         "accept": accept,
         "content-type": "application/json",
         "user-agent": USER_AGENT,
-        "anthropic-version": api_version,
         **auth_headers(key, auth),
     }
+    if api_version:
+        headers["anthropic-version"] = api_version
     return httpx2.Request(method, url, headers=headers, params=params, json=json_body)
 
 

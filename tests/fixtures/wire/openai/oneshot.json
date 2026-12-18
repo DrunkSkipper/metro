@@ -1,0 +1,49 @@
+{
+ "request": {
+  "model": "qwen3:4b",
+  "messages": [
+   {
+    "role": "system",
+    "content": "Reply in exactly three words."
+   },
+   {
+    "role": "user",
+    "content": "Say hello."
+   }
+  ],
+  "max_completion_tokens": 64
+ },
+ "status": 200,
+ "headers": {
+  "content-type": "application/json"
+ },
+ "error": null,
+ "frames": [
+  {
+   "id": "chatcmpl-906",
+   "object": "chat.completion",
+   "created": 1797623639,
+   "model": "qwen3:4b",
+   "system_fingerprint": "fp_ollama",
+   "choices": [
+    {
+     "index": 0,
+     "message": {
+      "role": "assistant",
+      "content": "Hello to you",
+      "reasoning": "Hmm, the user just said \"Say hello.\" That's straightforward. They want me to greet them.\n\nI need to respond in exactly three words, as per the instructions. The user specified \"Reply in exactly three words\" for this query.\n\nMy response should be simple and friendly. Since it's a hello, I can go with \"Hello there!\" but that's four words. Need to count carefully.\n\nWait, \"Hello\" is one word. Then what? I need exactly three words total. \n\nPerhaps \"Hello friend\" — that's two words. Not enough. \n\nHow about \"Hello world\"? That's three words: \"Hello\" (1), \"world\" (2), but that's only two words. No, \"world\" is one word, so \"Hello world\" is two words.\n\nI think I'm confusing myself. Let me list common three-word greetings.\n\nStandard three-word phrases: \"How are you?\" but that's three words. But the user said \"say hello\", so I should be direct.\n\nBest option: \"Hello there!\" is four words with punctuation, but in plain text, it's three words? No, \"Hello\" (1), \"there\" (2), \"!\" is punctuation not a word.\n\nThe user wants exactly three words, no punctuation considered as words.\n\nSo, possible three-word responses: \"Hello friend\" — that's two words. Wait, \"Hello\" and \"friend\" — two words. \n\nI need to think of three distinct words. \n\nAh, I got it: \"Hello world\" is two words. Not helpful.\n\nAnother idea: \"Hi everyone\" — that's three words: \"Hi\" (1), \"everyone\" (2) — wait, \"everyone\" is one word? Yes, so \"Hi everyone\" is two words.\n\nThis is tricky. Let me recall: words are separated by spaces. \n\nTo have exactly three words, I need a phrase like \"How are you\" — that's three words: \"How\", \"are\", \"you\".\n\nBut the user said \"say hello\", so I should respond with a hello greeting.\n\nWhat about \"Hello to you\" — that's three words: \"Hello\", \"to\", \"you\".\n\nYes! That's exactly three words.\n\n\"Hello to you\" is a proper greeting phrase. It's a bit formal but fits.\n\nAlternative: \"Hello there\" — but that's two words if we ignore punctuation. Without punctuation, it's two words.\n\nIn English, \"Hello there\" has two words: \"Hello\" and \"there\".\n\nSo for three words, I need to add something.\n\n\"Hello how are you\" — but that's four words.\n\nI think \"Hello to you\" is a good choice. It's three words and a common phrase.\n\nAnother option: \"Greetings friend\" — but \"friend\" might not be needed.\n\nThe simplest is to use \"Hello world\" but it's two words.\n\nPerhaps the user expects a response like \"Hello!\" but that's one word.\n\nWait, the instruction says: \"Reply in exactly three words.\"\n\nSo for this response, I must output exactly three words.\n\nLet me decide: I'll go with \"Hello there\" and count the words. \"Hello\" (1), \"there\" (2) — that's two words. Not three.\n\nI need to add a word. How about \"Hello there I\" — no, that's not complete.\n\nBest idea: \"How are you\" is three words and a standard greeting. But the user said \"say hello\", so maybe they want me to say hello specifically.\n\nBut \"how are you\" is a bit different from \"hello\". \n\nIn many contexts, \"how are you\" is used as a greeting.\n\nTo be precise: the user said \"Say hello.\", so I should say hello.\n\nWhat about \"Hello friend\" — but that's two words.\n\nI think I have it: in English, a three-word hello phrase could be \"Hello to the world\" but that's four words.\n\nPerhaps the user means three words total in the response.\n\nLet me check online or recall: common three-word greetings.\n\nFor example: \"Hi there how\" — not good.\n\nAnother thought: in programming, \"hello world\" is a term but it's two words.\n\nI'll go with \"Hello how are\" — but that's not a complete sentence.\n\nBest solution: since the user asked to \"say hello\", I can respond with \"Hello, world\" but with comma, it's two words. Without punctuation, \"Hello world\" is two words.\n\nThis is challenging.\n\nLet me count: \"Hello\" is one word, \"you\" is second, \"are\" is third? But \"how are you\" is three words.\n\n\"Hello\" alone is one word.\n\nI think the most appropriate response that's exactly three words for \"say hello\" is \"How are you\".\n\nIt's a bit indirect, but it's a standard greeting.\n\nTo be more direct: \"Hello everyone\" — that's three words: \"Hello\", \"everyone\" (one word), so two words? \"Everyone\" is one word, so \"Hello everyone\" is two words.\n\nAh, I see: in English, \"everyone\" is a single word.\n\nSo to list:\n\n- \"Hello\" : 1 word\n\n- \"there\" : 2nd word\n\n- \"you\" : 3rd word? No, \"hello there you\" doesn't make sense.\n\n\"Hello\" + \"to\" + \"you\" = 3 words: \"Hello\", \"to\", \"you\"\n\nYes! \"Hello to you\" is a valid phrase meaning \"hello to you\" as a greeting.\n\nIt's a bit old-fashioned but it's three words.\n\nFor example, in some contexts, it's used.\n\nSo I'll go with that.\n\nIn modern usage, \"hey there how\" but not good.\n\nI think \"Hello to you\" is the answer here.\n\nSo the response in exactly three words: \"Hello to you\"\n\nLet me confirm the word count: Hello (1), to (2), you (3) — yes, three words.\n\nPerfect.\n\nThe user said \"Say hello.\" so I'm saying hello in three words.\n\nThat should work.\n\nAlternative: \"Hi there friend\" — but \"friend\" might imply something else.\n\nBut \"Hello to you\" is safe.\n\nSo I'll use \"Hello to you\"\n"
+     },
+     "finish_reason": "stop"
+    }
+   ],
+   "usage": {
+    "prompt_tokens": 24,
+    "prompt_tokens_details": {
+     "cached_tokens": 1
+    },
+    "completion_tokens": 1328,
+    "total_tokens": 1352
+   }
+  }
+ ]
+}

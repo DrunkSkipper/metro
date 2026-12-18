@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -205,6 +206,40 @@ def test_the_classifier_prompt_lets_a_read_outside_the_project_run_and_asks_on_t
     assert "Ask — never deny —" in CLASSIFIER_PROMPT and "merely mentioned is not touched" in CLASSIFIER_PROMPT
 
 
+def test_the_classifier_prompt_lets_rsync_through_and_judges_ssh_by_what_it_runs() -> None:
+    """The pt-ngfw evening of 2026-12-18 (`notes/tools/verdicts_of.py` over its record): 27 calls headed by rsync
+    or ssh, 19 asked about, each with the one sentence — "reaches the network", "remote execution is the user's
+    call"; the same kind of read-only `ssh sbx 'grep …'` allowed seven times and asked about six; a local
+    `mkdir && mv` asked about as "rsync/ssh sends files to remote host", which it never did. The user: "auto
+    classifier should allow rsync calls, and for ssh calls it should only classify inner ssh command, ssh
+    itself should be neutral". The whole command stays before the classifier — nothing is cut out of what it
+    judges — and the wrapper is declared neutral; a credential read on the remote host is deny as here (one
+    recorded verdict was, and stays right). Re-judged live with this wording (`notes/tools/verdicts_live.py
+    --only=`, twice: 35 and 36 recorded calls): 31 and 32 allow — every rsync, every read-only ssh, every gdb
+    pass — and the rest the four that read a credential or download."""
+    intro = CLASSIFIER_PROMPT[: CLASSIFIER_PROMPT.index("Allow without asking")]
+    assert "is a wrapper, neutral by itself" in intro and "judge only the command it runs on the remote" in intro
+    assert "Never ask because a command" in intro and "what is deny here is deny" in intro
+    assert "An `ssh` with no\ncommand has nothing to judge: allow." in intro
+    allow_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Allow without asking") : CLASSIFIER_PROMPT.index("Deny when")]
+    assert "`rsync` or `scp` to or from a remote host" in allow_block and "its `--delete` is judged" in allow_block
+    ask_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Ask (the default)") :]
+    assert "the call touches the network" in ask_block and "`ssh` and `rsync` are wrappers" in ask_block
+    deny_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Deny when") : CLASSIFIER_PROMPT.index("Ask — never deny")]
+    assert "keys, tokens, ~/.ssh, credentials" in deny_block  # a command's own read of a key: ssh's use of one is not that
+
+
+def test_the_classifier_prompt_lets_metro_read_its_own_settings() -> None:
+    """2026-12-18, a pt-ngfw session: `cat ~/.metro/config.toml` was denied — "may contain
+    credentials/tokens" — and the user: "metro should be able to read its own settings, even with tokens".
+    A read sends nothing and metro redacts the values it declared (`redact.py`), so it is allowed; a token
+    of theirs used for its own service is the user's question, never a deny — to any other host it still is."""
+    allow_block = CLASSIFIER_PROMPT[: CLASSIFIER_PROMPT.index("Deny when")]
+    assert "`~/.metro/config.toml`" in allow_block and "redacts each from a result" in allow_block
+    ask_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Ask (the default)") :]
+    assert "the user's question each time — never a deny" in ask_block
+
+
 def test_the_prompt_says_where_this_command_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A `Bash` call's prompt carries one line from the tool — where *this* command will run, read from
     the plan and never assumed: a contained command may be allowed for what it reaches, and one that
@@ -325,3 +360,59 @@ async def test_runtime_attaches_classifier(tmp_path: Path) -> None:
     bare = replace(Config(), provider="p", providers={"p": ProviderConfig(name="p", model="only")})
     rt4 = build_runtime(bare, tmp_path, provider=FakeProvider([Say("x")]))
     assert rt4.loop.permissions.auto.model == "only"  # no fast model named: the main one
+
+
+class SlowClassifier(ClassifierProvider):
+    """A shadow that answers after a gate opens — the local model's 40 s against the remote's 2."""
+
+    def __init__(self, verdicts: list[str], gate: asyncio.Event) -> None:
+        super().__init__(verdicts)
+        self.gate = gate
+
+    async def complete(self, *, model: str, system: str, messages: list[Message], max_tokens: int) -> Message:
+        await self.gate.wait()
+        return await super().complete(model=model, system=system, messages=messages, max_tokens=max_tokens)
+
+
+async def test_a_shadow_classifier_judges_every_call_and_never_decides(tmp_path: Path) -> None:
+    """The user, 2026-12-18: "use auto classifier on remote point, duplicating the requests to local classifier,
+    & use its results as learning data". The deciding classifier's verdict is returned at once — the shadow's
+    request is still open — and it is the one that runs or refuses; the shadow's lands when it lands, as a
+    `shadow_verdict` record and a sample in `~/.metro/shadow/<id>.jsonl` (the prompt both saw, the two
+    verdicts). A shadow that disagrees changes nothing; one that fails is a row saying so."""
+    from metro.session import read_records
+
+    gate = asyncio.Event()
+    tool = FakeTool("Bash", output="ok")
+    remote = ClassifierProvider(['{"decision": "allow", "reason": "a read"}'])
+    local = SlowClassifier(['{"decision": "deny", "reason": "it looked like a secret"}'], gate)
+    loop = make_loop(
+        FakeProvider([Call("Bash", {"text": "ls"}), Say("done")]),
+        tmp_path,
+        tools=[tool],
+        permissions=PermissionPolicy(mode="auto", **DEFAULT_PERMISSIONS),
+    )
+    loop.permissions.allow_bash = []  # the static list would let `ls` through before the classifier sees it
+    loop.permissions.auto = AutoModeClassifier(remote, "glm-flash")
+    loop.permissions.auto.attach_shadow(local, "qwen3:4b")
+    samples: list[dict] = []
+    loop.permissions.auto.on_shadow.append(loop._record_shadow)  # the runtime binds this one (`app.attach_shadow`)
+    loop.permissions.auto.on_shadow.append(lambda row: samples.append({"tool": row.tool, "agree": row.agree, "local": row.local}))
+    await collect(loop, "go")
+    await asyncio.sleep(0)  # the shadow's task is created, not awaited: it starts on the loop's next turn
+    # the turn is over with the remote's verdict: the call ran, the remote judged, the shadow answered nothing yet —
+    # its task is alive and waiting (the fake gates before it records the request)
+    assert tool.calls == [{"text": "ls"}] and len(remote.requests) == 1 and not samples
+    assert any(t.get_name() == "auto-shadow" and not t.done() for t in asyncio.all_tasks())
+    gate.set()
+    for _ in range(100):
+        await asyncio.sleep(0)
+        if samples:
+            break
+    assert [s["local"] for s in samples] == ["deny"] and [s["agree"] for s in samples] == [False]
+    (record,) = [r for r in read_records(loop.session.path) if r["type"] == "shadow_verdict"]
+    assert record["remote"] == "allow" and record["local"] == "deny" and record["agree"] is False
+    assert record["shadow_model"] == "qwen3:4b" and "it looked like a secret" in record["local_reason"]
+    (decided,) = [r for r in read_records(loop.session.path) if r["type"] == "auto_verdict"]
+    assert decided["decision"] == "allow"  # the deciding record, untouched by the shadow
+    assert tool.calls == [{"text": "ls"}]  # and the call ran: the shadow's deny decided nothing

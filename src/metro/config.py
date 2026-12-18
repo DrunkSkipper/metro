@@ -149,12 +149,27 @@ class ProviderConfig:
     # reasoning effort sent as output_config.effort (EFFORT_LEVELS). `medium`: thinking was 64 % of
     # all output tokens over the 44 sessions of 2026-11-28..12-03 at `high`, ~6.7 h of 10.5 h of API time
     effort: str = "medium"
+    # the request's name for the output cap on the `openai` wire: the API's `max_completion_tokens`, since the
+    # reasoning models — which a server that predates them ignores silently (ollama 0.40: 2,862 completion tokens
+    # under a cap of 300, and the cut stream saying `stop`; recorded 2026-12-19) — or the older `max_tokens`,
+    # which it honours (`length` at 300)
+    max_tokens_name: str = "max_completion_tokens"
     # the provider's own server-side tools, declared in the request and run by the endpoint (Z.ai's
     # `web_fetch` / `web_search`: a page and a search with no key but the provider's, nothing fetched
     # or installed on this side — the user: "z.ai has built in fetch tool - try that", 2026-12-05)
     server_tools: tuple[str, ...] = ()
+    # the wire the endpoint speaks (`anthropic`: the Messages API; `openai`: `chat/completions` — ollama, vLLM,
+    # LM Studio, OpenAI). `build_provider` picks the class; a knob the wire has no place for (`thinking`,
+    # `cache_control`, `api_version`, `server_tools`) is silently not sent there (2026-12-18)
+    wire: str = "anthropic"
+
+    def __post_init__(self) -> None:
+        if self.wire not in WIRES:
+            raise ConfigError(f"[providers.{self.name}] wire must be one of {', '.join(WIRES)}")
 
     def resolve_key(self) -> str:
+        if self.wire == "openai" and not self.key_env and not self.key_file:  # a server on localhost asks none
+            return ""
         if self.key_env and os.environ.get(self.key_env, "").strip():
             return os.environ[self.key_env].strip()
         if self.key_file:
@@ -178,6 +193,8 @@ class ProviderConfig:
 
 
 EFFORT_LEVELS = ("low", "medium", "high", "xhigh", "max")  # the API's own set
+WIRES = ("anthropic", "openai")  # `ProviderConfig.wire`: the wire an endpoint speaks
+MAX_TOKENS_NAMES = ("max_completion_tokens", "max_tokens")  # `ProviderConfig.max_tokens_name`: the cap's name on the `openai` wire
 PERMISSION_MODES = ("auto", "ask", "yolo", "read-only", "plan")  # `permission_mode`'s and `-p`'s; a restart carries the live one
 
 
@@ -212,6 +229,16 @@ DEFAULT_PROVIDERS: dict[str, ProviderConfig] = {
         fast_model="claude-haiku-5-5",
         context_limit=1_000_000,
     ),
+    # a local server (ollama on its default port): no key, the OpenAI-compatible wire, a small context
+    "ollama": ProviderConfig(
+        name="ollama",
+        wire="openai",
+        base_url="http://127.0.0.1:11434/v1",
+        model="qwen3:4b",
+        context_limit=40_960,
+        effort="",
+        max_tokens_name="max_tokens",
+    ),
 }
 
 SCRATCH = Path("/tmp")  # the system's scratch dir: a write root, allowed without asking
@@ -245,6 +272,7 @@ OWN_SOURCE: tuple[tuple[str, bool], ...] = (
     ("notes", True),
     ("METRO.md", False),  # metro's own instructions file: the edit target
     ("README.md", False),
+    ("CHANGELOG.md", False),  # the decisions log since 2026-12-18 (the user's yes): a row written to it asks nothing
     ("Makefile", False),
     ("pyproject.toml", False),
     ("metro.spec", False),
@@ -364,6 +392,12 @@ class Config:
     providers: dict[str, ProviderConfig] = field(default_factory=lambda: {k: replace(v) for k, v in DEFAULT_PROVIDERS.items()})
     model: str | None = None  # overrides the provider's model
     auto_mode_model: str = ""  # the auto-mode classifier's model; empty = the provider's auto_mode_model, else its fast_model
+    auto_mode_shadow: str = ""  # a second provider's name (e.g. `ollama`): every call the classifier judges is also sent
+    # to a classifier on that provider, after the verdict — never waited on, never deciding. Its verdicts are
+    # recorded (`shadow_verdict`) and appended as learning samples (`~/.metro/shadow/<session>.jsonl`) (2026-12-18)
+    auto_mode_shadow_json: bool = False  # with it: the shadow's answer forced to the verdict's JSON schema and no
+    # thinking before it (`reasoning_effort: none`) — qwen3:4b answers in 1.3 s where it thinks for 70 s and reaches
+    # no verdict; the openai wire alone (`notes/tools/ollama_speed_probe.py`, 2026-12-19)
     base_url: str | None = None  # overrides the provider's base_url
     max_tokens: int | None = None
     effort: str | None = None  # overrides the provider's effort
@@ -469,8 +503,12 @@ def _merge_provider(pc: ProviderConfig, data: dict[str, Any]) -> ProviderConfig:
     unknown = set(kwargs) - allowed
     if unknown:
         raise ConfigError(f"[providers.{pc.name}] unknown keys: {', '.join(sorted(unknown))}")
-    if kwargs.get("effort") is not None and kwargs["effort"] not in EFFORT_LEVELS:
-        raise ConfigError(f"[providers.{pc.name}] effort must be one of {', '.join(EFFORT_LEVELS)}")
+    if kwargs.get("effort") is not None and kwargs["effort"] not in EFFORT_LEVELS and kwargs["effort"] != "":
+        raise ConfigError(f"[providers.{pc.name}] effort must be one of {', '.join(EFFORT_LEVELS)} (or empty: none sent)")
+    if "wire" in kwargs and kwargs["wire"] not in WIRES:
+        raise ConfigError(f"[providers.{pc.name}] wire must be one of {', '.join(WIRES)}")
+    if kwargs.get("max_tokens_name") not in (None, *MAX_TOKENS_NAMES):
+        raise ConfigError(f"[providers.{pc.name}] max_tokens_name must be one of {', '.join(MAX_TOKENS_NAMES)}")
     return replace(pc, **kwargs)
 
 
@@ -566,6 +604,8 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
         "provider",
         "model",
         "auto_mode_model",
+        "auto_mode_shadow",
+        "auto_mode_shadow_json",
         "base_url",
         "max_tokens",
         "effort",

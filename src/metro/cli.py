@@ -43,6 +43,15 @@ def build_parser() -> argparse.ArgumentParser:
         "--auto-mode-model",
         help="the auto-mode permission classifier's model (default: the provider's auto_mode_model, else its fast model)",
     )
+    p.add_argument(
+        "--auto-mode-shadow",
+        help="a provider's name: the classifier's every call is also sent there, never deciding — its verdicts are learning data",
+    )
+    p.add_argument(
+        "--auto-mode-shadow-json",
+        action="store_true",
+        help="the shadow's answer forced to the verdict's JSON, no thinking before it (a local qwen3: seconds, not minutes)",
+    )
     p.add_argument("--base-url", help="override the provider's base URL")
     p.add_argument("--max-tokens", type=int, help="max output tokens per response")
     p.add_argument(
@@ -148,6 +157,8 @@ def apply_overrides(cfg: Config, args: argparse.Namespace) -> Config:
         provider=args.provider or cfg.provider,
         model=args.model or cfg.model,
         auto_mode_model=args.auto_mode_model or cfg.auto_mode_model,
+        auto_mode_shadow=args.auto_mode_shadow or cfg.auto_mode_shadow,
+        auto_mode_shadow_json=args.auto_mode_shadow_json or cfg.auto_mode_shadow_json,
         base_url=args.base_url or cfg.base_url,
         max_tokens=args.max_tokens or cfg.max_tokens,
         effort=args.effort or cfg.effort,
@@ -350,7 +361,11 @@ def _verb(argv: list[str]) -> int:
             from metro.telegram_mcp import main as telegram_main
 
             return telegram_main(rest[1:])
-        print("usage: metro mcp telegram [--poll]", file=sys.stderr)
+        if rest and rest[0] == "artifactory":
+            from metro.artifactory_mcp import main as artifactory_main
+
+            return artifactory_main(rest[1:])
+        print("usage: metro mcp telegram [--poll] | artifactory [--check]", file=sys.stderr)
         return 2
     if verb == "schedule":
         from metro import schedules

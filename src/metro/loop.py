@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import dataclasses
+import datetime as dt
 import itertools
 import json
 import re
@@ -23,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Protocol
 
 from metro import rewind
+from metro.auto_mode import ShadowVerdict
 from metro.hooks import HookOutcome, Hooks
 from metro.permissions import PermissionPolicy
 from metro.prompts import (
@@ -32,6 +34,7 @@ from metro.prompts import (
     SIDE_QUESTION_PROMPT,
     STOP_HOOK_CONTINUATIONS,
     STOP_HOOK_NOTE,
+    date_note,
 )
 from metro.provider import Provider, ProviderError, backoff_delay, wrap_stream_error
 from metro.prune import DEFAULT_KEEP_INPUT_TURNS, DEFAULT_KEEP_RESULTS_TURNS, DEFAULT_KEEP_THINKING_TURNS, wire_messages
@@ -43,6 +46,7 @@ from metro.tools import (
     ToolRegistry,
     always_asks,
     asks_question,
+    coerce_args,
     exits_plan,
     read_only_call,
     summary_of,
@@ -366,6 +370,32 @@ class _TurnState:
 
 MAX_TURNS_REACHED = "max turns reached"  # the LoopError's opening words; tools.agent rewrites them
 
+LIVE_TAIL = 600  # the live text and thinking a status question carries, their last characters
+
+
+def _squash(text: str) -> str:
+    """One line of any text: its runs of whitespace one space — a fact of this moment is a line, never a block."""
+    return " ".join(text.split())
+
+
+def _call_brief(call: list[str]) -> str:
+    """`name (argument)` for a running call (`_TurnState.calls`: `[id, name, input json]`): the one argument
+    a call is about where the tool has one — a command, a path, a pattern — else its input; one line, cut.
+    An input still streaming is not JSON yet: shown as it stands."""
+    raw = call[2] if len(call) > 2 else ""
+    try:
+        data = json.loads(raw) if raw else {}
+    except ValueError:
+        data = raw
+    if isinstance(data, dict):
+        arg = next(
+            (data[key] for key in ("command", "path", "pattern", "query", "text", "operation") if isinstance(data.get(key), str)), None
+        )
+        arg = _squash(arg) if arg is not None else _squash(json.dumps(data, ensure_ascii=False, default=str))
+    else:
+        arg = _squash(str(data))
+    return f"{call[1]} ({arg[:100]}{'…' if len(arg) > 100 else ''})"
+
 
 def _result_preview(content: str, summary: str = "", width: int = 160) -> str:
     """A tool's result for the REPL, a line or two: the tool's own `summary` when it declared one
@@ -378,6 +408,11 @@ def _result_preview(content: str, summary: str = "", width: int = 160) -> str:
 def _with_hook_context(text: str, context: str, event: str) -> str:
     """A user message with a hook's context under it, marked as not the user's (`HOOK_CONTEXT_NOTE`)."""
     return f"{text}\n\n{HOOK_CONTEXT_NOTE.format(event=event, text=context)}" if context else text
+
+
+def _with_note(text: str, note: str) -> str:
+    """A user message with the harness's own note under it (`prompts.date_note`): an empty note adds nothing."""
+    return f"{text}\n\n{note}" if note else text
 
 
 class AgentLoop:
@@ -409,6 +444,8 @@ class AgentLoop:
         keep_results_turns: int = DEFAULT_KEEP_RESULTS_TURNS,
         keep_input_turns: int = DEFAULT_KEEP_INPUT_TURNS,
         thinking_last_step: bool = False,
+        check: str
+        | None = None,  # the project's declared check (`config.project_check`): the closing row's `⚠ last edit unchecked` reads it
     ) -> None:
         self.provider = provider
         self.model = model
@@ -455,6 +492,7 @@ class AgentLoop:
         self.keep_results_turns = keep_results_turns
         self.keep_input_turns = keep_input_turns
         self.thinking_last_step = thinking_last_step
+        self.check = check
 
     def wire(self) -> list[Message]:
         """The transcript as a request sends it (`prune.wire_messages`): earlier turns' thinking and big
@@ -512,6 +550,47 @@ class AgentLoop:
         exception it came from (`LoopError.kind`)."""
         self.session.append("turn_error", turn=self.turn, message=message)
         return LoopError(message, kind)
+
+    def _degenerate_artifact(self, st: _TurnState, kind: str, what: str) -> str:
+        """The whole degenerate stream as a file under metro's home — an artifact to read (the user, 2026-12-18:
+        "write degenerate output to some file in metro dir as an artifact"): the transcript keeps the sound text
+        before the loop and none of the loop, the record a burst's first five calls, so what the model actually
+        wrote was lost with the turn. `<id>.degenerate/NNN-<kind>.txt` beside the session's transcript: a header
+        (the turn, the model, the guard's reason), the thinking, the text, every call's whole input — each part
+        whole, whatever it weighed; the thinking is the guard's window of it (the loop keeps a tail alone).
+        Redacted as every result is; never for a sub-agent (no session file), never
+        written on a failure to write. Returns the path, or "" — the `turn_error` line names it."""
+        path = getattr(self.session, "path", None)
+        if path is None:
+            return ""
+        text = "".join(st.text)
+        calls = "\n\n".join(f"● {name} [{call_id}]\n{body}" for call_id, name, body in st.calls)
+        body = f"""# degenerate output — {what}
+
+session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datetime.now().isoformat(timespec="seconds")}
+
+## thinking (the last {len(st.thought_tail)} chars)
+
+{st.thought_tail}
+
+## text ({len(text)} chars)
+
+{text}
+
+## tool calls ({len(st.calls)})
+
+{calls}
+"""
+        redacted = self.redact(body) if self.redact is not None else body
+        try:
+            out = path.with_suffix(".degenerate")
+            out.mkdir(parents=True, exist_ok=True)
+            n = 1 + sum(1 for p in out.iterdir() if p.name.startswith(f"{self.turn:03d}-"))
+            target = out / f"{self.turn:03d}-{kind}-{n}.txt"
+            target.write_text(redacted, encoding="utf-8")
+        except OSError:
+            return ""
+        return str(target)
 
     def _hook_notices(self, outcome: HookOutcome) -> list[HookNotice]:
         """A hook run's non-blocking troubles as events: said once, the turn goes on — and kept in
@@ -635,6 +714,9 @@ class AgentLoop:
                 if self.hook_context:  # SessionStart's hooks: context for the first turn only
                     user_text = _with_hook_context(user_text, self.hook_context, "SessionStart")
                     self.hook_context = ""
+                user_text = _with_note(
+                    user_text, date_note(self.system, dt.date.today())
+                )  # a session on a later day: the prompt's `Date:` is stale
                 self._append(user_message(user_text) if not images else user_message(blocks=[TextBlock(user_text), *images]))
                 if self.compactor is not None and self.compactor.should_compact(self):
                     async for ev in self._compact(st):
@@ -663,10 +745,17 @@ class AgentLoop:
         except DegenerateOutput as e:
             st.stop = StopReason.UNKNOWN
             self._keep_before_loop(st, e)
-            yield self._error(str(e), kind=DegenerateOutput)
+            artifact = self._degenerate_artifact(st, "loop", str(e))
+            yield self._error(str(e) + (f" — the whole stream: {artifact}" if artifact else ""), kind=DegenerateOutput)
         except ToolBurst as e:
             st.stop = StopReason.UNKNOWN
             self._keep_burst(st, e)
+            if not e.cut:  # a response that arrived whole: its calls were never streamed into `st.calls`
+                st.calls = [[b.id, b.name, json.dumps(b.input)] for b in e.response.tool_uses()]
+                st.text = [e.response.text]
+            artifact = self._degenerate_artifact(
+                st, "burst", f"{e.count} tool calls in one response (the cap is {e.cap}), {e.distinct} distinct"
+            )
             self.session.append(
                 "tool_burst",
                 turn=self.turn,
@@ -676,7 +765,7 @@ class AgentLoop:
                 distinct=e.distinct,
                 sample=e.sample,
             )  # what the burst was: the `turn_error` line has the count alone, and the calls are not kept
-            yield self._error(str(e), kind=ToolBurst)
+            yield self._error(str(e) + (f" — the whole stream: {artifact}" if artifact else ""), kind=ToolBurst)
         except ProviderError as e:
             st.stop = StopReason.UNKNOWN
             yield self._error(str(e), kind=type(e))
@@ -788,22 +877,46 @@ class AgentLoop:
         text, _ = await asyncio.to_thread(rewind.patch, self.ctx.root, pair.start, pair.end)
         return text, paths
 
-    async def ask(self, text: str) -> AsyncIterator[UIEvent]:
+    def live_facts(self) -> list[str]:
+        """What the harness knows of this moment, for a question asked beside the turn (`/status`): whether a
+        turn runs and which, the current step's text and thinking so far (their tails) and the calls it has
+        issued — read off the running state, never a wait and never a change. The transcript holds what has
+        finished: a step is appended when it ends, so what it is doing now is only here."""
+        if not self.running:
+            return ["no turn is running"]
+        st = self._turn_st
+        facts = [f"a turn is running: turn {self.turn}"]
+        if st is None:
+            return facts
+        text = _squash("".join(st.text))
+        if text:
+            facts.append(f"the model's text in this step ends: {'…' if len(text) > LIVE_TAIL else ''}{text[-LIVE_TAIL:]}")
+        thought = _squash(st.thought_tail)
+        if thought:
+            facts.append(f"its thinking ends: {thought[-LIVE_TAIL:]}")
+        if st.calls:
+            facts.append("the current step's calls: " + "; ".join(_call_brief(c) for c in st.calls))
+        return facts
+
+    async def ask(self, text: str, *, transcript: bool = False) -> AsyncIterator[UIEvent]:
         """A side question (`/btw`): one streamed answer under this loop's system prompt and model,
         no tools, no transcript — nothing is appended or recorded, and no turn's totals move: its
         spend is the side questions' own (`side_usage`, `side_cost_usd`, `side_questions`), counted
         here as every frontend goes through this one path. The events are a turn's, so a frontend
         renders and cancels it like one; `self.turn` does not move. A frontend drains it through
-        `collect_ask`, the one collector."""
+        `collect_ask`, the one collector. With `transcript` (`/status`) the request carries the
+        conversation as a turn would next send it (`wire()`), the question as its last message and the
+        system prompt untouched — the model reads the session it is in, and the endpoint's cache of it
+        still holds; as with any side question nothing of it stays."""
         yield TurnStarted(self.turn)
         st = _TurnState()
         cancelled = False
         try:
             async for ev in self._stream(
                 st,
-                messages=[user_message(text)],
+                messages=[*self.wire(), user_message(text)] if transcript else [user_message(text)],
                 tools=[],
-                system=self.system + SIDE_QUESTION_PROMPT,
+                system=self.system if transcript else self.system + SIDE_QUESTION_PROMPT,
                 activity=False,  # the turn's indicator is the truth while this runs beside it
             ):
                 yield ev
@@ -826,18 +939,19 @@ class AgentLoop:
             stop, usage, cost, 1, cancelled, usage.next_context
         )  # one step: `st.api_turns` is `_steps`'s, which a side question never runs
 
-    async def collect_ask(self, text: str, on_event: Callable[[UIEvent], None] | None = None) -> AskResult:
+    async def collect_ask(self, text: str, on_event: Callable[[UIEvent], None] | None = None, *, transcript: bool = False) -> AskResult:
         """A side question, drained — the one collector (a frontend never writes its own `async for` over
         `ask`: three had, and one had drifted — a stopped `/oneshot` posted its partial text as the
-        answer, 2026-12-09). Every event goes to `on_event` as it comes (a frontend's own rows: the
-        retry line, a redraw). The outcome is read off the events, so it is the same for every consumer:
-        the text as streamed (a cancelled stream's partial answer included), the error line, the
-        `TurnFinished` (None when the stream broke before one) and the wall-clock seconds."""
+        answer, 2026-12-09); `transcript` is `ask`'s own flag (`/status`). Every event goes to `on_event`
+        as it comes (a frontend's own rows: the retry line, a redraw). The outcome is read off the events,
+        so it is the same for every consumer: the text as streamed (a cancelled stream's partial answer
+        included), the error line, the `TurnFinished` (None when the stream broke before one) and the
+        wall-clock seconds."""
         started = time.monotonic()
         parts: list[str] = []
         error: str | None = None
         finished: TurnFinished | None = None
-        async for ev in self.ask(text):
+        async for ev in self.ask(text, transcript=transcript):
             if isinstance(ev, TextDelta):
                 parts.append(ev.text)
             elif isinstance(ev, LoopError):
@@ -1023,9 +1137,10 @@ class AgentLoop:
                             self._guard(st, ev)  # may end the stream: it is repeating itself
                             yield ev
                 return
-            except _RunawayInput:
+            except _RunawayInput as e:
                 # the guard closed the stream on a runaway input (`_guard_input`): a cut step, as `max_tokens`
                 # leaves one — answered, never run, the model re-issues — and the turn goes on
+                self._degenerate_artifact(st, "runaway-input", f"{e}")
                 st.final = _cut_input_response(st)
                 yield StepUsage(Usage(), done=True)
                 st.chars = 0
@@ -1110,6 +1225,9 @@ class AgentLoop:
                     rewritten[i] = f"invalid arguments (a PreToolUse hook's updatedInput): {err}"
                 else:
                     calls[i] = dataclasses.replace(calls[i], input=outcome.updated_input)
+        for i, call in enumerate(calls):  # a number written as text is the number from here on (`coerce_args`)
+            if tools[i] is not None and (typed := coerce_args(tools[i], call.input)) is not call.input:
+                calls[i] = dataclasses.replace(call, input=typed)  # a copy: the transcript's block keeps what was sent
         decisions: list[Decision] = []
         for i, (call, tool) in enumerate(zip(calls, tools, strict=True)):
             if tool is None:
@@ -1337,6 +1455,26 @@ class AgentLoop:
         usage, auto.turn_usage = auto.turn_usage, Usage()
         st.extra_usage = st.extra_usage + usage
         st.extra_cost += usage.cost_usd(self.prices_for(auto.model))
+
+    def _record_shadow(self, row: ShadowVerdict) -> None:
+        """A sink on the shadow classifier (`attach_shadow`, bound by the runtime): one `shadow_verdict` record
+        per landed verdict, beside the deciding one's `auto_verdict` — the audit log holds both, and the turn
+        it landed in. Nothing is shown: the shadow never decided anything. A verdict that lands after its turn
+        is recorded under the turn then running (or the last one's number): its own prompt is in the sample file."""
+        self.session.append(
+            "shadow_verdict",
+            turn=self.turn,
+            tool=row.tool,
+            remote=row.remote,
+            remote_reason=row.remote_reason,
+            local=row.local,
+            local_reason=row.local_reason,
+            agree=row.agree,
+            remote_ms=row.remote_ms,
+            local_ms=row.local_ms,
+            shadow_model=row.shadow_model,
+            raw=row.local_raw,
+        )
 
     async def _run_tool(self, tool: Tool, call: ToolCall) -> tuple[ToolOutput, float]:
         start = time.monotonic()

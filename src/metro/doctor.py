@@ -28,7 +28,7 @@ from rich.table import Table
 from metro.app import build_provider, compose_prompt
 from metro.config import Config, ConfigError, cwd_trusted, metro_dir
 from metro.instructions import global_memory_dir, load_instructions, load_memory_index, memory_dir
-from metro.provider import AnthropicProvider, transport
+from metro.provider import AnthropicProvider, BaseProvider, OpenAIProvider, ProviderError, transport
 from metro.prune import DEFAULT_KEEP_INPUT_TURNS, wire_messages
 from metro.types import (
     Message,
@@ -77,6 +77,10 @@ class Row:
 
 
 def _mask(key: str) -> str:
+    """The key as a row may name it: its first four characters, the length — never the key. An empty one (a
+    server on localhost asks none) is said so."""
+    if not key:
+        return "(none)"
     return f"{key[:6]}…{key[-4:]} ({len(key)} chars)" if len(key) > 14 else "***"
 
 
@@ -545,6 +549,110 @@ async def probe_limits(wire: Wire, model: str) -> list[Row]:
     return rows
 
 
+class OpenAIWire:
+    """The probes' way to an OpenAI-compatible endpoint (`ProviderConfig.wire = "openai"`): metro's client's
+    transport, a request built and sent as `OpenAIProvider` sends one, the answer read raw — the chunks as they
+    came, a one-shot's JSON as it came. The rows are this wire's own: its text stream, a tool call, its usage
+    fields, its error shape, its models list (the Messages API's probes — cache markers, signed thinking, the
+    pruned wire — have no meaning here)."""
+
+    def __init__(self, provider: BaseProvider) -> None:
+        self.p = provider
+
+    def _request(self, body: dict[str, Any], *, stream: bool) -> httpx2.Request:
+        return self.p._request("POST", self.p.messages_path, json_body=body, accept="text/event-stream" if stream else "application/json")
+
+    async def one(self, body: dict[str, Any]) -> dict[str, Any]:
+        resp = await transport.send(self.p.client, self._request(body, stream=False))
+        try:
+            return json.loads(await resp.aread())  # type: ignore[no-any-return]
+        finally:
+            await resp.aclose()
+
+    async def chunks(self, body: dict[str, Any]) -> list[Any]:
+        """A stream's chunks, each parsed, in order — `[DONE]` as itself, an unreadable line kept as text."""
+        resp = await transport.send(self.p.client, self._request({**body, "stream": True}, stream=True))
+        out: list[Any] = []
+        try:
+            async for sse in httpx2.EventSource(resp):
+                if not sse.data:
+                    continue
+                if sse.data.strip() == "[DONE]":
+                    out.append("[DONE]")
+                    continue
+                try:
+                    out.append(json.loads(sse.data))  # type: ignore[arg-type]
+                except ValueError:
+                    out.append({"unreadable": sse.data[:200]})
+        finally:
+            await resp.aclose()
+        return out
+
+
+async def probe_openai(provider: BaseProvider, wire: OpenAIWire, model: str) -> list[Row]:
+    """This wire's five rows: the text stream's shape (its chunks, `[DONE]`, the usage chunk), a tool call in
+    pieces, the usage fields a request reports, the error shape of an unknown model, the models list."""
+    rows: list[Row] = []
+    body = {
+        "model": model,
+        "messages": [{"role": "system", "content": "Reply with one word."}, {"role": "user", "content": "Say ok."}],
+        "max_completion_tokens": 64,
+        "stream_options": {"include_usage": True},
+    }
+    try:
+        chunks = await wire.chunks(body)
+        picked = [((c.get("choices") or [{}])[0]) for c in chunks if isinstance(c, dict)]
+        texts = "".join(str((p.get("delta") or {}).get("content") or "") for p in picked)
+        done = chunks[-1] == "[DONE]" if chunks else False
+        usage = next((c.get("usage") for c in chunks if isinstance(c, dict) and c.get("usage")), None)
+        detail = f"{len(chunks)} chunks, {sum(bool(c.get('choices')) for c in chunks if isinstance(c, dict))} with choices"
+        rows.append(Row("text stream", "ok" if texts.strip() and done else "fail", f"{detail} · {texts.strip()[:40]!r} · [DONE]: {done}"))
+        rows.append(
+            Row("usage fields", "ok" if usage else "info", f"{usage or 'none in the stream (ask with stream_options.include_usage)'}")
+        )
+    except ProviderError as e:
+        rows.append(Row("text stream", "fail", _err(e)))
+    tools = [
+        {
+            "type": "function",
+            "function": {
+                "name": "get_time",
+                "description": "The current time in a city.",
+                "parameters": {"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"]},
+            },
+        }
+    ]
+    tool_body = {
+        "model": model,
+        "messages": [{"role": "user", "content": "What time is it in Tokyo? Use the tool."}],
+        "tools": tools,
+        "max_completion_tokens": 256,
+    }
+    try:
+        doc = await wire.one(tool_body)
+        choice = (doc.get("choices") or [{}])[0]
+        calls = (choice.get("message") or {}).get("tool_calls") or []
+        rows.append(Row("tool_use", "ok" if calls else "fail", f"finish={choice.get('finish_reason')!r}, tool_calls={len(calls)}"))
+    except ProviderError as e:
+        rows.append(Row("tool_use", "fail", _err(e)))
+    try:
+        m = await wire.one({"model": model, "messages": [{"role": "user", "content": "Reply with: ok"}], "max_completion_tokens": 16})
+        rows.append(Row("usage", "ok", f"{m.get('usage') or 'none'}"))
+    except ProviderError as e:
+        rows.append(Row("usage", "fail", _err(e)))
+    try:
+        await wire.one({"model": "metro-no-such-model", "messages": [{"role": "user", "content": "hi"}], "max_completion_tokens": 16})
+        rows.append(Row("error shape (404)", "info", "an unknown model was accepted — or answered"))
+    except ProviderError as e:
+        rows.append(Row("error shape (404)", "ok", _err(e)[:200]))
+    try:
+        models = await provider.list_models()
+        rows.append(Row("models", "ok", f"{len(models)}: {', '.join(m.id for m in models[:6])}{'…' if len(models) > 6 else ''}"))
+    except ProviderError as e:
+        rows.append(Row("models", "fail", _err(e)))
+    return rows
+
+
 def local_rows(cfg: Config, cwd: Path) -> list[Row]:
     docs = load_instructions(cwd)
     total = sum(len(d.text) for d in docs)
@@ -668,14 +776,17 @@ async def run(cfg: Config, *, verbose: bool = False, cwd: Path | None = None) ->
     key = pc.resolve_key()
     rows.append(Row("credentials", "ok", f"key {_mask(key)} via {pc.auth}"))
     try:
-        wire = Wire(provider)
-        rows += await probe_text(wire, pc.model, verbose)
-        rows += await probe_tool_use(provider, wire, pc.model)
-        rows += await probe_cache(wire, pc.model)
-        rows += await probe_thinking(wire, pc.model)
-        rows += await probe_pruned_wire(provider, pc.model)
-        rows += await probe_earlier_thinking(provider, pc.model)
-        rows += await probe_limits(wire, pc.model)
+        if isinstance(provider, OpenAIProvider):
+            rows += await probe_openai(provider, OpenAIWire(provider), pc.model)
+        else:
+            wire = Wire(provider)  # type: ignore[arg-type]  # the Messages API's probes: the Anthropic wire alone
+            rows += await probe_text(wire, pc.model, verbose)
+            rows += await probe_tool_use(provider, wire, pc.model)  # type: ignore[arg-type]
+            rows += await probe_cache(wire, pc.model)
+            rows += await probe_thinking(wire, pc.model)
+            rows += await probe_pruned_wire(provider, pc.model)  # type: ignore[arg-type]
+            rows += await probe_earlier_thinking(provider, pc.model)  # type: ignore[arg-type]
+            rows += await probe_limits(wire, pc.model)
     finally:
         await provider.close()
     rows += local_rows(cfg, cwd)

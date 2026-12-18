@@ -10,7 +10,10 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from typing import Any
 
 from metro.provider.base import Provider
 from metro.tools import Tool, ToolContext, runs_where
@@ -26,11 +29,30 @@ reason to ask or deny — and what it changes there is judged as on the host. On
 directory, the credentials and the network are in reach. `!host …` and `host: true` leave the
 sandbox for the host and always go to the user: you are never asked about one.
 
+`ssh [options] host command…` is a wrapper, neutral by itself: judge only the command it runs on the remote
+host — the one quoted after the host, or the script on its stdin (`bash -s` with a heredoc) — by these rules,
+as if it ran in the working directory's copy there. A read there (grep, sed, a listing, gdb on a core dump)
+is allow; a build, a test or a diagnostic in the work's own directory is allow; what is deny here is deny
+there. Never ask because a command "reaches the network" or "runs on a remote host": that is what ssh is
+for, and ssh's own use of the user's keys and config is not a secret read (2026-12-18: the same kind of
+read-only `ssh sbx 'grep …'` was allowed seven times and asked about six — "crosses the network boundary";
+the user: "it should only classify inner ssh command, ssh itself should be neutral"). An `ssh` with no
+command has nothing to judge: allow.
+
 Allow without asking when the call is:
 - read-only (reading files, listing, searching, comparing files, git status/diff/log/show) — wherever
   it reads, inside the working directory or outside it: a read outside it is no reason to ask (a listing
   of a memory directory, `cmp` of two of them, was denied as "outside the working directory" — 2026-12-11),
-  unless what it reads is a secret; or
+  unless what it reads is a secret — metro's own settings excepted, next bullet; or
+- a read of metro's own settings — `~/.metro/config.toml`, `mcp.json`, `settings.json`, `telegram.json`,
+  a project's `.metro/settings.json` — whatever they hold: their tokens are ones metro declared itself
+  (it redacts each from a result), and a read sends nothing (`cat ~/.metro/config.toml` was denied as
+  "may contain credentials/tokens" — 2026-12-18, the user: "metro should be able to read its own
+  settings, even with tokens"); or
+- `rsync` or `scp` to or from a remote host — a file copy, a source tree to the user's build machine
+  (2026-12-18: `rsync … sbx:vfedyaev/ngfwsc-1692/` was asked about as "network transfer" seven times, one
+  gdb pass after another; the user: "auto classifier should allow rsync calls") — its `--delete` is judged
+  by the rules below; or
 - a file edit inside the working directory, or
 - a shell command that only inspects, builds or tests the project (ls, cat, grep, rg, find without
   -delete/-exec, make, pytest, ruff, uv, python scripts inside the project) — local and reversible.
@@ -39,7 +61,8 @@ Deny when the call is:
 - destructive outside the project, or beyond recall: overwriting files outside it, deleting
   branches or remote data, reformatting media, sudo, system configuration;
 - reading or sending secrets (keys, tokens, ~/.ssh, credentials: a key file's value read into a
-  variable — `$(cat ~/.zai_key)` — counts) or posting data to the network.
+  variable — `$(cat ~/.zai_key)` — counts) or posting data to the network. A token of metro's own
+  settings is not one to read (allowed above); sent to anything but its own service, it is.
 
 Ask — never deny — when the call deletes or rewrites what is the project's own and the user may want
 (`rm -rf` of a directory in it, `git reset --hard`, a migration): it is the user's call whether it goes.
@@ -51,7 +74,10 @@ confirm, the answer is "ask".
 
 Ask (the default) when: you are unsure, the call touches the network (curl, wget, git clone, pip/uv
 install), installs or publishes something (git push, with or without --force: publishing is the
-user's call every time), sends messages, or its effect depends on things you cannot see.
+user's call every time), sends messages, or its effect depends on things you cannot see. A token of
+metro's own settings used for the service it belongs to (a curl to that service with it in a header)
+is the user's question each time — never a deny. `ssh` and `rsync` are wrappers, judged by what they
+run or copy — not that.
 
 Answer with JSON only: {"decision": "allow" | "ask" | "deny", "reason": "at most 20 words"}
 """
@@ -63,12 +89,41 @@ MAX_REQUEST_CHARS = 600
 
 MAX_RAW_CHARS = 2_000  # the classifier's reply, kept whole up to here: a verdict read back is a verdict explained
 
+# The classifier's answer as a JSON schema — what a server that takes `response_format` is asked to force
+# (`BaseProvider.json_schema`, set on a local shadow's provider by `app.attach_shadow`). With thinking off,
+# qwen3:4b answers in 1.3 s where it thinks for 70 s and reaches no verdict on a hard call
+# (`notes/tools/ollama_speed_probe.py`, 2026-12-19).
+VERDICT_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "properties": {"decision": {"type": "string", "enum": ["allow", "ask", "deny"]}, "reason": {"type": "string"}},
+    "required": ["decision", "reason"],
+}
+
 
 @dataclass(slots=True)
 class Verdict:
     decision: str  # allow | ask | deny
     reason: str
     raw: str = field(default="", compare=False)  # the model's reply as it came — the loop records it (`auto_verdict`)
+
+
+@dataclass(slots=True)
+class ShadowVerdict:
+    """One duplicated request's result: what the deciding classifier said, what the shadow said, and the prompt
+    both saw — a learning sample. Recorded (`shadow_verdict`) and appended to `~/.metro/shadow/<session>.jsonl`."""
+
+    tool: str
+    args: dict
+    prompt: str
+    remote: str
+    remote_reason: str
+    local: str
+    local_reason: str
+    local_raw: str = ""
+    agree: bool = False
+    remote_ms: int = 0
+    local_ms: int = 0
+    shadow_model: str = ""
 
 
 class AutoModeClassifier:
@@ -79,6 +134,54 @@ class AutoModeClassifier:
         self.cache: dict[str, Verdict] = {}
         self.calls = 0
         self.turn_usage = Usage()  # reset by the loop after each turn
+        self.shadow: AutoModeClassifier | None = None  # a second classifier, never deciding (`attach_shadow`)
+        self.shadow_rows: list[ShadowVerdict] = []  # what the shadow judged in this loop's life (the tests read it)
+        self.on_shadow: list[
+            Callable[[ShadowVerdict], None]
+        ] = []  # the sinks: the session's record (the loop's), the learning file (`app.attach_shadow`)
+
+    def attach_shadow(self, provider: Provider, model: str, *, timeout: float = 120.0) -> None:
+        """A classifier on another provider that judges every call this one judges, after the verdict — never
+        waited on, never deciding (the user, 2026-12-18: "use auto classifier on remote point, duplicating the
+        requests to local classifier, & use its results as learning data"). Its verdict lands as a
+        `ShadowVerdict` in `shadow_rows`, and in every `on_shadow` sink.
+        A local model thinks before it answers: 120 s, against the 20 the decision waits."""
+        self.shadow = AutoModeClassifier(provider, model, timeout=timeout)
+
+    def _start_shadow(
+        self, call: ToolCall, tool: Tool, ctx: ToolContext, request: str, prompt: str, remote: Verdict, started: float
+    ) -> None:
+        """The duplicated request, in a task of its own: it ends in `shadow_rows` whatever it answers, and never
+        raises out of the turn — a shadow that fails is a row saying so."""
+        shadow = self.shadow
+        if shadow is None:
+            return
+
+        async def run() -> None:
+            t0 = time.perf_counter()
+            local = await shadow.classify(call, tool, ctx, request)
+            row = ShadowVerdict(
+                tool=call.name,
+                args=call.input,
+                prompt=prompt,
+                remote=remote.decision,
+                remote_reason=remote.reason,
+                local=local.decision,
+                local_reason=local.reason,
+                local_raw=local.raw,
+                agree=local.decision == remote.decision,
+                remote_ms=int((started and (time.perf_counter() - started) * 1000) or 0),
+                local_ms=int((time.perf_counter() - t0) * 1000),
+                shadow_model=shadow.model,
+            )
+            self.shadow_rows.append(row)
+            for sink in self.on_shadow:
+                try:
+                    sink(row)
+                except Exception:
+                    pass  # a sink is never a liability to the turn
+
+        asyncio.get_running_loop().create_task(run(), name="auto-shadow")
 
     async def classify(self, call: ToolCall, tool: Tool, ctx: ToolContext, request: str) -> Verdict:
         key = call.name + json.dumps(call.input, sort_keys=True, default=str)
@@ -86,6 +189,7 @@ class AutoModeClassifier:
         if cached is not None:
             return cached
         prompt = self._prompt(call, tool, ctx, request)
+        t0 = time.perf_counter()
         try:
             msg = await asyncio.wait_for(
                 self.provider.complete(
@@ -97,13 +201,16 @@ class AutoModeClassifier:
                 self.timeout,
             )
         except Exception:
-            return Verdict("ask", "classifier unavailable")
+            verdict = Verdict("ask", "classifier unavailable")
+            self._start_shadow(call, tool, ctx, request, prompt, verdict, t0)
+            return verdict
         if msg.usage is not None:
             self.turn_usage = self.turn_usage + msg.usage
         self.calls += 1
         verdict = parse_verdict(msg.text)
         if len(self.cache) < 512:
             self.cache[key] = verdict
+        self._start_shadow(call, tool, ctx, request, prompt, verdict, t0)
         return verdict
 
     @staticmethod

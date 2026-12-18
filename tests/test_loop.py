@@ -442,6 +442,45 @@ def test_validate_args_accepts_type_arrays_and_null() -> None:
     assert validate_args(tool, {"query": "x", "focus": None}) is None  # optional null = default
 
 
+def test_validate_args_takes_a_number_written_as_text() -> None:
+    """Regression, 2026-12-18: an MCP server's integer `offset`/`limit` came as `"10"` and was refused ("must be
+    integer, got str") every call of a session. The check sees the number the schema declares; the coercion is a
+    copy — a call's dict is its transcript block's too."""
+    from metro.tools import coerce_args, validate_args
+
+    tool = FakeTool("yt")
+    tool.input_schema = {
+        "type": "object",
+        "properties": {
+            "issueId": {"type": "string"},
+            "offset": {"type": "integer"},
+            "ratio": {"type": "number"},
+            "busy": {"type": "boolean"},
+        },
+    }
+    sent = {"issueId": "A-1", "offset": "10", "ratio": "2.5", "busy": "true"}
+    assert validate_args(tool, sent) is None
+    fixed = coerce_args(tool, sent)
+    assert fixed == {"issueId": "A-1", "offset": 10, "ratio": 2.5, "busy": True} and fixed is not sent
+    assert sent["offset"] == "10" and coerce_args(tool, fixed) is fixed  # nothing to change: the same object
+    assert coerce_args(tool, {"issueId": "A-1"}) == {"issueId": "A-1"}  # a string as declared: no copy either
+    assert "must be integer" in (validate_args(tool, {"issueId": "A-1", "offset": "ten"}) or "")
+    assert "must be boolean" in (validate_args(tool, {"issueId": "A-1", "busy": "yes"}) or "")  # only true/false
+
+
+async def test_a_number_written_as_text_runs_as_the_number(tmp_path: Path) -> None:
+    """The call that runs carries the number; the transcript's block keeps what was sent."""
+    from conftest import Call, FakeTool, Say, collect, make_loop
+
+    tool = FakeTool("page")
+    tool.input_schema = {"type": "object", "properties": {"offset": {"type": "integer"}}, "required": ["offset"]}
+    loop = make_loop(FakeProvider([Call("page", {"offset": "10"}), Say("done")]), tmp_path, tools=[tool])
+    events = await collect(loop, "hi")
+    assert tool.calls == [{"offset": 10}]
+    assert [b.input for m in loop.messages for b in m.tool_uses()] == [{"offset": "10"}]
+    assert finished(events).stop_reason is StopReason.END_TURN
+
+
 async def test_no_turn_cap_by_default(tmp_path: Path) -> None:
     """Ctrl-C is the brake: 60 single-call steps complete; --max-turns opts into a cap."""
     from conftest import Call, FakeTool, Say, make_loop
@@ -891,6 +930,20 @@ async def test_a_text_that_thins_out_ends_the_turn_with_the_sound_part_kept(tmp_
     assert kept.text.startswith(sound) and len(kept.text) < len(loop_text) - 1000 and kept.stop_reason is StopReason.DEGENERATE
     assert kept.text.count(vocabulary[0]) < cycle.count(vocabulary[0])  # the loop is what was cut
     assert len(fake.requests) == 1  # the turn is over: nothing more asked of the endpoint
+    # the stream as the loop saw it, as an artifact (the user, 2026-12-18: "write degenerate output to some file
+    # in metro dir as an artifact"): beside the transcript, the loop whole in it — the transcript cut it out —
+    # and the error line naming it. What the guard saw before it fired: the deltas after its last look never
+    # reached the loop (the raise is inside the delta loop), and the header says how many chars there are
+    artifact = loop.session.path.with_suffix(".degenerate")
+    (file,) = artifact.glob("001-loop-*.txt")
+    written = file.read_text()
+    assert (
+        written.startswith("# degenerate output — degenerate output: the last") and f"session {loop.session.id} · turn 1 · model" in written
+    )
+    shown = written.split("\n\n## text (", 1)[1].split(" chars)\n\n", 1)[1].split("\n\n## tool calls", 1)[0]
+    assert shown.startswith(sound) and len(shown) > len(kept.text) + 1000  # the loop it cut out is here
+    assert cycle[: len(shown) - len(sound)] == shown[len(sound) :]  # and it is what the stream sent, in order
+    assert "## tool calls (0)" in written and "the whole stream:" in err.message and str(file) in err.message
     off = make_loop(FakeProvider([Say(loop_text)]), tmp_path)
     off.degenerate_guard = "off"
     events = await collect(off, "go")
@@ -991,6 +1044,75 @@ async def test_a_burst_that_arrives_whole_is_still_caught_after_the_fact(tmp_pat
     assert kept.text == "Bursting." and kept.usage.output_tokens == 5 and finished(events).usage.output_tokens == 5
     (burst,) = [r for r in read_records(loop.session.path) if r["type"] == "tool_burst"]
     assert (burst["count"], burst["cut"], burst["distinct"]) == (CAP + 8, False, CAP + 8)
+    # every call of the burst whole, in the artifact: the record keeps five samples of 200 chars
+    (file,) = loop.session.path.with_suffix(".degenerate").glob("001-burst-*.txt")
+    written = file.read_text()
+    assert written.count("● echo [") == CAP + 8 and f'{{"text": "{CAP + 7}"}}' in written and "the whole stream:" in err.message
+
+
+async def test_a_status_question_reads_the_transcript_and_keeps_nothing(tmp_path: Path) -> None:
+    """`/status` (the user, 2026-12-19: "sent out-of-band, like btw, but has access to current transcript - it
+    answers the question 'current status'"): the side request carries the conversation as a turn would next
+    send it, the question as its last message and the system prompt untouched — the endpoint's cache of the
+    session holds — and nothing is appended or recorded. `/btw` still sends the question alone."""
+    from metro.prompts import SIDE_QUESTION_PROMPT, status_question
+
+    tool = FakeTool("echo", output="ok")
+    fake = FakeProvider([Call("echo", {"text": "one"}), Say("all done"), Say("**Done**: one call."), Say("a monad is a monoid")])
+    loop = make_loop(fake, tmp_path, tools=[tool])
+    await collect(loop, "do it")
+    before, records = list(loop.messages), len(read_records(loop.session.path))
+    result = await loop.collect_ask(status_question(["no turn is running"]), transcript=True)
+    assert (result.text, result.error) == ("**Done**: one call.", None)
+    request = fake.requests[2]
+    wire = loop.wire()
+    assert request["system"] == loop.system and request["tools"] == []  # the turn's own prompt: its cache still holds
+    assert [m.role for m in request["messages"]] == [m.role for m in wire] + [Role.USER]
+    assert request["messages"][0].text == wire[0].text == "do it"
+    assert request["messages"][1].tool_uses()[0].name == "echo" and request["messages"][-2].text == "all done"
+    question = request["messages"][-1].text
+    assert question.startswith("# Status question") and "- no turn is running" in question
+    assert question.endswith("Question: current status")
+    assert loop.messages == before and len(read_records(loop.session.path)) == records  # nothing appended, nothing recorded
+    assert loop.side_questions == 1 and loop.turn == 1 and not loop.running
+    await loop.collect_ask("what is a monad")  # /btw: the question alone, under the side prompt, as before
+    plain = fake.requests[3]
+    assert [m.text for m in plain["messages"]] == ["what is a monad"] and plain["system"] == loop.system + SIDE_QUESTION_PROMPT
+
+
+async def test_live_facts_read_the_running_turn_s_step(tmp_path: Path) -> None:
+    """Mid-turn the transcript holds only finished steps: `live_facts` says what the current one has written
+    and called — a read of the running state, never a wait — and says so only while the turn runs."""
+    hold = Hold("weighing it", think="first, the echo")
+    loop = make_loop(FakeProvider([hold, Say("done")]), tmp_path)
+    assert loop.live_facts() == ["no turn is running"]
+    run = asyncio.ensure_future(collect(loop, "do it"))
+    while not hold.holding.is_set():  # noqa: ASYNC110
+        await asyncio.sleep(0)
+    assert loop.live_facts() == [
+        "a turn is running: turn 1",
+        "the model's text in this step ends: weighing it",
+        "its thinking ends: first, the echo",
+    ]
+    run.cancel()
+    while not run.done():  # noqa: ASYNC110
+        await asyncio.sleep(0)
+    assert loop.live_facts() == ["no turn is running"]
+
+    async def started() -> None:
+        opened.set()
+
+    gate, opened = asyncio.Event(), asyncio.Event()
+    tool = FakeTool("echo", output="ok", block=gate)
+    tool.on_run = started
+    other = make_loop(FakeProvider([Call("echo", {"text": "one"}), Say("done")]), tmp_path, tools=[tool])
+    run2 = asyncio.ensure_future(collect(other, "do it"))
+    while not opened.is_set():  # noqa: ASYNC110
+        await asyncio.sleep(0)
+    assert other.live_facts() == ["a turn is running: turn 1", "the current step's calls: echo (one)"]
+    gate.set()
+    await run2
+    assert other.live_facts() == ["no turn is running"]
 
 
 def test_whitespace_run_counts_what_the_input_ends_on() -> None:
@@ -1000,6 +1122,18 @@ def test_whitespace_run_counts_what_the_input_ends_on() -> None:
     for piece, expected in [('{"a":', 0), ('"x  ', 2), (" \t", 4), ('"', 0), ("  ", 2)]:
         run = whitespace_run(run, piece)
         assert run == expected
+
+
+async def test_a_sub_agent_s_degenerate_stream_writes_no_artifact(tmp_path: Path) -> None:
+    """A sub-agent's loop has no session file (`NullSession`): the artifact is the session's alone, and nothing is
+    written anywhere for it."""
+    from metro.loop import _TurnState
+    from metro.session import NullSession
+
+    loop = make_loop(FakeProvider([Say("hi")]), tmp_path)
+    loop.session = NullSession()
+    st = _TurnState(text=["a" * 10], thought_tail="t", calls=[["c1", "echo", "{}"]])
+    assert loop._degenerate_artifact(st, "loop", "test") == ""
 
 
 async def test_a_runaway_tool_input_is_cut_and_the_turn_goes_on(tmp_path: Path) -> None:
@@ -1116,3 +1250,33 @@ async def test_a_repeat_that_stops_on_its_own_is_an_answer(tmp_path: Path) -> No
         loop = make_loop(FakeProvider([Say(text)]), tmp_path)
         events = await collect(loop, "go")
         assert not any(isinstance(e, LoopError) for e in events) and loop.messages[-1].text == text
+
+
+async def test_a_session_on_a_later_day_is_told_today_under_its_prompt(tmp_path: Path) -> None:
+    """N2 of the gap list (2026-12-18): the system prompt is frozen with its `Date:`, so a session that runs on
+    into a later day dated everything by the day it began — 107 of 431 recorded turns. `prompts.date_note` goes
+    under each prompt, where a hook's context goes: on the wire and in the record, never in the echo."""
+    import datetime as dt
+
+    from metro.prompts import DATE_NOTE, date_note, environment_block, prompt_check
+    from metro.recap import question_line
+    from metro.text import split_hook_note
+
+    composed = environment_block(tmp_path, now=dt.datetime(2000, 1, 2))
+    assert (
+        prompt_check(composed) is None and prompt_check(environment_block(tmp_path, check="make fast")) == "make fast"
+    )  # the transcript's witness of a declared check
+    assert date_note(composed, dt.date(2000, 1, 2)) == "" and date_note("sys", dt.date.today()) == ""  # its own day; no `Date:`
+    note = DATE_NOTE.format(today=dt.date.today().isoformat(), dated="2000-01-02")
+    assert date_note(composed, dt.date(2000, 1, 3)) == DATE_NOTE.format(today="2000-01-03", dated="2000-01-02")
+
+    loop = make_loop(FakeProvider([Say("dated")]), tmp_path)
+    loop.system = composed
+    await collect(loop, "what day is it?")
+    assert loop.messages[0].text == f"what day is it?\n\n{note}"
+    assert split_hook_note(loop.messages[0].text) == ("what day is it?", [note.split("\n", 1)[1]])  # the typed words, the note as a row
+    assert question_line(f"\n\n{note}") is None  # a prompt that was a picture alone: the note is not what was asked
+    first_day = make_loop(FakeProvider([Say("first day")]), tmp_path)
+    first_day.system = environment_block(tmp_path, now=dt.datetime.now())
+    await collect(first_day, "and now?")
+    assert first_day.messages[0].text == "and now?"

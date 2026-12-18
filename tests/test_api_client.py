@@ -213,7 +213,7 @@ async def test_list_models_refusal_and_a_hang_are_provider_errors() -> None:
     assert "down" in str(exc.value)
     import asyncio
 
-    import metro.provider.anthropic_provider as mod
+    import metro.provider.base_provider as mod  # the paging and its bound are `BaseProvider`'s since 2026-12-18
 
     old = mod.LIST_MODELS_TIMEOUT
     mod.LIST_MODELS_TIMEOUT = 0.05

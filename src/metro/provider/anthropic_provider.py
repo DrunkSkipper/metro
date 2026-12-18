@@ -1,10 +1,12 @@
-"""The Messages API client: Anthropic's wire format over `httpx2`, with no SDK — works against real Anthropic
-and against Z.ai's Anthropic-compatible endpoint (base URL + bearer auth).
+"""The Messages API as a specialization of the generalized provider (`base_provider.py`): Anthropic's wire
+format over `httpx2`, with no SDK — works against real Anthropic and against Z.ai's Anthropic-compatible
+endpoint (base URL + bearer auth).
 
-Three operations (`Provider`, `base.py`): a streamed message (`stream`: the SSE frames as metro's events,
-the final message assembled from them), a one-shot (`complete`), and the models list (`GET {base}/v1/models`).
-The frames are `httpx2.EventSource`'s; the request and the failure classification are `transport.py`'s.
-With `--debug` (`wire_log`, `debug.py`) each request leaves one line: its shape, its time, its usage — never a body.
+What is the wire's own, and here: the paths, the `anthropic-version` header, the request body (`_params`: the
+cache markers, `thinking`, `output_config.effort`, the endpoint's own tools), the frames' assembler
+(`_Assembler`), a one-shot answer read (`message_from_wire`), the Models API's paging. The loop, the failures,
+`complete` and the wire log are `BaseProvider`'s — until 2026-12-18 they were this class's own, and the wire
+with them (the user: "provider should be a generalized class - with anthropic/openai specializations").
 
 What the assembler carries that the frames only imply (the wire recorded raw, `tests/fixtures/wire/`,
 2026-12-09):
@@ -21,20 +23,15 @@ What the assembler carries that the frames only imply (the wire recorded raw, `t
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import copy
-import json
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import Sequence
 from typing import Any
 
-import httpx2
-
-from metro.provider import debug, transport
-from metro.provider.base import Provider, ProviderError, RetryableProviderError
+from metro.provider import transport
+from metro.provider.base import Provider, ProviderError, RetryableProviderError  # re-exported: the names this module always answered
+from metro.provider.base_provider import Assembler, BaseProvider, describe
 from metro.types import (
     Message,
-    MessageDone,
     MessageStart,
     ModelInfo,
     ProviderEvent,
@@ -57,11 +54,6 @@ SERVER_TOOLS = {
     "web_search": {"type": "web_search_20250305", "name": "web_search", "max_uses": 5},
 }
 LIST_MODELS_PAGE = 100
-LIST_MODELS_TIMEOUT = 10.0
-
-
-def describe(e: BaseException) -> str:
-    return f"{type(e).__name__}: {getattr(e, 'message', None) or str(e) or 'the endpoint went silent'}"
 
 
 def usage_of(u: Any) -> Usage:
@@ -192,7 +184,13 @@ class _Assembler:
         )
 
 
-class AnthropicProvider:
+class AnthropicProvider(BaseProvider):
+    DEFAULT_BASE = transport.ANTHROPIC_BASE
+    messages_path = "/v1/messages"
+    models_path = "/v1/models"
+    end_data = None  # the Messages API has no end-of-stream line: `message_stop` is a frame
+    end_mark = "message_stop"
+
     def __init__(
         self,
         *,
@@ -206,29 +204,21 @@ class AnthropicProvider:
         timeout: Any = None,
         server_tools: tuple[str, ...] = (),
         api_version: str = transport.DEFAULT_API_VERSION,
-        wire_log: debug.WireLog | None = None,
+        wire_log: Any = None,
     ) -> None:
-        self.base_url = (base_url or transport.ANTHROPIC_BASE).rstrip("/")
-        self.key = auth_token or api_key or ""
-        self.auth = "bearer" if auth_token else "api_key"
-        self.api_version = api_version
+        super().__init__(
+            base_url=base_url,
+            key=auth_token or api_key or "",
+            auth="bearer" if auth_token else "api_key",
+            api_version=api_version,
+            http_client=http_client,
+            timeout=timeout,
+            wire_log=wire_log,
+        )
         self.cache_control = cache_control
         self.thinking = thinking
         self.effort = effort  # output_config.effort; read per request so the REPL can change it live
-        self.utility_effort = "low"  # complete(): the classifier and compaction summaries
         self.server_tools = tuple(server_tools)  # the endpoint's own: declared, never run here
-        self.timeout = timeout or httpx2.Timeout(600.0, connect=10.0, read=180.0, write=30.0)
-        self._client: httpx2.AsyncClient = http_client or httpx2.AsyncClient(timeout=self.timeout)
-        self._own_client = http_client is None
-        self.wire_log = wire_log  # `--debug`: one line per request (`debug.py`); None writes nothing
-
-    async def close(self) -> None:
-        if self._own_client:
-            await self._client.aclose()
-
-    @property
-    def client(self) -> httpx2.AsyncClient:
-        return self._client
 
     def _params(
         self,
@@ -263,177 +253,39 @@ class AnthropicProvider:
             params["output_config"] = {"effort": level}
         return params
 
-    def _url(self, path: str) -> str:
-        return f"{self.base_url}{path}"
+    def _assembler(self) -> Assembler:
+        return _Assembler()
 
-    async def _frames(self, params: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
-        """The stream's frames, one by one, each parsed. The response is closed when the loop ends."""
-        req = transport.build_request(
-            "POST",
-            self._url("/v1/messages"),
-            key=self.key,
-            auth=self.auth,
-            api_version=self.api_version,
-            json_body=params,
-            accept="text/event-stream",
-        )
-        resp = await transport.send(self._client, req)
-        source = httpx2.EventSource(resp)
-        try:
-            async for sse in source:
-                if sse.event == "error" or (sse.event in ("message", "") and sse.data.lstrip().startswith('{"type":"error"')):
-                    raise transport.ApiError(200, json.loads(sse.data))
-                if sse.event in ("ping", "message") and not sse.data.strip().startswith("{"):
-                    continue
-                try:
-                    yield json.loads(sse.data) if sse.data else {}
-                except ValueError:
-                    continue  # a frame metro cannot read: the stream's end is the check, not one frame
-        finally:
-            await resp.aclose()
+    def _one_shot(self, doc: dict[str, Any]) -> Message:
+        return message_from_wire(doc)
 
-    async def stream(
-        self,
-        *,
-        model: str,
-        system: str,
-        messages: list[Message],
-        tools: list[ToolSpec],
-        max_tokens: int,
-    ) -> AsyncIterator[ProviderEvent]:
-        params = {**self._params(model=model, system=system, messages=messages, tools=tools, max_tokens=max_tokens), "stream": True}
-        asm = _Assembler()
-        rec = debug.follow(self.wire_log, "stream", params)  # `--debug`: one line when the stream ends, is cut or fails
-        failure: BaseException | None = None
-        try:
-            async with contextlib.aclosing(self._frames(params)) as frames:
-                # closed here when the loop leaves early (a degenerate loop, a burst cut), not when the collector
-                # comes for the generator: the response's connection is what keeps the endpoint generating
-                async for frame in frames:
-                    for ev in asm.feed(frame):
-                        yield ev
-            if not asm.stopped:
-                raise RetryableProviderError("stream closed without a message_stop")
-            message = asm.message()
-            if rec is not None:
-                rec.close(message)
-            yield MessageDone(message)
-        except transport.ApiError as e:
-            failure = err = transport.to_provider_error(e)  # as the caller sees it
-            raise err from e
-        except httpx2.HTTPError as e:  # a transport that dropped, a read that timed out, SSEError: all retryable
-            failure = err = RetryableProviderError(describe(e))
-            raise err from e
-        finally:
-            if rec is not None:
-                rec.close(error=failure)  # already closed on success: an error, or `cut` where the caller left
+    def _models_params(self, after: str | None) -> dict[str, Any]:
+        return {"limit": LIST_MODELS_PAGE, **({"after_id": after} if after else {})}
 
-    async def complete(
-        self,
-        *,
-        model: str,
-        system: str,
-        messages: list[Message],
-        max_tokens: int,
-        tools: list[ToolSpec] | None = None,
-        on_text: Callable[[str], None] | None = None,
-    ) -> Message:
-        """One answer, no tools, at `utility_effort`. With `on_text` the same request is streamed and every
-        text delta reported on the way (a compaction's `% complete`); the answer is the same message."""
-        params = self._params(
-            model=model, system=system, messages=messages, tools=tools or [], max_tokens=max_tokens, effort=self.utility_effort
-        )
-        rec = debug.follow(self.wire_log, "complete", params)
-        failure: BaseException | None = None
-        try:
-            if on_text is None:
-                req = transport.build_request(
-                    "POST", self._url("/v1/messages"), key=self.key, auth=self.auth, api_version=self.api_version, json_body=params
-                )
-                resp = await transport.send(self._client, req)
-                try:
-                    message = message_from_wire(json.loads(await resp.aread()))
-                finally:
-                    await resp.aclose()
-            else:
-                asm = _Assembler()
-                async with contextlib.aclosing(self._frames({**params, "stream": True})) as frames:
-                    async for frame in frames:
-                        for ev in asm.feed(frame):
-                            if isinstance(ev, TextDelta):
-                                on_text(ev.text)
-                if not asm.stopped:
-                    raise RetryableProviderError("stream closed without a message_stop")
-                message = asm.message()
-            if rec is not None:
-                rec.close(message)
-            return message
-        except transport.ApiError as e:
-            failure = err = transport.to_provider_error(e)
-            raise err from e
-        except httpx2.HTTPError as e:
-            failure = err = RetryableProviderError(describe(e))
-            raise err from e
-        except ValueError as e:
-            failure = err = RetryableProviderError(f"unreadable answer: {e}")
-            raise err from e
-        finally:
-            if rec is not None:
-                rec.close(error=failure)
-
-    async def list_models(self) -> list[ModelInfo]:
-        """The endpoint's models: `GET {base_url}/v1/models` — the Models API, which z.ai serves on its
-        Anthropic-compatible base. Pages followed while one comes back full (the cursor its last id: z.ai
-        paginates in camelCase, `hasMore`/`lastId`, anthropic in snake_case — both read). Newest first."""
-        found: dict[str, ModelInfo] = {}
-        after: str | None = None
-        rec = debug.follow(self.wire_log, "models", {})
-        failure: BaseException | None = None
-        try:
-            while True:
-                params: dict[str, Any] = {"limit": LIST_MODELS_PAGE}
-                if after:
-                    params["after_id"] = after
-                req = transport.build_request(
-                    "GET", self._url("/v1/models"), key=self.key, auth=self.auth, api_version=self.api_version, params=params
-                )
-                resp = await asyncio.wait_for(transport.send(self._client, req), LIST_MODELS_TIMEOUT)
-                try:
-                    doc = json.loads(await resp.aread())
-                finally:
-                    await resp.aclose()
-                rows = doc.get("data") or []
-                for m in rows:
-                    found[m["id"]] = ModelInfo(
-                        id=str(m.get("id") or ""),
-                        name=str(m.get("display_name") or ""),
-                        created_at=str(m.get("created_at") or ""),
-                    )
-                has_more = doc.get("has_more", doc.get("hasMore"))
-                last = str(doc.get("last_id") or doc.get("lastId") or (rows[-1].get("id") if rows else "") or "")
-                if has_more is False or not last or len(rows) < LIST_MODELS_PAGE or last == after:
-                    break
-                after = last
-        except TimeoutError:
-            failure = err = ProviderError(f"model list: no answer in {LIST_MODELS_TIMEOUT:.0f}s")
-            raise err from None
-        except transport.ApiError as e:
-            failure = err = transport.to_provider_error(e)
-            raise err from e
-        except httpx2.HTTPError as e:
-            failure = err = RetryableProviderError(describe(e))
-            raise err from e
-        finally:
-            if rec is not None:
-                rec.close(models=len(found), error=failure)
-        return sorted(found.values(), key=lambda m: (m.created_at, m.id), reverse=True)
+    def _models_page(self, doc: Any) -> tuple[list[ModelInfo], str | None]:
+        """A page of the Models API, which z.ai serves on its Anthropic-compatible base: its rows, and the
+        cursor of the next page — None on the last. The page says which in snake_case or camelCase
+        (`has_more`/`hasMore`, `last_id`/`lastId`); a page that says nothing is the last when it is short."""
+        doc = doc if isinstance(doc, dict) else {}
+        rows = [m for m in (doc.get("data") or []) if isinstance(m, dict)]
+        out = [
+            ModelInfo(id=str(m.get("id") or ""), name=str(m.get("display_name") or ""), created_at=str(m.get("created_at") or ""))
+            for m in rows
+        ]
+        has_more = doc.get("has_more", doc.get("hasMore"))
+        last = str(doc.get("last_id") or doc.get("lastId") or (rows[-1].get("id") if rows else "") or "")
+        if has_more is False or not last or len(rows) < LIST_MODELS_PAGE:
+            return out, None
+        return out, last
 
 
 __all__ = [
     "AnthropicProvider",
+    "BaseProvider",
     "Provider",
     "ProviderError",
     "RetryableProviderError",
+    "describe",
     "message_from_wire",
     "to_sdk_messages",
     "to_sdk_tools",

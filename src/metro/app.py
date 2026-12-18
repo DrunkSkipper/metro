@@ -4,21 +4,25 @@ permissions, session, loop. Everything a frontend (one-shot, REPL, Telegram) nee
 
 from __future__ import annotations
 
+import dataclasses
 import datetime as dt
+import json
 import os
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from metro import __version__
 from metro.agents import discover as discover_agents
-from metro.auto_mode import AutoModeClassifier
+from metro.auto_mode import CLASSIFIER_PROMPT, VERDICT_SCHEMA, AutoModeClassifier, ShadowVerdict
 from metro.catalog import ModelCatalog
 from metro.commands import fill_arguments
 from metro.compact import Compactor
 from metro.config import (
     SCRATCH,
     Config,
+    ConfigError,
     ProviderConfig,
     cwd_trusted,
     metro_config_paths,
@@ -42,7 +46,7 @@ from metro.loop import AgentLoop
 from metro.mcp_client import MCPManager, MCPTool, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
 from metro.prompts import own_checkout, system_prompt_parts
-from metro.provider import AnthropicProvider
+from metro.provider import BaseProvider
 from metro.redact import known_secrets
 from metro.restart import CarriedTask
 from metro.sandbox import SandboxSettings, settings_of
@@ -70,7 +74,7 @@ from metro.types import ImageBlock, Message, Usage
 class Runtime:
     cfg: Config
     cwd: Path
-    provider: AnthropicProvider
+    provider: BaseProvider
     session: SessionStore
     loop: AgentLoop
     system_prompt: str
@@ -250,6 +254,7 @@ class Runtime:
         if isinstance(bash, Bash):
             bash.check = check
             bash.sandbox = sandbox_settings(self.cfg, self.cwd, trusted=self.trusted)  # a project's `[sandbox]` table loads with its check
+        self.loop.check = check  # the closing row's `⚠ last edit unchecked` reads it (`recap.unchecked_edit`)
         # said in the transcript, as a `/model` is: a resume — a restart's successor too — comes back on
         # this prompt, with its check (until 2026-12-09 it came back on the header's, the one as the session began)
         self.session.append("prompt", system_prompt=self.system_prompt, check=check)
@@ -328,12 +333,66 @@ class Runtime:
         self.session.close()
 
 
-def build_provider(cfg: Config, pc: ProviderConfig | None = None) -> AnthropicProvider:
+def attach_shadow(
+    cfg: Config, permissions: PermissionPolicy, session: SessionStore | None, *, loop: Any = None, notes: list[str]
+) -> BaseProvider | None:
+    """The shadow classifier (`auto_mode_shadow`: a provider's name): a second `AutoModeClassifier` on that
+    provider's own endpoint and model, attached to the deciding one — every call is sent to both, the remote
+    verdict stands, the local one is learning data (`ShadowVerdict`, the record and `~/.metro/shadow/<id>.jsonl`).
+    The provider it returns is the runtime's to close. A name metro does not know is a note and no shadow."""
+    auto = permissions.auto if permissions is not None else None
+    name = cfg.auto_mode_shadow
+    if auto is None or not name:
+        return None
+    if name not in cfg.providers:
+        notes.append(f"auto-mode shadow: unknown provider '{name}' — no shadow")
+        return None
+    pc = cfg.providers[name]
+    try:
+        provider = build_provider(cfg, pc)
+    except ConfigError as e:
+        notes.append(f"auto-mode shadow: {e} — no shadow")
+        return None
+    model = pc.auto_mode_model or pc.fast_model or pc.model
+    if cfg.auto_mode_shadow_json:
+        if pc.wire == "openai":
+            # the answer forced (`response_format`) and no thinking before it: `complete()` reads `utility_effort`
+            provider.json_schema = VERDICT_SCHEMA
+            provider.utility_effort = "none"
+        else:
+            notes.append(f"auto-mode shadow: {name} is not on the openai wire — auto_mode_shadow_json does nothing there")
+    auto.attach_shadow(provider, model)
+    auto.on_shadow.append(loop._record_shadow)  # the session's record: the audit log holds both verdicts
+    directory = metro_dir() / "shadow"
+    path = directory / f"{session.id}.jsonl" if session is not None and session.path is not None else None
+    if path is not None:
+        auto.on_shadow.append(_shadow_sink(path, system=CLASSIFIER_PROMPT, directory=directory))
+    return provider
+
+
+def _shadow_sink(path: Path, *, system: str, directory: Path) -> Callable[[ShadowVerdict], None]:
+    """The samples' sink: one JSON line a verdict — the prompt as both classifiers saw it, with the system
+    prompt beside it, and the two verdicts: what a local classifier is trained to agree with. Written as each
+    lands; a failure to write is the sample's loss, never the turn's."""
+
+    def write(row: ShadowVerdict) -> None:
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+            sample = dataclasses.asdict(row) | {"system": system, "ts": dt.datetime.now().isoformat(timespec="seconds")}
+            with path.open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(sample, ensure_ascii=False, default=str) + "\n")
+        except OSError:
+            pass
+
+    return write
+
+
+def build_provider(cfg: Config, pc: ProviderConfig | None = None) -> BaseProvider:
     """The provider as the config names it, its key resolved; with `--debug`, a wire log beside it
-    (`provider/debug.py`)."""
+    (`provider/debug.py`). The wire picks the class (`ProviderConfig.wire`): Anthropic's own knobs go to the
+    Messages API alone, the OpenAI-compatible one gets its effort as `reasoning_effort`."""
     pc = pc or cfg.active_provider()
     key = pc.resolve_key()
-    auth = {"auth_token": key} if pc.auth == "bearer" else {"api_key": key}
     log = None
     if cfg.debug:
         from metro.provider.debug import WireLog
@@ -341,6 +400,13 @@ def build_provider(cfg: Config, pc: ProviderConfig | None = None) -> AnthropicPr
         log = WireLog(
             path=metro_dir() / "logs" / "wire.log", redact=known_secrets(cfg)
         )  # what is declared secret is named in it, never shown
+    if pc.wire == "openai":
+        from metro.provider.openai_provider import OpenAIProvider
+
+        return OpenAIProvider(base_url=pc.base_url, api_key=key, effort=pc.effort, max_tokens_name=pc.max_tokens_name, wire_log=log)
+    auth = {"auth_token": key} if pc.auth == "bearer" else {"api_key": key}
+    from metro.provider.anthropic_provider import AnthropicProvider
+
     return AnthropicProvider(
         base_url=pc.base_url,
         wire_log=log,
@@ -513,7 +579,7 @@ def build_runtime(
     messages: list | None = None,
     session: SessionStore | None = None,
     system_prompt: str | None = None,
-    provider: AnthropicProvider | None = None,
+    provider: BaseProvider | None = None,
     on_activity: Callable[[str | None], None] | None = None,
     checkpoints: dict[str, list[Message]] | None = None,
     trusted: bool | None = None,
@@ -593,6 +659,7 @@ def build_runtime(
         messages=messages,
         on_activity=on_activity,
         hooks=hooks,
+        check=check,
         redact=redactor,
         checkpoints=checkpoints,
         keep_thinking_turns=cfg.keep_thinking_turns,
@@ -602,6 +669,7 @@ def build_runtime(
         max_tool_calls=cfg.max_tool_calls,
     )
     attach_agent(loop.tools, loop)
+    attach_shadow(cfg, permissions, session, loop=loop, notes=notes)
     tasks.on_finish = lambda task: loop.notify(
         _task_finished_note(task)
     )  # a finished task: with the next tool results while a turn runs, else a row between prompts — never a turn of its own
@@ -635,7 +703,7 @@ def resume_runtime(
     cfg: Config,
     meta: SessionMeta,
     *,
-    provider: AnthropicProvider | None = None,
+    provider: BaseProvider | None = None,
     cwd: Path | None = None,
     reload_prompt: bool = False,
     frontend: str = "terminal",
