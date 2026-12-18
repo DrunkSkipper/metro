@@ -1,25 +1,31 @@
 ---
 name: trimming-metro-md
-description: How a trim of METRO.md is done and what it can reach — measured 2026-12-12 (104k → 72k chars): the lost-rule audit by fresh readers, the tool list as the larger lever
+description: How METRO.md's size is held — since 2026-12-19 by a distillate beside it (METRO.brief.md is what the context carries, the reference stays whole), with a guard test; the 2026-12-12 trim's audit method for when the brief is rewritten
 metadata:
   type: project
 ---
 
-A trim of `METRO.md` reaches the contracts' floor, not a number guessed before reading. On 2026-12-12
-the stories, measurements and feature tours were 33k of 104k chars; about 70k of contracts stayed.
+Since 2026-12-19 `METRO.md` is the reference and **`METRO.brief.md` beside it is what the context carries**
+(`instructions.BRIEF`: `load_instructions` takes the brief's text under the file's path; no brief, the file
+as before — so every other project is untouched). The user's design, chosen over a trim: "use metro as at is
+standing, but the context will go from a distilled file". The brief is 24k, the reference 82k; this
+checkout's instruction part fell from 93k to 36k chars.
 
-**Why:** the file grows by dated clauses and feature tours (46.5k → 104k chars in a week). The user's
-rule is "state the rule, not the incident" — and a target quoted in a question (45k) turned out to be
-below what the contracts allow.
+**Why:** a trim of the file itself grew back in a week (72k → 82k, dated clauses inside the big bullets);
+a distillate holds the line by construction, and the reference keeps every story where it is useful.
 
 **How to apply:**
-- Measure first: `notes/scratch/instr_size.py` (by section and bullet), `story_coverage.py` (each
-  dated day already has a README row?), `check_trim.py` (the prompt's parts as a session composes
-  them). In `instructions.py` the `home` argument is metro's home (`~/.metro`), not the user's.
-- After the rewrite, audit for lost rules with two fresh readers (`Agent`), half the old file each —
-  the first pass dropped 25 rules in 104k chars — and `trim_audit.py` for the identifiers that left.
-  Restore each lost rule as one clause; mechanism the code and its tests carry stays out.
-- The larger lever is the tool list: `mcp.disabled` in `.metro/settings.json` (this checkout:
-  codegraph, gitlab, wiki, youtrack — about 40k of about 44k tool tokens). `/context` shows the parts.
-- Past the file's 75k line again: propose moving the per-subsystem contracts to a reference read on
-  demand, and a `make check` guard on the size — ask first, both.
+- A rule added to `METRO.md` goes into the brief in the same change — one clause, in its paragraph.
+  `tests/test_source.py::test_the_brief_stays_a_brief_and_names_what_the_reference_names` holds the brief
+  under 30k and refuses an identifier the reference does not spell (a ghost sends the model looking; a
+  shorthand like `keep_*_turns` fails it — spell the names).
+- Measure first: the instruction part as a session composes it is
+  `len(render_instructions(load_instructions(cwd)))`; `/context` shows it per part.
+- When the brief is rewritten, audit for lost rules with two fresh readers (`Agent`), half the reference
+  each, each finding verified against the source before it counts — and **say "verify in batches of at most
+  8 a step"**: on 2026-12-19 the second auditor listed 18 candidates, tried to verify them all in one
+  response, and the burst guard cut it at call 33 (its list survived in the `subagent` record).
+  16 rules were restored from that audit on the first distillation.
+- The larger lever is still the tool list: `mcp.disabled` in `.metro/settings.json` (this checkout:
+  codegraph, gitlab, wiki, youtrack — about 40k of about 44k tool tokens).
+- Open: the global `~/.metro/METRO.md` (12k) has no brief; one would be `~/.metro/METRO.brief.md`.

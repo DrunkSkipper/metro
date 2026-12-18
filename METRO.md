@@ -1,6 +1,6 @@
 # METRO.md
 
-This file is metro's own instructions file (`src/metro/instructions.py`: `METRO.md` at the user level `~/.metro/`, in a project's root, in `.metro/`; Claude Code's `CLAUDE.md` beside it is the fallback, loaded where metro's is not — a repo keeps working through either; where both sit in one directory, metro's wins). All edits go here; `CLAUDE.md` is a frozen copy for Claude Code — refreshed by hand when wanted, never mirrored.
+This file is metro's own instructions file (`src/metro/instructions.py`: `METRO.md` at the user level `~/.metro/`, in a project's root, in `.metro/`; Claude Code's `CLAUDE.md` beside it is the fallback, loaded where metro's is not — a repo keeps working through either; where both sit in one directory, metro's wins). All edits go here; `CLAUDE.md` is a frozen copy for Claude Code — refreshed by hand when wanted, never mirrored. **A `METRO.brief.md` beside a `METRO.md` is what the context carries of it** (`instructions.BRIEF`, 2026-12-19): this file is the reference, read on demand; the brief states each rule once and names nothing twice — when a change touches what a rule holds, read the rule here.
 
 ## What this is
 
@@ -10,9 +10,9 @@ one-shot / REPL) that can also be driven headlessly from Telegram. It has its ow
 in a project it reads `<cwd>/.metro/` (`@path` imports are inlined one level deep), so **this file
 is metro's.** Another tool's `CLAUDE.md` and `.claude/` are not read: a repo works under metro through
 its own `METRO.md`.
-Keep it useful for both metro and Claude Code, and short — under about 75k chars: every step re-sends it, and it grows back unless each cut holds. Invariants, contracts and
+Keep it useful for both metro and Claude Code — the reference is as long as its contracts, the brief as short as they allow. Invariants, contracts and
 traps belong here, a rule at its rule; a rule's measurements, the story of the day it broke and the
-tour of a finished feature belong in the README's decisions log — state the rule, not the incident.
+tour of a finished feature belong in `CHANGELOG.md`'s decisions log — state the rule, not the incident.
 
 ## Commands
 
@@ -31,6 +31,7 @@ make lint                                       # ruff check + ruff format --che
 make format                                     # ruff format + ruff check --fix
 make check                                      # lint + test (~20 s on a Mac: the pty scenarios in parallel; in the sandbox, 50 s) — once before done
 metro sandbox build|warm|status                 # the Bash sandbox's image, this project's venv in it, the rows
+metro mcp artifactory [--check]                 # a read-only MCP server over one JFrog Artifactory (url + token: its env, or [artifactory] in config.toml); artifacts land in .metro/artifacts/
 metro --debug                                   # every provider request one line in ~/.metro/logs/wire.log: shape, time, usage
 make build                                      # pyinstaller (metro.spec) → dist/metro, one file per OS/arch — only when asked for a binary; metro itself runs from the sources via uv
 make install [PREFIX=~/.local]                  # build + install -m755 into $(PREFIX)/bin (sudo … PREFIX=/usr/local)
@@ -133,8 +134,22 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   pieces joined (a cut one as `_raw`), a stream without `message_stop` a failure. The frames z.ai
   really sent are fixtures (`tests/fixtures/wire/`); `test_anthropic_provider.py` — the SDK's own
   suite, the client class swapped — is the regression oracle. `metro doctor` asks the wire directly
-  (`Wire`). A second adapter (OpenAI-compatible) is a sibling assembler over the same transport —
-  keep it that way.
+  (`Wire`). **Two wires, one class**: `BaseProvider` (`provider/base_provider.py`) is the loop, the
+  failures, `complete`, the models' paging and the wire log; a wire is a specialization with five hooks —
+  paths, the version header, `_params`, the assembler, the models page. `AnthropicProvider` is one;
+  `OpenAIProvider` (`openai_provider.py`, `ProviderConfig.wire = "openai"`: ollama, vLLM, LM Studio) the
+  other — `/chat/completions`, the reasoning (`delta.reasoning` on ollama, `reasoning_content` on vLLM) as
+  thinking (never resent: nothing signed to carry back), `tool_calls` by index, `finish_reason` → stop
+  reason, usage in the last chunk, `[DONE]`; its `doctor` rows are `OpenAIWire`'s. `Provider` stays a Protocol —
+  the tests' fakes stand in for it. **The recorded frames are the oracle**
+  (`tests/fixtures/wire/openai/`, `notes/tools/record_openai_wire.py`, `test_openai_recorded.py`). **ollama
+  ignores `max_completion_tokens`** (2,862 completion tokens under a cap of 300, `finish_reason: stop`: a cut
+  answer arrives looking whole) and honours the older `max_tokens` (`length`): `ProviderConfig.max_tokens_name`
+  names the one a server takes — `max_tokens` on metro's `ollama` entry. **A thinking model is not made fast by
+  thinking less** (`notes/tools/ollama_speed_probe.py`, 2026-12-19): qwen3:4b switched to think less reaches no
+  verdict (it rambles in the answer's place), whole it thinks for 100 s and more; fast is a model that answers
+  directly — a JSON grammar (`response_format: json_schema`) forces one in about a second — and its agreement
+  with the deciding classifier is what the shadow measures. A local model is the shadow's, not the decision's.
 - **metro's home is `~/.metro`** (`config.metro_dir`, `METRO_DIR`), in Claude Code's layout: the
   sessions and logs, and the user-level setup — `METRO.md`, `settings.json` (the `hooks` tables,
   `enabledPlugins`, `env` as the API key's last resort), `mcp.json`, `skills/`, `plugins/`,
@@ -183,7 +198,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   text before the loop kept (`StopReason.DEGENERATE`). A response with more tool calls than
   `max_tool_calls` (32) ends the turn the same way, none run (`ToolBurst`) — **cut while it streams**,
   at the start of its (cap + 1)-th call, the stream closed at once; a `tool_burst` record keeps the
-  count, `distinct` and a sample, never the calls. **A call's input that runs away into whitespace is
+  count, `distinct` and a sample, never the calls. **Every degenerate ending writes an artifact** (`_degenerate_artifact`,
+  2026-12-18): the stream as the loop saw it — thinking's tail, the text, every call's whole input — in
+  `<id>.degenerate/NNN-<kind>.txt` beside the transcript, its path on the `turn_error` line; a loop, a thin
+  vocabulary, a burst (whole or cut), a runaway input; never a sub-agent's. **A call's input that runs away into whitespace is
   cut, and the turn goes on**: a run of `INPUT_WHITESPACE_RUN` (1,000) under every level but `off`
   closes the stream, the step is answered as a `max_tokens` cut is (stop reason `degenerate`, the
   partial input kept under `_raw`, bounded — `types.cut_input`), the model re-issues; twice in a row
@@ -225,15 +243,27 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   two for a wrapper: `git push`) as a session prefix; any other tool is granted by name. In `auto`
   mode only the "ask" bucket goes to the classifier (`auto_mode.py`, the provider's `fast_model` unless
   `auto_mode_model` names one); its own "ask" carries its reason to the question (`Ask.reason`);
+  its prompt lets a read of metro's own `~/.metro` settings through, tokens included — a token of theirs
+  used for its own service is the user's question, never a deny (2026-12-18);
   **its verdict passes as it is — a deny is a deny, whatever its reason says** (the label is fixed in
   the model's prompt, never re-read from its prose: `CLASSIFIER_PROMPT` says deny means "must not
-  run", and labels a shell `git push`, with or without `--force`, ask; every verdict is an `auto_verdict` record). **An `always_asks` call is never the
+  run", and labels a shell `git push`, with or without `--force`, ask, declares `ssh` a wrapper judged by the command it runs and `rsync` a file copy; every verdict is an `auto_verdict` record). **A shadow classifier never
+  decides** (`auto_mode_shadow`, `--auto-mode-shadow <provider>`; 2026-12-18: the user — "use auto classifier on
+  remote point, duplicating the requests to local classifier, & use its results as learning data"): with one
+  attached, every call the classifier judges is sent to it too, in a task of its own after the remote's verdict —
+  the turn never waits on it — and each landed verdict is a `shadow_verdict` record beside the deciding
+  `auto_verdict`, and a line in `~/.metro/shadow/<session>.jsonl` (the prompt both saw, the two verdicts: the
+  learning sample). A sink is never a liability to the turn. **`auto_mode_shadow_json`**
+  (`--auto-mode-shadow-json`, 2026-12-19) forces the shadow's answer: its own provider carries `VERDICT_SCHEMA`
+  (`BaseProvider.json_schema` → `response_format: json_schema`, the openai wire alone — another wire is a note)
+  and asks for no thinking (`utility_effort = "none"`): qwen3:4b answers in 1.3 s where it thinks for 70 s and
+  reaches no verdict. **An `always_asks` call is never the
   classifier's**: the static rule's question goes to the user as it is — a `Git` `push` is never
   denied by the classifier and never allowed by it. Static rules always win. Write roots
   (`app.project_roots`: cwd, both memory dirs, `/tmp`, `[tools] write_roots`, metro's config entries
   under its home (`config.METRO_CONFIG`) and its checkout) confine the write tools; `allow_paths`
   (`config.default_permissions`: the global memory dir, those entries, the checkout's `OWN_SOURCE` —
-  `src/`, `tests/`, `notes/`, `docker/`, `METRO.md`, the build files — `/tmp/*`, and `allow_bash`'s
+  `src/`, `tests/`, `notes/`, `docker/`, `METRO.md`, the README and `CHANGELOG.md`, the build files — `/tmp/*`, and `allow_bash`'s
   `docker compose` with docker's read-only queries, for the daemon's rebuild) lets a write through
   without the ask — a static allow the classifier never sees; a pattern's literal prefix is resolved
   (`/tmp/*` is `/private/tmp/*` on macOS). A plain `rm`/`mv` of a file read this session, inside
@@ -351,8 +381,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `connect_all()` drops the dead stack first (the close in the owner task, bounded by `DEAD_CLOSE_S`)
   and reconnects — **a close that outlives the bound is let go, its queue with it; a fresh owner
   reconnects**. `aclose()` on a dead manager is bounded so; the inbox calls `connect_all()` when its
-  manager is dead, `Repl._answer_to_chat` reopens its client before the answer is sent; **a failed poll is
-  `on_error`'s row** (`Repl._say_now`), never a print to stderr. Two
+  manager is dead **or has no client for the server** (`is_connected`: a reopen that failed leaves it
+  neither — 2026-12-18, the reopen landed in the daemon's start-up window — and again at each backoff
+  until one holds), `Repl._answer_to_chat` reopens its client before the answer is sent; **a failed poll is
+  `on_error`'s row** (`Repl._say_now`), never a print to stderr — said at 1 s, 8 s and 60 s, then once in
+  ten minutes, and `the inbox is back` once. From the second failure on the client is reopened whatever the
+  error; a fault in handing a record out is a row and the loop goes on, and a loop that ends by itself is said
+  (`_ended`) — until 2026-12-18 it could die with no row and the chat went deaf; `/tg` shows the inbox's line
+  (`status`: its key, polling or stopped, its last poll). Two
   transports, stdio and streamable-HTTP (`type: "http"`, or a URL without a
   `type`); any other `type` is a note and skipped. `metro doctor` connects every server and lists its
   tools.
@@ -398,7 +434,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   step — `pause` shuts the gate, `resume` opens it, `cancel` cancels that task and the call answers
   `[sub-agent cancelled by the user]` with its findings so far; Ctrl-C the tool re-raises. `rec.loop.messages` is its history.
 - **Prompts** (`prompts.py`): the environment block says which search the shell has and names the
-  project's check (`config.project_check`). The Harness sends a plain search to the `Grep` tool and a
+  project's check (`config.project_check`); its `Date:` is the session's first day — a session on a later day
+  gets `DATE_NOTE` under each prompt (`date_note`), where a hook's context goes, never in the echo. The Harness
+  sends a plain search to the `Grep` tool and a
   pipeline to the shell; **a range is `Read`'s**, **a match is not a read**, **a check is a step**.
   **A fact in a tool's description beats a rule in the prompt**: the tools carry their own contracts.
   Every rule's number is `metro stats`' (`notes/turn-stats.py` wraps it) and lives in the README's log,
@@ -469,8 +507,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `ToolOutput.summary`/`.diff` to the frontends and the record, never the wire; **a result that says it is
   prose** (`ToolOutput.markdown`: a sub-agent's report) is drawn as the model's text, whole. `Update` takes one
   pair or `edits: [{old_string, new_string}, …]` — all anchors located first, so one miss writes
-  nothing; an identical pair is skipped and named, never a refusal; a failed anchor's error carries
-  the nearest lines (`_nearest`); a file changed since its Read is refused with *what* changed
+  nothing; an identical pair is skipped and named, never a refusal; a failed anchor's error shows where it
+  stops matching the file (`_nearest`: the first line that differs, and the anchor's own); a file changed
+  since its Read is refused with *what* changed
   (`_since_read`). **A tool declares its one line, and the loop and the frontends read it** — no result
   is parsed by tool name. Bash output is cut at 10k chars with a hint toward Read. The call line is
   `● name (args)` in both renderers — an MCP tool's `name` is its display one
@@ -487,7 +526,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `themes/` next to each config file; `/theme [name]` switches for the session. **No colour literal
   outside `theme.py` — and none in the tests**: a colour a test sets is plumbing, a built-in theme's
   is read off the theme (`MONOKAI.ok[1:]` — the hex without its `#`), or the renderer is its own
-  oracle; the one exception is `theme.fg()`'s own test. The model's markdown: inline code is `code`;
+  oracle; the one exception is `theme.fg()`'s own test. A tool call's result rows wear `result` — the model's
+  text a few shades darker (the user, 2026-12-18), the `⎿` with them; an error's text stays plain under its
+  red mark, and the notes stay dim; a theme with no `result` wears its text colour, one with neither no code.
+  The model's markdown: inline code is `code`;
   a tool named in prose is `markdown.tool` — the tool colour, bold, as the call line
   (`text.model_markdown`); a diff's code is tokenised in its file's language (`text.highlight_diff`);
   **a table is a grid** (`text._GridTable` over rich's `SIMPLE`): the rounded frame of metro's boxes, a rule
@@ -530,7 +572,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   unrouted messages wait in the queue); a button tap goes to the session whose ask posted that
   message — the button data is the caller's `<decision>:<call id>`, never a session; a whitelist of
   Telegram *users* (`whitelist.json`; `/allow`, `/revoke`); the first line of every message is the
-  instance's name (`config.session_label`). **Every tool takes Markdown** and `markdown_to_html` is
+  instance's name (`config.session_label`) — a REPL-born session's too: its inbox bus takes the label and
+  its MCP manager's `decorate` stamps the model's own `send_telegram` with it (`repl._tg_name`). **Every tool
+  takes Markdown** and `markdown_to_html` is
   the one conversion (`parse_mode` is HTML, so a `<tag>` typed into a text shows literally; `Daemon.say`
   for the daemon's own words). Secrets: `~/.metro/mcp/telegram.env`, mounted read-only; **the URL
   carries the token, so no log may quote it** (`TelegramError` names the method and the error type
@@ -539,8 +583,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   Without a url the private stdio child is the server and `metro telegram` polls through it;
   `run_telegram` finds the daemon in `mcp.json` (an `http` server named telegram) — never a stdio
   poller beside the daemon. Around the tools: a taken message gets a 🫡 reaction; a busy session
-  (`poll_telegram` with `busy`) takes only the session's own taps and the replies to its messages that
-  await one — none of its other messages — gets `typing` in its chat every 4 s, and **outlives the idle
+  (`poll_telegram` with `busy`) takes only the session's own taps, the replies to its messages that
+  await one and its `/status` (**out-of-band**, 2026-12-19: `Router.take_callbacks`, `is_status` — answered
+  beside the turn, never waiting for it) — none of its other messages — gets `typing` in its chat every 4 s, and **outlives the idle
   TTL** (`Sessions.live`: `BUSY_TTL_S` an hour, `SESSION_TTL_S` idle); a message nobody takes is
   answered, not lost (`Router.orphaned`, `expired`). **A taken record is acknowledged by the next
   poll** (`Router.take`): the inbox sends a client id of its own, one per process; what it took is
@@ -548,7 +593,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   successor — is handed the pending first. TTY-only commands are refused before routing (`_refuse` — with an argument they set it directly and pass);
   a bare `/model` goes through — the instance answers with the chat's picker (the daemon has no
   provider key, so the list is the session's own fetch). `/help` is the daemon's (`help_text` and
-  `setMyCommands` from the one `BOT_COMMANDS` table, per chat), and **the chat's `/` menu lists its
+  `setMyCommands` from the one `BOT_COMMANDS` table, per chat); `/status` is the instance's — the session's own
+  answer since 2026-12-19, in a headless chat as in a REPL — and the harness's one line that bore that name is
+  `/metro_status` (`status.metro_status`, both front-ends). **The chat's `/` menu lists its
   default session's MCP prompts** (the REPL's inbox says the session's commands with every poll;
   `Daemon.refresh_chat_menu` sets the chat's own list, `scope: chat`, only when it changes). `/oneshot
   <q>` is the front-end's (`loop.ask`, on `turn_task` so `/stop` cancels it; nothing kept; a REPL
@@ -586,7 +633,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   taken record waits in `_telegram_taken`; its first ends the idle prompt and runs as the next turn
   with `turn_origin = "telegram"` — **a plain message taken under a turn joins the turn** (the loop's
   `inject`, marked `INJECTED_NOTE`: never a second turn on the loop, and not the turn after it
-  either); a `/command` or `! shell` under a turn waits; a callback resolves the pending ask. **The
+  either); a `/command` or `! shell` under a turn waits — `/status` aside: it goes out beside the turn,
+  answered in the chat whatever the turn's origin (`_telegram_input`, `_start_btw(from_chat=True)`); a callback resolves the pending ask. **The
   prompt is marked for the model** (`prompts.TELEGRAM_MARK`, `[from telegram]` on its first line — the
   user is at a phone): on the wire and in the record, never in the echo (`commands.telegram_echo`); a
   `/command` or `! shell` is not marked. **Asks follow "report to tg"**: with the inbox on, *every*
@@ -598,8 +646,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   to the chat is fetched by the daemon and rides its record — the prompt carries it as a picture, its
   caption as the words. The turn's plan (`Progress`) is one status line in the chat, edited in place.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
-  the bottom toolbar *is* the status line (`StatusModel`: progress, the context %, the cost, the mode,
-  the effort — Ctrl-T or `/effort [level]` — and a 🔇 when muted); the block's first row is what the turn is doing plus the current step's uncached `↓ in · ↑ out` (Z.ai reports zeros at `message_start`, so a stand-in holds until `message_done`); the prompt `message` is a callable —
+  the bottom toolbar *is* the status line (`StatusModel`: progress, the context %, the cost,
+  the effort — Ctrl-T or `/effort [level]` — and a 🔇 when muted; the permission mode is the footer's row under it,
+  never a segment — 2026-12-18); the block's first row is what the turn is doing plus the current step's uncached `↓ in · ↑ out` (Z.ai reports zeros at `message_start`, so a stand-in holds until `message_done`); the prompt `message` is a callable —
   layout rows, never printed; thinking is buffered in `Printer` and never shown in the block (the
   thought is Ctrl-O's); the run opens with a *soft* clear into the scrollback — never the alternate
   screen — and on exit the window's rows go into the scrollback (after a hard clear), then the
@@ -645,7 +694,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   ended with an answer shows no call row in the window — its recap's count row says what they were
   (`recap.breakdown_line`); the rows are live while the turn runs, a turn that ended without an answer
   keeps them, and Ctrl-O has every row. **The usage line follows the viewer's step**: a turn ending on
-  a tool step has its results after its last assistant message, and the line goes under *them*. **A
+  a tool step has its results after its last assistant message, and the line goes under *them*. **A turn
+  whose last edit went unchecked ends with one warning row** (`⚠ last edit unchecked`, `recap.unchecked_edit`:
+  a write tool's result that is not an error, no check that passed after it; only where the project declares
+  a check, never a `✓` for a checked one) — under the usage line with the ledger, or alone under the turn's
+  last message when a cancel left no answer; `metro stats` counts it with the same fold. **A
   cancelled turn never auto-restarts** (Ctrl-C is a stop, not a continuation): if it wrote the sources,
   the next turn that ends on its own brings them in — and it is **said**, never silent.
 - **Ctrl-O** is the viewer on the alternate screen (`viewer.py`: vim normal-mode keys, the wheel a
@@ -674,13 +727,23 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `Repl._show_btw`, so a side answer never moves the window. **`AgentLoop.collect_ask` is the one
   collector** of a side question: the REPL's two paths and the headless client's `/oneshot` go through
   it, and no frontend writes its own loop over `ask`. The spend is the side questions' own
-  (`loop.side_usage`; no record). `/oneshot <question>` is `/btw` in a REPL session.
+  (`loop.side_usage`; no record). `/oneshot <question>` is `/btw` in a REPL session. **`/status [focus]`** is
+  the same path with the session as its context (`ask(transcript=True)`, 2026-12-19): the request is the
+  conversation as a turn would next send it (`wire()`), the question — `prompts.status_question`: the harness's
+  facts of this moment (`loop.live_facts`, the REPL's plan, tasks and queue) and "current status" — as its last
+  message, the system prompt untouched, so the endpoint's cache holds; usable beside a running turn, the box
+  titled by its kind (`btw_kind`). In the chat the same name reaches the session too — a headless one through
+  `TelegramFrontend._oneshot`, under a running turn beside it (`_status_beside`, a task of its own: the turn's
+  status model untouched, `/stop` not its canceller), a REPL's through the inbox (`_start_btw(from_chat=True)`) —
+  **out-of-band**: the daemon hands a busy session its `/status` with its taps. The harness's own one line, the
+  chat's `/status` until then, is `/metro_status`.
 - **`--output-format json` is the third front-end** (`json_ui.py`): Claude Code's `stream-json` lines; with
   `--input-format json` stdin's lines answer the asks and start turns until EOF. **`/schedule "<cron>"
   <prompt>`** (`schedules.py`): `~/.metro/schedules.json`; an open session ticks and `metro schedule run` lets
   the OS; a fire is a headless `--output-format json` run, **claimed in the file before it runs**.
 - Inputs during a turn: a prompt or skill *joins* the turn (`AgentLoop.inject`); a slash command
-  queues (`_enqueue`, silent: the toolbar's `N queued`) and `_drain` runs it in order —
+  queues (`_enqueue`: a dim `(queued #n: … — waits for the turn)` row at once, the toolbar counting too —
+  silent until 2026-12-18) and `_drain` runs it in order —
   `_run_input(drain=…)` is the single dispatcher; `Popups` is one state (`effort`, `agents`, `btw`, `queue` are
   views over it). **`/queue` is a picker** over both kinds (`queue_pick`): enter puts the item on the prompt
   line as `/queue edit <n> <text>`, x drops, c clears; it closes with its list and before a waiting ask;
@@ -693,7 +756,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   carry — **`metro.restart` is the one place that knows its names** (`RestartCarry.to_env()` at a
   restart's end, `from_env()` at the successor's start, popped): the successor clears nothing, prints
   no banner, and carries the draft, the live effort and permission mode, the mirror (`RESTART_TG_ENV`),
-  `/mcp off` (`RESTART_MCP_ENV`) and what ran from the chat (`RESTART_TG_RUN_ENV`); **the exit holds
+  `/mcp off` (`RESTART_MCP_ENV`), what ran from the chat (`RESTART_TG_RUN_ENV`) and the inbox's routing key
+  (`RESTART_TG_SESSION_ENV`); **the exit holds
   the terminal** (`_hold_terminal`: no canonical lines, no echo, Enter kept until the exec — cooked
   mode turns an Enter into a newline; an exit under the hold releases it). **A restart's successor is handed its predecessor's last take
   again**: the daemon acknowledges a take only when the same client polls idle again, and a process
@@ -724,7 +788,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 Full list with dates in `notes/00-learning-log.md`; the ones most likely to recur:
 
 - JSON-Schema `"type"` may be a list (`["string", "null"]`) — never use it as a dict key.
-  `null` on an optional argument means "use the default", not an error.
+  `null` on an optional argument means "use the default", not an error. A number or a boolean the model wrote as
+  text (`"10"`, `"true"`) is coerced to the declared type before the check (`coerce_args`).
 - Model ids carry no `[1m]` suffix — that is Claude Code's client-side alias; Z.ai rejects it.
 - Resent thinking is billed as input by Z.ai — hence `prune.py`; and an assistant message may not
   arrive empty, so the wire view never strips a message to nothing.
@@ -764,7 +829,8 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   `types.py`). Every module opens with a docstring stating its contract; inline comments give
   the *why* with its evidence ("doctor, 2026-11-29").
 - `notes/00-learning-log.md` gets one entry per work session (`did / learned / broke / next`);
-  design decisions go to the README's "Decisions log" table, progress to its "Phases" list.
+  design decisions go to `CHANGELOG.md`'s decisions table (a row at its bottom: what changed, why — the
+  measurement or the incident; it left the README on 2026-12-18), progress to the README's "Phases" list.
   `notes/turn-stats.py` measures turn economy over `~/.metro/sessions` (steps, calls by tool,
   re-reads, edits per file, check time) — the numbers behind README "Product phase 2 → Turn
   economy", re-run after a cut lands; read-only, not linted by `make lint`.

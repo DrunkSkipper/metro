@@ -214,6 +214,18 @@ def expand_imports(text: str, base: Path, depth: int = 1) -> str:
     return _IMPORT_RE.sub(repl, text)
 
 
+BRIEF = "METRO.brief.md"  # a METRO.md's distillate, beside it: the context carries the brief when one is there
+
+
+def brief_of(doc: Path) -> Path | None:
+    """The brief beside a `METRO.md` — `METRO.brief.md` in the same directory — when one exists. The full
+    file stays the reference the model reads on demand; only what is composed into the context changes
+    (2026-12-19, the user: "instead of using metro.md as context, create a separate file, use metro as at is
+    standing, but the context will go from a distilled file")."""
+    p = doc.parent / BRIEF
+    return p if p.is_file() else None
+
+
 def load_instructions(cwd: Path, home: Path | None = None) -> list[LoadedDoc]:
     seen: set[Path] = set()
     docs: list[LoadedDoc] = []
@@ -224,7 +236,8 @@ def load_instructions(cwd: Path, home: Path | None = None) -> list[LoadedDoc]:
         if real in seen:
             continue
         seen.add(real)
-        docs.append(LoadedDoc(path, expand_imports(path.read_text(), path), kind))
+        brief = brief_of(path)  # a distillate beside the file: the context carries it, the file stays the reference
+        docs.append(LoadedDoc(path, expand_imports((brief or path).read_text(), path), kind))
     return docs
 
 

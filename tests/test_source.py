@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import ast
+import re
 from pathlib import Path
 
 import metro
@@ -45,3 +46,24 @@ def test_no_class_defines_one_method_twice() -> None:
     for path in sorted(ROOT.rglob("*.py")):
         twice += methods_defined_twice(path.read_text(encoding="utf-8"), str(path.relative_to(ROOT)))
     assert not twice, "\n".join(twice)
+
+
+def test_the_brief_stays_a_brief_and_names_what_the_reference_names() -> None:
+    """`METRO.brief.md` is what the context carries of `METRO.md` (`instructions.BRIEF`, 2026-12-19) — the
+    reference is 82k and grew back a week after a trim. The brief stays under `BRIEF_MAX` chars; and every
+    identifier it names is spelled as the reference spells it (a name the brief invented would send the
+    model looking for a ghost, and a rule the reference dropped would live on in the brief)."""
+    root = ROOT.parent.parent  # the checkout: `src/metro/` → the repository
+    brief, reference = root / "METRO.brief.md", root / "METRO.md"
+    if not brief.is_file() or not reference.is_file():
+        return  # another tree: nothing to hold
+    text = brief.read_text(encoding="utf-8")
+    assert len(text) < BRIEF_MAX, f"the brief is {len(text)} chars: the reference's stories belong in it, not here"
+    named = set(re.findall(r"`([^`\n]+)`", text))
+    ghosts = sorted(
+        i for i in named if i not in reference.read_text(encoding="utf-8") and "/" not in i and "…" not in i and not re.search(r"\s", i)
+    )
+    assert not ghosts, f"named in the brief, not in the reference: {ghosts}"
+
+
+BRIEF_MAX = 30_000

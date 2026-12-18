@@ -57,7 +57,18 @@ SANDBOX_HOME = Path("/home/metro")  # HOME inside the container: never the user'
 # skills — never the credentials. `settings.json` holds the provider key in its `env` (and the hooks — the
 # reason the whole home was mounted read-only until 2026-12-10, when a `cat` of it was a static allow inside),
 # `mcp.json` the servers' tokens in its headers, `mcp/` the Telegram daemon's
-HOME_MOUNTS = ("config.toml", "METRO.md", "skills", "plugins", "projects", "themes", "sessions", "hooks", "memory")
+HOME_MOUNTS = (
+    "config.toml",
+    "METRO.md",
+    "METRO.brief.md",  # a distillate beside the global file: mounted as its reference is
+    "skills",
+    "plugins",
+    "projects",
+    "themes",
+    "sessions",
+    "hooks",
+    "memory",
+)
 BUILD_TIMEOUT = 900.0
 WARM_TIMEOUT = 900.0
 GATE_DIR = "/run/gate"  # the daemon's socket is mounted here; the gate makes the directory root's alone

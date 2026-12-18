@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 from metro.instructions import (
+    brief_of,
     expand_imports,
     global_memory_dir,
     load_instructions,
@@ -131,6 +132,31 @@ def test_imports_inlined_one_level_deep_and_missing_left_alone(tmp_path: Path) -
     assert "@missing/file.md" in root.text  # missing targets stay as written
     assert "me@example.com" in root.text  # emails are not imports
     assert root.text.index("style guide") < root.text.index("nested import content")
+
+
+def test_a_brief_beside_a_file_is_what_the_context_carries(tmp_path: Path) -> None:
+    """`METRO.brief.md` beside a `METRO.md` (2026-12-19, the user: "instead of using metro.md as context,
+    create a separate file, use metro as at is standing, but the context will go from a distilled file").
+    The brief's text is loaded under the file's own path (a quote names the reference), imports expanded;
+    the file itself stays on disk untouched; a file with no brief loads as before, and `rules/` never has one."""
+    metro, proj = make_tree(tmp_path)
+    (metro / "METRO.brief.md").write_text("the global brief\n")
+    (proj / "METRO.brief.md").write_text("the project brief\n@./docs/style.md\n")
+    docs = load_instructions(proj, metro)
+    texts = {d.path: d.text for d in docs}
+    assert texts[metro / "METRO.md"] == "the global brief\n"
+    assert texts[proj / "METRO.md"].startswith("the project brief") and "style guide" in texts[proj / "METRO.md"]
+    assert texts[proj.parent / "METRO.md"] == "parent dir instructions\n"  # no brief there: the file as before
+    assert texts[proj / ".metro" / "METRO.md"] == "project .metro\n" and texts[proj / ".metro" / "rules" / "a.md"] == "rule a\n"
+    assert (proj / "METRO.md").read_text().startswith("project root")  # the reference is untouched
+    header = render_instructions(docs).split("\n\n")[0]
+    assert header == f"# Instructions from {proj.parent / 'METRO.md'}" or "# Instructions from" in header
+
+
+def test_a_file_with_no_brief_loads_whole(tmp_path: Path) -> None:
+    metro, proj = make_tree(tmp_path)
+    docs = load_instructions(proj, metro)
+    assert brief_of(proj / "METRO.md") is None and "project root" in next(d for d in docs if d.path == proj / "METRO.md").text
 
 
 def test_expand_imports_relative_and_depth(tmp_path: Path) -> None:
