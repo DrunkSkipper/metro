@@ -1499,3 +1499,44 @@ async def test_the_inbox_backs_off_when_the_daemon_is_down_and_never_dies() -> N
         assert calls >= 1 and not inbox._task.done()  # type: ignore[union-attr]
     finally:
         inbox.stop()
+
+
+async def test_a_failed_poll_is_said_to_the_listener_never_printed_above_the_prompt(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The line the user saw, raw, above the prompt, every 60 s (2026-12-18): the inbox's failure went to
+    stderr by a plain print from its task — under `patch_stdout` nothing catches a stderr write, so each
+    one landed in the scrollback. With `on_error` it is the listener's: the REPL keeps it as a row. Without
+    one (a harness of its own) it is still printed — never silent."""
+    mcp = FakeMCP([])
+    mcp.gate.set()
+
+    async def boom(server: str, name: str, args: dict[str, Any]) -> Any:
+        raise RuntimeError("daemon down")
+
+    mcp.call = boom  # type: ignore[method-assign]
+    said: list[str] = []
+    printed: list[str] = []
+
+    class _Err:
+        def write(self, s: str) -> int:
+            printed.append(s)
+            return len(s)
+
+        def flush(self) -> None:
+            pass
+
+    monkeypatch.setattr(sys, "stderr", _Err())
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, on_error=said.append)
+    inbox.start()
+    try:
+        await wait_until(lambda: len(said) >= 1, limit=5)
+    finally:
+        inbox.stop()
+    assert said and said[0].startswith("telegram: the inbox's poll failed — RuntimeError: daemon down (retrying in 1s)")
+    assert printed == []  # nothing above the prompt: the listener has the row
+    # and with no listener the line is still said — a harness of its own is never left silent
+    bare = TelegramInbox(mcp, "S2", on_input=lambda t: None, on_callback=lambda r: None)
+    bare.start()
+    try:
+        await wait_until(lambda: any("inbox's poll failed" in p for p in printed), limit=5)
+    finally:
+        bare.stop()

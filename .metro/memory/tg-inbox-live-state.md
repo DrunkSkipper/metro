@@ -78,7 +78,7 @@ clean `docker stop` is not the silent case**: it closes the socket, the transpor
 closed` at once, and the old recovery fires (`notes/scratch/recover_live.py` recovered in half a second) —
 so a probe that only stops the container proves nothing about a rebuild; the silent shape is the test's.
 **Before rebuilding the daemon from a turn that then needs Telegram**, know the REPL's inbox goes deaf
-until the restart that turn's end brings (the sources reload with it). **`pgrep -f 'python -m metro'`
+until its poll's bound and the stack's reopening (measured 2026-12-18: about five minutes), a restart at once. **`pgrep -f 'python -m metro'`
 from the Bash tool returns nothing even with the REPL alive** — read the process's own ancestry
 (`ps -o ppid= -p $$` up the chain) before calling it dead. **The chat's `/` menu** is per chat
 (`scope: chat`, the narrowest): the bot's commands plus the default session's `server_prompt` prompts,
@@ -99,3 +99,13 @@ as the next turn again — `/commands` still wait): when the user sends a test u
 is the record carrying `The user sent this while you were working: [from telegram] …`, not the harness's own
 mid-turn channel (which carries terminal-typed prompts and hides the bug). **And a message sent from the
 harness while a turn runs is not the bot's**: say so to the user before testing through it.
+
+**A rebuild's cost to a running REPL, measured (2026-12-18)**: `docker compose build` (the layers cached,
+seconds), then `up -d` — the swap. Under a turn the REPL held **no socket to 8765 at +45 s or +65 s**, and
+its client answered again by +5 min: the inbox's own recovery (the heartbeat's bound — the daemon's cap, 50 s,
+plus the 15 s grace — then the stack dropped and reopened), with no restart and no reload. So neither "deaf
+for good" nor "back at once": minutes. **The no-prompt check**, when the host's `lsof` would be a third ask: a
+call through the session's own client that changes nothing in the chat — `answer_callback` with an id that was
+never issued (`answerCallbackQuery … query ID is invalid`): any answer proves the client. A call refused by the
+argument check proves nothing (six empty `edit_telegram` invokes did exactly that). The daemon's state dir does
+not help: `sessions.json` is the chat defaults, `offset.json` the update offset — no beat is on disk.

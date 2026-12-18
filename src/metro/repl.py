@@ -2418,6 +2418,7 @@ class Repl:
             on_record=self._telegram_record,
             on_message=self._telegram_reply,
             commands=self._tg_commands,
+            on_error=self._say_now,  # a failed poll is a row in the transcript, never a print above the prompt
         )
         self.telegram_bus = bus
         bus.session = self.rt.session.id

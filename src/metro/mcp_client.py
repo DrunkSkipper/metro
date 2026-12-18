@@ -332,17 +332,21 @@ class MCPManager:
         """Run `fn` in the owner task and return its result (its exception is re-raised here). An owner
         that died — anyio's `Attempted to exit cancel scope in a different task` when a dead HTTP
         transport's generator is swept, 2026-12-06 — is replaced: a fresh owner for a fresh stack, never a
-        queue onto a corpse (`connect_all` waited on one for good: the inbox hung, the chat went deaf)."""
+        queue onto a corpse (`connect_all` waited on one for good: the inbox hung, the chat went deaf).
+        An owner let go on a hung close (`_drop_dead`) is left with the queue it had: a fresh owner gets a
+        fresh one, so what is queued next never lands in the task that is still closing the old stack —
+        which would enter the new stack from the wrong task (anyio's same error, 2026-12-18)."""
         loop = asyncio.get_running_loop()
         if self._owner is None or self._owner.done():
-            self._owner = loop.create_task(self._owner_loop())
+            self._calls = asyncio.Queue()
+            self._owner = loop.create_task(self._owner_loop(self._calls))
         fut: asyncio.Future[Any] = loop.create_future()
         self._calls.put_nowait((fn, fut))
         return await fut
 
-    async def _owner_loop(self) -> None:
+    async def _owner_loop(self, calls: asyncio.Queue[tuple[Callable[[], Awaitable[Any]] | None, asyncio.Future[Any] | None]]) -> None:
         while True:
-            fn, fut = await self._calls.get()
+            fn, fut = await calls.get()
             if fn is None:
                 return
             try:
@@ -361,7 +365,8 @@ class MCPManager:
     async def connect_all(self) -> list[MCPTool]:
         """Start every server, hand-shake, list tools; returns the metro tool wrappers. A stack with a
         dead server in it (`_dead`) is dropped first and every server connected again — the recovery
-        a daemon restart needs (its call in flight came back `Connection closed`, 2026-12-05)."""
+        a daemon restart needs (its call in flight came back `Connection closed`, 2026-12-05). A close
+        that outlives its bound leaves the owner to it and reconnects on a fresh one (`_drop_dead`)."""
         if self._dead:
             await self._drop_dead()
         return await self._owned(self._connect_all)
@@ -384,8 +389,10 @@ class MCPManager:
         awaits `terminate_session` (a DELETE the server that died never answers) before it cancels the
         transport's scope, and a dead manager's `aclose()` hung for good (measured, 2026-12-05: 20 s and
         still waiting). The owner is never abandoned — anyio insists the scope is exited by the task that
-        entered it — so the owner stays on the hung close and whatever is queued next runs there after it
-        (the transport's own httpx timeout ends the DELETE); the caller gets its answer at the deadline.
+        entered it — so the owner stays on the hung close, and what is queued next must not be made
+        to wait for it: past the deadline the owner is let go and the reconnect goes to a fresh one
+        (2026-12-18: queued behind the hung close, `connect_all` never returned — the inbox answered
+        `is not connected` every 60 s for good).
         When the close is done (`_stack` is None, `_dead` cleared), `connect_all` connects afresh.
 
         An owner that died on the close — a dead *HTTP* transport's generator, swept after the server
@@ -395,9 +402,11 @@ class MCPManager:
         if self._owner is None or self._stack is None:
             return
         owner, stack = self._owner, self._stack
+        hung = False
         try:
             await asyncio.wait_for(asyncio.shield(self._owned(self._aclose)), self.DEAD_CLOSE_S)
         except TimeoutError:
+            hung = True  # the close outlived its bound: the owner is on it still, the stack already detached
             if self._warn is not None:
                 self._warn("an MCP server's dead connection took too long to close — it closes in the background")
         except RuntimeError:  # anyio's: the close was already running in the owner when the owner died
@@ -408,6 +417,13 @@ class MCPManager:
             self._stack = None
             self._clients.clear()
             self._dead.clear()
+            self._owner = None
+        elif hung and self._owner is owner and not owner.done():
+            # alive, on a close that did not end, with the stack detached before it hung (`_aclose` clears
+            # it first): nothing this owner still holds is needed — its close lands on a stack nobody
+            # references. Let go, and `_owned` starts a fresh owner for the reconnect; `_dead` stays set
+            # until that reconnect clears it, so a caller that gives up meanwhile asks again
+            self._clients.clear()
             self._owner = None
 
     async def _connect_all(self) -> list[MCPTool]:

@@ -4192,7 +4192,7 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   go live).
 
 
-## 2026-12-12 (night, last) — "agent output is not rendered as markdown": a tool says its result is prose
+## 2026-12-14 (after midnight) — "agent output is not rendered as markdown": a tool says its result is prose
 - did: `ToolOutput.markdown` → `ToolResultBlock.markdown` → the record (`block_to_dict(for_wire=False)`, a new
   key only where true); the Agent tool sets it on its report and on findings over an ended-early result;
   `transcript._result_rows` draws such a result through `markdown_lines` as the model's own text — whole, as a
@@ -4209,7 +4209,7 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: uncommitted until the user's word; the summary row still carries the report's markup as written.
 
 
-## 2026-12-12 (night, last) — "what is missing for harness?" → "generate documentation for you to use": the list checked against the tree
+## 2026-12-14 (after midnight) — "what is missing for harness?" → "generate documentation for you to use": the list checked against the tree
 - did: `notes/reviews/harness-gaps-2026-12-12.md`: the 12-10 list item by item, 25 still missing with
   `file:line`, size and first step; the experiments re-read on tonight's numbers (`notes/tools/harness_gaps.py`,
   `metro stats`); an order. A memory pointer beside it (`.metro/memory/harness-gaps-2026-12-12.md`).
@@ -4223,7 +4223,7 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the order in the document's §5 — C0 first; the list is true as of `f36b251` and drifts from there.
 
 
-## 2026-12-12 (late night) — "go with 2, 3, 4, then add a feature to edit queued prompt messages"
+## 2026-12-14 (the day) — "go with 2, 3, 4, then add a feature to edit queued prompt messages"
 - did: (2) `--output-format json` and `--input-format json` (`json_ui.py`, Claude Code's `stream-json` shapes —
   the user's pick of three); `/schedule` and `metro schedule run` (`schedules.py`: a cron, two store files, a
   fire as a headless run claimed before it runs — the user's pick: an open session ticks and the OS can too).
@@ -4245,9 +4245,14 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   **A test's clock is its own**: `tick(now=…)` stamped its claim with the wall clock, so the suite held only
   before 09:00 — green all evening, red when the commit's turn began after it. The staged tree's check
   (`verify_index.sh`) is what caught it; a second entry's cron would have fired on New Year's Day.
+- broke: nothing at a run; a syntax error of mine in a new module (a regex's closing quote) left the tree
+  unimportable for one step; three test runs went to file names that do not exist.
+- next: nineteen of the gaps document's twenty-five stand; a first real schedule on the record;
+  the JSON mode's first driver; the picker's numbers shift as pending items are delivered (its row says what
+  it changed).
 
 
-## 2026-12-12 (night, last) — `/diff`: what a turn changed, to the chat as a document
+## 2026-12-14 (evening) — `/diff`: what a turn changed, to the chat as a document
 
 - did: the gaps list's H26, on the user's "go" ("the chat diff only", of the ten offered). `rewind.patch`
   and `loop.diff_last` read the turn's two trees; `/diff` in the terminal (`SHOW_MAX`, then a file under
@@ -4268,8 +4273,74 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the daemon is rebuilt for `send_file` to be live (a terminal turn, never a Telegram one); the first
   `/diff` from the phone is the proof. H27 (a status line of the user's own) and H28 (a desktop notification)
   are next in the document's order.
-- broke: nothing at a run; a syntax error of mine in a new module (a regex's closing quote) left the tree
-  unimportable for one step; three test runs went to file names that do not exist.
-- next: nineteen of the gaps document's twenty-five stand; a first real schedule on the record;
-  the JSON mode's first driver; the picker's numbers shift as pending items are delivered (its row says what
-  it changed).
+
+
+## 2026-12-18 (afternoon) — the daemon rebuilt for `send_file`; the records re-dated
+
+- did: `docker compose build`, then `up -d`, from a terminal turn, in one host call with 65 s of watching
+  after it: image `395ab7d0`, healthy, `send_file` in the image's `server.py`, listening at 11:53:23Z.
+- learned: **the running REPL's client came back by itself — in minutes, not at once.** No socket to 8765 at
+  +45 s or +65 s; answering by +5 min (`answer_callback` with an id that was never issued: an error from the
+  new daemon, nothing in the chat) — the inbox's own recovery (its poll's bound, 50 + 15 s, then the stack
+  reopened), no restart, no reload. METRO.md's "only when its sources reload" was the state before the bounded
+  poll; corrected.
+- learned: **the session's date is its first day.** `Date:` in the context stood at 12-12 while the commits
+  ran 12-13 and 12-14 and this turn ran 12-18: every entry I dated from it was wrong by two to six days. The
+  commit dates and the session file's mtime are the record; the four entries above are re-dated, with the
+  README's seven rows and the gaps document. The evidence stamps in code comments still say 12-12.
+- learned: **the user was asked twice in yolo mode.** Both were host calls (by design); the first was a look
+  (`docker inspect`, `docker logs`, a config grep) that the sandbox's docker gate answers unasked, and
+  `lsof` belonged inside the rebuild's own call.
+- broke: nothing. Of mine: six `edit_telegram` calls that left without their arguments — refused by the
+  argument check, so they measured nothing about the wire — and I re-sent the empty call five times.
+- learned: **the running REPL's turn-side client came back by itself — but its inbox did not.** No socket
+  to 8765 at +45 s or +65 s; the turn's client answering by +5 min (`answer_callback` with an id that was
+  never issued: an error from the new daemon, nothing in the chat). The user then saw, many times, `telegram:
+  the inbox's poll failed — RuntimeError: MCP server 'telegram' is not connected (retrying in 60s)`, drawn
+  above the prompt. Two managers, not one: the turn's `rt.mcp` and the inbox's own `MCPBus.manager` — the
+  probe went through the first and proved nothing about the second. The inbox's loop is `mark_dead` →
+  `connect_all` → the poll again; `connect_all` drops the dead stack under a 3 s bound and queues the
+  reconnect behind a close that may still be running in the owner task, so the client is never there for
+  the poll that follows. Unproven until the fix is run live. The line itself is a plain `print` on stderr
+  from the inbox's task: nothing catches it, so each one lands in the scrollback above the prompt.
+- learned: **the language slip is measured, not remembered.** `notes/tools/cyrillic_in_session.py` reads
+  the transcript's assistant text: this session holds **71 blocks with Cyrillic, 19,245 letters, first at
+  12-14 19:58** — the whole `/diff` build and today's diagnosis, two turns in a row, and the note that said
+  "I am writing in English from here" was in Russian too. Two other sessions carry one and two short blocks
+  (12-06, 12-11). The first cut of the tool scanned `records.read_turns`, whose step text is a *count*, and
+  said 0 — a false clean is worse than no tool. The rule was already first in the user's global instructions:
+  reading it was never the gap, and my own reading of my own text is in the same drift.
+- next: the inbox's reconnect race and its stderr line — built the same evening: the entry below.
+
+
+## 2026-12-18 (evening) — the inbox's recovery when the dead daemon's close does not end
+
+- did: `MCPManager._drop_dead` and `_owned` (`mcp_client.py`), `TelegramInbox.on_error` (`telegram_ui.py`),
+  wired to `Repl._say_now`. Tests: `tests/test_inbox_recovery.py` (a real manager, a stack whose close
+  parks inside itself, in the owner task) and one in `test_telegram_ui.py`.
+- learned: **the diagnosis I gave the user was wrong three times, and the test was right once.** I said the
+  reconnect was "queued behind the hung close and never runs"; reading the code said it could not be; the
+  test showed it was — `connect_all()` never returned once the close outlived `DEAD_CLOSE_S`. The owner
+  task was still on the hung close, `_connect_all` was queued to *it*, and the await behind it waited for
+  the DELETE nobody answers. The inbox then answered `is not connected` every 60 s for good, with `dead`
+  set and nothing left to trigger a recovery that would land. **A live object's state is not read from its
+  code, and not from a call through a different object** — my probe went through the turn's `rt.mcp`, the
+  inbox polls through its own manager, and the probe proved nothing about the one that was broken.
+- learned: **letting the owner go is half the fix; the old owner must keep its own queue.** After the bound,
+  the owner is left on its close and `_owned` starts a fresh one — but both drew from one `self._calls`,
+  so the old owner, finishing late, took the new owner's `_connect_all` and entered the new stack from the
+  wrong task (anyio: `Attempted to exit cancel scope in a different task`). A queue per owner closes it.
+- learned: **the fixture taught the test.** Three false results before a true one: a sync `callback` with an
+  async function (`coroutine '_park' was never awaited` — the close never hung, the test passed for the
+  wrong reason); `poll_seconds = 0.01`, which the server's int schema refused, so no poll ever succeeded;
+  and a teardown that cancelled the owner inside the anyio scope, leaving the server's process to time the
+  phase out. Each was found by making the test say what it knew at the deadline (`_until(..., say=state)`:
+  polls, dead, clients, stderr) — not by reading the code again.
+- learned: **the language.** 50 more Russian blocks this turn, every "writing in English now" among them,
+  and one with a stray CJK character. The scan is the only instrument: `notes/tools/cyrillic_in_session.py`,
+  run before a report goes out. Short sentences. The drift is fed by the Cyrillic already in the context,
+  so a turn that has slipped once will slip again unless each note is checked.
+- verified: `tests/test_inbox_recovery.py` and the inbox tests green; `make check` 1008 passed in the sandbox.
+  **Not verified: the live REPL** — the running session still has its old code; the next session is the proof.
+- next: the first daemon rebuild under a *running* REPL with this code in it; a pty scenario for the kept
+  row if one is wanted.

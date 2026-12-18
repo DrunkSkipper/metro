@@ -349,9 +349,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   steps** (`loop.before_step`), never inside one: the tool list heads the cache. **A dead transport is marked, not
   fatal**: `call` sets `dead` on `CONNECTION_CLOSED` — the client has no reconnect — and
   `connect_all()` drops the dead stack first (the close in the owner task, bounded by `DEAD_CLOSE_S`)
-  and reconnects; `aclose()` on a dead manager is bounded the same way; the REPL's inbox calls
-  `connect_all()` when its manager is dead, and `Repl._answer_to_chat` reopens its client before the
-  answer is sent. Two transports, stdio and streamable-HTTP (`type: "http"`, or a URL without a
+  and reconnects — **a close that outlives the bound is let go, its queue with it; a fresh owner
+  reconnects**. `aclose()` on a dead manager is bounded so; the inbox calls `connect_all()` when its
+  manager is dead, `Repl._answer_to_chat` reopens its client before the answer is sent; **a failed poll is
+  `on_error`'s row** (`Repl._say_now`), never a print to stderr. Two
+  transports, stdio and streamable-HTTP (`type: "http"`, or a URL without a
   `type`); any other `type` is a note and skipped. `metro doctor` connects every server and lists its
   tools.
 - **Hooks** (`hooks.py`) are Claude Code's format, from metro's own settings files
@@ -747,12 +749,12 @@ Full list with dates in `notes/00-learning-log.md`; the ones most likely to recu
   `turn_error`. The `caffeinate` hook (`SessionStart → ~/.metro/hooks/claude-caffeinate.sh`) does not
   prevent a closed lid on battery (Clamshell Sleep); `sudo pmset -a disablesleep 1` would, and is the
   user's to set. `pmset -g log` and the session's `ts` fields reconstruct the night.
-- A daemon rebuilt under a **running** REPL takes effect for it in two steps: the new daemon is live
-  at once, the REPL's connections only when its sources reload (a restart) — a rebuild from a terminal
-  turn, never a Telegram one, whose answer would be lost with the old connection. **The rebuild can
-  leave the old REPL deaf for good**: under an idle poll the dead transport says nothing — a poll is
-  bounded now (`TelegramInbox._poll_call`), past it the daemon is marked dead (`MCPManager.mark_dead`)
-  and the stack reopened; a clean `docker stop` closes the socket and the old recovery fires at once.
+- A daemon rebuilt under a **running** REPL: the new daemon is live at once, the REPL's clients in minutes
+  (the poll's bound, then the reopen), at once on a restart — a rebuild from a terminal turn, never a
+  Telegram one, whose answer would be lost with the old connection. Under an idle poll the dead transport
+  says nothing: a poll is bounded (`TelegramInbox._poll_call`), past it the daemon is marked dead
+  (`MCPManager.mark_dead`); a clean
+  `docker stop` closes the socket and the recovery fires at once.
 - Ctrl-O's `suspend()` and its first `lines()` sit inside the `try` (`Repl._show_transcript`): a renderer
   fault there must still resume the Printer — else every later row is held for the rest of the session.
 

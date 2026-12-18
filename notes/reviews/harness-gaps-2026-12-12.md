@@ -1,4 +1,4 @@
-# What the harness still lacks — the 12-10 list, checked against the tree (2026-12-12)
+# What the harness still lacks — the 12-10 list, checked against the tree (2026-12-14)
 
 **Purpose:** the user's "what is missing for harness?", then "generate documentation for you to use". The third
 reading of that question: 12-08 read the sessions' failures, 12-10 the overview and its gaps
@@ -6,7 +6,7 @@ reading of that question: 12-08 read the sessions' failures, 12-10 the overview 
 tonight, so "what's next" starts from a list that is true. **For metro's own use:** pick from §2 and §5, re-check
 the one item's `file:line` before designing it, and take its number again before leaning on it.
 **Read:** the 12-10 review, METRO.md, each item's code.
-**Measured:** `notes/tools/harness_gaps.py` and `metro stats` on 2026-12-12 — 48 real sessions (415 turns,
+**Measured:** `notes/tools/harness_gaps.py` and `metro stats` on 2026-12-14 — 48 real sessions (415 turns,
 13,234 steps), 67 residue files apart.
 **Confidence:** a "still missing" is a read in the code at `f36b251`. The evidence of absence is a search that
 found nothing, so a feature spelled another way would be missed. Lines drift: the file is the anchor.
@@ -153,9 +153,9 @@ and the viewer do (`transcript.py:500`); `Printer.handle` has no branch.
 
 The user: "other features missing in metro?" — so the ones **not** in items 1–25 (`@file`, path completion,
 history search and a session fork are items 3 and 12, and are not repeated). Each a search of `src/` and
-`docker/` that found nothing, 2026-12-12:
+`docker/` that found nothing, 2026-12-14:
 
-- **The chat sees what a turn changed — built 2026-12-12, `/diff`** (the rest of this entry is as it stood):
+- **The chat sees what a turn changed — built 2026-12-14, `/diff`** (the rest of this entry is as it stood):
   `_answer_to_chat` sent the answer's text alone; from the phone a turn's edits were invisible, and the
   workaround, `! git diff --stat`, makes a turn of it. `rewind.py` already held a tree per turn: `/diff` is
   `git diff` of the two, to the chat as one document (`send_file`). One turn deep, as `/rewind` is — an older
@@ -240,24 +240,24 @@ Medium and large ones get the architecture pass first (the user's rule); none is
 
 ```json
 {
-  "date": "2026-12-12",
+  "date": "2026-12-14",
   "measured_with": ["notes/tools/harness_gaps.py", "metro stats", "notes/tools/tool_chars.py"],
   "built_by_this_document": [],
   "items": [
-    {"id": "H1", "status": "built 2026-12-12", "title": "A headless JSON mode", "tier": "next", "size": "S-M", "evidence": "run_oneshot prints through the Printer; nothing follows a turn while it runs", "touches": ["cli.py", "render.py"]},
-    {"id": "H2", "status": "built 2026-12-12", "title": "Scheduled turns", "tier": "next", "size": "M", "evidence": "no schedule in COMMANDS; 45 terminal and 29 Telegram kinded turns since 12-08", "touches": ["commands.py", "cli.py", "telegram_ui.py"], "after": "H1"},
+    {"id": "H1", "status": "built 2026-12-14", "title": "A headless JSON mode", "tier": "next", "size": "S-M", "evidence": "run_oneshot prints through the Printer; nothing follows a turn while it runs", "touches": ["cli.py", "render.py"]},
+    {"id": "H2", "status": "built 2026-12-14", "title": "Scheduled turns", "tier": "next", "size": "M", "evidence": "no schedule in COMMANDS; 45 terminal and 29 Telegram kinded turns since 12-08", "touches": ["commands.py", "cli.py", "telegram_ui.py"], "after": "H1"},
     {"id": "H3", "title": "The prompt line: @file, history search, paste, # to remember", "tier": "smaller", "size": "S each", "evidence": "completion is slash-only; FileHistory wired, no search key", "touches": ["completion.py", "layout.py", "repl.py"]},
     {"id": "H4", "title": "Telegram out: a picture or a file; a voice note in", "tier": "smaller", "size": "S-M", "evidence": "text alone goes out; a photo in is built", "touches": ["telegram_api.py", "docker/telegram/server.py", "telegram_ui.py"]},
     {"id": "H5", "title": "A second provider adapter (OpenAI-compatible)", "tier": "smaller", "size": "M", "evidence": "provider/ holds one assembler; zai and anthropic share it", "touches": ["provider/"]},
     {"id": "H6", "title": "context_limit per model", "tier": "smaller", "size": "S", "evidence": "the limit is the provider's; ModelInfo has no window", "touches": ["config.py", "types.py", "repl.py"]},
     {"id": "H7", "title": "A fallback model", "tier": "smaller", "size": "S", "evidence": "six attempts, then the turn ends; nine turns lost all time", "touches": ["loop.py", "config.py"]},
-    {"id": "H8", "status": "built 2026-12-12", "title": "MCP tools/list_changed", "tier": "next", "size": "S", "evidence": "tools are read at connect and at /mcp reload alone", "touches": ["mcp_client.py"]},
-    {"id": "H9", "status": "built 2026-12-12", "title": "An empty call to a deferred tool with no required argument", "tier": "next", "size": "S", "evidence": "passes validation and runs on its defaults; the schema never shown", "touches": ["mcp_client.py", "tools/deferred.py"]},
+    {"id": "H8", "status": "built 2026-12-14", "title": "MCP tools/list_changed", "tier": "next", "size": "S", "evidence": "tools are read at connect and at /mcp reload alone", "touches": ["mcp_client.py"]},
+    {"id": "H9", "status": "built 2026-12-14", "title": "An empty call to a deferred tool with no required argument", "tier": "next", "size": "S", "evidence": "passes validation and runs on its defaults; the schema never shown", "touches": ["mcp_client.py", "tools/deferred.py"]},
     {"id": "H10", "title": "MCP sampling, elicitation, roots, OAuth", "tier": "smaller", "size": "S-M each", "evidence": "the client declares no capabilities; no server in use needs one", "touches": ["mcp_client.py", "config.py"]},
     {"id": "H11", "title": "Permission rules in a project; settings.json permissions", "tier": "smaller", "size": "S-M", "evidence": "a project can add deny_paths alone; allow, deny and ask live in config.toml", "touches": ["config.py", "permissions.py"], "note": "the user's to change: it shapes the guards"},
     {"id": "H12", "title": "Sessions: titles, search, fork, retention", "tier": "smaller", "size": "S each", "evidence": "first_prompt alone; 115 transcripts, 67 residue", "touches": ["session.py", "cli.py", "repl.py"]},
-    {"id": "H13", "status": "built 2026-12-12", "title": "A retry leaves a record", "tier": "next", "size": "S", "evidence": "RetryScheduled is a UI event alone", "touches": ["loop.py", "session.py", "stats.py"]},
-    {"id": "H14", "status": "built 2026-12-12", "title": "metro stats: invented tool names in one row; two spellings mapped", "tier": "next", "size": "S", "evidence": "dozens of rows like Bashashort tonight; glob and list_dir beside List_dir", "touches": ["stats.py"]},
+    {"id": "H13", "status": "built 2026-12-14", "title": "A retry leaves a record", "tier": "next", "size": "S", "evidence": "RetryScheduled is a UI event alone", "touches": ["loop.py", "session.py", "stats.py"]},
+    {"id": "H14", "status": "built 2026-12-14", "title": "metro stats: invented tool names in one row; two spellings mapped", "tier": "next", "size": "S", "evidence": "dozens of rows like Bashashort tonight; glob and list_dir beside List_dir", "touches": ["stats.py"]},
     {"id": "H15", "status": "measured, not built", "title": "Diagnostics on an edit", "tier": "experiment", "size": "S-M", "evidence": "no lint beside check; 486 failed Updates of 4,865", "touches": ["config.py", "tools/files.py"], "before": "a measurement on the recorded failures"},
     {"id": "H16", "title": "Git: restore, revert, tag, blame, merge, rebase", "tier": "smaller", "size": "S each", "evidence": "twelve operations", "touches": ["tools/git.py"]},
     {"id": "H17", "title": "Read of a PDF", "tier": "smaller", "size": "S", "evidence": "binary, not displayed", "touches": ["tools/files.py"]},
@@ -269,7 +269,7 @@ Medium and large ones get the architecture pass first (the user's rule); none is
     {"id": "H23", "title": "The daemon's refused list names /export and /doctor", "tier": "smaller", "size": "S", "evidence": "BLOCKED_COMMANDS", "touches": ["docker/telegram/server.py"]},
     {"id": "H24", "title": "The sound cues' pty scenario", "tier": "smaller", "size": "S", "evidence": "the pty child is always silenced", "touches": ["tests/test_pty.py", "tests/pty_harness.py"]},
     {"id": "H25", "title": "scroll = terminal: rows for the endpoint's own tool calls", "tier": "smaller", "size": "S", "evidence": "the window and the viewer draw them; Printer.handle has no branch", "touches": ["render.py"]},
-    {"id": "H26", "status": "built 2026-12-12", "title": "The chat never sees what a turn changed", "tier": "next", "size": "S-M", "evidence": "_answer_to_chat sends the answer's text alone; no diff in telegram_ui.py or telegram_mcp.py; rewind.py holds a tree per turn", "touches": ["repl.py", "rewind.py", "telegram_api.py"]},
+    {"id": "H26", "status": "built 2026-12-14", "title": "The chat never sees what a turn changed", "tier": "next", "size": "S-M", "evidence": "_answer_to_chat sends the answer's text alone; no diff in telegram_ui.py or telegram_mcp.py; rewind.py holds a tree per turn", "touches": ["repl.py", "rewind.py", "telegram_api.py"]},
     {"id": "H27", "title": "A status line of the user's own", "tier": "smaller", "size": "S", "evidence": "status.py: the toolbar's segments are fixed; [status] recolours them, no command feeds them", "touches": ["status.py", "config.py"]},
     {"id": "H28", "title": "A desktop notification when a turn ends or asks", "tier": "smaller", "size": "S", "evidence": "no osascript or terminal-notifier in src: a cue is sound or the chat", "touches": ["sound.py", "repl.py"]},
     {"id": "H29", "title": "Custom keybindings", "tier": "smaller", "size": "S", "evidence": "[keys] names vi or emacs alone", "touches": ["config.py", "layout.py", "repl.py"]},

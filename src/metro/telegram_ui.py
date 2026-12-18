@@ -948,6 +948,7 @@ class TelegramInbox:
         busy: Callable[[], bool] = lambda: False,
         pulse_seconds: int = 30,
         commands: Callable[[], list[tuple[str, str]]] | None = None,
+        on_error: Callable[[str], None] | None = None,
     ) -> None:
         self.mcp = mcp  # the REPL's MCPManager
         self.session = session
@@ -962,6 +963,10 @@ class TelegramInbox:
         # change, so a `/mcp reload` reaches the menu at the next beat. None: nothing is said, and the
         # last ones the daemon heard stand.
         self.commands = commands
+        # a failed poll is said through here, and only printed when nobody listens: the REPL keeps it as a
+        # row (`Repl._say_now`) — a bare print on stderr from this task was drawn above the prompt, raw,
+        # every 60 s for as long as the daemon was gone (2026-12-18)
+        self.on_error = on_error or (lambda s: print(s, file=sys.stderr, flush=True))
         self.pulse_seconds = pulse_seconds  # the busy heartbeat's period: a quarter of the daemon's TTL
         self.poll_seconds = 40
         # a poll the daemon may hold at most this long past what it is asked for (`poll_seconds`, its own
@@ -1034,11 +1039,7 @@ class TelegramInbox:
                 # daemon's table, and a message sent mid-turn was answered "no session" (2026-12-05) —
                 # the inbox went on retrying and nothing on this side said so
                 if backoff == 1.0 or int(backoff) in (8, 60):
-                    print(
-                        f"telegram: the inbox's poll failed — {type(e).__name__}: {e} (retrying in {backoff:.0f}s)",
-                        file=sys.stderr,
-                        flush=True,
-                    )
+                    self.on_error(f"telegram: the inbox's poll failed — {type(e).__name__}: {e} (retrying in {backoff:.0f}s)")
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60)
                 continue
