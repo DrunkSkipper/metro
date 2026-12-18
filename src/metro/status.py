@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import subprocess
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -283,7 +284,8 @@ def segments(m: StatusModel) -> list[Seg]:
     # prompt block's row above the thinking line counts its current step (`Repl._prompt_message`)
     if m.cost_usd:
         segs += [Seg(" ", "dim"), Seg(f"${m.cost_usd:.4f}", "dim")]
-    segs += [Seg(" ", "dim"), Seg(m.mode, "red" if m.mode == "yolo" else "dim")]
+    # the permission mode is not here: the footer's first words under the toolbar are it, in its colour (the
+    # user, 2026-12-18: "yolo mode not needed in status line - it's already in footer")
     if m.muted:
         segs.append(Seg(" 🔇", "yellow"))
     if m.mcp_total:
@@ -381,3 +383,32 @@ def render_telegram(m: StatusModel, now: float | None = None, *, chars: int = 0)
     if m.cost_usd:
         parts.append(f"${m.cost_usd:.4f}")
     return " · ".join(parts)
+
+
+def metro_status(m: StatusModel | None, *, cwd: Path, mode: str, chars: int = 0) -> str:
+    """The harness's own one-line status — the chat's `/metro_status` (its `/status` until 2026-12-19, when the
+    user moved that name to the session's own answer): the live status text while a turn runs, else the idle
+    line. One function for both front-ends: the same line from a REPL's session and a headless one."""
+    if m is not None and m.activity:
+        return render_telegram(m, chars=chars)
+    return f"idle · cwd `{cwd}` · mode {mode}"
+
+
+def status_facts(loop: Any, tasks: Sequence[str], *, activity: str = "", plan: str = "", queued: Sequence[str] | int = ()) -> list[str]:
+    """What the harness knows of this moment for a `/status` question (`prompts.status_question` takes the
+    list): the loop's (`AgentLoop.live_facts`: the running turn and its live step), then the front-end's own
+    rows — what its status row says the turn does, the plan, the background tasks, what waits behind the turn
+    (the REPL names its queue; a headless chat counts its own)."""
+    facts = loop.live_facts()
+    if activity:
+        facts.append(f"the block's row says: {activity}")
+    if plan:
+        facts.append(f"the plan: {plan}")
+    facts += [f"background task: {row}" for row in tasks if row != "no tasks"] or ["no background tasks"]
+    if queued:
+        if isinstance(queued, int):
+            facts.append(f"queued behind the turn: {queued}")
+        else:
+            waiting = "; ".join(" ".join(item.split())[:80] for item in list(queued)[:5])
+            facts.append(f"queued behind the turn ({len(queued)}): {waiting}")
+    return facts

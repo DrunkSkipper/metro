@@ -49,6 +49,8 @@ COMMANDS = (
     "theme",
     "agents",
     "btw",
+    "status",
+    "metro_status",
     "oneshot",
     "save",
     "hooks",
@@ -75,6 +77,7 @@ ARG_HINTS = {
     "theme": " [name]",
     "worktree": " [name|end keep|merge|drop]",
     "btw": " <question>",
+    "status": " [focus]",
     "oneshot": " <question>",
 }
 
@@ -115,6 +118,8 @@ COMMAND_HELP = {
     "theme": "show or set the colour theme (for this session)",
     "agents": "the running sub-agents: select one, see its history, pause or cancel it (Ctrl-A, or ↓ on an empty prompt)",
     "btw": "ask a side question outside the session, nothing kept",
+    "metro_status": "the harness's one line: the running turn, model and cost (the chat's /status until 2026-12-19)",
+    "status": "the current status, answered from the transcript — a side question beside the session, nothing kept",
     "oneshot": "a side question outside the session, as /btw — the chat's name for it",
     "save": "save the context here under a name (/resume <name> goes back to it)",
     "hooks": "the lifecycle hooks configured, per event",

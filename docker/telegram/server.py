@@ -69,7 +69,7 @@ ROUTED_TIMEOUT_S = 120  # an update nobody claims for this long is answered in t
 LONG_POLL_S = 3
 MENU_ATTEMPTS = 5  # `setMyCommands` at start: retried with a backoff, in a task of its own
 MENU_RETRY_S = 2.0
-MENU_MAX_PROMPTS = 64  # Telegram keeps at most 100 commands a scope: the bot's eleven, then this many prompts
+MENU_MAX_PROMPTS = 64  # Telegram keeps at most 100 commands a scope: the bot's twelve, then this many prompts
 MENU_MAX_CMDS = 100
 # The scopes an older bridge may have left its list in: a client reads the narrowest scope with a list
 # before the default one, so the old claude-tg menu (`/sessions — List running Claude sessions`) is what a
@@ -88,14 +88,17 @@ BLOCKED_BARE = frozenset({"effort", "theme", "keys"})
 # The bot's own commands: `setMyCommands` at start (the `/` menu of the client), `/help`, and the
 # dispatch of the ones the daemon answers itself. The instance's (`/new`, `/cd`, `/mode`…) go on to
 # it untouched — they are its front-end's to run (`telegram_ui.TelegramFrontend._command`), but
-# listed here so the menu and `/help` name them. `(name, description, handled-here)`.
+# listed here so the menu and `/help` name them. `(name, description, handled-here)`. `/status` is the
+# session's own answer since 2026-12-19 (the user: "rebuild daemon to use new /status. rename previous tg
+# /status command to /metro_status"): the harness's one line kept under the new name.
 BOT_COMMANDS: tuple[tuple[str, str, bool], ...] = (
     ("start", "bind this chat to a metro session and show its commands", False),
     ("new", "a fresh session in the same directory", False),
     ("cd", "work in another allowed directory (next prompt: a new session)", False),
     ("mode", "permission mode: auto | ask | yolo | read-only (bare: a keyboard)", False),
     ("stop", "cancel the running turn", False),
-    ("status", "the current turn, model and cost", False),
+    ("metro_status", "the harness's one line: the running turn, model and cost", False),
+    ("status", "the current status, answered from the session's transcript — a side question, nothing kept", False),
     ("usage", "this session's turns, tokens and cost", False),
     ("sessions", "the live instances — pick which one gets new messages", True),
     ("resume", "resume a saved session of this directory (id, or the latest)", False),
@@ -111,6 +114,13 @@ def help_text() -> str:
     lines = [f"`/{name}` {desc}" for name, desc, _ in BOT_COMMANDS]
     lines.append("anything else is a prompt to the instance")
     return "\n".join(lines)
+
+
+def is_status(text: str) -> bool:
+    """A `/status` message (`/status@bot focus` too): the one command a busy session takes under its turn —
+    answered beside it, never waiting for it (2026-12-19, the user: "make /status be sent out-of-band")."""
+    head = text.strip().split(maxsplit=1)[0].lower() if text.strip() else ""
+    return head.split("@")[0] == "/status"
 
 
 def menu_command(name: str, description: str) -> dict[str, str] | None:
@@ -358,13 +368,18 @@ class Router:
         return mine
 
     def take_callbacks(self, session: str) -> list[dict[str, Any]]:
-        """The taps routed to a *busy* session, and the replies to its messages that await one (a question's
-        `Type something`, 2026-12-07): its ask waits on them, so a heartbeat takes them and leaves the
-        rest (the turn is not reading). Never an unclaimed one. Only those: a reply to any other message
-        of the session's — a follow-up quoting the turn's answer — stays queued, the next prompt."""
+        """The taps routed to a *busy* session, the replies to its messages that await one (a question's
+        `Type something`, 2026-12-07) and its `/status` (2026-12-19: out-of-band, answered beside the turn):
+        its ask waits on the first two, so a heartbeat takes them and leaves the rest (the turn is not
+        reading). Never an unclaimed one. Only those: a reply to any other message of the session's — a
+        follow-up quoting the turn's answer — stays queued, the next prompt."""
 
         def takes(u: dict[str, Any]) -> bool:
-            return u["kind"] == "callback" or (u["kind"] == "message" and self.awaiting.get(u.get("reply_to")) == session)
+            if u["kind"] == "callback":
+                return True
+            if u["kind"] != "message":
+                return False
+            return self.awaiting.get(u.get("reply_to")) == session or is_status(str(u.get("text") or ""))
 
         mine = [u for u in self.queue if u.get("session") == session and takes(u)]
         self.queue = [u for u in self.queue if u not in mine]
@@ -736,10 +751,14 @@ class TelegramDaemon:
                 # could not say which on 2026-12-05
                 why = "its session is no longer live" if rec.get("session") else "it was routed to nobody"
                 log.info("unclaimed, answered in the chat (%s): %r", why, what)
-                await self.daemon.say(
-                    rec["chat_id"],
-                    f"⚠ No metro instance took {code_span(what)} — is one running? `/sessions` lists them.",
+                # said as each is (the user, 2026-12-18: "there are two running instances"): a message whose
+                # session left is not "is one running?" — another instance did not take it either
+                tail = (
+                    "the session it was sent to is no longer live. `/sessions` lists what runs."
+                    if rec.get("session")
+                    else "is one running? `/sessions` lists them."
                 )
+                await self.daemon.say(rec["chat_id"], f"⚠ No metro instance took {code_span(what)} — {tail}")
         except TelegramError as e:
             log.warning("sweep: %s", redact(str(e)))
 
@@ -862,8 +881,15 @@ class TelegramDaemon:
         @self.mcp.tool(name="send_file", description="Send a file to the chat as a document (a turn's diff): its name, its text.")
         async def send_file(name: str, text: str, session: str = "") -> str:
             summary = await daemon.send_file(name, text, session=session)
-            if session:  # as `send_telegram`'s: the session is live, under the instance's name
-                _touch(router, sessions, session, (daemon.header_for(None) or "metro").strip(), daemon.current_chat_id() or "")
+            if session:  # as `send_telegram`'s: the session is live, under the name it gave — a file has no header, and
+                # until 2026-12-18 this renamed every named session back to the default
+                _touch(
+                    router,
+                    sessions,
+                    session,
+                    sessions.table.get(session, {}).get("name") or (daemon.header_for(None) or "metro").strip(),
+                    daemon.current_chat_id() or "",
+                )
             return summary
 
         @self.mcp.tool(name="edit_telegram", description="Edit a sent message in place (one part); `clear_keyboard` drops its buttons.")
@@ -903,6 +929,9 @@ class TelegramDaemon:
                 # A reply to a message that awaits one is taken the same way (`Router.take_callbacks`):
                 # the Question tool's typed answer arrives under a running turn, whose messages stay queued
                 taps = await self.wait_callbacks(session, max(0, min(int(poll_seconds), 50))) if session else []
+                for rec in taps:
+                    if rec["kind"] == "message":
+                        await daemon.react(rec.get("message_id"))  # a `/status` taken under the turn: the receipt, as any taken message
                 return json.dumps(taps, ensure_ascii=False)
             if session:
                 sessions.idle(session)

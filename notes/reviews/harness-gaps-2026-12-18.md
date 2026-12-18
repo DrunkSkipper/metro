@@ -1,0 +1,257 @@
+# What a good harness still lacks — the 12-14 list re-checked, and eight the lists never asked (2026-12-18)
+
+**Purpose:** the user's "what else should a good harness have?" — the fifth reading (12-08 the sessions' failures,
+12-10 the overview, 12-12/14 the list item by item and ten more). This one starts from that list, says what the tree
+holds tonight, and asks what the earlier readings did not: *what in the model's own output and the session's own
+state does the harness never check?* Two of the eight new items are the user's corrections of the last week,
+measured on the records; a third was proposed and dropped as minor (N1). **For metro's own use:** the order is the
+designing it, and take its number again before leaning on it.
+**Read:** the 12-14 list (`harness-gaps-2026-12-12.md`), METRO.md, each item's code.
+**Measured:** `notes/tools/harness_gaps_1218.py` and `notes/tools/harness_gaps.py` on 2026-12-18 — 50 real sessions
+(431 turns, 13,568 steps), 67 residue files apart.
+**Confidence:** a "still missing" is a search that found nothing at `0d44b49`, so a feature spelled another way
+would be missed. Lines drift: the file is the anchor.
+**Changed in the tree:** N2 and N3 were built the same evening, on the user's "go by their order" — each item's
+paragraph and §1 say so.
+
+## 1. What became of the 12-14 list
+
+- Built on 12-14: **H1** (the JSON mode, both halves), **H2** (schedules), **H8**, **H9**, **H13**, **H14**, **H26**
+  (`/diff`) — and the queue picker. The one commit since (12-18, the inbox's recovery) touched none of the rest.
+- **Twenty-eight stand** (§3). Three statuses are corrected tonight. **H3** is smaller than listed: a history search
+  is prompt_toolkit's own Ctrl-R (untested in a pty under vim keys) and multi-line input is bound (Ctrl-J, Esc+Enter
+  under emacs); `@file`, a pasted block, path completion, a picture in and `#` remain. **H4** is half built —
+  `send_file` came with `/diff`. **H11** lost its lever: 478 asks all time, none denied, none since 12-13.
+- **Built on 12-18, the same evening, on the user's "then go by their order": N2 and N3** (group 2 of §5), with
+  N1 dropped by the user as minor.
+
+## 2. New since the lists — N1–N12
+
+S is an hour or two, M a day or two.
+
+**N1. The reply's language is never checked — dropped by the user (2026-12-18: "minor, not really a problem").** The
+measurement stands (one session, 130 Russian blocks, 70 after the fifth ask) and the rule stays in METRO.md alone;
+this line is kept so the next reading does not propose it again off the same blocks.
+
+**N2. The prompt's date never moves.** `prompts.py:316` composes `Date:` once per session. **16 of 51 real
+sessions span more than one calendar day; 107 of 431 turns (25 %) started on a day other than their session's
+first** — each with a wrong date, and seven README rows, four log headings, a review and four memory notes were
+misdated before it was noticed. S: at `run_turn`, when the day differs from the session's first, one line under the
+prompt, in `HOOK_CONTEXT_NOTE`'s place (the system prompt stays frozen): `today is 2026-12-18; the prompt's Date:
+is 2026-12-12`. **Built the same evening** as `prompts.date_note` (`DATE_NOTE`), under the prompt in
+`loop.run_turn`, split by `text.split_hook_note` as a hook's context is.
+
+**N3. Nothing says whether the tree was checked after the last edit.** The `check` record has four fields
+(`loop.py:1263`: turn, tool_use_id, ok, duration_ms) and no order against the edits. **223 turns edited a file, 110
+ran a check at all; of the 159 that edited `src/` or `tests/`, 79 had a check run and pass after the last edit — 80
+ended with it unchecked** (a later turn may; a cancelled one never will). S: one closing row from records the
+harness already holds — `✓ check after the last edit` / `⚠ last edit unchecked` — under the usage line, in the
+recap's count row, on the chat's last message; and a column in `metro stats`. **Built the same evening** as
+`recap.unchecked_edit` and the row `UNCHECKED` — a warning only, never a `✓` (the 12-05 rule), and only where the
+project declares a check; `metro stats` says `edits unchecked: 55 of 68` on the shipped rule, in sessions that name
+a check.
+
+**N4. Three edit failures with a lever** (462 of 4,880 Update/Write calls, 9 %; `_locate` is an exact `str.count`,
+`tools/files.py:358`). **Re-measured by its own experiment, 2026-12-18 evening** (`notes/tools/edit_anchor_experiment.py`:
+191 near-misses in 51 real sessions, 172 with an excerpt) — and **the premise below was wrong**: "91 modulo whitespace"
+counted first lines alone.
+- *A near line shown.* The anchor's first line is in the file for **106 of 172**, under every reading of "equal" (never
+  inner whitespace, never a tab), and its indentation is *identical* in 89 (off by 4 in 17). A **later** line is what
+  differs: 43 diverge within the three lines an excerpt could show, and in the 26 replays the transcript allows a
+  long anchor's tail (`23 of 31` lines, `11 of 12`, `8 of 9`). A whitespace-tolerant match of the whole anchor would
+  have caught **4 of those 26**: not built. **Built instead:** the refusal shows where the anchor stops matching
+  (`tools/files.py:_nearest`) — the first line found, the excerpt centred on the first line after it that differs,
+  the anchor's own quoted; the retry copies the right line without a Read (85 of 103 retries succeeded before).
+- *Not read first — 123* (79 / 44: four a day since 12-07). The refusal (`:428`) could carry what a Read would: the
+  model retries in the next step instead of Read, then retry. Stands, small.
+- *Modified since it was read — 71* (49 / 17; 10 whitespace-only, a formatter): small since the "format last" rule.
+  Nothing to build.
+
+**N5. Partial revert.** `/rewind` is the whole turn (`repl.py:4189`: `rewind_last()` restores every path the turn
+changed); `/diff` shows it whole; `notes/tools/revert_hunks.py` is a kept script — a second use earned. S–M: a
+picker over the turn's changed paths and hunks (the `/queue` picker's shape), keep or revert each.
+
+**N6. A second write root for a session.** The roots are fixed at build (`app.py:378`); `[tools] write_roots` is
+config alone. A session that must edit two repositories — a wrap pin in one, the meson pin in the other — cannot,
+short of a config edit and a reload. S: `/add-dir <path>`. The user's to change: it shapes the guards.
+
+**N7. A turn's timeline.** `turn_end` has no duration, `records.Step` no time; `metro stats --verbose` lists a
+turn's counts alone. Over the real sessions the model took 49.4 h and tools, asks and questions 37.5 h — but not
+per turn. S: `metro sessions <id> --timeline`, each step's model seconds and tool seconds: where a 24-minute turn went.
+
+**N8. Diagnostics through an LSP.** H15's measurement closed lint-on-edit for *this* tree (3 of 298 checks); the
+lever is a tree whose check is long. clangd on a C/C++ tree gives an unused include or a typo in milliseconds,
+without a build. M: after C0 — no check has run in pt-ngfw through metro yet.
+
+**N9. A denial carries no reason.** A "no" is a fixed text (`loop.py:1147` → `:1163`: `Permission denied:
+Permission denied by user`); a prompt typed during the turn rides the next results as a separate injection. S: `n`
+followed by the user's line, as the result's text. Leverage low tonight: 478 asks, none denied.
+
+**N10. A waiting prompt is neither listed nor editable before it runs** (the user, the same evening: "prompts
+queued, but not sent should be available to edit inside prompt history"). Three places a prompt waits, none of
+them visible: a slash command typed under a turn, in the REPL's queue — `/queue` edits those alone
+(`Repl._cmd_queue`); a Telegram message taken under a turn, in `Repl._telegram_taken`, seen nowhere until it
+runs as the next turn; one not yet taken, on the daemon — where an edit of it in the chat arrives as a *second*
+message (`Daemon.shape` reads `edited_message` as a message and nothing dedups by id), so the model gets both
+texts. S–M: the daemon replaces a queued record when its message is edited, and says so; the REPL lists every
+waiting prompt in `/queue`, and the history offers one — recalled, edited, resubmitted in its place.
+
+**N11. The question box renders its context as the model's markdown — built** (the user, 20:37 and again "still
+question box with raw text": "text inside question box is not markdown rendered - raw symbols"). `widgets.context_rows`
+through the transcript's one renderer (`markdown_lines`): bold, inline code on its ground, list markers, blank
+rows left out. The one-shot's printed menu (`make_terminal_question`) is still the plain text; the CHANGELOG's row.
+
+**N12. Search in the viewer highlights and colours its matches** (the user, 20:38: "search in repl/transcript should
+use highlight + color"). Ctrl-O's `/` is prompt_toolkit's incremental search: no match is marked. S–M: a search
+state on the window — the current match in `accent`, the others dim-lit — kept off the memo key's hot path.
+
+**N13. A tool call's result a few shades darker than the model's text — built** (the user, 20:52: "tool call results should
+use color a few shades darker than model response"). The theme role `result`, both renderers; the CHANGELOG's row.
+
+**N14. A command queued under a turn said nothing — built** (the user, ~21:10: "commands, starting with ! are silently
+queued with no repl line, if current turn is doing something with bash"). Enter cleared the line; the toolbar's
+count was the only word — a recorded decision, two tests and a pty scenario pinning the silence. Now a dim
+`(queued #n: … — waits for the turn)` row at once (`Repl._enqueue`); the echo still only when the command runs.
+
+**Not gaps — closed tonight by the numbers.** H11 (permission rules in a project): 478 asks, 0 denied, the last on
+12-12 — auto mode and the sandbox answered it. A smaller context for speed: the median step is 6–7 s from under
+100k to over 500k tokens (98 % cached); the p90 *falls* with size. Moving a timed-out foreground call to the
+background: 42 kills all time, 21 of them `uv run` runs — a live count by date before anything is built.
+`/compact [focus]`: built. A picture in the prompt from the terminal stays in H3.
+
+## 3. The 28 that stand
+
+| id | what | tonight's evidence |
+|---|---|---|
+| H3 | `@file`, a pasted block, path completion, a picture in, `#` | `completion.py:63` completes `/` commands alone; `repl.py:493` `_turn_images` is Telegram's |
+| H4 | Telegram: a picture out, a document in, a voice note in | `send_file` is built (with `/diff`); the daemon fetches photos alone |
+| H5 | a second provider adapter (OpenAI-compatible) | `provider/` holds `anthropic_provider.py` alone |
+| H6 | `context_limit` per model | `ProviderConfig.context_limit = 200_000`; `ModelInfo` is id, name, created_at |
+| H7 | a fallback model | six attempts, then the turn ends; nine turns lost all time |
+| H10 | MCP sampling, elicitation, roots, OAuth | no capability declared (`mcp_client.py`) |
+| H11 | permission rules where the work is | stands, no lever (§2) |
+| H12 | sessions: titles, search by content, fork, retention, a picker for `/resume` | `/resume [name\|id]` takes an argument alone (`commands.py:65`); no `/rename`, `/export`, `--fork`, `--grep` |
+| H15 | diagnostics on an edit | measured, skipped; N8 is the other lever |
+| H16 | Git: restore, revert, tag, blame, merge, rebase | twelve operations (`tools/git.py:41-44`) |
+| H17 | Read of a PDF | "looks like a binary file (not displayed)" |
+| H18 | skill frontmatter: `allowed-tools`, `when_to_use`, `context` | parsed, used nowhere (`skills.py:105-119`) |
+| H19 | plugins: install and update | the cache alone is read |
+| H20 | CI on a push | written, untracked: the token has no `workflow` scope |
+| H21 | the frozen build ships no `docker/` | `metro.spec:18-24`; `sandbox.py:51-53` finds the Dockerfile at the checkout's path |
+| H22 | a stale sandbox venv says so | no stamp beside the venv (`sandbox.py:215-286`) |
+| H23 | the daemon's refused list names `/export` and `/doctor` | `docker/telegram/server.py:85` |
+| H24 | the sound cues' pty scenario | the pty child is always silenced (`tests/pty_harness.py:105-108`) |
+| H25 | `scroll = terminal`: rows for the endpoint's own tools | no branch in `Printer.handle` (`render.py`) |
+| H27 | a status line of the user's own | the segments are fixed (`status.py:254-294`); `[status]` is colours |
+| H28 | a desktop notification when a turn ends or asks | sound or the chat alone; `Notification` is a hook event |
+| H29 | custom keybindings | `[keys]` names vi or emacs; the bindings are hard-coded (`repl.py:681`) |
+| H30 | structured output for a headless run | no output schema in `provider/` |
+| H31 | a spend cap: a session, a turn, a day | `max_turns` and `max_agent_turns` alone |
+| H32 | hooks at four more moments | none of `PreQuestion`, `TaskCompleted`, `ConfigChange`, `InstructionsLoaded` in `EVENTS` |
+| H33 | sub-agents that write, in a worktree of their own | L: an architecture pass first |
+| H34 | a remote tree: the tools over ssh | L: the same |
+| H35 | a benchmark: recorded tasks against two prompts or efforts | M: H1, its base, is built now |
+
+## 4. What the record says tonight
+
+- 50 real sessions · 431 turns · 13,568 steps. **44 sessions (410 turns) in this checkout; 2 with turns (17) in
+  pt-ngfw**, 12-11 → 12-14: "explain the current project", an architecture sweep of the zebra client — reading and
+  GitLab calls, no host call, no build.
+- A fresh request is **34.7k tokens** (this session's first step) against 84k on 12-12.
+- 75 % of the steps ran above 200k and carried 89 % of the tokens; 52 % above 300k; 15 compactions; 157 resumes.
+- **Time:** model 49.4 h · tools, asks and questions 37.5 h (gaps over ten minutes — sleep, a resume — left out).
+- **Asks:** 478 all time, 0 denied, none since 12-13. The classifier in the sandbox era: Bash 949 allow · 19 ask · 4 deny.
+- **Edits:** 4,880, 462 failed (9 %). **Bash:** 226 real errors of ~8,300 real calls (4,571 "errors" are the phantom
+  calls of cut responses). **Turns that ended early:** nine provider, two degenerate.
+- Reads outside the session's directory: 249 of 6,192, 177 under `~/.metro`; `deny_paths` still ships empty.
+
+## 5. An order
+
+0. **An OpenAI-compatible provider as a first-class citizen — built; the local Qwen measured as a shadow, not a
+   switch** (the user, the same evening: "can we route auto classifier to some lightweight homebrew qwen model?" →
+   "go with second endpoint, but first add openai provider as a first-level citizen. measure before actual classifier
+   implementation" → on the recording's numbers: "for the time being, we should use auto classifire on remote point,
+   duplicating the requests to local classifier, & use its results as learning data"). Built: `BaseProvider`,
+   `OpenAIProvider`, `ProviderConfig.wire`, the recorded frames (`tests/fixtures/wire/openai/`), and the shadow
+   (`auto_mode_shadow`: the remote decides, the local judges the same calls after, `shadow_verdict` records and
+   `~/.metro/shadow/<session>.jsonl` samples). The switch (`auto_mode_provider`) is **not** built: qwen3:4b takes
+   ~40 s a verdict against glm flash's ~2, and ollama says `stop` on a cut stream — the shadow gathers the data
+   until a faster model or a trained one earns it. The measurement's tally: the log of 2026-12-19.
+1. C0 — a build day in pt-ngfw or FRR: the 17 turns so far only read. Its record re-ranks H15/N8, H34, the sandbox
+   image and the host calls.
+2. N2 and N3 — two rows from state the harness already holds; an evening together.
+3. N4 is settled as far as its record supports (its experiment and the refusal, §2); next H3's remainder (`@file`, a
+   pasted block, a picture in); H12 (a session picker, `--grep`,
+   retention); N10 (the user's, the same evening: a waiting prompt, listed and editable from the history).
+4. H6 and H7 — an hour or two each.
+5. H28 and H27 — a notification, a status line of the user's own.
+6. N5–N7, N9 and the rest of §3 as they are asked for; H5, H30, H33, H34, H35 after an architecture pass.
+
+**This is the order the user chose** (2026-12-18, "then go by their order", with N1 dropped): built down it, a group
+at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones get the architecture pass first (the user's rule).
+
+## 6. How the numbers were taken
+
+- `PYTHONPATH=src .venv/bin/python notes/tools/harness_gaps_1218.py` — in the sandbox: the sessions are mounted read-only.
+  Every number in §2 and §4 but the ones below.
+- `notes/tools/harness_gaps.py` — the all-time totals, the classifier, the reads, the turn errors.
+- Each "still missing": two read-only sub-agents' searches of `src/`, `docker/`, `metro.spec` and `tests/`; every
+  line quoted above was re-read before this file was written.
+- A check "after the last edit": by the command (`tools/bash.py:33`'s pattern) or the `check` record, within the
+  turn, passed. An old record's `ts` is epoch seconds, a new one ISO — both are parsed.
+- A Russian block: an assistant text block of 30+ Cyrillic letters; the count is `notes/tools/cyrillic_in_session.py`'s
+  subject, taken here over all real sessions.
+
+## JSON
+
+```json
+{
+  "date": "2026-12-18",
+  "measured_with": ["notes/tools/harness_gaps_1218.py", "notes/tools/harness_gaps.py"],
+  "built_by_this_document": ["N2", "N3"],
+  "items": [
+    {"id": "N1", "status": "dropped 2026-12-18 by the user: minor, not a problem", "title": "The reply's language is never checked", "tier": "-", "size": "-", "evidence": "130 Russian blocks in one session, no Russian prompt, 70 after the fifth ask for English", "note": "not to be proposed again"},
+    {"id": "N2", "status": "built 2026-12-18", "title": "The prompt's date never moves", "tier": "done", "size": "S", "evidence": "107 of 431 turns started on a day other than their session's first", "touches": ["prompts.py", "loop.py"]},
+    {"id": "N3", "status": "built 2026-12-18", "title": "Nothing says whether the tree was checked after the last edit", "tier": "done", "size": "S", "evidence": "80 of 159 code-editing turns ended with the last edit unchecked", "touches": ["loop.py", "recap.py", "stats.py", "status.py"]},
+    {"id": "N4", "status": "measured 2026-12-18 evening: the refusal built, the whitespace match not (4 of 26)", "title": "Three edit failures with a lever: the near-line miss, the not-read refusal, the stale read", "tier": "experiment", "size": "S-M", "evidence": "462 of 4,880 edits failed; of 172 near-misses the first line is in the file for 106 and a later line differs (43 within reach, a long anchor's tail in the replay); 123 not read first", "touches": ["tools/files.py"]},
+    {"id": "N5", "status": "new 2026-12-18", "title": "Partial revert of a turn", "tier": "smaller", "size": "S-M", "evidence": "/rewind is whole-turn; revert_hunks.py is a kept script", "touches": ["repl.py", "rewind.py", "layout.py"]},
+    {"id": "N6", "status": "new 2026-12-18", "title": "A second write root for a session", "tier": "smaller", "size": "S", "evidence": "roots fixed at build, app.py:378", "touches": ["commands.py", "repl.py", "app.py"], "note": "the user's to change: it shapes the guards"},
+    {"id": "N7", "status": "new 2026-12-18", "title": "A turn's timeline: model and tool seconds a step", "tier": "smaller", "size": "S", "evidence": "turn_end has no duration; Step has no time", "touches": ["session.py", "records.py", "cli.py"]},
+    {"id": "N8", "status": "new 2026-12-18", "title": "Diagnostics through an LSP", "tier": "after C0", "size": "M", "evidence": "no lsp/clangd in src; the lever is a tree with a long check", "touches": ["tools/", "config.py"]},
+    {"id": "N9", "status": "new 2026-12-18", "title": "A denial carries no reason", "tier": "smaller", "size": "S", "evidence": "a fixed text; 478 asks, none denied", "touches": ["loop.py", "repl.py", "layout.py"]},
+    {"id": "N10", "status": "the user's, 2026-12-18 evening", "title": "A waiting prompt is neither listed nor editable before it runs", "tier": "smaller", "size": "S-M", "evidence": "three queues: /queue edits slash commands alone; _telegram_taken is unseen; an edited Telegram message is shaped as another", "touches": ["repl.py", "layout.py", "docker/telegram/server.py", "telegram_ui.py"]},
+    {"id": "N11", "status": "built 2026-12-18 21:45", "title": "The question box shows its context as raw markdown", "tier": "smaller", "size": "S", "touches": ["layout.py", "tools/question.py"]},
+    {"id": "N12", "status": "the user's, 2026-12-18 20:38", "title": "Search in the viewer highlights and colours its matches", "tier": "smaller", "size": "S-M", "touches": ["viewer.py", "layout.py"]},
+    {"id": "N13", "status": "built 2026-12-18 21:00", "title": "A tool call's result a few shades darker than the model's text", "tier": "smaller", "size": "S", "touches": ["theme.py", "render.py", "transcript.py"]},
+    {"id": "N14", "status": "built 2026-12-18 21:45", "title": "A command queued under a turn said nothing: a dim row at Enter", "tier": "smaller", "size": "S", "touches": ["repl.py"]},
+    {"id": "H3", "status": "stands, smaller", "title": "The prompt line: @file, a pasted block, path completion, a picture in, #", "tier": "smaller", "size": "S each", "touches": ["completion.py", "layout.py", "repl.py"]},
+    {"id": "H4", "status": "stands, half built", "title": "Telegram out and in: a picture out, a document in, a voice note in", "tier": "smaller", "size": "S-M", "touches": ["telegram_api.py", "docker/telegram/server.py"]},
+    {"id": "H5", "status": "stands", "title": "A second provider adapter (OpenAI-compatible)", "tier": "after an architecture pass", "size": "M", "touches": ["provider/"]},
+    {"id": "H6", "status": "stands", "title": "context_limit per model", "tier": "smaller", "size": "S", "touches": ["config.py", "types.py", "repl.py"]},
+    {"id": "H7", "status": "stands", "title": "A fallback model", "tier": "smaller", "size": "S", "touches": ["loop.py", "config.py"]},
+    {"id": "H10", "status": "stands", "title": "MCP sampling, elicitation, roots, OAuth", "tier": "smaller", "size": "S-M each", "touches": ["mcp_client.py", "config.py"]},
+    {"id": "H11", "status": "stands, no lever", "title": "Permission rules in a project", "tier": "-", "size": "S-M", "evidence": "0 asks since 12-13", "note": "the user's to change"},
+    {"id": "H12", "status": "stands", "title": "Sessions: titles, search, fork, retention, a picker", "tier": "smaller", "size": "S each", "touches": ["session.py", "cli.py", "repl.py"]},
+    {"id": "H15", "status": "measured, skipped", "title": "Diagnostics on an edit", "tier": "experiment", "size": "S-M", "touches": ["config.py", "tools/files.py"]},
+    {"id": "H16", "status": "stands", "title": "Git: restore, revert, tag, blame, merge, rebase", "tier": "smaller", "size": "S each", "touches": ["tools/git.py"]},
+    {"id": "H17", "status": "stands", "title": "Read of a PDF", "tier": "smaller", "size": "S", "touches": ["tools/files.py"]},
+    {"id": "H18", "status": "stands", "title": "Skill frontmatter: allowed-tools, when_to_use, context", "tier": "smaller", "size": "S-M", "touches": ["skills.py"]},
+    {"id": "H19", "status": "stands", "title": "Plugins: install and update", "tier": "smaller", "size": "M", "touches": ["skills.py", "cli.py"]},
+    {"id": "H20", "status": "stands", "title": "CI on a push", "tier": "project", "size": "S", "touches": [".github/workflows/check.yml"]},
+    {"id": "H21", "status": "stands", "title": "The frozen build ships no sandbox Dockerfile", "tier": "project", "size": "S", "touches": ["metro.spec", "sandbox.py"]},
+    {"id": "H22", "status": "stands", "title": "A stale sandbox venv says so", "tier": "project", "size": "S", "touches": ["sandbox.py"]},
+    {"id": "H23", "status": "stands", "title": "The daemon's refused list names /export and /doctor", "tier": "smaller", "size": "S", "touches": ["docker/telegram/server.py"]},
+    {"id": "H24", "status": "stands", "title": "The sound cues' pty scenario", "tier": "smaller", "size": "S", "touches": ["tests/test_pty.py", "tests/pty_harness.py"]},
+    {"id": "H25", "status": "stands", "title": "scroll = terminal: rows for the endpoint's own tool calls", "tier": "smaller", "size": "S", "touches": ["render.py"]},
+    {"id": "H27", "status": "stands", "title": "A status line of the user's own", "tier": "smaller", "size": "S", "touches": ["status.py", "config.py"]},
+    {"id": "H28", "status": "stands", "title": "A desktop notification when a turn ends or asks", "tier": "smaller", "size": "S", "touches": ["sound.py", "repl.py"]},
+    {"id": "H29", "status": "stands", "title": "Custom keybindings", "tier": "smaller", "size": "S", "touches": ["config.py", "layout.py", "repl.py"]},
+    {"id": "H30", "status": "stands", "title": "Structured output for a headless run", "tier": "after an architecture pass", "size": "S-M", "touches": ["cli.py", "json_ui.py", "provider/"]},
+    {"id": "H31", "status": "stands", "title": "A spend cap: a session, a turn, a day", "tier": "smaller", "size": "S", "touches": ["config.py", "loop.py"]},
+    {"id": "H32", "status": "stands", "title": "Hooks at four more moments", "tier": "smaller", "size": "S each", "touches": ["hooks.py", "loop.py", "tools/tasks.py"]},
+    {"id": "H33", "status": "stands", "title": "Sub-agents that write, in a worktree of their own", "tier": "after an architecture pass", "size": "L", "touches": ["tools/agent.py", "loop.py"]},
+    {"id": "H34", "status": "stands", "title": "A remote tree: the tools over ssh", "tier": "after an architecture pass", "size": "L", "touches": ["tools/", "sandbox.py", "permissions.py"]},
+    {"id": "H35", "status": "stands", "title": "A benchmark: recorded tasks against two prompts or efforts", "tier": "after an architecture pass", "size": "M", "touches": ["cli.py", "stats.py", "json_ui.py"]}
+  ]
+}
+```

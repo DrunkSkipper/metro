@@ -25,9 +25,10 @@ from metro.app import Runtime, build_runtime, expand_slash, resume_runtime
 from metro.config import Config, cwd_trusted, expand_path, metro_dir, session_label
 from metro.mcp_client import MCPManager, ServerSpec, load_server_specs
 from metro.permissions import PermissionPolicy
-from metro.recap import count_line
+from metro.prompts import status_question
+from metro.recap import UNCHECKED, count_line, unchecked_edit
 from metro.session import SessionError, find_session, format_usage, list_sessions
-from metro.status import StatusModel, human_tokens, render_telegram, retry_row
+from metro.status import StatusModel, human_tokens, metro_status, render_telegram, retry_row, status_facts
 from metro.telegram_api import TelegramError, code_span, read_chat_id, resolve_token
 from metro.telegram_mcp import CLOSED_NOTE
 from metro.text import display_tool_name
@@ -47,7 +48,8 @@ PERMISSION_MODES = ("auto", "ask", "yolo", "read-only", "plan")
 
 HELP = (
     "commands: /start (bind this chat to a session) · /new · /cd <dir> · /mode [auto|ask|yolo|read-only] · "
-    "/stop (cancel the running turn) · /status · /usage · /sessions (the saved ones of this directory) · "
+    "/stop (cancel the running turn) · /status (the session's own answer) · /metro_status (the turn, model and cost) · "
+    "/usage · /sessions (the saved ones of this directory) · "
     "/resume <id>\n"
     "/oneshot <question> (answered outside the session, nothing kept) · /help\n"
     "anything else is a prompt; `/skill args` loads a skill, `/server_prompt args` runs an MCP server's prompt "
@@ -125,7 +127,9 @@ class MCPBus(Bus):
             spec = ServerSpec("telegram", sys.executable, args, env={"METRO_BOT_TOKEN": token}, startup_timeout=60)
         self.url = url
         self.session = ""  # the daemon's routing key: set by the front-end once its runtime exists
-        self.name = "metro"  # the instance's name, the first line of every message (the daemon's job)
+        # the instance's name, the first line of every message (the daemon's job): the working directory's last
+        # part until a front-end names it — two REPLs in different trees were both "metro" (the user, 2026-12-18)
+        self.name = Path.cwd().resolve().name or "metro"
         self.manager = MCPManager([spec], log_dir=log_dir or metro_dir() / "logs", call_timeout=POLL_SECONDS + 30)
 
     async def start(self) -> None:
@@ -206,6 +210,7 @@ class ChatState:
     queue: asyncio.Queue[str] = field(default_factory=asyncio.Queue)
     worker: asyncio.Task | None = None
     turn_task: asyncio.Task | None = None
+    side_tasks: set[asyncio.Task[None]] = field(default_factory=set)  # `/status` answered beside a turn
     runtime: Runtime | None = None
     model: StatusModel | None = None
     pending: dict[str, tuple[asyncio.Future[str], int]] = field(default_factory=dict)  # call id -> (future, msg)
@@ -421,7 +426,7 @@ class TelegramFrontend:
 
     async def _shutdown(self) -> None:
         self.stopping.set()
-        running = [(t) for s in self.chats.values() for t in (s.turn_task, s.worker) if t and not t.done()]
+        running = [t for s in self.chats.values() for t in (s.turn_task, s.worker, *s.side_tasks) if t and not t.done()]
         for task in running:
             task.cancel()
         if running:  # the cancelled turns' `finally` ran before the close below: nothing is still streaming
@@ -492,6 +497,7 @@ class TelegramFrontend:
                 await self.bus.send(f"metro {rt.session.id} ready · cwd `{state.cwd}` · mode {state.mode}\n{HELP}")
             elif name == "new":
                 if state.runtime is not None:
+                    await self._stop_side(state)
                     await state.runtime.aclose(reason="/new")  # the record and the SessionEnd hooks: the one way
                 self._reset_runtime(state)
                 rt = await self._ensure_runtime(state)
@@ -503,6 +509,7 @@ class TelegramFrontend:
                         await state.runtime.hooks.run("CwdChanged", {"old_cwd": str(state.cwd), "new_cwd": str(target)})
                     state.cwd = target
                     if state.runtime is not None:
+                        await self._stop_side(state)
                         await state.runtime.aclose(reason="/cd")
                         self._reset_runtime(state)
                     await self.bus.send(f"cwd set to {target} (next prompt starts a new session there)")
@@ -523,11 +530,34 @@ class TelegramFrontend:
                     await self.bus.send("cancelling the running turn")
                 else:
                     await self.bus.send("nothing is running")
+            elif name == "metro_status":
+                # the harness's one line — the chat's `/status` until 2026-12-19, when that became the session's answer
+                await self.bus.send(metro_status(state.model, cwd=state.cwd, mode=state.mode))
             elif name == "status":
-                if state.model and state.model.activity:
-                    await self.bus.send(render_telegram(state.model))
-                else:
-                    await self.bus.send(f"idle · cwd `{state.cwd}` · mode {state.mode}")
+                rt = await self._ensure_runtime(state)
+                model = state.model
+                facts = status_facts(
+                    rt.loop,
+                    rt.tasks.rows(),
+                    activity=model.activity if model else "",
+                    plan=model.plan if model else "",
+                    queued=state.queue.qsize(),
+                )
+                question = status_question(facts, args.strip())
+                if state.turn_task and not state.turn_task.done():
+                    # out-of-band (2026-12-19, the user: "make /status be sent out-of-band"): beside the turn, in a
+                    # task of its own — never `turn_task`, which is the turn's and `/stop`'s to cancel
+                    task = asyncio.create_task(self._status_beside(state, rt, question))
+                    state.side_tasks.add(task)
+                    task.add_done_callback(state.side_tasks.discard)
+                    return
+                # on `turn_task` like a turn: `/stop` cancels it, and the worker's next prompt waits
+                state.turn_task = asyncio.current_task()
+                try:
+                    await self._oneshot(state, rt, question, kind="status", transcript=True)
+                finally:
+                    if state.turn_task is asyncio.current_task():
+                        state.turn_task = None
             elif name == "usage":
                 if state.runtime is None:
                     await self.bus.send("no session yet — /start")
@@ -551,6 +581,7 @@ class TelegramFrontend:
             elif name == "resume":
                 meta = find_session(args or "latest", cwd=state.cwd)
                 if state.runtime is not None:
+                    await self._stop_side(state)
                     await state.runtime.aclose(reason="/resume")  # this transcript is left: its record and hooks
                 state.session_id = meta.id
                 state.runtime = None
@@ -654,6 +685,8 @@ class TelegramFrontend:
             count = count_line(loop.messages[first:])
             if count:
                 summary += f"\n  ↳ {count}"
+            if unchecked_edit(loop.messages[first:], loop.check):  # the turn's last edit, never checked: the terminal's closing row
+                summary += f"\n  ↳ {UNCHECKED}"
             await self._swallow(lambda: self.bus.edit(status_id, summary))
 
     async def _ticker(self, state: ChatState, status_id: int | None) -> None:
@@ -679,9 +712,10 @@ class TelegramFrontend:
                     self._dispatch(rec)  # a reply the heartbeat brought: a typed answer, else it queues like any message
             await _real_sleep(PULSE_EVERY_S)
 
-    async def _oneshot(self, state: ChatState, rt: Runtime, question: str) -> None:
+    async def _oneshot(self, state: ChatState, rt: Runtime, question: str, *, kind: str = "oneshot", transcript: bool = False) -> None:
         """A side question outside the session: `loop.ask`, drained by `collect_ask` — no tools, no
-        transcript, nothing recorded. Rendered like a turn (the status post, the answer, the closing
+        transcript, nothing recorded; `/status` rides here with the session as its context (`transcript`,
+        2026-12-19). Rendered like a turn (the status post, the answer, the closing
         line), through the same cancel path: a `/stop` during it cancels `turn_task` — and the cancel is
         caught inside `ask`, which ends as a turn does, `TurnFinished(cancelled)` — so a stopped
         question posts its partial answer marked `⏹ cancelled`, never as a whole one."""
@@ -689,9 +723,9 @@ class TelegramFrontend:
         assert model is not None
         loop = rt.loop
         model.set_activity("answering")
-        status_id = await self._swallow(lambda: self.bus.post_status("⏳ oneshot · thinking…"))
+        status_id = await self._swallow(lambda: self.bus.post_status(f"⏳ {kind} · thinking…"))
         try:
-            result = await loop.collect_ask(question, lambda ev: model.observe(ev, chars=loop.streamed_chars))
+            result = await loop.collect_ask(question, lambda ev: model.observe(ev, chars=loop.streamed_chars), transcript=transcript)
         finally:
             model.set_activity(None)
         answer = result.text.strip()
@@ -700,7 +734,35 @@ class TelegramFrontend:
         if result.failure:
             await self._swallow(lambda: self.bus.send(f"✗ {result.failure}"))
         if status_id:
-            await self._swallow(lambda: self.bus.edit(status_id, f"✅ oneshot{' · ⏹ ' + result.failure if result.failure else ''}"))
+            await self._swallow(lambda: self.bus.edit(status_id, f"✅ {kind}{' · ⏹ ' + result.failure if result.failure else ''}"))
+
+    async def _status_beside(self, state: ChatState, rt: Runtime, question: str) -> None:
+        """`/status` beside a running turn: its own status post and answer, in a task of its own. The turn's
+        status model is not touched — no `observe`, no `set_activity`: its counts and its row are the
+        turn's — and `/stop` is not its canceller (`_stop_side` is, when the session is left). A fault in
+        it is the chat's `✗` row: a task of its own has nobody else to say it."""
+        status_id = await self._swallow(lambda: self.bus.post_status("⏳ status · thinking…"))
+        answer, failure = "", ""
+        try:
+            result = await rt.loop.collect_ask(question, None, transcript=True)
+            answer, failure = result.text.strip(), result.failure or ""
+        except Exception as e:
+            failure = f"{type(e).__name__}: {e}"
+        if answer:
+            await self._swallow(lambda: self.bus.send(answer))
+        if failure:
+            await self._swallow(lambda: self.bus.send(f"✗ {failure}"))
+        if status_id:
+            await self._swallow(lambda: self.bus.edit(status_id, f"✅ status{' · ⏹ ' + failure if failure else ''}"))
+
+    async def _stop_side(self, state: ChatState) -> None:
+        """The `/status` answered beside the chat's turn, stopped before the session is left: its answer
+        would read a transcript that is being closed."""
+        side = [t for t in state.side_tasks if not t.done()]
+        for task in side:
+            task.cancel()
+        if side:
+            await asyncio.gather(*side, return_exceptions=True)
 
     async def _lead(self, state: ChatState, pieces: list[str]) -> None:
         """The text shown before an ask goes to the chat before it: the answer is one message at the turn's
@@ -983,10 +1045,36 @@ class TelegramInbox:
         self._poll: asyncio.Task[Any] | None = None  # the heartbeat in flight
         self._wake = asyncio.Event()
         self.polls = 0  # for the tests: polls made
+        self.last_poll: float | None = None  # the loop's clock at its last poll that went through (`status`)
+
+    def status(self) -> str:
+        """One line for `/tg`: under which key it polls, whether its loop runs, and when it last polled — the
+        question asked whenever the chat seems deaf (2026-12-18: nothing on this side could answer it)."""
+        task = self._task
+        state = "stopped" if task is None or task.done() else "polling"
+        last = "never polled"
+        if self.last_poll is not None:
+            with contextlib.suppress(RuntimeError):
+                last = f"last poll {asyncio.get_running_loop().time() - self.last_poll:.0f} s ago"
+        return f"telegram: inbox {state} under {self.session} · {self.polls} polls · {last}"
 
     def start(self) -> None:
         if self._task is None:
             self._task = asyncio.create_task(self._run(), name="telegram-inbox")
+            self._task.add_done_callback(self._ended)
+
+    def _ended(self, task: asyncio.Task[None]) -> None:
+        """The loop's task ended: a stop clears `_task` before it cancels, and an exit is silent; an end by
+        itself is said. Until 2026-12-18 it could die so with no row — a handler's fault outside the loop's
+        guard — and the chat went deaf: four taps sat in the daemon's queue for ten minutes while the REPL's
+        own posts went out (its client is another connection)."""
+        if self._task is not task or task.cancelled():
+            return
+        self._task = None
+        error: BaseException | None = None
+        with contextlib.suppress(Exception):
+            error = task.exception()
+        self.on_error(f"telegram: the inbox stopped — {type(error).__name__}: {error}" if error else "telegram: the inbox stopped")
 
     def stop(self) -> None:
         if self._task is not None:
@@ -1004,12 +1092,35 @@ class TelegramInbox:
         handed over when it returns."""
         self._wake.set()
 
+    def _cut(self) -> bool:
+        """The client is dead (`MCPManager.dead`: the daemon restarted under a call in flight) or gone — a
+        reopen that failed leaves the manager neither: `_connect_all` clears the dead mark with the server
+        still missing, and the loop that looked for the mark alone answered `is not connected` once a minute
+        for the rest of the process (2026-12-18: the reopen landed in the daemon's start-up window)."""
+        if getattr(self.mcp, "dead", None):
+            return True
+        has = getattr(self.mcp, "is_connected", None)
+        return callable(has) and not has("telegram")
+
     async def _run(self) -> None:
-        backoff = 1.0
+        backoff, fails, down_since = 1.0, 0, 0.0  # consecutive failed polls; the rows' cadence reads them
+        clock = asyncio.get_running_loop().time
+
+        def back() -> None:
+            """A poll went through after failures: said once — two or more; a blip is not news."""
+            nonlocal fails
+            if fails >= 2:
+                self.on_error(f"telegram: the inbox is back — {fails} failed polls over {(clock() - down_since) / 60:.0f} min")
+            fails = 0
+
         while True:
             self._wake.clear()
             try:
-                if getattr(self.mcp, "dead", []):  # the daemon restarted under a poll in flight: the client is dead for good — reopen it
+                if self._cut():  # the daemon restarted under a poll in flight, or the reopen that followed failed
+                    if not getattr(self.mcp, "dead", None) and hasattr(self.mcp, "mark_dead"):
+                        self.mcp.mark_dead(
+                            "telegram", "not connected — reconnecting"
+                        )  # the old stack dropped first, as after a dead transport
                     await self.mcp.connect_all()
                     backoff = 1.0
                 if self.busy():
@@ -1018,6 +1129,7 @@ class TelegramInbox:
                     # the turn's own ask, which resolves it. Nothing came back until 2026-12-04, so the
                     # REPL's own ask waited for a tap that could not arrive before the turn ended
                     await self._heartbeat()
+                    back()
                     continue
                 out = await self._poll_call(
                     {"session": self.session, "poll_seconds": self.poll_seconds, "client": self.client, **self._commands_arg()}
@@ -1031,20 +1143,38 @@ class TelegramInbox:
                     raise RuntimeError(out.content)
                 records = json.loads(out.content)
                 self.polls += 1
+                self.last_poll = clock()
                 backoff = 1.0
             except asyncio.CancelledError:
                 raise
-            except Exception as e:  # the daemon down, a bad payload: said once a backoff, never fatal to the REPL
+            except Exception as e:  # the daemon down, a bad payload: said at its backoff's milestones, never fatal to the REPL
                 # said, because it was silent: a turn whose every beat failed aged its session out of the
                 # daemon's table, and a message sent mid-turn was answered "no session" (2026-12-05) —
                 # the inbox went on retrying and nothing on this side said so
-                if backoff == 1.0 or int(backoff) in (8, 60):
-                    self.on_error(f"telegram: the inbox's poll failed — {type(e).__name__}: {e} (retrying in {backoff:.0f}s)")
+                fails, down_since = fails + 1, down_since or clock()
+                # at the first failure, at 8 s and at 60 s, then once in ten failures — a row at every 60 s
+                # filled the screen while the daemon was gone (the user, 2026-12-18)
+                if fails in (1, 4, 7) or fails % 10 == 0:
+                    self.on_error(
+                        f"telegram: the inbox's poll failed — {type(e).__name__}: {e} (retrying in {backoff:.0f}s)"
+                        + (f" · {fails} failed polls" if fails >= 7 else "")
+                    )
+                if fails >= 2 and hasattr(self.mcp, "connect_all"):
+                    # the first retry stays on the client it has; the next ones reopen it — a poll can fail on a
+                    # session the transport never calls dead, and `_cut` would not see it (2026-12-18)
+                    with contextlib.suppress(Exception):
+                        if hasattr(self.mcp, "mark_dead"):
+                            self.mcp.mark_dead("telegram", f"{fails} failed polls — reconnecting")
+                        await self.mcp.connect_all()
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 60)
                 continue
+            back()
             for rec in records:
-                self._give(rec)
+                try:
+                    self._give(rec)
+                except Exception as e:  # one record's handling: said, the rest are handed, the loop goes on
+                    self.on_error(f"telegram: a record could not be handed over — {type(e).__name__}: {e}")
             if not records and not self.busy():
                 # nothing came: wait for a kick (the prompt went idle) — never past the moment a turn
                 # starts under the wait. `kick` had no caller: the inbox parked for the rest of the

@@ -107,6 +107,19 @@ def test_the_answer_box_is_as_tall_as_its_height_says() -> None:
     assert len(body(fragment_list_to_text(answer_box(lambda: rows, lambda: 0, "").content.text()))) == ANSWER_ROWS
 
 
+def test_the_answer_box_is_titled_by_the_question_s_kind() -> None:
+    """`/btw` and `/status` share the answer box: the title is the question's kind, `⏹` before it on an answer
+    Ctrl-C cut (2026-12-19)."""
+    from metro.widgets import answer_box
+
+    rows = [[("", "the status: all done")]]
+    first = lambda *a, **kw: fragment_list_to_text(answer_text(rows, 0, "", *a, **kw)).split("\n")[0]  # noqa: E731
+    assert first().startswith("╭─ btw ") and first(title="status").startswith("╭─ status ")
+    assert first(cancelled=True, title="status").startswith("╭─ ⏹ status ")
+    box = fragment_list_to_text(answer_box(lambda: rows, lambda: 0, "", title=lambda: "status").content.text())
+    assert box.split("\n")[0].startswith("╭─ status ")
+
+
 def test_answer_box_shows_a_window_of_the_rows_with_dots_where_they_are_cut() -> None:
     """The /btw box: at most `ANSWER_ROWS` rows of the answer at a time — `…` below while more
     remain, `…` above once scrolled; a short answer is the whole of it; the title is `⏹ btw` for

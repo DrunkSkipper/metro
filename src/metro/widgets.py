@@ -24,6 +24,8 @@ from prompt_toolkit.layout.containers import AnyContainer, Window
 from prompt_toolkit.layout.controls import FormattedTextControl
 
 from metro.status import StatusTheme
+from metro.theme import Theme
+from metro.transcript import markdown_lines
 from metro.types import QuestionOption, QuestionSpec
 
 TRACK = 37  # track cells: the first and the last stop sit at its ends, 9 apart for five levels
@@ -211,12 +213,19 @@ def paged(rows: Sequence[StyleAndTextTuples], first: int, limit: int) -> list[li
 
 
 def answer_text(
-    rows: Sequence[StyleAndTextTuples], first: int, dim: str, *, cancelled: bool = False, height: int = ANSWER_ROWS
+    rows: Sequence[StyleAndTextTuples],
+    first: int,
+    dim: str,
+    *,
+    cancelled: bool = False,
+    height: int = ANSWER_ROWS,
+    title: str = "btw",
 ) -> StyleAndTextTuples:
     """The `/btw` box for the rows from `first` on: at most `height` rows (`paged`; half the screen where the
-    REPL sizes it, `ANSWER_ROWS` by default), `⏹ btw` the title of an answer Ctrl-C cut. Pure, like
-    `slider_text`: the geometry is tested without a terminal."""
-    return menu_box("⏹ btw" if cancelled else "btw", paged(rows, first, height), ANSWER_HINT, dim)
+    REPL sizes it, `ANSWER_ROWS` by default), `⏹ <title>` the title of an answer Ctrl-C cut — the title is
+    the question's kind (`btw`, `status`). Pure, like `slider_text`: the geometry is tested without a
+    terminal."""
+    return menu_box(f"⏹ {title}" if cancelled else title, paged(rows, first, height), ANSWER_HINT, dim)
 
 
 def option_rows(n: int, o: QuestionOption, default: bool, inner: int) -> list[tuple[str, str]]:
@@ -261,6 +270,18 @@ def question_first(spec: QuestionSpec, pick: int, first: int, *, width: int) -> 
     return first
 
 
+def context_rows(
+    context: str, inner: int, *, color: str | None = None, code_theme: str = "ansi_dark", theme: Theme | None = None
+) -> list[StyleAndTextTuples]:
+    """A question's context as the model's text is drawn everywhere else: markdown through the theme's rules
+    (`transcript.markdown_lines` — bold, inline code on its ground, a list's markers), rich wrapping at `inner`
+    (it wraps three columns short of the width it is given), its blank rows left out — every row of the box
+    counts. Until 2026-12-18 the box showed the raw text, `**` and backticks on show (the user: "text inside
+    question box is not markdown rendered - raw symblos")."""
+    rows = markdown_lines(context, color=color, code_theme=code_theme, width=inner + 3, theme=theme)
+    return [list(row) for row in rows if fragment_list_to_text(row).strip()]
+
+
 def question_box(
     spec: QuestionSpec,
     pick: int,
@@ -271,24 +292,30 @@ def question_box(
     height: int = 24,
     hint: str = QUESTION_HINT,
     fg: str = "",
+    color: str | None = None,
+    code_theme: str = "ansi_dark",
+    theme: Theme | None = None,
 ) -> StyleAndTextTuples:
-    """The Question tool's menu (`Repl._prompt_message`), no row past `width` cells: the sentence, wrapped and
+    """The Question tool's menu (`Repl._prompt_message`), no row past `width` cells: the context as the
+    model's markdown (`context_rows`: the theme's rules, as the transcript draws it — its plain words with no
+    style of their own, the text colour of the window it is drawn in; at most half the sentence's room, `…`
+    where it is cut); the sentence, wrapped and
     always whole; then the options from `question_first` on, each as many rows as its label and its description
     take (`option_rows`) — at most `QUESTION_ROWS - 1` rows of them, `…` where options are cut above and below —
-    and, always last and always shown, `0 · Type something`. The context, the sentence and the labels are in the
+    and, always last and always shown, `0 · Type something`. The sentence and the labels are in the
     theme's text colour (`fg`), the sentence bold — as the REPL's own text (the user, 2026-12-12: white, not
     grey); the picked option's rows are in reverse video, its description's dim; the sub-agent menu's pick. `hint`
     is the bottom border's — the Repl knows the line under the box. Pure, like `answer_text`."""
     inner = max(20, width) - 4
     cap = max(6, height - 12)  # the sentence's rows: a plan is a long one, and the box must leave the screen its input
-    context = wrap(spec.context, inner) if spec.context else []
+    context = context_rows(spec.context, inner, color=color, code_theme=code_theme, theme=theme) if spec.context else []
     if len(context) > cap // 2:  # the context gets at most half the sentence's room: the options must show
-        context = [*context[: cap // 2], f"… ({len(context) - cap // 2} more lines)"]
+        context = [*context[: cap // 2], [(fg, f"… ({len(context) - cap // 2} more lines)")]]
     text = wrap(spec.question, inner) or [""]
     if len(text) > cap:
         text = [*text[:cap], f"… ({len(text) - cap} more lines)"]
     sentence = f"bold {fg}".strip()
-    rows: list[StyleAndTextTuples] = [[(fg, line)] for line in context]
+    rows: list[StyleAndTextTuples] = [list(line) for line in context]
     if context:
         rows.append([("", "")])  # a blank row between the context and the sentence, as in the chat's message
     rows += [[(sentence, line)] for line in text]
@@ -325,14 +352,16 @@ def answer_box(
     dim: str,
     cancelled: Callable[[], bool] = lambda: False,
     height: Callable[[], int] = lambda: ANSWER_ROWS,
+    title: Callable[[], str] = lambda: "btw",
 ) -> AnyContainer:
     """A `/btw` answer as a box over the input block: the markdown rows in a `menu_box` frame, at
     most `height()` of them at a time (the REPL passes half the screen) — `scroll()` is the first row
-    shown (`j`/`k` move it in the REPL), the box says `…` where rows are cut above or below, `⏹ btw`
-    when Ctrl-C cut the answer. A read-only Window over a control with no cursor: the block behind
-    it keeps its own text; the conversation never moves."""
+    shown (`j`/`k` move it in the REPL), the box says `…` where rows are cut above or below, and
+    `⏹` before `title()` — the question's kind (`/btw`, `/status`) — when Ctrl-C cut the answer. A
+    read-only Window over a control with no cursor: the block behind it keeps its own text; the
+    conversation never moves."""
 
     def text() -> StyleAndTextTuples:
-        return answer_text(list(lines()), scroll(), dim, cancelled=cancelled(), height=height())
+        return answer_text(list(lines()), scroll(), dim, cancelled=cancelled(), height=height(), title=title())
 
     return Window(FormattedTextControl(text), dont_extend_height=True, always_hide_cursor=True)

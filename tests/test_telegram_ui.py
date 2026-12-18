@@ -8,6 +8,7 @@ import re
 import sys
 from collections.abc import AsyncIterator
 from dataclasses import replace
+from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
@@ -118,6 +119,20 @@ async def wait_until(pred, limit: float = 5.0) -> None:
     async with asyncio.timeout(limit):
         while not pred():  # noqa: ASYNC110
             await asyncio.sleep(0.01)
+
+
+_real_sleep = asyncio.sleep  # bound at import: `fast_sleep` makes the name an instant fake that never yields
+
+
+async def wait_yielding(pred, limit: float = 5.0) -> None:
+    """`wait_until` under `fast_sleep`: that fixture's sleep never yields, so a loop on it starves the task it
+    waits for — and `asyncio.timeout` with it, the deadline's callback never running (2026-12-18: two tests
+    spun to the phase timeout). This one sleeps for real between looks."""
+    deadline = asyncio.get_running_loop().time() + limit
+    while not pred():
+        if asyncio.get_running_loop().time() > deadline:
+            raise TimeoutError(f"not within {limit:.0f} s")
+        await _real_sleep(0.01)
 
 
 _LIVE: list[Harness] = []  # every started harness, stopped on teardown however the test ended
@@ -820,6 +835,52 @@ async def test_an_mcp_prompt_runs_from_the_chat_as_a_skill_does(tmp_path: Path) 
         await h.stop()
 
 
+async def test_status_is_the_session_s_own_answer_and_metro_status_the_one_liner(tmp_path: Path) -> None:
+    """2026-12-19, the user: "rebuild daemon to use new /status. rename previous tg /status command to
+    /metro_status". `/metro_status` is the harness's line (idle here); `/status` goes to the session as a side
+    question with the transcript as its context — the answer comes back as `/oneshot`'s does, nothing kept."""
+    h = await Harness(tmp_path, [Say("first"), Say("all done here"), Say("never")]).start()
+    try:
+        h.bus.push_message("hi")
+        await wait_until(lambda: "first" in h.bus.texts())
+        loop = h.runtimes[0].loop
+        h.bus.push_message("/metro_status")
+        await wait_until(lambda: any(t.startswith("idle · cwd") for t in h.bus.texts()))
+        before = (len(loop.messages), loop.turn, loop.side_questions)
+        h.bus.push_message("/status")
+        await wait_until(lambda: "all done here" in h.bus.texts())
+        assert (len(loop.messages), loop.turn) == before[:2] and loop.side_questions == 1  # nothing kept
+        assert "✅ status" in h.bus.edits[-1][1] and "never" not in h.bus.texts()
+        request = h.fake.requests[-1]
+        assert request["tools"] == [] and [m.text for m in request["messages"]][:-1] == ["hi", "first"]  # the transcript rode along
+        assert request["messages"][-1].text.endswith("Question: current status")
+    finally:
+        await h.stop()
+
+
+async def test_status_under_a_running_turn_is_answered_beside_it(tmp_path: Path) -> None:
+    """2026-12-19, the user: "make /status be sent out-of-band". Asked from the chat while the turn runs, it is
+    answered beside it: its own status post, closed with its own `✅ status`; the turn's post and its status
+    model are not touched, and the turn goes on (held here, as a long first step is)."""
+    h = await Harness(tmp_path, [Hold("first"), Say("a turn is running, on its first step")]).start()
+    try:
+        h.bus.push_message("hi")
+        await wait_until(lambda: any(s.startswith("⏳") for s in h.bus.status))
+        state = h.frontend.chats[CHAT]
+        turn_post, activity = h.bus.status[0], state.model.activity if state.model else ""
+        h.bus.push_message("/status")
+        await wait_until(
+            lambda: "a turn is running, on its first step" in h.bus.texts() and any(t.startswith("✅ status") for _, t in h.bus.edits)
+        )
+        assert state.turn_task is not None and not state.turn_task.done()  # the turn is still under way
+        assert h.bus.status == [turn_post, "⏳ status · thinking…"]  # a post of its own; the turn's stands
+        assert state.model is not None and state.model.activity == activity  # and the turn's status model is as it was
+        request = h.fake.requests[1]
+        assert request["tools"] == [] and "- a turn is running: turn " in request["messages"][-1].text
+    finally:
+        await h.stop()
+
+
 async def test_a_stopped_oneshot_posts_its_partial_answer_marked_cancelled(tmp_path: Path) -> None:
     """`/stop` during `/oneshot`: the cancel is caught inside `loop.ask`, which ends as a turn does —
     `TurnFinished(cancelled)` — and `collect_ask` hands the outcome on. So the chat gets the partial
@@ -902,6 +963,17 @@ def test_mcp_bus_poller_command_normal_and_frozen(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.asyncio
+async def test_the_bus_is_named_after_the_working_directory_until_a_front_end_names_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The bus's default name is the working directory's last part — until 2026-12-18 it was "metro", and two
+    REPLs in different trees were one name in the chat's `/sessions` (the user: "i cant distinguish two current
+    metro sessions"). A front-end that knows its session sets `session_label` over it (`TelegramFrontend`)."""
+    (tmp_path / "pt-ngfw").mkdir()
+    monkeypatch.chdir(tmp_path / "pt-ngfw")
+    assert MCPBus(url="http://127.0.0.1:8765/mcp").name == "pt-ngfw"
+
+
 async def test_mcp_bus_over_http_rides_the_daemon(monkeypatch: pytest.MonkeyPatch) -> None:
     """`url` set: an HTTP `ServerSpec` (no child, no token needed here — the daemon has it), and
     every routed call carries the session the front-end set; `send`'s header is the instance's name
@@ -1481,6 +1553,83 @@ async def test_the_inbox_reopens_a_dead_client_and_polls_again() -> None:
     assert reconnects == 1 and mcp.dead == []  # one reopen, then the loop went on polling on the new client
 
 
+async def test_an_inbox_whose_reopen_failed_tries_again_at_each_backoff_and_says_it_is_back(fast_sleep: list[float]) -> None:
+    """The daemon rebuilt under an idle REPL (2026-12-18): the poll came back `Connection closed` — dead, reopened
+    at once — and the reopen landed in the replacement's start-up window, three seconds before it listened.
+    `_connect_all` clears the dead mark with the server still missing, and the loop, looking for the mark alone,
+    never tried again: `is not connected` once a minute, a row each, and a deaf inbox for the rest of the
+    process. A server with no client is reopened too, at each backoff until one holds; the recovery is said."""
+    from metro.types import ToolOutput
+
+    mcp = FakeMCP([])
+    mcp.gate.set()
+    mcp.dead = []  # type: ignore[attr-defined]
+    reopens = 0
+
+    async def connect_all() -> list[Any]:
+        nonlocal reopens
+        reopens += 1
+        mcp.dead = []  # type: ignore[attr-defined]
+        return []
+
+    def is_connected(server: str) -> bool:
+        return reopens >= 3  # the daemon listens from the third attempt on
+
+    async def call(server: str, name: str, args: dict[str, Any]) -> Any:
+        if not is_connected(server):
+            return ToolOutput("MCP server 'telegram' is not connected", True)  # what `_request` answers with no client
+        mcp.calls.append((name, args))
+        return ToolOutput("[]")
+
+    mcp.call = call  # type: ignore[method-assign]
+    mcp.connect_all = connect_all  # type: ignore[attr-defined]
+    mcp.is_connected = is_connected  # type: ignore[attr-defined]
+    said: list[str] = []
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, on_error=said.append, pulse_seconds=0.01)
+    inbox.start()
+    try:
+        await wait_yielding(lambda: reopens == 3 and inbox.polls >= 2, limit=5)
+    finally:
+        inbox.stop()
+    # the first failure alone is said — the second is not news — and the recovery once
+    assert [s.split(" (retrying")[0] for s in said] == [
+        "telegram: the inbox's poll failed — RuntimeError: MCP server 'telegram' is not connected",
+        "telegram: the inbox is back — 2 failed polls over 0 min",
+    ]
+
+
+async def test_a_dead_daemon_is_said_at_its_backoff_s_milestones_then_once_in_ten_minutes_never_a_row_a_minute(
+    fast_sleep: list[float],
+) -> None:
+    """The user, 2026-12-18: "lines take more and more of repl screen" — the failed poll was a row at every 60 s
+    backoff, for as long as the daemon was gone. Said at the first failure, at 8 s and at 60 s, then once in ten
+    failures; the backoff itself is as it was."""
+    mcp = FakeMCP([])
+    mcp.gate.set()
+    calls = 0
+
+    async def boom(server: str, name: str, args: dict[str, Any]) -> Any:
+        nonlocal calls
+        calls += 1
+        raise RuntimeError("daemon down")
+
+    mcp.call = boom  # type: ignore[method-assign]
+    said: list[str] = []
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, on_error=said.append)
+    inbox.start()
+    try:
+        await wait_yielding(lambda: calls >= 21, limit=5)
+    finally:
+        inbox.stop()
+    # failures 1, 4 and 7 (1 s, 8 s, 60 s), then the 60 s backoff alone, one row in ten failures — wherever the
+    # instant sleep had got to when the test looked (the inbox goes on failing past 21 in no time)
+    moments = [re.search(r"\(retrying in (\d+)s", s)[1] for s in said]
+    assert moments[:3] == ["1", "8", "60"] and set(moments[3:]) <= {"60"}
+    counts = [int(re.search(r"· (\d+) failed polls", s)[1]) for s in said[2:]]
+    assert counts[0] == 7 and counts[1] % 10 == 0 and all(b - a == 10 for a, b in pairwise(counts[1:]))
+    assert len(said) <= 4 + calls // 10
+
+
 async def test_the_inbox_backs_off_when_the_daemon_is_down_and_never_dies() -> None:
     mcp = FakeMCP([])
     mcp.gate.set()
@@ -1540,3 +1689,63 @@ async def test_a_failed_poll_is_said_to_the_listener_never_printed_above_the_pro
         await wait_until(lambda: any("inbox's poll failed" in p for p in printed), limit=5)
     finally:
         bare.stop()
+
+
+async def test_a_fault_in_handing_a_record_out_is_said_and_the_inbox_goes_on() -> None:
+    """2026-12-18, 20:40: this REPL's inbox took nothing for over ten minutes while its own posts went out —
+    four of the user's taps sat in the daemon's queue. A handler's exception was outside the loop's guard: the
+    task ended and no row said so. One record's fault is a row; the rest are handed, the loop goes on."""
+    mcp = FakeMCP([[{"kind": "callback", "data": "allow:x"}], [{"kind": "callback", "data": "allow:y"}]])
+    mcp.gate.set()
+    seen: list[str] = []
+
+    def on_callback(rec: dict[str, Any]) -> None:
+        seen.append(str(rec["data"]))
+        if len(seen) == 1:
+            raise RuntimeError("handler fault")
+
+    said: list[str] = []
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=on_callback, on_error=said.append, pulse_seconds=0.01)
+    inbox.start()
+    try:
+        await wait_until(lambda: len(seen) == 2, limit=5)
+        assert inbox._task is not None and not inbox._task.done()  # type: ignore[union-attr]  # the loop survived the fault
+    finally:
+        inbox.stop()
+    assert said == ["telegram: a record could not be handed over — RuntimeError: handler fault"]
+
+
+async def test_an_inbox_that_ends_by_itself_is_said_and_a_stopped_one_is_not() -> None:
+    """A loop that ends with no stop is a row: nothing else would say the chat went deaf. `stop()` clears the
+    task first, so it and the exit stay silent."""
+    mcp = FakeMCP([])
+    mcp.gate.set()
+    said: list[str] = []
+    inbox = TelegramInbox(mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, on_error=said.append, pulse_seconds=0.01)
+    inbox.start()
+    inbox.stop()
+    assert said == []
+
+    async def ends_by_itself() -> None:
+        raise RuntimeError("the guard missed this")
+
+    boom = asyncio.ensure_future(ends_by_itself())
+    inbox._task = boom  # type: ignore[assignment]
+    boom.add_done_callback(inbox._ended)
+    await asyncio.gather(boom, return_exceptions=True)
+    assert said == ["telegram: the inbox stopped — RuntimeError: the guard missed this"]
+    assert "stopped under S" in inbox.status()
+
+
+async def test_the_inbox_status_names_its_key_its_loop_and_its_last_poll() -> None:
+    """The line `/tg` shows: under which key it polls (the one a keyboard must be posted under), whether the loop
+    runs, and when it last went through — the three facts that took an hour to gather by hand on 2026-12-18."""
+    inbox = TelegramInbox(FakeMCP([]), "20261218T164454-ab613f4a", on_input=lambda t: None, on_callback=lambda r: None)
+    assert inbox.status() == "telegram: inbox stopped under 20261218T164454-ab613f4a · 0 polls · never polled"
+    inbox.last_poll = asyncio.get_running_loop().time() - 12
+    inbox._task = asyncio.ensure_future(asyncio.sleep(3600))  # type: ignore[assignment]
+    try:
+        assert inbox.status() == "telegram: inbox polling under 20261218T164454-ab613f4a · 0 polls · last poll 12 s ago"
+    finally:
+        inbox._task.cancel()  # type: ignore[union-attr]
+        inbox._task = None

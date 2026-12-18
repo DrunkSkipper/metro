@@ -486,6 +486,7 @@ def test_the_menu_and_help_come_from_one_list_and_name_the_instances_commands(tm
         "cd",
         "mode",
         "stop",
+        "metro_status",
         "status",
         "usage",
         "sessions",
@@ -503,6 +504,8 @@ def test_the_menu_and_help_come_from_one_list_and_name_the_instances_commands(tm
     ]
     text = tg.help_text()
     assert "`/mode`" in text and "`/sessions`" in text and "read-only" in text and "`/usage`" in text
+    # `/status` is the session's own answer since 2026-12-19; the harness's one line kept under `/metro_status`
+    assert "`/metro_status`" in text and "`/status` the current status, answered from the session" in text
 
 
 @pytest.mark.asyncio
@@ -540,10 +543,9 @@ async def test_the_chat_s_menu_lists_the_default_session_s_prompts_and_follows_s
     menus = [c[1] for c in api.calls if c[0] == "menu"]
     assert len(menus) == 1 and menus[0]["scope"] == "chat" and menus[0]["chat_id"] == "1"
     names = [c["command"] for c in menus[0]["commands"]]
-    assert names[-2:] == ["gitlab_review_merge_request", "gitlab_triage_pipeline_failure"] and names[:11] == [
-        c["command"] for c in tg.chat_menu(tg.BOT_COMMANDS, [])
-    ]
-    assert len(names) == 13  # the bot's eleven, then the prompts
+    bot = [c["command"] for c in tg.chat_menu(tg.BOT_COMMANDS, [])]  # the table's own count: twelve since `/metro_status`
+    assert names[-2:] == ["gitlab_review_merge_request", "gitlab_triage_pipeline_failure"] and names[: len(bot)] == bot
+    assert len(names) == len(bot) + 2  # the bot's, then the prompts
 
     # a second session of the chat, other prompts: not the default, its list is not the chat's
     await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "B", "client": "c2", "commands": [("codegraph_start", "CodeGraph")]})
@@ -654,6 +656,24 @@ async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_only
     assert d.sessions.table["A"]["busy"] is True
     await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A"})
     assert d.sessions.table["A"]["busy"] is False and not d.router.queue
+
+
+@pytest.mark.asyncio
+async def test_a_busy_session_takes_its_status_and_no_other_command(tmp_path: Path) -> None:
+    """2026-12-19, the user: "make /status be sent out-of-band". A heartbeat under a running turn takes the
+    session's `/status` (`/status@bot focus` too) with its taps and typed replies — the instance answers it
+    beside the turn — and nothing else of its messages: another command waits for the turn's end."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1", busy=True)
+    texts = ("/status@mybot the tests", "/metro_status", "a follow-up")
+    recs = [d.daemon.shape(wire(n, user=1, chat=1, text=text))[0] for n, text in enumerate(texts, 1)]
+    for rec in recs:
+        d.router.push(rec, rec["chat_id"])
+    out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True}))
+    assert [u["text"] for u in out] == ["/status@mybot the tests"]  # taken under the turn, its receipt given
+    assert api.calls[-1] == ("react", {"chat": "1", "id": recs[0]["message_id"], "emoji": "🫡"})
+    assert [u["text"] for u in d.router.queue] == ["/metro_status", "a follow-up"]
 
 
 @pytest.mark.asyncio
@@ -812,6 +832,9 @@ async def test_messages_nobody_takes_are_answered_not_lost(tmp_path: Path) -> No
     texts = [c[1]["text"] for c in api.calls]
     assert len(texts) == 2 and all("No metro instance took" in t for t in texts)
     assert "for A" in texts[0] and "anyone" in texts[1]  # the orphan first (its session is gone), then the expired unclaimed one
+    assert (
+        "no longer live" in texts[0] and "is one running?" in texts[1]
+    )  # said as each is: a session that left is not "nobody runs" (2026-12-18)
 
 
 @pytest.mark.asyncio
@@ -828,7 +851,8 @@ async def test_terminal_only_commands_are_refused_before_routing(tmp_path: Path)
     await d._command_or_queue(d.daemon.shape(wire(4, user=1, chat=1, text="/effort low"))[0])  # with an argument: sets directly
     await d._command_or_queue(d.daemon.shape(wire(5, user=1, chat=1, text="/status"))[0])
     await d._command_or_queue(d.daemon.shape(wire(6, user=1, chat=1, text="/theme"))[0])  # bare: the picker
-    assert [u["text"] for u in d.router.queue] == ["/effort low", "/status"] and len(api.calls) == 3
+    await d._command_or_queue(d.daemon.shape(wire(7, user=1, chat=1, text="/metro_status"))[0])  # the old /status: on to the instance too
+    assert [u["text"] for u in d.router.queue] == ["/effort low", "/status", "/metro_status"] and len(api.calls) == 3
     assert "/theme" in api.calls[2][1]["text"] and "/effort" in api.calls[1][1]["text"]  # the third refusal, the second
 
 
@@ -891,6 +915,21 @@ async def test_the_poller_holds_a_short_poll(tmp_path: Path) -> None:
         await poller
     (call,) = [c for c in api.calls if c[0] == "getUpdates"]
     assert call[1]["long_poll"] == tg.LONG_POLL_S == 3  # the daemon's default, and a short one
+
+
+@pytest.mark.asyncio
+async def test_a_file_keeps_the_name_its_session_gave(tmp_path: Path) -> None:
+    """`send_file` has no header, so it re-registered its session under the daemon's default — a REPL that had
+    named itself "pt-ngfw · 2026…" was "metro" again after a `/diff` (until 2026-12-18). The name it gave
+    stands; a session that never named itself still gets the default."""
+    api = FakeAPI()
+    tg.Store(tmp_path).write("chats.json", {"1": "1"})
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    await _tool(d, "send_telegram", {"text": "hi", "header": "pt-ngfw · 20261218T1443", "session": "today"})
+    await _tool(d, "send_file", {"name": "metro-diff-ab12cd34.patch", "text": "diff", "session": "today"})
+    assert d.sessions.table["today"]["name"] == "pt-ngfw · 20261218T1443"
+    await _tool(d, "send_file", {"name": "metro-diff-ab12cd34.patch", "text": "diff", "session": "unnamed"})
+    assert d.sessions.table["unnamed"]["name"] == "metro"
 
 
 @pytest.mark.asyncio

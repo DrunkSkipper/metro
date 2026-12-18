@@ -823,6 +823,28 @@ def test_a_multiline_prompt_typed_during_a_turn_is_echoed_as_rows() -> None:
 
 
 @pytest.mark.slow
+def test_status_during_a_turn_shows_the_session_s_answer_in_its_own_box() -> None:
+    """The real key path: `/status` typed while a call runs (2026-12-19, the user — "sent out-of-band, like
+    btw, but has access to current transcript") is echoed at once, under the open ● (`asked`), sent beside
+    the turn with the session as its context, and its answer opens as a box of its own title over the input
+    block (`box`: `╭─ status`, the turn's call line still in place); Esc closes it (`closed`), and the
+    turn's answer (`done`) is where it would be."""
+    shots: dict[str, Any] = pty_harness.run_status(80, 26)
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    asked = rows(shots["asked"])
+    call = next(i for i, r in enumerate(asked) if r.startswith("● Bash") and "sleep 2" in r)
+    assert any(r == "> /status" for r in asked[call:])  # the kept row, under the open call
+    box = [r.strip() for r in rows(shots["box"]) if r.strip().startswith(("╭─", "│", "╰"))]
+    assert box and box[0].startswith("╭─ status ") and any("a Bash call is open" in r for r in box)
+    assert rows(shots["box"])[call].startswith("● Bash") and "sleep 2" in rows(shots["box"])[call]  # the window did not move
+    assert not [r for r in rows(shots["closed"]) if "╭─ status" in r]
+    assert any("turn done" in r for r in rows(shots["done"]))
+
+
+@pytest.mark.slow
 def test_btw_during_a_turn_goes_out_beside_it() -> None:
     """The real key path: `/btw` typed while a call runs is echoed at once, under the open ●
     (`asked`) — sent beside the turn, not queued — and its answer opens as a box over the input
@@ -1000,7 +1022,8 @@ def test_queue_opens_a_picker_and_enter_puts_the_item_on_the_line() -> None:
 
     shots = pty_harness.run_queue_picker(80, 16)
     queued = "\n".join(rows(shots["queued"]))
-    assert "1 queued" in queued and "> /usage" not in queued  # queued: the toolbar counts it, nothing is echoed
+    assert "1 queued" in queued and "> /usage" not in queued  # the toolbar counts it, nothing is echoed yet
+    assert "(queued #1: /usage — waits for the turn)" in queued  # and its row says the Enter was taken (2026-12-18)
     opened = rows(shots["open"])
     frame = [i for i, r in enumerate(opened) if r[:1] and r[:1] in "╭│╰"]
     assert len(frame) == 3 and opened[frame[0]].startswith("╭─ queue · 1 waiting")  # one item, one row
@@ -1013,6 +1036,7 @@ def test_queue_opens_a_picker_and_enter_puts_the_item_on_the_line() -> None:
     reopened = "\n".join(rows(shots["reopened"]))
     assert "queue: item 1 → /usage" in reopened and any(r.startswith("╭─ queue · 1 waiting") for r in reopened.splitlines())
     dropped = "\n".join(rows(shots["dropped"]))
-    assert not any(r[:1] and r[:1] in "╭│╰" for r in dropped.splitlines()) and "queued" not in dropped
+    # the picker is gone and the toolbar no longer counts it; the row that said it was queued stays in the transcript
+    assert not any(r[:1] and r[:1] in "╭│╰" for r in dropped.splitlines()) and "1 queued" not in dropped
     done = "\n".join(rows(shots["done"]))
     assert "first with the addition" in done and "\n> /usage" not in done  # the turn answered; the dropped command was never dispatched

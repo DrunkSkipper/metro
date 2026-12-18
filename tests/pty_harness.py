@@ -154,6 +154,14 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
             c.Call("Bash", {"command": "echo second"}),
             c.Say("turn done"),
         ]
+    if mode == "status":
+        # as `btw`, the side question being /status — the session itself its context (the fake answers by order)
+        script = [
+            c.Call("Bash", {"command": "sleep 2"}),
+            c.Say("a Bash call is open"),
+            c.Call("Bash", {"command": "echo second"}),
+            c.Say("turn done"),
+        ]
     if mode == "collapse":
         # a slow call first, so the window is caught with the rows live; the answer then folds them
         script = [
@@ -1630,6 +1638,32 @@ def run_btw(width: int = 80, height: int = 26, *, timeout: float = 60.0) -> dict
         t.wait("scrolled", "╭─ btw", timeout=timeout, settle=0.1)
         t.key(b"\x1b")  # Esc: a lone escape is flushed by prompt_toolkit after a short delay
         t.gone("closed", "╭─ btw", timeout=timeout)
+        t.wait("done", "turn done", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_status(width: int = 80, height: int = 26, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """/status during a turn, over the real prompt (the turn as run_btw's). Asked while the first call is
+    open: echoed at once as a kept row (`asked`), sent beside the turn with the session as its context,
+    its answer in the box under its own title the moment it is done (`box`: `╭─ status`, the window not
+    moved); Esc closes it (`closed`) and the turn's answer (`done`) is where it would be."""
+    t = _Pty(width, height, mode="status")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("slow", "sleep 2", timeout=timeout, settle=0.1)  # the call line: the turn is under way
+        t.type("/status")
+        t.wait("asked", "/status", timeout=timeout, settle=0.05)  # the kept row lands with a frame
+        t.wait("box", "╭─ status", timeout=timeout, settle=0.1)  # the side request is done: its answer in the box
+        t.key(b"\x1b")  # Esc: a lone escape is flushed by prompt_toolkit after a short delay
+        t.gone("closed", "╭─ status", timeout=timeout)
         t.wait("done", "turn done", timeout=timeout)
         t.type("/exit")
         code = t.close()

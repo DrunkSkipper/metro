@@ -81,7 +81,17 @@ from metro.commands import (
 )
 from metro.compact import Compactor
 from metro.completion import SlashCompleter, Sources, completion_menu
-from metro.config import EFFORT_LEVELS, PERMISSION_MODES, Config, cwd_trusted, metro_dir, project_check, project_dirs, trust_file
+from metro.config import (
+    EFFORT_LEVELS,
+    PERMISSION_MODES,
+    Config,
+    cwd_trusted,
+    metro_dir,
+    project_check,
+    project_dirs,
+    session_label,
+    trust_file,
+)
 from metro.hooks import DEFAULT_TIMEOUT
 from metro.init import MAX_STEPS as INIT_STEPS
 from metro.init import clean as clean_draft
@@ -90,8 +100,18 @@ from metro.instructions import candidate_docs
 from metro.layout import BLOCK, GLYPH, SHELL, SHOWMODE, BottomPromptSession, file_history
 from metro.loop import AgentLoop
 from metro.mouse import WHEEL_ROWS, dispatch, wheel
-from metro.prompts import own_checkout
-from metro.recap import RECAP_TIMEOUT_S, breakdown_line, origin_of, recap_answer, recap_lines, summarise_turn, turn_recaps
+from metro.prompts import own_checkout, status_question
+from metro.recap import (
+    RECAP_TIMEOUT_S,
+    UNCHECKED,
+    breakdown_line,
+    origin_of,
+    recap_answer,
+    recap_lines,
+    summarise_turn,
+    turn_recaps,
+    unchecked_edit,
+)
 from metro.render import Printer, always_choice
 from metro.restart import (
     RESTART_DRAFT_ENV as RESTART_DRAFT_ENV,
@@ -110,7 +130,16 @@ from metro.sandbox import startup_note
 from metro.scroll import Scroll, WindowReader
 from metro.session import NullSession, SessionError, find_session, format_usage, list_sessions
 from metro.sound import ATTENDED_S, PLAY_TIMEOUT_S, muted, play, set_muted
-from metro.status import StatusModel, compacted_row, human_tokens, render_toolbar, retry_row, split_activity
+from metro.status import (
+    StatusModel,
+    compacted_row,
+    human_tokens,
+    metro_status,
+    render_toolbar,
+    retry_row,
+    split_activity,
+    status_facts,
+)
 from metro.telegram_api import code_span
 from metro.telegram_ui import MCPBus, TelegramInbox, question_answer, question_done, question_post, question_reply, telegram_daemon_url
 from metro.text import cut, cwidth, display_tool_name, safe_text
@@ -446,7 +475,7 @@ class Repl:
             # (the Printer is built on the next line, and `/model` changes the prices)
             closing=lambda: (
                 self.printer.turn_usage_lines(self.rt.loop.messages, self.rt.loop.prices_for(self.rt.loop.model)),
-                turn_recaps(self.rt.loop.messages),
+                turn_recaps(self.rt.loop.messages, check=self.rt.loop.check, open_=self.rt.loop.running),
             ),
         )
         self.printer = Printer(
@@ -510,6 +539,7 @@ class Repl:
         self.btw_answer: list[StyleAndTextTuples] = []  # the /btw box's rows (markdown fragments), empty = nothing to show
         self.btw_scroll = 0  # the first of them shown (`j`/`k` while the box is open)
         self.btw_cancelled = False  # Ctrl-C cut the answer: the box's title says `⏹`
+        self.btw_kind = "btw"  # the box's title: whose answer it shows (`/btw`, `/status`)
         self.btw_deferred = False  # an answer that ended under a waiting ask: shown when it is answered (`_show_btw`)
         self._agent_history: SubAgent | None = None  # the one Enter opened, for the detour
         self._drawn = {self.rt.session.id}  # sessions whose rows this screen shows (live or replayed)
@@ -1061,6 +1091,9 @@ class Repl:
                 height=shutil.get_terminal_size().lines,
                 hint=hint,
                 fg=self.printer.theme.fg,
+                color=rich_color_system(),
+                code_theme=self.cfg.code_theme,
+                theme=self.printer.theme,
             )
             rows.extend((*box, ("", "\n")))
         if not rows:
@@ -1415,16 +1448,22 @@ class Repl:
         `popups.btw` is set — set when a side question ends (idle or beside a turn), so the answer
         never moves the conversation window; Esc / Enter / `q` close it."""
         popup = answer_box(
-            lambda: self.btw_answer, lambda: self.btw_scroll, self.printer.theme.dim, lambda: self.btw_cancelled, self._btw_rows
+            lambda: self.btw_answer,
+            lambda: self.btw_scroll,
+            self.printer.theme.dim,
+            lambda: self.btw_cancelled,
+            self._btw_rows,
+            lambda: self.btw_kind,
         )
         open_ = Condition(lambda: self.popups.btw)
         return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
 
-    def _show_btw(self, text: str, error: str | None, *, cancelled: bool = False, kind: str = "btw") -> None:
+    def _show_btw(self, text: str, error: str | None, *, cancelled: bool = False, kind: str = "btw", title: str = "btw") -> None:
         """A side question ended: its answer in the box (an error in the theme's red; `⏹` in the
         title when Ctrl-C cut it — the partial answer is shown, marked), scrolled to its top, the
         other popups closed. While an ask or a Question waits the box stays shut — a modal over the
-        keys that answer it — and the answer is shown when they are answered (`_btw_yield`)."""
+        keys that answer it — and the answer is shown when they are answered (`_btw_yield`). `title` is
+        the box's own (`/btw`, `/status`); the init draft shows through this box untitled by its kind."""
         rows: list[StyleAndTextTuples] = [[("class:transcript.error", f"✗ {error}")]] if error is not None else []
         if text:
             rows = markdown_lines(
@@ -1438,6 +1477,7 @@ class Repl:
             rows = [([], "(no answer)")]
         self.btw_answer = [list(r) for r in rows]
         self.btw_cancelled = cancelled
+        self.btw_kind = title
         self.btw_scroll = 0
         if self.pending is not None or self.question is not None:
             # an ask is waiting: the box would swallow the keys that answer it — the answer waits too
@@ -1618,11 +1658,17 @@ class Repl:
         half of the slow frames (32 ms; the control's per-frame split was the other). While following,
         the cursor line — what the Window scrolls to — is the last one, whatever the rows do."""
         printer = self.printer
-        messages = self.rt.loop.messages
+        loop, loop_running = self.rt.loop, self.rt.loop.running
+        messages = loop.messages
         # a finished turn with an answer folds its tool rows (`[repl] collapse_tools`; the user, 2026-12-11):
-        # its recap's count row says what they were — the tools, the files — and Ctrl-O has every row
+        # its recap's count row says what they were — the tools, the files — and Ctrl-O has every row (no
+        # `check` in that call: a turn's closing warning is no answer, and folds nothing)
         folded = answered_turns(messages, turn_recaps(messages)) if self.cfg.collapse_tools else frozenset()
-        recaps = turn_recaps(messages, count=breakdown_line) if folded else turn_recaps(messages)  # the turn's ledger
+        recaps = (  # the turn's ledger; its last row warns of an unchecked edit, withheld while the turn runs
+            turn_recaps(messages, count=breakdown_line, check=loop.check, open_=loop_running)
+            if folded
+            else turn_recaps(messages, check=loop.check, open_=loop_running)
+        )
         # what can change the rows in place, beside the counts: the turn's closing usage line (held while
         # the turn runs; a frame is drawn under a Stop hook slower than the ticker, 2026-12-07) and the
         # recap — the fast model's line lands on the answer after the turn's last frame (until today the
@@ -1634,13 +1680,12 @@ class Repl:
             len(self._echoed),
             printer.code_theme,
             id(printer.theme),
-            loop_running := self.rt.loop.running,
+            loop_running,
             tuple(recaps.values()),  # the recap lines as they stand — what the rows are drawn from
         )  # not the live text: the window shows whole answers
         if key != self._convo_key:
             top = self._top_text() if not self.scroll.following else None  # scrolled: the row shown at the top, to keep it there
             notes = printer.lines
-            loop = self.rt.loop
             usage = printer.turn_usage_lines(messages, loop.prices_for(loop.model))
             if loop_running and usage:
                 usage.pop(len(messages) - 1, None)  # the open turn gets its line when it closes, as the printed one
@@ -2409,9 +2454,12 @@ class Repl:
         if not telegram_daemon_url(self.cfg, self.cwd):
             return
         bus = self.inbox_bus_factory()  # the tests hand in a fake; the real one is the daemon's own connection
+        # a restart's successor polls under the key its predecessor did, when a `/clear` left that another
+        # session's: the chat's default in the daemon is the key, and one nothing polls holds it to its TTL
+        key = self.carry.tg_session or self.rt.session.id
         self.telegram = TelegramInbox(
             bus.manager,
-            self.rt.session.id,
+            key,
             busy=self._telegram_busy,
             on_input=self._telegram_input,
             on_callback=self._telegram_callback,
@@ -2421,7 +2469,10 @@ class Repl:
             on_error=self._say_now,  # a failed poll is a row in the transcript, never a print above the prompt
         )
         self.telegram_bus = bus
-        bus.session = self.rt.session.id
+        bus.session = key
+        bus.name = self._tg_name()  # `<dir> · <session>`: a REPL's sends named it "metro" in the chat until 2026-12-18
+        if self.rt.mcp is not None:
+            self.rt.mcp.decorate = self._tg_decorate  # the model's own sends to the chat are stamped with it too
         self._tasks.add(asyncio.ensure_future(self._connect_inbox(bus)))  # the handshake in its own task; a failure is said, never fatal
 
     def _tg_commands(self) -> list[tuple[str, str]]:
@@ -2450,6 +2501,19 @@ class Repl:
         question's `Type something`, every button dead from a `/clear` until a restart, while plain
         messages — the chat's default, the old id — kept arriving)."""
         return self.telegram.session if self.telegram is not None else self.rt.session.id
+
+    def _tg_name(self) -> str:
+        """What the chat knows this session as — its row in `/sessions`, the first line of its messages: the
+        project's directory and the session's id (`session_label`). A REPL's sends carried no name until
+        2026-12-18, and the daemon's default named every one of them "metro"."""
+        return session_label(self.cwd, self._tg_session())
+
+    def _tg_decorate(self, server: str, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+        """The model's own `send_telegram` is stamped with the session's name when it carries no header; an
+        explicit one stands — the first line is the sender's to choose."""
+        if server == "telegram" and tool == "send_telegram" and not str(args.get("header") or "").strip():
+            return {**args, "header": self._tg_name()}
+        return args
 
     async def _connect_inbox(self, bus: MCPBus) -> None:
         """The inbox's handshake to the daemon, then its loop. A daemon that is down — or restarting under
@@ -2492,6 +2556,14 @@ class Repl:
         not handed it again. A photo waits for the next turn with its caption, as before: the loop's
         injection carries words, and a picture rides a turn's prompt."""
         if self.exiting:
+            return
+        head, _, rest = text.partition(" ")  # `/status@bot focus` as the chat may spell it
+        if self._turn_running() and head.split("@")[0].lower() == "/status":
+            # out-of-band (2026-12-19, the user: "make /status be sent out-of-band"): beside the running turn, as a
+            # typed one is, and answered in the chat whatever the turn's origin — it was asked there
+            self._echo(text)
+            self._tg_ran_one(source)
+            self._start_btw(self._status_question(rest.strip()), "status", transcript=True, from_chat=True)
             return
         if self._running() and text and not text.startswith(("/", "!")) and not (self.telegram and self.telegram.photos.get(text)):
             marked = from_telegram(text)  # a prompt on the wire: it carries the mark
@@ -2928,6 +3000,9 @@ class Repl:
         # the live effort goes along when the user had moved it off what the successor would start with
         self.carry.effort, self.carry.mode = self.model.effort, self.model.mode
         self.carry.tg_mirror, self.carry.mcp_off = self.tg_mirror, list(self.rt.mcp_off)
+        # the inbox's routing key goes along when it is not the session resumed: the successor polls under it at
+        # once, where a new key left the chat's default a dead one for the daemon's TTL (`RESTART_TG_SESSION_ENV`)
+        self.carry.tg_session = self.telegram.session if self.telegram is not None and self.telegram.session != sid else None
         if self.carry.effort not in EFFORT_LEVELS:
             self.carry.effort = None
         env = self.carry.to_env(default_mode=self.rt.cfg.permission_mode, default_effort=self.cfg.active_provider().effort)
@@ -2974,16 +3049,17 @@ class Repl:
             self.rt.loop.notice_event.set()  # a notice that waited under the turn: the idle prompt's row, at once
 
     def _enqueue(self, text: str) -> None:
-        """Enter during a turn: a command waits behind it — silently. The toolbar counts it; its
-        `> ` line is printed when the drain dispatches it, so a command dropped with the queue
-        never was in the transcript. Without a toolbar (`--no-status`) the count is the one line
-        printed, or Enter would give no sign at all. A prompt is not queued: it joins the turn
-        (`_inject`)."""
+        """Enter during a turn: a command waits behind it, and a dim row says so at once — `(queued #n: … —
+        waits for the turn)`, the toolbar counting it too. Until 2026-12-18 it was silent (the user: "commands,
+        starting with ! are silently queued with no repl line"): Enter cleared the line and nothing said the
+        command was taken. The `> ` line is still printed when the drain dispatches it — a command dropped with
+        the queue (Ctrl-C) was asked for and never ran: its row says the first, the cancel note the second. A
+        prompt is not queued: it joins the turn (`_inject`)."""
         self.queue.append(text)
         self.model.queued = len(self.queue)
         self._invalidate()
-        if self.cfg.no_status:
-            self.printer.note(f"  (queued #{len(self.queue)})")
+        line = safe_text(text).splitlines()[0] if text else ""
+        self.printer.note(f"  (queued #{len(self.queue)}: {line[:96]}{'…' if len(line) > 96 else ''} — waits for the turn)")
 
     async def _drain(self, text: str) -> None:
         """The first input, then everything queued meanwhile, in order. This task *is* the turn
@@ -3051,9 +3127,11 @@ class Repl:
         if cmd is not None and cmd.name == "queue":
             self._echo(text)  # dispatched at once, like an idle input: under `metro` a kept row (a slash command)
             await self._command(cmd)  # manages the queue itself: acts now, mid-turn
-        elif cmd is not None and cmd.name == "btw":
+        elif cmd is not None and cmd.name in ("btw", "status"):
             self._echo(text)  # as above: the kept `> /btw` row — its usage line under it; the answer is the box's
-            if cmd.args:
+            if cmd.name == "status":
+                self._start_btw(self._status_question(cmd.args), "status", transcript=True)
+            elif cmd.args:
                 self._start_btw(cmd.args)
             else:
                 await self._command(cmd)  # the usage line
@@ -3247,7 +3325,9 @@ class Repl:
             self.turn_origin = "terminal"  # the turn the origin belonged to is over: the next one's asks and answer are the terminal's
             self._invalidate()
         if to_chat:
-            await self._answer_to_chat("".join(said), failure, note=self._tg_note)
+            await self._answer_to_chat(
+                "".join(said), failure, note=self._tg_note, unchecked=unchecked_edit(loop.messages[first:], loop.check)
+            )
         self._tg_said, self._tg_note = [], ""  # the turn is over: an ask outside one leads into nothing
 
     async def _recap(self, loop: AgentLoop, prompt: str, first: int) -> list[str]:
@@ -3260,7 +3340,7 @@ class Repl:
         rows = loop.messages[first:]
         answer = recap_answer(rows)
         if answer is None or answer.recap:
-            return recap_lines(rows, prompt)
+            return recap_lines(rows, prompt, check=loop.check)
         provider = self.rt.provider
         model = loop.fast_model or loop.model
 
@@ -3283,7 +3363,7 @@ class Repl:
             self._recap_task.add_done_callback(self._tasks.discard)
             return []
         await fetch()
-        return recap_lines(rows, prompt)  # the line if it landed, the answer's own opening if not
+        return recap_lines(rows, prompt, check=loop.check)  # the line if it landed, the answer's own opening if not
 
     async def _drain_recap(self) -> None:
         """The way out: a summary still in flight is awaited, bounded — a `/exit` right after a turn
@@ -3319,12 +3399,13 @@ class Repl:
             await self._answer_to_chat(said, None, note=self._tg_note)
             self._tg_note = ""
 
-    async def _answer_to_chat(self, answer: str, failure: str | None, *, note: str = "") -> None:
+    async def _answer_to_chat(self, answer: str, failure: str | None, *, note: str = "", unchecked: bool = False) -> None:
         """A Telegram-originated turn's answer to the chat, as the Telegram front-end delivers it at its
         turn's end (`telegram_ui._turn`) — a `/compact` asked from the chat its report (`_compact`,
         `_report`) — and, with the mirror on, a typed turn's answer too: `note` is then its first line,
         where it came from (`_reply_goes_to_chat`). The text the model showed during the turn, then
-        `✗ …` when it ended in an error or was stopped. Until 2026-12-05 the asks went back and the answer
+        `⚠ last edit unchecked` (`unchecked`: the terminal's closing row), then `✗ …` when it ended in an
+        error or was stopped. Until 2026-12-05 the asks went back and the answer
         did not: a `Status` sent from the chat was answered in the terminal alone (the user). A send that
         fails is said here — the chat's reader is waiting for it."""
         mcp = self.rt.mcp
@@ -3338,7 +3419,7 @@ class Repl:
         answer = answer.strip()
         if note:
             answer = f"{note}\n\n{answer}" if answer else note
-        for text in (answer, f"✗ {failure}" if failure else None):
+        for text in (answer, UNCHECKED if unchecked else None, f"✗ {failure}" if failure else None):
             if not text:
                 continue
             try:
@@ -3441,7 +3522,7 @@ class Repl:
         if self.metro_scroll:
             return
         loop = self.rt.loop
-        self.printer.replay(loop.messages, prices=loop.prices_for(loop.model))
+        self.printer.replay(loop.messages, prices=loop.prices_for(loop.model), check=loop.check)
 
     def _echo(self, text: str, note: str = "") -> None:
         """A dispatched input becomes a `> ` transcript line on the theme's prompt bar: an idle
@@ -3769,6 +3850,7 @@ class Repl:
             return False
         self.tg_mirror = on
         self.printer.message(self._tg_row())
+        self.printer.message(self.telegram.status())  # the inbox's own state: a mirror is only as good as its ear
         self._invalidate()  # the footer names the state
         return True
 
@@ -4285,6 +4367,37 @@ class Repl:
         await self._ask_side(args, "btw")
         return False
 
+    async def _cmd_status(self, args: str) -> bool:
+        """`/status [focus]` — the user, 2026-12-19: "sent out-of-band, like btw, but has access to current
+        transcript - it answers the question 'current status'". A side question on the session itself: the
+        transcript is its context (`AgentLoop.ask(transcript=True)`), nothing kept. From the chat the same
+        name reaches this too (the same day: "rebuild daemon to use new /status"); the harness's own one
+        line, the chat's `/status` until then, is `/metro_status`."""
+        await self._like_a_turn(lambda: self._btw(self._status_question(args), "status", transcript=True))
+        return False
+
+    async def _cmd_metro_status(self, args: str) -> bool:
+        """`/metro_status`: the harness's one line — the live status while a turn runs, the idle line otherwise
+        (`status.metro_status`, the headless chat's too). Asked from the chat, answered there."""
+        text = metro_status(self.model, cwd=self.cwd, mode=self.rt.loop.permissions.mode, chars=self.rt.loop.streamed_chars)
+        self.printer.message(text)
+        if self._reply_goes_to_chat()[0]:  # asked from the chat, or the mirror on (`/tg`)
+            await self._answer_to_chat(text, None)
+        return False
+
+    def _status_question(self, focus: str = "") -> str:
+        """The `/status` request: the harness's facts of this moment (`status.status_facts`: the loop's — the
+        running turn and its live step — then the REPL's own rows: what the block says the turn does, the plan,
+        the background tasks, the queue) and the question, with the user's words where the command carried any."""
+        facts = status_facts(
+            self.rt.loop,
+            self.rt.tasks.rows(),
+            activity=self.model.activity,
+            plan=self.model.plan,
+            queued=list(self.queue),
+        )
+        return status_question(facts, focus.strip())
+
     async def _cmd_oneshot(self, args: str) -> bool:
         """`/oneshot <question>`: the chat's name for a side question. The bot's command menu lists it as
         "ask outside the session; nothing is kept", but only the headless client ran it — in a REPL
@@ -4579,40 +4692,45 @@ class Repl:
     async def _then_drain(self, run: Callable[[], Awaitable[None]]) -> None:
         await self._run_then_drain(run())
 
-    def _start_btw(self, question: str) -> None:
-        """A side question typed during a turn (`_submit_during_turn`): its own task, beside it."""
-        task = asyncio.create_task(self._btw_beside(question))
+    def _start_btw(self, question: str, kind: str = "btw", *, transcript: bool = False, from_chat: bool = False) -> None:
+        """A side question typed during a turn (`_submit_during_turn`): its own task, beside it — `/btw`, and
+        `/status` with the session as its context (`transcript`). `from_chat`: one the chat asked under the
+        turn, answered there whatever the turn's origin."""
+        task = asyncio.create_task(self._btw_beside(question, kind, transcript=transcript, from_chat=from_chat))
         self.btw_tasks.add(task)
         task.add_done_callback(self.btw_tasks.discard)
         task.add_done_callback(lambda _: self._restart_if_due())  # a restart that waited for it
 
-    async def _btw_beside(self, question: str) -> None:
+    async def _btw_beside(self, question: str, kind: str = "btw", *, transcript: bool = False, from_chat: bool = False) -> None:
         """The side question beside a turn: sent at once, its own task. Nothing of the turn's is touched —
         the live buffer, the thinking pane, the activity — the answer buffered and shown in the box when
         it ends (`_show_btw`: held while an ask waits), its usage a dim row under the question. Its
         thinking is not shown; Ctrl-C reaches it through `_cancel`."""
-        to_chat, note = self._reply_goes_to_chat("btw")  # the turn's origin, and the mirror, as the question starts
-        result = await self.rt.loop.collect_ask(question, lambda ev: self._side_event(ev, "btw"))
-        self._show_btw(result.text, result.error, cancelled=result.cancelled)
+        to_chat, note = (
+            (True, f"*{kind}*") if from_chat else self._reply_goes_to_chat(kind)
+        )  # the turn's origin, and the mirror, as the question starts
+        result = await self.rt.loop.collect_ask(question, lambda ev: self._side_event(ev, kind), transcript=transcript)
+        self._show_btw(result.text, result.error, cancelled=result.cancelled, kind=kind, title=kind)
         if result.finished is not None:  # the usage line, under the question, counted like any row
-            self.printer.note(f"  btw · {self.printer._usage_line(result.finished, result.seconds)}")
+            self.printer.note(f"  {kind} · {self.printer._usage_line(result.finished, result.seconds)}")
         if to_chat and (result.text or result.failure):
             await self._answer_to_chat(result.text, result.failure, note=note)
 
-    async def _btw(self, question: str, kind: str = "btw") -> None:
+    async def _btw(self, question: str, kind: str = "btw", *, transcript: bool = False) -> None:
         """A side question from the idle prompt (`AgentLoop.ask`, drained by `collect_ask`): the answer in
         the box over the input block (`_show_btw`), nothing kept in the transcript — the turn counter and
         the turn's totals stand (its spend is the loop's `side_usage`, `/usage`), and its usage shows
         once, in a dim line under the question. Buffered, not streamed into the window: the box is the
-        answer's one place. The prompt stays up; Ctrl-C cancels through the same task."""
+        answer's one place. The prompt stays up; Ctrl-C cancels through the same task. `/status` rides
+        here too, with the session as its context (`transcript`)."""
         to_chat, note = self._reply_goes_to_chat(kind)  # where the answer goes is decided as the question starts
         ticker = asyncio.create_task(self._ticker())
         try:
-            result = await self.rt.loop.collect_ask(question, lambda ev: self._side_event(ev, kind))
+            result = await self.rt.loop.collect_ask(question, lambda ev: self._side_event(ev, kind), transcript=transcript)
         finally:
             ticker.cancel()
             self.model.set_activity(None)
-        self._show_btw(result.text, result.error, cancelled=result.cancelled, kind=kind)
+        self._show_btw(result.text, result.error, cancelled=result.cancelled, kind=kind, title=kind)
         if result.finished is not None:  # the usage line, under the question, counted like any row
             self.printer.note(f"  {kind} · {self.printer._usage_line(result.finished, result.seconds)}")
         self._invalidate()
@@ -4742,6 +4860,8 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "theme": Repl._cmd_theme,
     "agents": Repl._cmd_agents,
     "btw": Repl._cmd_btw,
+    "status": Repl._cmd_status,
+    "metro_status": Repl._cmd_metro_status,
     "oneshot": Repl._cmd_oneshot,
     "save": Repl._cmd_save,
     "hooks": Repl._cmd_hooks,

@@ -271,6 +271,7 @@ OWN_SOURCE: tuple[tuple[str, bool], ...] = (
     ("tests", True),
     ("notes", True),
     ("METRO.md", False),  # metro's own instructions file: the edit target
+    ("METRO.brief.md", False),  # its distillate, what the context carries (2026-12-19)
     ("README.md", False),
     ("CHANGELOG.md", False),  # the decisions log since 2026-12-18 (the user's yes): a row written to it asks nothing
     ("Makefile", False),
