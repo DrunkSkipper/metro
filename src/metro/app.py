@@ -742,9 +742,9 @@ def resume_runtime(
             "/reload composes the prompt again"
         )
     # what the next prompt will carry, and the session totals so far, from the transcript
-    last = next((m for m in reversed(messages) if m.usage is not None), None)
+    last = next((m for m in reversed(messages) if m.context_count is not None), None)
     if last is not None:
-        rt.loop.context_used = last.usage.next_context
+        rt.loop.context_used = last.context_count  # a server-tool step's usage is not the prompt's
     rt.loop.turn = meta.turns
     if meta.model and meta.model != rt.loop.model:
         rt.loop.model = meta.model  # the session's last `/model <id>`: `--resume` — a restart's successor too — comes back on it

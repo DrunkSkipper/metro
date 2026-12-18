@@ -672,8 +672,8 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
         if saved is None:
             return False
         self.messages[:] = list(saved)
-        last = next((m for m in reversed(self.messages) if m.usage is not None), None)
-        self.context_used = last.usage.next_context if last is not None else 0
+        last = next((m for m in reversed(self.messages) if m.context_count is not None), None)
+        self.context_used = last.context_count if last is not None else 0
         self.session.append("restore", name=name)
         return True
 
@@ -1004,8 +1004,8 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
                 # gets smaller (2026-12-05) — none of it runs, none of it is appended but the text. `_stream` cuts
                 # one as it starts; this is the response that arrived whole, its calls never announced one by one
                 st.usage = st.usage + (msg.usage or Usage())
-                if msg.usage is not None:
-                    self.context_used = msg.usage.next_context
+                if (count := msg.context_count) is not None:
+                    self.context_used = count
                 st.text.clear()
                 raise ToolBurst(
                     len(calls), self.max_tool_calls, msg, calls=[(b.name, json.dumps(b.input, ensure_ascii=False)) for b in msg.tool_uses()]
@@ -1013,8 +1013,8 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
             self._append(msg)
             st.text.clear()  # in the list now: a later cancel has nothing of this step to keep
             st.usage = st.usage + (msg.usage or Usage())
-            if msg.usage is not None:
-                self.context_used = msg.usage.next_context
+            if (count := msg.context_count) is not None:  # a server-tool step's usage is not the prompt's
+                self.context_used = count
             stop = msg.stop_reason or StopReason.UNKNOWN
             calls = [ToolCall(b.id, b.name, b.input) for b in msg.tool_uses()]
             runaway = stop is StopReason.DEGENERATE and bool(calls)  # the guard's cut (`_RunawayInput`): never the endpoint's own

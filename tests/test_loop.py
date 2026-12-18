@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
+from typing import Any
 
 import pytest
 from conftest import (
@@ -31,8 +32,10 @@ from metro.types import (
     Deny,
     LoopError,
     Message,
+    MessageDone,
     PermissionDecided,
     PermissionRequest,
+    RawBlock,
     RetryScheduled,
     Role,
     StopReason,
@@ -1168,7 +1171,39 @@ async def test_a_runaway_tool_input_is_cut_and_the_turn_goes_on(tmp_path: Path) 
     assert not [r for r in read_records(loop.session.path) if r["type"] == "turn_error"]
 
 
-async def test_two_runaway_inputs_in_a_row_end_the_turn(tmp_path: Path) -> None:
+async def test_a_server_tool_step_s_usage_does_not_move_the_context_count(tmp_path: Path) -> None:
+    """Recorded 2026-12-19 (ngfw session, 19:44 local): one `web_search` — the endpoint's own tool — came back
+    as `server_tool_use` + `web_search_tool_result`, 19k chars, and its step's usage reported 1.76M
+    cache-read tokens under a 346k prompt: five times the context, the search's own reads billed on the
+    step. The compaction it triggered cut a transcript that did not need it (1,786k → 416k). A step that ran
+    the endpoint's tools has no count of the prompt (`Message.context_count` is None): the last clean
+    step's stands, the toolbar and the compaction read that, and the next clean step re-measures."""
+
+    class Searched(FakeProvider):
+        """The second step's message as the wire sent it: a call beside the endpoint's own search and its result,
+        the usage reporting the search's reads (the recorded numbers)."""
+
+        async def stream(self, *a: Any, **kw: Any) -> Any:
+            async for ev in super().stream(*a, **kw):
+                if isinstance(ev, MessageDone) and any(c.input == {"text": "second"} for c in ev.message.tool_uses()):
+                    m = ev.message
+                    m.content = [
+                        RawBlock("server_tool_use", {"type": "server_tool_use", "id": "s1", "name": "web_search", "input": {}}),
+                        *m.content,
+                        RawBlock(
+                            "web_search_tool_result", {"type": "web_search_tool_result", "tool_use_id": "s1", "content": "x" * 19_000}
+                        ),
+                    ]
+                    m.usage = Usage(input_tokens=21_330, output_tokens=5_986, cache_read_input_tokens=1_758_208)
+                yield ev
+
+    fake = Searched([Call("slow", {"text": "first"}), Call("slow", {"text": "second"}), Say("done")])
+    loop = make_loop(fake, tmp_path, tools=[FakeTool("slow")])
+    events = await asyncio.wait_for(collect(loop, "hi"), 5)
+    assert finished(events).stop_reason is StopReason.END_TURN
+    assert [e.context_used for e in events if isinstance(e, TurnStep)] == [0, 155, 155]  # the 1.78M never lands: 3 steps
+    assert loop.context_used == 155 and loop.messages[3].ran_server_tools and loop.messages[3].context_count is None
+    assert loop.messages[1].context_count == 155  # the clean steps still count
     """As two `max_tokens` cuts in a row do: the model could not get a call out twice, and the turn ends with
     the reason — no third request."""
     from conftest import Runaway

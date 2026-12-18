@@ -317,6 +317,24 @@ class Message:
     def tool_uses(self) -> list[ToolUseBlock]:
         return [b for b in self.content if isinstance(b, ToolUseBlock)]
 
+    @property
+    def ran_server_tools(self) -> bool:
+        """The endpoint's own tools ran in this step (`server_tool_use`, `mcp_tool_use` — Z.ai's web search
+        and fetch): the usage it reports carries *their* context too. Recorded 2026-12-19: one search's step
+        reported 1.76M cache-read tokens under a 346k prompt — five times the context, and the compaction
+        it triggered cut a transcript that did not need it. Such a step's count is not the prompt's
+        (`context_count`)."""
+        return any(isinstance(b, RawBlock) and b.type in ("server_tool_use", "mcp_tool_use") for b in self.content)
+
+    @property
+    def context_count(self) -> int | None:
+        """What the prompt after this response carries — the model's own count, when the step's usage is the
+        prompt's (see `ran_server_tools`); None on a step whose count would mislead: the caller keeps the
+        last clean one."""
+        if self.usage is None or self.ran_server_tools:
+            return None
+        return self.usage.next_context
+
     def tool_results(self) -> list[ToolResultBlock]:
         return [b for b in self.content if isinstance(b, ToolResultBlock)]
 
