@@ -250,7 +250,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   used for its own service is the user's question, never a deny (2026-12-18);
   **its verdict passes as it is — a deny is a deny, whatever its reason says** (the label is fixed in
   the model's prompt, never re-read from its prose: `CLASSIFIER_PROMPT` says deny means "must not
-  run", and labels a shell `git push`, with or without `--force`, ask, declares `ssh` a wrapper judged by the command it runs and `rsync` a file copy; every verdict is an `auto_verdict` record). **A shadow classifier never
+  run", and labels a shell `git push`, with or without `--force`, ask, declares `ssh` a wrapper judged by the command it runs and `rsync` a file copy, and `sudo -n clab …` over it allow — containerlab through its
+  passwordless sudoers rule, the user's own lab (2026-12-19; every other sudo stays deny, and the static `sudo ` deny prefix is for a local one); every verdict is an `auto_verdict` record). **A shadow classifier never
   decides** (`auto_mode_shadow`, `--auto-mode-shadow <provider>`; 2026-12-18: the user — "use auto classifier on
   remote point, duplicating the requests to local classifier, & use its results as learning data"): with one
   attached, every call the classifier judges is sent to it too, in a task of its own after the remote's verdict —
