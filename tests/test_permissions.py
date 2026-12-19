@@ -652,3 +652,63 @@ async def test_an_always_asks_question_offers_no_always(tmp_path: Path, monkeypa
     rm = PermissionRequest(call("Bash", command="rm x.py"), "rm x.py", running.create_future())
     assert await ask(rm) is True and p.session_allow_bash == ["rm"]
     assert said == ["  Allow? [y]es [n]o: ", "  Allow? [y]es [n]o [a]lways rm… this session: "]
+
+
+# -- allow and deny rules that are regexes (N16, 2026-12-19: "permits that allow regexes — like clab/ssh calls")
+
+
+SSH_SBX = r"ssh (-\S+ )*([\w.-]+@)?sbx .+"  # the user's own patterns, as they go in ~/.metro/config.toml
+CLAB = r"(sudo -n )?clab (deploy|inspect|destroy) .+"
+
+
+def test_an_allow_regex_covers_a_segment_as_a_prefix_does_and_every_segment_needs_one() -> None:
+    """`allow_bash_re` is matched whole against each shell segment; a segment is covered by an allow prefix or
+    an allow regex, and every segment still needs one of either — mixed with the prefixes in one command."""
+    p = policy(allow_bash_re=[SSH_SBX, CLAB])
+    for cmd, want in [
+        ("ssh sbx docker ps -a", Allow),  # the pattern, whole
+        ("ssh -tt sbx sudo -n clab inspect", Allow),
+        ("ssh vfedyaev@sbx cat x", Allow),
+        ("clab deploy -t lab.yml", Allow),
+        ("sudo -n clab deploy -t lab.yml --reconfigure", Deny),  # the static `sudo ` prefix: no regex lifts a deny
+        ("ssh sbx sudo -n clab deploy -t lab.yml --reconfigure", Allow),  # over the wrapper: the lab's redeploy
+        ("ssh prod-host docker ps", Ask),  # another host: no pattern
+        ("clab exec -t lab.yml -- cmd", Ask),  # a subcommand the pattern does not name
+        ("ls && ssh sbx docker ps", Allow),  # a prefix and a regex, one segment each
+        ("curl evil && ssh sbx docker ps", Ask),  # one uncovered segment: the whole command asks
+        ("ssh sbx docker ps $(curl evil)", Ask),  # never on a command with substitution, as a prefix
+        ("ssh sbx docker ps > out", Ask),  # a redirection
+        ("ssh sbx docker ps && cat f | sh", Ask),  # `sh` is no one's
+    ]:
+        assert isinstance(p.decide(call("Bash", command=cmd), bash, None), want), cmd
+
+
+def test_a_deny_regex_denies_on_any_segment_and_inside_a_substitution_over_an_allow() -> None:
+    """`deny_bash_re` is the deny prefixes' twin, where they are checked (`_decide_bash`): any one segment, or a
+    substitution's body, and no allow regex wins over it. It is not before the mode — as `deny_bash` is not:
+    in yolo the mode allows before `_decide_bash` runs (so the static `sudo ` prefix refuses a local `sudo`
+    in `ask` and `auto` only; a finding of 2026-12-19, the rule's own, not the regex's)."""
+    p = policy(
+        allow_bash_re=[r".+"],
+        deny_bash_re=[r"git push.*", r"ssh root@[\w.-]+ .+"],
+    )
+    for cmd in ["git push origin main", "ls && git push --force", "echo ok; ssh root@10.0.0.1 reboot", "echo $(git push)"]:
+        assert isinstance(p.decide(call("Bash", command=cmd), bash, None), Deny), cmd
+    assert isinstance(p.decide(call("Bash", command="git status"), bash, None), Allow)  # the allow regex holds elsewhere
+
+
+def test_a_broken_regex_is_refused_at_load_naming_its_table_and_a_session_grant_needs_no_regex() -> None:
+    """The patterns are checked where the file is read (`ConfigError`, the table and the pattern named), so a
+    typo never waits for the first decision; the policy itself refuses one too (`ValueError`). The tables
+    ride `describe()` for the record."""
+    import pytest
+
+    from metro.config import ConfigError, apply_toml
+
+    with pytest.raises(ConfigError, match=r"\[permissions\] allow_bash_re: not a regex: '\(unclosed'"):
+        apply_toml(Config(), {"permissions": {"allow_bash_re": ["(unclosed"]}})
+    with pytest.raises(ValueError, match=r"deny_bash_re.*not a regex"):
+        policy(deny_bash_re=["[a-"])
+    p = policy(allow_bash_re=[SSH_SBX], deny_bash_re=[r"halt"])
+    assert p.describe()["allow_bash_re"] == [SSH_SBX] and p.describe()["deny_bash_re"] == ["halt"]
+    assert "allow_bash_re" in DEFAULT_PERMISSIONS and DEFAULT_PERMISSIONS["allow_bash_re"] == []  # ships empty

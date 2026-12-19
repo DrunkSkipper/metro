@@ -365,6 +365,11 @@ DEFAULT_PERMISSIONS: dict[str, list[str]] = {
         "shutdown",
         "reboot",
     ],
+    # allow/deny rules that are regexes (N16, 2026-12-19): matched whole against each shell segment, an allow
+    # only on a simple command, as a prefix is (`permissions._decide_bash`). Empty by default — a rule is built on
+    # a recorded sample: the user's own `^ssh sbx …`, `^clab deploy …` go in `~/.metro/config.toml`.
+    "allow_bash_re": [],
+    "deny_bash_re": [],
 }
 
 
@@ -710,6 +715,12 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
             cfg = replace(cfg, permission_mode=str(val))
         elif key in perms:
             perms[key] = [str(x) for x in val]
+            if key.endswith("_re"):  # a broken regex is met here, with the file and the table — not at the first decision
+                for pat in perms[key]:
+                    try:
+                        re.compile(pat)
+                    except re.error as e:
+                        raise ConfigError(f"[permissions] {key}: not a regex: {pat!r} — {e}") from e
         else:
             raise ConfigError(f"[permissions] unknown key: {key}")
     cfg = replace(cfg, permissions=perms)

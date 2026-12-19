@@ -108,7 +108,9 @@ trust > class default (`is_read_only` → allow, else ask — per call: `read_on
 sub-agent share). An `always_asks` call (`Git`'s `fetch`/`pull`/`push`, `Bash` leaving the sandbox)
 asks in every mode but read-only, over any grant, and offers no `a`. Bash prefixes: an allow-prefix
 must cover every shell segment, a deny prefix any one (inside `$(...)` too); substitution, backticks,
-redirection, a background job or a newline is never auto-allowed by a prefix; `a` grants the command
+redirection, a background job or a newline is never auto-allowed by a prefix; a rule may be a regex
+(`allow_bash_re`, whole against a segment, the same guards; a broken one refused at load); the deny lists
+sit after the mode — yolo allows a shell command before them. `a` grants the command
 and its
 `always_prefix`; only single quotes suppress `$(...)` — double-quoted text is scanned as well. In `auto` mode only the "ask" bucket goes to the classifier (`auto_mode.py`,
 the `fast_model` unless `auto_mode_model`), and **its verdict passes as it is** — the `decision`

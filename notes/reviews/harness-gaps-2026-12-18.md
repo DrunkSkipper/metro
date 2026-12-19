@@ -145,6 +145,15 @@ the inner ssh command, ssh itself neutral") is what it already does — a static
 Tests: a regex passes a simple command and asks a compound one; a deny prefix wins over a matching regex;
 an invalid regex is refused at load; `a` grants a prefix, never a regex.
 
+**Built (2026-12-19 04:30)** — `allow_bash_re` / `deny_bash_re` in `[permissions]`, compiled at the policy's
+build, checked at load (`ConfigError` naming the table and the pattern); `_decide_bash`'s `by_rule` covers a
+segment by a prefix or a regex, every segment still needing one, under `simple`; the deny twin on any segment
+or substitution body, where the deny prefixes are. The user chose "config only": the defaults ship empty, the
+three patterns went into `~/.metro/config.toml` by hand (outside metro's own write roots, as they should be).
+**A finding on the way, the rule's own and not the regex's:** `deny_bash` is checked *after* the mode's allow —
+in yolo a shell `sudo …` is allowed, and the static `sudo ` prefix refuses a local sudo in `ask`/`auto` only
+(`decide`, `permissions.py:434`). Not changed here; recorded for its own decision.
+
 **Not gaps — closed tonight by the numbers.** H11 (permission rules in a project): 478 asks, 0 denied, the last on
 12-12 — auto mode and the sandbox answered it. A smaller context for speed: the median step is 6–7 s from under
 100k to over 500k tokens (98 % cached); the p90 *falls* with size. Moving a timed-out foreground call to the
@@ -261,7 +270,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "N13", "status": "built 2026-12-18 21:00", "title": "A tool call's result a few shades darker than the model's text", "tier": "smaller", "size": "S", "touches": ["theme.py", "render.py", "transcript.py"]},
     {"id": "N14", "status": "built 2026-12-18 21:45", "title": "A command queued under a turn said nothing: a dim row at Enter", "tier": "smaller", "size": "S", "touches": ["repl.py"]},
     {"id": "N15", "status": "built 2026-12-19: tools/fetch.py + tools/html.py, a read on the host, 13 tests", "title": "A home-brewed web fetch: a Fetch tool of metro's own, HTML to markdown, bounded", "tier": "done", "size": "S", "touches": ["tools/fetch.py", "tools/html.py", "app.py"]},
-    {"id": "N16", "status": "the user's, 2026-12-19 03:10", "title": "Permission allow rules that are regexes: allow_bash_re, per segment, simple commands only", "tier": "next", "size": "S", "touches": ["permissions.py", "config.py", "repl.py"]},
+    {"id": "N16", "status": "built 2026-12-19 04:30: allow_bash_re / deny_bash_re, per segment, simple commands only; the user's patterns in their config", "title": "Permission allow rules that are regexes: allow_bash_re, per segment, simple commands only", "tier": "done", "size": "S", "touches": ["permissions.py", "config.py"]},
     {"id": "H3", "status": "stands, smaller", "title": "The prompt line: @file, a pasted block, path completion, a picture in, #", "tier": "smaller", "size": "S each", "touches": ["completion.py", "layout.py", "repl.py"]},
     {"id": "H4", "status": "stands, half built", "title": "Telegram out and in: a picture out, a document in, a voice note in", "tier": "smaller", "size": "S-M", "touches": ["telegram_api.py", "docker/telegram/server.py"]},
     {"id": "H5", "status": "built 2026-12-18: OpenAIProvider, ProviderConfig.wire, the recorded ollama frames", "title": "A second provider adapter (OpenAI-compatible)", "tier": "done", "size": "M", "touches": ["provider/"]},

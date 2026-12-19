@@ -176,6 +176,23 @@ def _prefix_match(segment: str, prefix: str) -> bool:
     return bool(p) and (segment == p or segment.startswith(p + " "))
 
 
+def _compile_all(patterns: Sequence[str], table: str) -> list[re.Pattern[str]]:
+    """`allow_bash_re` / `deny_bash_re` as compiled patterns: a broken one is a `ValueError` naming its table
+    and itself (N16, 2026-12-19 — the user: "permits that allow regexes — like clab/ssh calls"). A pattern is
+    matched whole against a shell segment (`re.fullmatch`), so `^` and `$` in one are redundant, not wrong."""
+    out: list[re.Pattern[str]] = []
+    for pat in patterns:
+        try:
+            out.append(re.compile(pat))
+        except re.error as e:
+            raise ValueError(f"[{table}] not a regex: {pat!r} — {e}") from e
+    return out
+
+
+def _re_match(segment: str, patterns: Iterable[re.Pattern[str]]) -> bool:
+    return any(p.fullmatch(segment) for p in patterns)
+
+
 def _name_match(name: str, patterns: Iterable[str]) -> bool:
     return any(name == pat or fnmatch.fnmatchcase(name, pat) for pat in patterns)
 
@@ -342,6 +359,8 @@ class PermissionPolicy:
         scratch_paths: Sequence[str] = (),
         allow_bash: Sequence[str] = (),
         deny_bash: Sequence[str] = (),
+        allow_bash_re: Sequence[str] = (),
+        deny_bash_re: Sequence[str] = (),
         trust: dict[str, str] | None = None,
     ) -> None:
         self.mode = mode
@@ -353,6 +372,10 @@ class PermissionPolicy:
         self.scratch_paths = list(scratch_paths)  # resolved per decision: a symlinked root is followed as its targets are
         self.allow_bash = list(allow_bash)
         self.deny_bash = list(deny_bash)
+        self.allow_bash_re = list(allow_bash_re)  # the patterns as declared (`describe`'s rows); compiled below
+        self.deny_bash_re = list(deny_bash_re)
+        self._allow_re = _compile_all(allow_bash_re, "allow_bash_re")
+        self._deny_re = _compile_all(deny_bash_re, "deny_bash_re")
         self.trust = dict(trust or {})
         self.session_grants: set[str] = set()
         self.session_allow_bash: list[str] = []  # what `a` granted as prefixes (`always_prefix`)
@@ -457,8 +480,10 @@ class PermissionPolicy:
         command = " ".join(raw.split())
         segs = segments(raw)
         inner = [s for body in substitution_bodies(raw) for s in segments(body)]
-        if any(_prefix_match(s, d) for d in self.deny_bash for s in [*segs, *inner]):
-            return Deny("denied by rule (bash command matches a deny prefix)")
+        if any(_prefix_match(s, d) for d in self.deny_bash for s in [*segs, *inner]) or any(
+            _re_match(s, self._deny_re) for s in [*segs, *inner]
+        ):
+            return Deny("denied by rule (bash command matches a deny prefix or a deny regex)")
         plain = plain_write_targets(raw)
         if plain is not None and self._plain_writes_allowed(*plain, ctx):
             return Allow("rule")
@@ -467,7 +492,8 @@ class PermissionPolicy:
             return Allow("rule")
         simple = not complexities(raw)
         if simple and segs:
-            by_rule = [any(_prefix_match(s, a) for a in self.allow_bash) for s in segs]
+            # a segment is covered by an allow prefix or an allow regex; every segment still needs one of either
+            by_rule = [any(_prefix_match(s, a) for a in self.allow_bash) or _re_match(s, self._allow_re) for s in segs]
             if all(by_rule):
                 return Allow("rule")
             # a session prefix adds to the configured ones: every segment still needs one of either
@@ -570,6 +596,8 @@ class PermissionPolicy:
             "session_allow_bash": list(self.session_allow_bash),
             "allow_bash": self.allow_bash,
             "deny_bash": self.deny_bash,
+            "allow_bash_re": self.allow_bash_re,
+            "deny_bash_re": self.deny_bash_re,
             "allow_tools": self.allow_tools,
             "ask_tools": self.ask_tools,
             "deny_tools": self.deny_tools,

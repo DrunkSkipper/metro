@@ -241,7 +241,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   build and re-seeded by `/mcp reload`. Bash: an allow-prefix must cover *every* shell segment, a deny
   prefix any one (including inside `$(...)`/backticks), and a command with substitution, backticks,
   redirection, a background job or a newline is never auto-allowed by a prefix — a session prefix
-  included; double quotes do not suppress `$(...)`, only single quotes do. `a` (always) on a Bash
+  included; double quotes do not suppress `$(...)`, only single quotes do. **A rule may be a regex**
+  (`allow_bash_re` / `deny_bash_re`, N16): matched whole against a segment, beside the prefixes under the
+  same two guards — every segment covered, simple commands only; a broken one is a `ConfigError` at load.
+  **The deny lists are not before the mode**: yolo allows a shell command before `_decide_bash` runs, so the
+  static `sudo ` prefix refuses a local sudo in `ask` and `auto` only (2026-12-19, N16's finding). `a` (always) on a Bash
   command grants the exact command and its `always_prefix` (the first plain command's word — `rm`, or
   two for a wrapper: `git push`) as a session prefix; any other tool is granted by name. In `auto`
   mode only the "ask" bucket goes to the classifier (`auto_mode.py`, the provider's `fast_model` unless
