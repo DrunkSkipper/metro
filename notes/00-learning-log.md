@@ -4740,7 +4740,7 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - open: a read-only listing of a session's queue (the `/sessions` count is in; the messages are not); the
   daemon is rebuilt only on the user's word.
 
-## 2026-12-19 (19:40) — N8 measured, then built in another shape; N4's tail closed by a number
+## 2026-12-19 (22:25) — N8 measured, then built in another shape; N4's tail closed by a number; the chat's text gets its structure
 
 - did: the user's "go with built-in search" — DuckDuckGo, the pick, was captcha-walled from this egress on its
   first request (`cc=sre`: html and lite alike, an image challenge), and the user took the server-side
@@ -4753,15 +4753,24 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   Its first probe found a real type error at `configurator.cc:81`, no build. Then the user's "commit, push,
   continue the list": five pushed, and N4's "not read first" tail measured — 63 of 70 refusals recover in two
   steps; the 30 "Update next" are multi-edit batches (a sibling's edit in the same step), and the refusal that
-  *does* carry content (`modified since it was read`) recovers no better. Nothing to build.
+  *does* carry content (`modified since it was read`) recovers no better. Nothing to build. Then "lets improve
+  tg mcp - tg supports rich markdowns": measured on 86 real answers — bold, code and links already reached
+  the chat; 234 bullet lines kept their `- `, a quote was italics on a comment's stale premise (the Bot API
+  has had `<blockquote>` since 7.0), spoilers and task boxes raw. The user's pick, Full: `•` and a nested
+  `◦`, quote bars (expandable past 400 chars), `<tg-spoiler>`, task boxes, an image as its link, a long
+  answer's parts opening on a heading; the daemon rebuilt (22:31), a sample posted through it.
 - learned: **measure the shape the item names before building it.** N8's text said LSP; the box said one-shot.
   **A test's traceback line is counted from the file, not from the last edit** — six rounds went to a
   `_set_effort` that worked, the raise being in `_rebuild` four lines below it (and that raise *was* the bug:
   A7, the swap gave the new runtime the config's effort). **A "next call" count is not a retry count** when
-  the step is a multi-edit batch.
+  the step is a multi-edit batch. **A comment on what a platform lacks is a fact with a date** — "Telegram's
+  HTML has none [blockquote]" was true of 2023 and written on 12-04; the audit of real answers found it in
+  a line. The new test found the next one itself: a table under a `>` is no table to the table pass, so the
+  quote wrapped raw rows — a quote line shaped like a row is kept out of a quote.
 - broke: nothing in the tree. On sbx the probes left nothing (a scratch copy removed, no clangd alive; the
   "5 builds" were two other users' code-servers and my own pgrep). Two probes wrote to `/tmp` on sbx before the
-  rule was remembered — removed.
+  rule was remembered — removed. This entry's heading said 19:40 for a 22:25 entry: the clock not read, the
+  memory's rule ("read the clock before dating an entry") known and skipped — fixed at the next bullet.
 - open: pt-ngfw's `.metro/settings.json` declares no `diagnostics` yet (the command is in the checklist row);
   the installed metro (`uv tool`, 12-12) lacks N8–N10, the ask row and the plain-message inject — the ngfw
   session gets them on an upgrade; N5's hunk picker and N6 `/add-dir` stand, the user's.
