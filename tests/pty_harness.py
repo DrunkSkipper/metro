@@ -131,6 +131,8 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         ]
     if mode == "inject":
         script = [c.Call("Bash", {"command": "sleep 4"}), c.Say("first with the addition")]
+    if mode == "queue-tg":  # the `inject` turn, longer, and a chat command arriving under it (N10): `/queue` lists it third
+        script = [c.Call("Bash", {"command": "sleep 8"}), c.Say("first with the addition")]
     if mode == "rewind":  # a turn that edits two files of a git tree: `/rewind` opens the picker over them
         script = [
             c.Call("Bash", {"command": "printf 'the turn\\n' > a.txt && printf 'the turn too\\n' > b.txt"}),
@@ -336,7 +338,22 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
             return await super()._drain_recap()
 
     async def run() -> int:  # built inside the loop, as `cli._run` builds it (a draft is seeded at construction)
-        return await (Held if mode == "restart-typed" else Repl)(cfg, work, runtime=rt, **restart).run()
+        cls = Held if mode == "restart-typed" else Repl
+        if mode == "queue-tg":
+            # the inbox's record fed under the turn, as the daemon's heartbeat would hand it: once, a second in
+            class Fed(Repl):
+                async def _turn(self, text: str, *a: Any, **kw: Any) -> None:
+                    loop = asyncio.get_running_loop()
+                    loop.call_later(
+                        1.0,
+                        lambda: self._telegram_record(
+                            {"kind": "message", "text": "/effort low", "chat_id": "1", "message_id": 7, "from": "1"}
+                        ),
+                    )
+                    return await super()._turn(text, *a, **kw)
+
+            cls = Fed
+        return await cls(cfg, work, runtime=rt, **restart).run()
 
     return asyncio.run(run())
 
@@ -1654,6 +1671,40 @@ def run_queue_picker(width: int = 80, height: int = 16, *, timeout: float = 60.0
         t.raw("x")  # the picked one dropped: the queue is empty, the box goes with it
         t.gone("dropped", "queue ·", timeout=timeout, settle=0.1)
         t.wait("done", "first with the addition", timeout=timeout)  # the turn's answer: the dropped command never ran
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_queue_tg(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """A chat command that waits for the turn after, in the picker over the real prompt (N10, 2026-12-19): the
+    `inject` turn, a `/effort low` from the chat fed under it — `/queue` opens with two rows, the chat's one
+    second (`open`); j picks it, Enter puts `/queue edit 2 /effort low` on the prompt line (`editing`), the
+    line sent as it stands the row says the item changed and the picker reopens (`reopened`), and the turn
+    ends (`done`) with the chat's command still waiting — the toolbar counts inputs alone."""
+    t = _Pty(width, height, mode="queue-tg")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("slow", "sleep 8", timeout=timeout, settle=0.1)  # the call line: the turn is under way
+        t.type("/usage")  # a queued input: the picker's first row
+        t.wait("queued", "1 queued", timeout=timeout, settle=0.1)
+        t.type("/queue")  # opens on the one input; a second later the chat's command arrives and the picker grows
+        t.wait("open", "queue · 2 waiting", timeout=timeout, settle=0.1)  # the block redraws every 0.25 s under a turn
+        t.key(b"j")
+        t.wait("picked", "queue · 2 waiting", timeout=timeout, settle=0.1)  # a redraw with row 2 picked
+        t.key(b"\r")
+        t.wait("editing", "/queue edit 2 /effort low", timeout=timeout, settle=0.1)
+        t.key(b"\r")
+        t.wait("reopened", "queue: item 2 → /effort low", timeout=timeout, settle=0.1)
+        t.key(b"\x1b")  # esc: the picker closes, the turn goes on
+        t.gone("closed", "queue ·", timeout=timeout, settle=0.1)
+        t.wait("done", "first with the addition", timeout=timeout)
         t.type("/exit")
         code = t.close()
         if code != 0:

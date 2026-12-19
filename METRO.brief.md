@@ -264,7 +264,8 @@ would next send it, the harness's facts and "current status" as its last message
 untouched), usable beside a running turn.
 
 **Inputs during a turn**: a prompt or skill *joins* the turn; a slash command queues (`_drain` in
-order; `_run_input` is the single dispatcher); `/queue` is a picker over both kinds. An MCP
+order; `_run_input` is the single dispatcher); `/queue` is a picker over every waiting prompt — injected, queued,
+a chat message taken under the turn — and a chat message edited in the chat is replaced where it waits (N10). An MCP
 `/server:prompt` and a `/skill` resolve **inside the turn task** (`Repl._resolved`).
 
 **`/restart`** replaces the process by `metro --resume <id>` between prompts only — `metro.restart`

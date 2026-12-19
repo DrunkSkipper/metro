@@ -31,7 +31,7 @@ async def test_the_picker_lists_edits_in_place_and_drops(tmp_path: Path) -> None
     repl, out = _repl(tmp_path)
     d = driver(repl)
     assert await d.run_input("/queue") is False and repl.queue_pick == 0
-    assert repl._queue_items() == [(True, 0, "first thought"), (False, 0, "/usage"), (False, 1, "two")]
+    assert repl._queue_items() == [("in", 0, "first thought"), ("q", 0, "/usage"), ("q", 1, "two")]  # the kinds by name (N10)
     d.queue_move(1)
     assert repl.queue_pick == 1
     d.queue_enter()

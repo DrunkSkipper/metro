@@ -777,9 +777,14 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   queues (`_enqueue`: a dim `(queued #n: … — waits for the turn)` row at once, the toolbar counting too —
   silent until 2026-12-18) and `_drain` runs it in order —
   `_run_input(drain=…)` is the single dispatcher; `Popups` is one state (`effort`, `agents`, `btw`, `queue` are
-  views over it). **`/queue` is a picker** over both kinds (`queue_pick`): enter puts the item on the prompt
+  views over it). **`/queue` is a picker** over all three waiting places (`queue_pick`: `_queue_items` — a
+  pending injection `in`, a queued input `q`, a chat message taken under the turn `tg`; the toolbar's count is
+  the inputs' alone): enter puts the item on the prompt
   line as `/queue edit <n> <text>`, x drops, c clears; it closes with its list and before a waiting ask;
-  from the chat it is the list. An MCP `/server:prompt` is a command there (under a turn it queues), and from the
+  from the chat it is the list — and a new waiting prompt invalidates the prompt, so an open picker grows.
+  **A chat message edited in the chat is replaced where it waits, never a second message** (N10): the daemon
+  replaces a queued record (a ✏️), sends an edit of a taken one on to the instance that took it (`Router.taken`,
+  taken under a turn by its heartbeat), and the REPL swaps its words in `_telegram_taken` or says it ran. An MCP `/server:prompt` is a command there (under a turn it queues), and from the
   chat neither it nor a `/skill` is marked — what it fetches is the prompt. Both resolve **inside the
   turn task** (`Repl._resolved`): the prompt stays live for a slow fetch, Ctrl-C cancels it, and the
   resolved text goes to `_turn` directly.

@@ -1076,3 +1076,28 @@ def test_n_on_an_ask_takes_the_reason_on_the_line_and_enter_denies_with_it() -> 
     assert any("not this one" in r for r in rows(shots["typed"]))  # the words on the line
     assert any("by the user: not this one" in r for r in rows(shots["result"]))
     assert not any("Noisy" in r and "ran" in r for r in rows(shots["result"]))  # never run
+
+
+@pytest.mark.slow
+def test_the_picker_lists_a_chat_command_waiting_for_the_turn_after() -> None:
+    """N10 (2026-12-19): a `/command` from the chat taken under a turn waited in `_telegram_taken`, seen nowhere.
+    The picker over the real prompt shows it as its second row beside the queued input; j and Enter put
+    `/queue edit 2 /effort low` on the line, sent as it stands the row says item 2 changed; Esc closes, the turn
+    ends with the chat's command still waiting (the toolbar counts inputs alone)."""
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    shots = pty_harness.run_queue_tg(80, 16)
+    opened = rows(shots["open"])
+    frame = [i for i, r in enumerate(opened) if r[:1] and r[:1] in "╭│╰"]  # a blank row is "in" any string
+    assert len(frame) == 4 and opened[frame[0]].startswith("╭─ queue · 2 waiting")  # two items, two rows
+    assert "1. /usage" in opened[frame[1]] and "2. /effort low" in opened[frame[2]]  # the chat's command is listed
+    body = shots["picked"].buffer[frame[2]]
+    assert {c.reverse for i, c in body.items() if 2 <= i <= 12} == {True}  # j picked it: in reverse video
+    assert {c.reverse for i, c in shots["picked"].buffer[frame[1]].items() if 2 <= i <= 12} == {False}  # and row 1 not
+    assert "/queue edit 2 /effort low" in "\n".join(rows(shots["editing"]))
+    reopened = "\n".join(rows(shots["reopened"]))
+    assert "queue: item 2 → /effort low" in reopened and "2. /effort low" in reopened
+    done = "\n".join(rows(shots["done"]))
+    assert "first with the addition" in done and "effort: low (applied" not in done  # still waiting: the next turn's

@@ -253,6 +253,7 @@ class Router:
         self.pending: dict[str, list[dict[str, Any]]] = {}  # session -> what it took and has not acknowledged
         self.taken_by: dict[str, str] = {}  # session -> the client (a connection's id) that took it
         self.awaiting: dict[int, str] = {}  # the messages that await a typed reply (`force_reply`): id -> session
+        self.taken: dict[tuple[str, int], str] = {}  # (chat, message id) -> the session that took it: an edit of it goes there
         self.closed: dict[int, None] = {}  # the question messages edited with their buttons cleared: a reply to one is said, never routed
 
     def record_send(self, message_id: int, session: str) -> None:
@@ -327,6 +328,20 @@ class Router:
         upd["queued_at"] = time.monotonic()
         self.queue.append(upd)
 
+    def replace_queued(self, rec: dict[str, Any]) -> dict[str, Any] | None:
+        """The user edited a message still waiting on the queue (N10, 2026-12-19): its record takes the new
+        words and its place in line — the model reads one message, not the old and the new. None when no
+        queued message has that id: taken already, or a message sent before the daemon's start."""
+        for u in self.queue:
+            if u.get("kind") == "message" and u.get("chat_id") == rec.get("chat_id") and u.get("message_id") == rec.get("message_id"):
+                u["text"] = rec.get("text", "")
+                return u
+        return None
+
+    def taker_of(self, rec: dict[str, Any]) -> str | None:
+        """The session that took the message `rec` edits — None when none did that the daemon remembers."""
+        return self.taken.get((rec.get("chat_id"), rec.get("message_id")))
+
     def expired(self, now: float | None = None, timeout: float = ROUTED_TIMEOUT_S) -> list[dict[str, Any]]:
         """The updates nobody claimed within `timeout`: off the queue, for the daemon to answer.
         Only the unclaimed — a routed one whose session is gone is `orphaned`'s."""
@@ -374,6 +389,11 @@ class Router:
                 self.claimed.add(id(upd))
                 mine.append(upd)
         self.queue = [u for u in self.queue if u not in mine]
+        for u in mine:
+            if u.get("kind") == "message":  # remembered, so an edit of it finds the instance that holds it (`taker_of`)
+                self.taken[(u.get("chat_id"), u.get("message_id"))] = session
+        for key in list(self.taken)[: max(0, len(self.taken) - SENT_MAX)]:
+            del self.taken[key]
         if client:
             self.pending[session] = (self.pending.get(session) or []) + mine
             self.taken_by[session] = client
@@ -387,6 +407,8 @@ class Router:
             return True
         if u["kind"] != "message":
             return False
+        if u.get("edited"):
+            return True  # the edit of a message the session took: it says where that one waits (`_command_or_queue`)
         return self.awaiting.get(u.get("reply_to")) == session or is_status(str(u.get("text") or ""))
 
     def take_callbacks(self, session: str) -> list[dict[str, Any]]:
@@ -594,6 +616,9 @@ class Daemon(TelegramState):
             }
             if (reply := msg.get("reply_to_message")) is not None:
                 rec["reply_to"] = reply.get("message_id")
+            if upd.get("edited_message") is msg:
+                rec["edited"] = True  # the user changed a message: its queued record is replaced, never a second one (N10)
+            rec["update_id"] = upd.get("update_id")
             return [rec]
         if cb:
             return [
@@ -837,6 +862,23 @@ class TelegramDaemon:
                 return
         if rec["kind"] == "callback" and rec.get("data", "").startswith("sess:"):
             await self._pick_session(rec)  # a /sessions tap: the daemon's, answered here
+            return
+        if rec.get("edited"):
+            if self.router.replace_queued(rec) is not None:
+                log.info("update %s: an edited message replaced the queued one", rec.get("update_id"))
+                await self.daemon.react(rec["message_id"], "✏️")  # the edit took: the new words are what will run
+                return
+            taker = self.router.taker_of(rec)
+            if taker is not None:
+                # taken by an instance: it holds the message or ran it. Sent on with `edited`, to that instance —
+                # under a turn its heartbeat takes it (`under_a_turn`): the instance replaces the message where it
+                # waits, or says it ran already (2026-12-19)
+                rec["session"] = taker
+                self.router.push(rec, rec["chat_id"])
+                self.wake.set()
+                return
+            # not on the queue, and no live instance took it (sent before the daemon's start, its taker gone)
+            await self.daemon.say(rec["chat_id"], "✏️ that message is not waiting anywhere — send the new words as a new message.")
             return
         self.router.push(rec, rec["chat_id"])
         self.wake.set()

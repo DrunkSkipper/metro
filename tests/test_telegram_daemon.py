@@ -321,7 +321,15 @@ def test_daemon_shapes_only_whitelisted_users_and_remembers_everyone(tmp_path: P
     wl = tg.Whitelist(store, seed=("1",))
     d = tg.Daemon(FakeAPI(), store, wl, tg.Router(), tg.Sessions())
     assert d.shape(wire(1, user=1, chat=1, text="/sessions")) == [
-        {"kind": "message", "chat_id": "1", "from": "1", "message_id": 10, "text": "/sessions", "date": 0}
+        {
+            "kind": "message",
+            "chat_id": "1",
+            "from": "1",
+            "message_id": 10,
+            "text": "/sessions",
+            "date": 0,
+            "update_id": 1,
+        }  # the id rides the record (N10's log line)
     ]
     assert d.shape(wire(2, user=2, chat=2, username="stranger")) == []  # dropped: not whitelisted
     assert d.whitelist.seen == {"1": "u", "2": "stranger"}  # both remembered, for /allow @stranger
@@ -1051,3 +1059,39 @@ async def test_sessions_rows_say_which_instance_is_in_a_turn_and_what_waits_for_
     assert [row[0]["text"] for row in rows_] == ["metro · a  (default · in a turn 8 h · 2 queued)", "metro · b"]
     assert await d._command({"chat_id": "2", "from": "1"}, "/sessions")
     assert [row[0]["text"] for row in api.calls[-1][1]["markup"]["inline_keyboard"]] == ["metro · c  (default · in a turn)"]
+
+
+@pytest.mark.asyncio
+async def test_an_edited_message_replaces_its_queued_record_or_goes_to_the_instance_that_took_it(tmp_path: Path) -> None:
+    """N10 (2026-12-19): a message edited in the chat was shaped as a second one — the model read both texts. Still
+    on the queue: its record takes the new words and keeps its place, said with a ✏️. Taken by an instance: the edit
+    goes on to that one (`edited`, under a turn taken by its heartbeat), which replaces the message where it waits
+    or says it ran. Neither — sent before the daemon's start, or its taker is gone: said in the chat."""
+    api = FakeAPI()
+    tg.Store(tmp_path).write("chats.json", {"1": "1"})
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1", busy=True)  # in a turn: a plain message waits on the queue
+
+    def edit(update_id: int, message_id: int, text: str) -> dict[str, Any]:
+        return {"update_id": update_id, "edited_message": {"message_id": message_id, "chat": {"id": 1}, "from": {"id": 1}, "text": text}}
+
+    await d._command_or_queue(d.daemon.shape(wire(1, user=1, chat=1, text="Push"))[0])
+    rec = d.daemon.shape(edit(2, 10, "Push, the wraptop branch only"))[0]
+    assert rec["edited"] is True and rec["message_id"] == 10
+    said = len(api.calls)
+    await d._command_or_queue(rec)
+    assert [(u["text"], u.get("edited")) for u in d.router.queue] == [
+        ("Push, the wraptop branch only", None)
+    ]  # one record, the old words gone
+    assert api.calls[said:] == [("react", {"chat": "1", "id": 10, "emoji": "✏️"})]
+    # taken by A (its idle poll after the turn), then edited: on to A — the busy heartbeat carries it, nothing said here
+    assert [u["text"] for u in d.router.take("A", client="c1")] == ["Push, the wraptop branch only"]
+    rec = d.daemon.shape(edit(3, 10, "Push everything"))[0]
+    said = len(api.calls)
+    await d._command_or_queue(rec)
+    assert api.calls[said:] == [] and d.router.queue[-1] == {**rec, "session": "A", "queued_at": d.router.queue[-1]["queued_at"]}
+    assert d.router.under_a_turn(d.router.queue[-1], "A") and [u["text"] for u in d.router.take_callbacks("A")] == ["Push everything"]
+    # a message nobody took that the daemon remembers: said, never queued twice
+    said = len(api.calls)
+    await d._command_or_queue(d.daemon.shape(edit(4, 99, "hello?"))[0])
+    assert len(d.router.queue) == 0 and "not waiting anywhere" in api.calls[said][1]["text"]

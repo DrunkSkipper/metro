@@ -111,6 +111,12 @@ runs as the next turn; one not yet taken, on the daemon — where an edit of it 
 message (`Daemon.shape` reads `edited_message` as a message and nothing dedups by id), so the model gets both
 texts. S–M: the daemon replaces a queued record when its message is edited, and says so; the REPL lists every
 waiting prompt in `/queue`, and the history offers one — recalled, edited, resubmitted in its place.
+**Built (2026-12-19), shape A (the user's pick: one list):** `_queue_items` is three kinds — `in`, `q`, `tg` — and
+the five queue commands act on all of them in place; the picker grows when a prompt arrives while it is open.
+The daemon: `shape` marks an `edited_message`, `Router.replace_queued` swaps a queued record's words (✏️),
+`Router.taken` remembers who took a message and an edit of it is sent on to that instance (taken under a turn
+by its heartbeat: `under_a_turn`), which replaces it in `_telegram_taken` or says it ran. The history's recall
+is not built: the picker is the edit.
 
 **N11. The question box renders its context as the model's markdown — built** (the user, 20:37 and again "still
 question box with raw text": "text inside question box is not markdown rendered - raw symbols"). `widgets.context_rows`
@@ -280,7 +286,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "N7", "status": "built 2026-12-19: records.timeline + metro sessions --timeline; the two clocks fixed by writer_zone", "title": "A turn's timeline: model and tool seconds a step", "tier": "done", "size": "S", "touches": ["records.py", "cli.py", "stats.py"]},
     {"id": "N8", "status": "new 2026-12-18", "title": "Diagnostics through an LSP", "tier": "after C0", "size": "M", "evidence": "no lsp/clangd in src; the lever is a tree with a long check", "touches": ["tools/", "config.py"]},
     {"id": "N9", "status": "built 2026-12-19: denied_why on the request; the REPL's reason line, the one-shot's n <why>, the chat's typed reply", "title": "A denial carries no reason", "tier": "done", "size": "S", "touches": ["types.py", "loop.py", "repl.py", "render.py"]},
-    {"id": "N10", "status": "the user's, 2026-12-18 evening", "title": "A waiting prompt is neither listed nor editable before it runs", "tier": "smaller", "size": "S-M", "evidence": "three queues: /queue edits slash commands alone; _telegram_taken is unseen; an edited Telegram message is shaped as another", "touches": ["repl.py", "layout.py", "docker/telegram/server.py", "telegram_ui.py"]},
+    {"id": "N10", "status": "built 2026-12-19 (one list: in/q/tg; an edit in the chat replaces its message where it waits)", "title": "A waiting prompt is neither listed nor editable before it runs", "tier": "done", "size": "S-M", "touches": ["repl.py", "docker/telegram/server.py"]},
     {"id": "N11", "status": "built 2026-12-18 21:45", "title": "The question box shows its context as raw markdown", "tier": "smaller", "size": "S", "touches": ["layout.py", "tools/question.py"]},
     {"id": "N12", "status": "the user's, 2026-12-18 20:38", "title": "Search in the viewer highlights and colours its matches", "tier": "smaller", "size": "S-M", "touches": ["viewer.py", "layout.py"]},
     {"id": "N13", "status": "built 2026-12-18 21:00", "title": "A tool call's result a few shades darker than the model's text", "tier": "smaller", "size": "S", "touches": ["theme.py", "render.py", "transcript.py"]},

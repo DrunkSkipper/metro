@@ -1418,11 +1418,22 @@ class Repl:
         open_ = Condition(lambda: self.queue_pick is not None)
         return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
 
-    def _queue_items(self) -> list[tuple[bool, int, str]]:
-        """What waits behind the turn, as `/queue` numbers it: the prompts handed to it and not yet shown to the
-        model (their place in the loop's list, and what was typed), then the inputs queued for after it."""
+    def _queue_items(self) -> list[tuple[str, int, str]]:
+        """What waits behind the turn, as `/queue` numbers it — three places (N10, 2026-12-19): the prompts
+        handed to it and not yet shown to the model (`"in"`, their place in the loop's list, and what was
+        typed), the inputs queued for after it (`"q"`), and the Telegram messages the inbox took under it
+        (`"tg"`: the next turn each, seen nowhere until now). The toolbar's `N queued` counts the second alone."""
         pending = self.rt.loop.pending_injections
-        return [(True, i, self._injected_raw.get(t, t)) for i, t in enumerate(pending)] + [(False, i, t) for i, t in enumerate(self.queue)]
+        return (
+            [("in", i, self._injected_raw.get(t, t)) for i, t in enumerate(pending)]
+            + [("q", i, t) for i, t in enumerate(self.queue)]
+            + [("tg", i, t) for i, t in enumerate(self._telegram_taken)]
+        )
+
+    @staticmethod
+    def _queue_where(kind: str) -> str:
+        """A row's note, by where the item waits: how it reaches the model."""
+        return {"in": "joins the running turn", "q": "runs after this one", "tg": "from telegram · the next turn"}[kind]
 
     def _queue_menu_rows(self) -> list[StyleAndTextTuples]:
         """One row an item, each cut to the box's inner width so no row wraps or clips; the picked one in
@@ -1433,7 +1444,7 @@ class Repl:
         return (
             [
                 [("reverse" if n == pick else self.printer.theme.fg, cut(f" {n + 1}. {text}", inner).ljust(inner))]
-                for n, (_pending, _i, text) in enumerate(items)
+                for n, (_kind, _i, text) in enumerate(items)
             ]
             if items
             else []
@@ -1474,12 +1485,15 @@ class Repl:
         if not 1 <= number <= len(items):
             return False
         pending, i, _old = items[number - 1]
-        if pending:
+        if pending == "in":
             self._injected_raw.pop(self.rt.loop.pending_injections[i], None)
             self.rt.loop.replace_injection(i, text)
             self._injected_raw[text] = text
-        else:
+        elif pending == "q":
             self.queue[i] = text
+        else:
+            self._telegram_taken[i] = text
+            self._telegram_ids[i] = None  # its old id would read as run (a restart's guard): the edited words are a new prompt
         self._invalidate()
         return True
 
@@ -1489,23 +1503,29 @@ class Repl:
         if not 1 <= number <= len(items):
             return False
         pending, i, _old = items[number - 1]
-        if pending:
+        if pending == "in":
             self._injected_raw.pop(self.rt.loop.pending_injections[i], None)
             self.rt.loop.remove_injection(i)
-        else:
+        elif pending == "q":
             del self.queue[i]
             self.model.queued = len(self.queue)
+        else:
+            self._telegram_taken.pop(i)
+            if self._telegram_ids:
+                self._telegram_ids.pop(i)
         if not self._queue_items():
             self.queue_pick = None  # the list is empty: nothing left to pick, the box goes
         self._invalidate()
         return True
 
     def _queue_clear_all(self) -> int:
-        """`/queue clear`, and the picker's c: both kinds dropped — how many."""
-        dropped = len(self.queue) + len(self.rt.loop.pending_injections)
+        """`/queue clear`, and the picker's c: all three kinds dropped — how many."""
+        dropped = len(self.queue) + len(self.rt.loop.pending_injections) + len(self._telegram_taken)
         self.queue.clear()
         self.rt.loop.clear_injections()
         self._injected_raw.clear()
+        self._telegram_taken.clear()
+        self._telegram_ids.clear()
         self.model.queued = 0
         self.queue_pick = None  # the box goes with the list
         self._invalidate()
@@ -2716,6 +2736,7 @@ class Repl:
             return
         self._telegram_taken.append(text)
         self._telegram_ids.append(source)
+        self._invalidate()  # a new waiting prompt: `/queue`'s picker, if open, grows (the pty scenario: it stayed at one row)
         self._telegram_end_prompt()
 
     def _tg_ran_one(self, source: tuple[str, int] | None) -> None:
@@ -2732,7 +2753,23 @@ class Repl:
         if self.exiting:
             return
         chat, mid = str(rec.get("chat_id") or ""), str(rec.get("message_id") or "")
-        self._telegram_input((rec.get("text") or "").strip(), (chat, int(mid)) if chat and mid.isdigit() else None)
+        source = (chat, int(mid)) if chat and mid.isdigit() else None
+        text = (rec.get("text") or "").strip()
+        if rec.get("edited"):
+            # the user edited a message the inbox took (N10, 2026-12-19; the daemon sends an edit on to the taker).
+            # Still waiting in `_telegram_taken`: its new words replace the old in their place — one message reaches
+            # the model. Otherwise it is the turn under way's own words, or it ran already: never a second prompt
+            waiting = next((i for i, s in enumerate(self._telegram_ids) if s == source), None) if source else None
+            if waiting is not None:
+                self._telegram_taken[waiting] = text
+                self._telegram_ids[waiting] = None  # its id would read as run before a restart: the new words are a new prompt
+                self.printer.note(f"↘ from telegram · message {mid} edited in the chat: its new words wait in its place")
+                self._invalidate()  # the picker's row, if open, shows the new words
+            else:
+                ran = "it is the turn under way" if self._turn_tg == source else "it ran already"
+                self.printer.note(f"↘ from telegram · message {mid} was edited in the chat — not again: {ran}")
+            return
+        self._telegram_input(text, source)
 
     def _tg_ran(self) -> None:
         """The Telegram message the input under way came from has run — a turn's end, or a command that ran
@@ -4192,8 +4229,8 @@ class Repl:
     def _queue_rows(self) -> list[str]:
         """The numbered rows, as `/queue list` prints them and the chat is sent (a pending prompt with its note)."""
         return [
-            f"{n}. {text[:60]}  ({self._injection_note()})" if pending else f"{n}. {text}"
-            for n, (pending, _i, text) in enumerate(self._queue_items(), 1)
+            f"{n}. {text[:60]}  ({self._queue_where(kind)})" if kind != "q" else f"{n}. {text}"
+            for n, (kind, _i, text) in enumerate(self._queue_items(), 1)
         ]
 
     async def _cmd_queue(self, args: str) -> bool:

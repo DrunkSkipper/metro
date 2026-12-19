@@ -6161,3 +6161,73 @@ async def test_a_typed_reply_to_the_chat_s_ask_denies_with_its_words(tmp_path: P
     assert any("denied via Telegram — not this one" in line for line in repl.out.getvalue().splitlines())
     assert _edits(mcp) == [(101, "⚠ **Slow**\n→ DENY: not this one — the lab is live", True)]  # the ask's record: the words under the no
     assert repl.pending is None and repl._telegram_ask is None
+
+
+async def _repl_with_a_chat_command_under_a_turn(tmp_path: Path, script: list[str]) -> tuple[ScriptedRepl, io.StringIO]:
+    """A turn hung on a gate, and a `/command` the chat sent under it — taken by the inbox, it waits in
+    `_telegram_taken` for the next turn (a plain message would join the turn: `inject`). N10's harness."""
+    gate = asyncio.Event()
+    cfg = replace(Config(), permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Call("slow", {"text": "x"}), Say("never")]))
+    rt.loop.tools.add(FakeTool("slow", block=gate))
+    out = io.StringIO()
+    fed = False
+
+    class UnderTheTurn(ScriptedRepl):
+        async def _prompt(self) -> str | None:
+            await asyncio.sleep(0.01)  # real input yields, so the turn task gets to start
+            nonlocal fed
+            if not fed and self._turn_running():
+                fed = True
+                self._telegram_record({"kind": "message", "text": "/effort low", "chat_id": "1", "message_id": 7, "from": "1"})
+            return await super()._prompt()
+
+    repl = UnderTheTurn(cfg, tmp_path, script=script, runtime=rt, out=out, history=None)
+    repl.serialize_prompts = False
+    return repl, out
+
+
+async def test_the_queue_lists_a_chat_command_waiting_for_the_next_turn(tmp_path: Path) -> None:
+    """N10 (2026-12-19): a Telegram message taken under a turn waited in `_telegram_taken`, seen nowhere until it
+    ran as the next turn. `/queue` lists it now — third in the one numbered list, `from telegram · the next
+    turn` — and edit and drop act on it there, in its place; the toolbar's count stays the queued inputs'."""
+    repl, out = await _repl_with_a_chat_command_under_a_turn(
+        tmp_path, ["one", "/queue list", "/queue edit 1 /effort high", "/queue list", "/queue drop 1", "/queue list"]
+    )
+    await repl.run()  # the script runs out mid-turn: the turn is cancelled on exit
+    text = out.getvalue()
+    assert "1. /effort low  (from telegram · the next turn)" in text
+    assert "queue: item 1 → /effort high" in text and "1. /effort high  (from telegram · the next turn)" in text
+    assert text.count("queue is empty") == 1 and "queue: dropped item 1" in text
+    assert repl._telegram_taken == [] and repl._telegram_ids == [] and repl.model.queued == 0
+    assert len(repl.rt.loop.pending_injections) == 0 and list(repl.queue) == []
+
+
+async def test_a_chat_command_edited_in_the_chat_is_replaced_where_it_waits(tmp_path: Path) -> None:
+    """N10: the user edits a message the inbox took and the loop has not run — the edit arrives as a record
+    under the same id with `edited`, and its new words replace the old in place (`/queue` shows them). A row
+    says so. The turn under way's own message is not touched: its words are already the prompt."""
+    repl, out = await _repl_with_a_chat_command_under_a_turn(tmp_path, ["one", "/queue list"])
+    feeds = repl._telegram_record
+    repl._telegram_record = lambda rec: None  # the harness's own feed is held back: this test feeds by hand
+    orig_prompt = repl._prompt
+    state = {}
+
+    async def prompt() -> str | None:
+        await asyncio.sleep(0.01)
+        if "fed" not in state and repl._turn_running():
+            state["fed"] = True
+            repl._turn_tg = ("1", 9)  # the running turn came from message 9
+            feeds({"kind": "message", "text": "/effort low", "chat_id": "1", "message_id": 7, "from": "1"})
+            feeds({"kind": "message", "text": "/model x", "chat_id": "1", "message_id": 9, "edited": True, "from": "1"})  # the turn's own
+            feeds({"kind": "message", "text": "/effort medium", "chat_id": "1", "message_id": 7, "edited": True, "from": "1"})
+            feeds({"kind": "message", "text": "/usage", "chat_id": "1", "message_id": 8, "from": "1"})
+        return await orig_prompt()
+
+    repl._prompt = prompt  # type: ignore[method-assign]
+    await repl.run()
+    assert repl._telegram_taken == ["/effort medium", "/usage"] and repl._telegram_ids == [
+        None,
+        ("1", 8),
+    ]  # an edited one carries no id: a restart must not read it as run
+    assert "message 7 edited in the chat: its new words wait in its place" in out.getvalue()
