@@ -41,6 +41,7 @@ TOOLS = frozenset(
         "Agent",
         "Bash",
         "ExitPlanMode",
+        "Fetch",
         "Git",
         "Glob",
         "Grep",

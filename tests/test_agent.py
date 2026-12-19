@@ -140,13 +140,14 @@ async def test_a_sub_agent_gets_the_read_only_tools_and_never_the_agent_itself(
     assert req["system"].startswith(rt.loop.system)
     assert "# Sub-agent" in req["system"][len(rt.loop.system) :]
     assert [t.name for t in req["tools"]] == [
+        "Fetch",
         "Git",
         "Glob",
         "Grep",
         "List_dir",
         "Read",
         "Skill",
-    ]  # sorted by name; `Git` as its read-only view
+    ]  # sorted by name; `Git` as its read-only view; `Fetch` a read since 2026-12-19
     assert [m.text for m in req["messages"]] == [
         BUDGET_NOTE.format(max_turns=60) + "research"
     ]  # a fresh transcript: the budget line, then the task

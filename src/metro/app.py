@@ -8,7 +8,7 @@ import dataclasses
 import datetime as dt
 import json
 import os
-from collections.abc import Callable, Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -57,6 +57,7 @@ from metro.tools.agent import Agent, AgentDef, AgentRegistry
 from metro.tools.bash import Bash
 from metro.tools.deferred import NAME as LOADER
 from metro.tools.deferred import LoadArguments
+from metro.tools.fetch import Fetch
 from metro.tools.files import builtin_tools, keep_scratch_untracked, seed_read_files
 from metro.tools.git import Git
 from metro.tools.mcp_resources import ListMcpResources, ReadMcpResource
@@ -96,6 +97,8 @@ class Runtime:
     _closed: bool = False  # aclose() ran: a second call is a no-op (a frontend's second finally, a test)
     _weighed: bool = False  # the `tool_weight` record is written once
     last_task_rows: list[str] = field(default_factory=list)
+    # the shadow classifier's provider (`attach_shadow`): the runtime's to close, as the main one is (2026-12-19)
+    shadow: BaseProvider | None = None
     # what `aclose` stopped: the frontends' rows on the way out (the REPL's `_swap` and exit say them, 2026-12-12)
     carried_tasks: list[CarriedTask] = field(default_factory=list)
     # a restart's way out alone (`aclose(reason="restart")`): the sandboxed tasks handed to the successor
@@ -313,24 +316,45 @@ class Runtime:
     async def aclose(self, reason: str | None = None) -> None:
         """The one way a runtime ends. With a `reason` the `session_end` record and the SessionEnd
         hooks come first — exit, a restart, a `/clear` or `/resume` that leaves this transcript, the
-        Telegram front-end's `/new`, `/cd` and shutdown — then MCP, the provider and the session
-        file. Without one, only the closes. The background tasks are stopped first of all: a runtime
-        that ends leaves no child behind (`tasks.aclose`, each stop bounded) — but a restart's: its
-        sandboxed tasks are handed to the successor instead (`carried_tasks`, 2026-12-12)."""
+        Telegram front-end's `/new`, `/cd` and shutdown — then MCP, the provider (and the shadow
+        classifier's), and the session file. Without one, only the closes. The background tasks are
+        stopped first of all: a runtime that ends leaves no child behind (`tasks.aclose`, each stop
+        bounded) — but a restart's: its sandboxed tasks are handed to the successor instead
+        (`carried_tasks`, 2026-12-12). **Each stage runs whatever the one before did** (2026-12-19, the
+        architecture review's A1): a raising SessionEnd hook or a dead transport's close never leaves
+        the provider and the session file open — the failure is a row in `last_task_rows`, said by the
+        front-ends — and `_closed` is set at the end, so a close that raised is retried by the next call."""
         if self._closed:
             return
-        self._closed = True
-        if reason == "restart":
-            self.carried_tasks, self.last_task_rows = await self.tasks.hand_over()
-        else:
-            self.last_task_rows = await self.tasks.aclose()
-        if reason is not None:
-            self.session.append("session_end", reason=reason)
-            await self.session_end(reason)
-        if self.mcp is not None:
-            await self.mcp.aclose()
-        await self.provider.close()
-        self.session.close()
+        try:
+            if reason == "restart":
+                self.carried_tasks, self.last_task_rows = await self.tasks.hand_over()
+            else:
+                self.last_task_rows = await self.tasks.aclose()
+            if reason is not None:
+                self.session.append("session_end", reason=reason)
+                await self._stage("session_end hooks", lambda: self.session_end(reason))
+            if self.mcp is not None:
+                await self._stage("mcp", self.mcp.aclose)
+            await self._stage("provider", self.provider.close)
+            if self.shadow is not None:
+                await self._stage("shadow provider", self.shadow.close)
+            self._stage_sync("session file", self.session.close)
+        finally:
+            self._closed = True  # a stage that raised is not run again: its failure is said, the rest ran
+
+    async def _stage(self, name: str, close: Callable[[], Awaitable[None]]) -> None:
+        """One close of `aclose`: its failure is a row (`last_task_rows`), never the end of the others."""
+        try:
+            await close()
+        except Exception as e:  # a close's failure is said and the next close runs
+            self.last_task_rows.append(f"{name} did not close: {type(e).__name__}: {e}")
+
+    def _stage_sync(self, name: str, close: Callable[[], None]) -> None:
+        try:
+            close()
+        except Exception as e:
+            self.last_task_rows.append(f"{name} did not close: {type(e).__name__}: {e}")
 
 
 def attach_shadow(
@@ -485,6 +509,7 @@ def build_tools(
         [
             *builtin_tools(),
             *search_tools(),
+            Fetch(),  # N15 (2026-12-19): a read of the public web, on the host — the sandbox has no network
             Bash(check=check, sandbox=sandbox_settings(cfg, cwd, trusted=trusted), tasks=tasks),
             *([TaskTool(tasks)] if tasks is not None else []),
             Git(),
@@ -669,7 +694,7 @@ def build_runtime(
         max_tool_calls=cfg.max_tool_calls,
     )
     attach_agent(loop.tools, loop)
-    attach_shadow(cfg, permissions, session, loop=loop, notes=notes)
+    shadow = attach_shadow(cfg, permissions, session, loop=loop, notes=notes)  # the runtime's to close (`aclose`)
     tasks.on_finish = lambda task: loop.notify(
         _task_finished_note(task)
     )  # a finished task: with the next tool results while a turn runs, else a row between prompts — never a turn of its own
@@ -681,6 +706,7 @@ def build_runtime(
         frontend=frontend,
         cwd=cwd,
         provider=provider,
+        shadow=shadow,
         session=session,
         loop=loop,
         system_prompt=system_prompt,
@@ -720,19 +746,26 @@ def resume_runtime(
     system_prompt = None if reload_prompt else meta.system_prompt
     session = SessionStore(meta.path)
     session.append("session_resume", metro_version=__version__)
-    rt = build_runtime(
-        cfg,
-        cwd,
-        frontend=frontend,
-        messages=messages,
-        session=session,
-        system_prompt=system_prompt,
-        provider=provider,
-        on_activity=on_activity,
-        checkpoints=saved,
-        trusted=trusted,
-        meta_check=None if reload_prompt else meta.check,
-    )
+    try:
+        rt = build_runtime(
+            cfg,
+            cwd,
+            frontend=frontend,
+            messages=messages,
+            session=session,
+            system_prompt=system_prompt,
+            provider=provider,
+            on_activity=on_activity,
+            checkpoints=saved,
+            trusted=trusted,
+            meta_check=None if reload_prompt else meta.check,
+        )
+    except BaseException as e:
+        # the store was opened and `session_resume` written above: a build that fails leaves the file shut and
+        # the transcript saying why it ended (2026-12-19, the review's A9) — the exception goes on to the caller
+        session.append("session_end", reason=f"resume failed: {type(e).__name__}")
+        session.close()
+        raise
     # a prompt composed before the memory moved into the project (2026-12-11) names the old place: a write
     # there is refused, and until now only that refusal said where the memory is now
     was = None if system_prompt is None else prompt_memory_dir(system_prompt)

@@ -183,6 +183,7 @@ async def test_init_reads_then_writes_the_file_at_once(tmp_path: Path, monkeypat
             "Grep",
             "Skill",
             "Git",
+            "Fetch",  # a read since 2026-12-19 (N15): the init's reader gets the public web too
         }  # the session's read-only tools, `Git` as a read-only view; no MCP here
         assert {"Bash", "Write", "Update", "Agent", "Question", "Progress", "ExitPlanMode"}.isdisjoint(names)
         assert len(fake.requests) == 3 and asked == []  # written at once: no confirm menu
