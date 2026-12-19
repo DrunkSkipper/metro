@@ -70,6 +70,11 @@ counted first lines alone.
 **N5. Partial revert.** `/rewind` is the whole turn (`repl.py:4189`: `rewind_last()` restores every path the turn
 changed); `/diff` shows it whole; `notes/tools/revert_hunks.py` is a kept script — a second use earned. S–M: a
 picker over the turn's changed paths and hunks (the `/queue` picker's shape), keep or revert each.
+**Built as paths (2026-12-19, the user's choice):** `/rewind <path>…` puts the named paths back alone, the rest
+kept — the guard on them alone, a `rewind` record per path, the pair spent when the tree holds nothing of the
+turn; bare over several, the picker (x one, a all, esc keeps all; a pty scenario). The hunk picker stays unbuilt:
+`git apply` of a filtered patch and a conflict path — a weekend, for a case the path form may already cover;
+re-open it from the record when a day shows a turn whose one file wanted *half* of it back.
 
 **N6. A second write root for a session.** The roots are fixed at build (`app.py:378`); `[tools] write_roots` is
 config alone. A session that must edit two repositories — a wrap pin in one, the meson pin in the other — cannot,
@@ -259,7 +264,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "N2", "status": "built 2026-12-18", "title": "The prompt's date never moves", "tier": "done", "size": "S", "evidence": "107 of 431 turns started on a day other than their session's first", "touches": ["prompts.py", "loop.py"]},
     {"id": "N3", "status": "built 2026-12-18", "title": "Nothing says whether the tree was checked after the last edit", "tier": "done", "size": "S", "evidence": "80 of 159 code-editing turns ended with the last edit unchecked", "touches": ["loop.py", "recap.py", "stats.py", "status.py"]},
     {"id": "N4", "status": "measured 2026-12-18 evening: the refusal built, the whitespace match not (4 of 26)", "title": "Three edit failures with a lever: the near-line miss, the not-read refusal, the stale read", "tier": "experiment", "size": "S-M", "evidence": "462 of 4,880 edits failed; of 172 near-misses the first line is in the file for 106 and a later line differs (43 within reach, a long anchor's tail in the replay); 123 not read first", "touches": ["tools/files.py"]},
-    {"id": "N5", "status": "new 2026-12-18", "title": "Partial revert of a turn", "tier": "smaller", "size": "S-M", "evidence": "/rewind is whole-turn; revert_hunks.py is a kept script", "touches": ["repl.py", "rewind.py", "layout.py"]},
+    {"id": "N5", "status": "built as paths 2026-12-19: /rewind <path>…, a rewind record per path, a picker (pty-proven); the hunk picker not built", "title": "Partial revert of a turn", "tier": "done (paths)", "size": "S", "touches": ["loop.py", "rewind.py", "repl.py", "widgets.py"]},
     {"id": "N6", "status": "new 2026-12-18", "title": "A second write root for a session", "tier": "smaller", "size": "S", "evidence": "roots fixed at build, app.py:378", "touches": ["commands.py", "repl.py", "app.py"], "note": "the user's to change: it shapes the guards"},
     {"id": "N7", "status": "new 2026-12-18", "title": "A turn's timeline: model and tool seconds a step", "tier": "smaller", "size": "S", "evidence": "turn_end has no duration; Step has no time", "touches": ["session.py", "records.py", "cli.py"]},
     {"id": "N8", "status": "new 2026-12-18", "title": "Diagnostics through an LSP", "tier": "after C0", "size": "M", "evidence": "no lsp/clangd in src; the lever is a tree with a long check", "touches": ["tools/", "config.py"]},

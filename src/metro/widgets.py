@@ -189,6 +189,16 @@ def queue_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> An
     return list_menu(rows, lambda n: f"queue · {n} waiting", QUEUE_HINT, "(nothing waiting)", dim)
 
 
+REWIND_HINT = " j/k select · x put back · a all · esc keep all "
+
+
+def rewind_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> AnyContainer:
+    """The rewind picker (`/rewind` over a turn that changed several paths, N5): one row a path the last turn
+    changed, the picked one in reverse video — x puts it back, a every one, esc keeps all."""
+
+    return list_menu(rows, lambda n: f"rewind · {n} path{'s' if n != 1 else ''} of the last turn", REWIND_HINT, "(nothing to rewind)", dim)
+
+
 ANSWER_HINT = " j/k scroll · esc close "
 
 

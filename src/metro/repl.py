@@ -194,6 +194,7 @@ from metro.widgets import (
     effort_slider,
     question_box,
     queue_menu,
+    rewind_menu,
 )
 from metro.worktree import (
     Worktree,
@@ -372,6 +373,18 @@ class Popups:
         self.current, self.index = "queue", index
 
     @property
+    def rewind(self) -> int | None:
+        return self.index if self.current == "rewind" else None
+
+    @rewind.setter
+    def rewind(self, index: int | None) -> None:
+        if index is None:
+            if self.current == "rewind":
+                self.current = None
+            return
+        self.current, self.index = "rewind", index
+
+    @property
     def btw(self) -> bool:
         return self.current == "btw"
 
@@ -536,6 +549,7 @@ class Repl:
         self._schedules_task: asyncio.Task[None] | None = None  # the session's tick over the schedules, one a session
         self._draft = ""  # typed text kept across the Ctrl-O detour
         self.popups = Popups()  # the effort slider, the sub-agents menu and the /btw answer box, one at a time
+        self.rewind_paths: list[str] = []  # the picker's rows: the last turn's paths still to keep or put back (N5)
         self.btw_answer: list[StyleAndTextTuples] = []  # the /btw box's rows (markdown fragments), empty = nothing to show
         self.btw_scroll = 0  # the first of them shown (`j`/`k` while the box is open)
         self.btw_cancelled = False  # Ctrl-C cut the answer: the box's title says `⏹`
@@ -575,7 +589,7 @@ class Repl:
             rule_style=self.theme.pt_style("dim"),
             footer=self._footer,
             label=self._showmode,
-            floats=[self._effort_float(), self._agents_float(), self._btw_float(), self._queue_float()],
+            floats=[self._effort_float(), self._agents_float(), self._btw_float(), self._queue_float(), self._rewind_float()],
             menu=self._completion_menu(),
             agents_bar=self._agents_bar_widget(),
             # the rows the open `/btw` box wants: the block reserves them (a float cannot leave the block)
@@ -660,6 +674,14 @@ class Repl:
     def queue_pick(self, index: int | None) -> None:
         self.popups.queue = index
 
+    @property
+    def rewind_pick(self) -> int | None:
+        return self.popups.rewind
+
+    @rewind_pick.setter
+    def rewind_pick(self, index: int | None) -> None:
+        self.popups.rewind = index
+
     # -- the restart's carry: the names the class and the tests read, over the one object (`metro.restart`) --
 
     @property
@@ -713,6 +735,7 @@ class Repl:
         slider = Condition(lambda: self.effort_pick is not None)  # the effort popup is open
         agents = Condition(lambda: self.agents_pick is not None)  # the sub-agent menu is open
         queue = Condition(lambda: self.queue_pick is not None)  # the queue picker is open
+        rewind = Condition(lambda: self.rewind_pick is not None)  # the rewind picker is open (`/rewind`, N5)
         plain = ~slider & ~agents  # the bindings a modal popup must not let through
         emacs = Condition(lambda: self.pt.app.editing_mode == EditingMode.EMACS)
 
@@ -842,6 +865,32 @@ class Repl:
         @kb.add("c-c", filter=queue)
         def _queue_close(event: Any) -> None:
             self.queue_pick = None
+            self._invalidate()
+
+        # the rewind picker (`/rewind` over a turn that changed several paths): j / k move, x puts the picked
+        # path back, a every path, Enter the picked one and closes, esc keeps all — the queue picker's shape
+        @kb.add("j", filter=rewind)
+        @kb.add("down", filter=rewind)
+        def _rewind_down(event: Any) -> None:
+            self._rewind_move(1)
+
+        @kb.add("k", filter=rewind)
+        @kb.add("up", filter=rewind)
+        def _rewind_up(event: Any) -> None:
+            self._rewind_move(-1)
+
+        @kb.add("x", filter=rewind)
+        def _rewind_one(event: Any) -> None:
+            self._tasks.add(asyncio.ensure_future(self._rewind_put_back(picked=True)))
+
+        @kb.add("a", filter=rewind)
+        def _rewind_all(event: Any) -> None:
+            self._tasks.add(asyncio.ensure_future(self._rewind_put_back(all=True)))
+
+        @kb.add("escape", filter=rewind)
+        @kb.add("c-c", filter=rewind)
+        def _rewind_close(event: Any) -> None:
+            self.rewind_pick = None
             self._invalidate()
 
         @kb.add(Keys.Any, filter=queue)  # modal: nothing reaches the buffer behind the picker
@@ -1429,6 +1478,43 @@ class Repl:
         self.queue_pick = None  # the box goes with the list
         self._invalidate()
         return dropped
+
+    def _rewind_float(self) -> Float:
+        """The rewind picker (`/rewind` over several paths, N5): a menu over the input block, one row a path the
+        last turn changed, the picked one in reverse video — the queue picker's shape."""
+        popup = rewind_menu(self._rewind_menu_rows, self.printer.theme.dim)
+        open_ = Condition(lambda: self.rewind_pick is not None)
+        return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
+
+    def _rewind_menu_rows(self) -> list[StyleAndTextTuples]:
+        inner = shutil.get_terminal_size().columns - 4
+        pick = min(self.rewind_pick or 0, max(0, len(self.rewind_paths) - 1))
+        return [
+            [("reverse" if n == pick else self.printer.theme.fg, cut(f" {n + 1}. {path}", inner).ljust(inner))]
+            for n, path in enumerate(self.rewind_paths)
+        ]
+
+    def _rewind_move(self, delta: int) -> None:
+        if self.rewind_pick is None or not self.rewind_paths:
+            return
+        self.rewind_pick = max(0, min(len(self.rewind_paths) - 1, self.rewind_pick + delta))
+        self._invalidate()
+
+    async def _rewind_put_back(self, *, picked: bool = False, all: bool = False) -> None:
+        """x: the picked path back; a: every path — the turn's whole edit, as the bare `/rewind` would. What is
+        refused (a path changed since the turn) is said and stays in the list; the box closes when none is
+        left, and after `a` or a refusal the report goes where a command's does."""
+        if self.rewind_pick is None or not self.rewind_paths:
+            return
+        paths = list(self.rewind_paths) if all else [self.rewind_paths[min(self.rewind_pick, len(self.rewind_paths) - 1)]]
+        done, text, wrote = await self.rt.loop.rewind_paths(paths)
+        self.rewind_paths = [p for p in self.rewind_paths if p not in wrote]
+        if not self.rewind_paths or not done:
+            self.rewind_pick = None
+            await self._report(text)
+        else:
+            self.rewind_pick = min(self.rewind_pick, len(self.rewind_paths) - 1)
+        self._invalidate()
 
     def _agents_float(self) -> Float:
         """The sub-agent menu as a full-width Float over the input block's bottom rows, like the
@@ -4271,7 +4357,20 @@ class Repl:
         """`/rewind`: the last finished turn's edits put back (`metro.rewind`) — refused, naming the paths, while
         one it would touch changed after that turn (the user's rule, 2026-12-12). The transcript stays: what
         was undone is still in it, and the context goes on from here as it is (a `/retry` or a new prompt
-        follows on the tree as it now was)."""
+        follows on the tree as it now was).
+        With paths (N5, 2026-12-19) those alone go back, the rest of the turn kept; bare, over a turn that
+        changed several paths, a picker: a row a path, x one, a all, esc keeps every one."""
+        named = args.split()
+        if named:
+            _, text, _ = await self.rt.loop.rewind_paths(named)
+            await self._report(text)
+            return False
+        paths, _why = await self.rt.loop.rewind_candidates()
+        if len(paths) > 1:
+            self.rewind_paths = paths
+            self.rewind_pick = 0
+            self._invalidate()
+            return False
         _, text = await self.rt.loop.rewind_last()
         await self._report(text)
         return False

@@ -1208,8 +1208,8 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         # sub-agent menu (both cover the input); the completion list is a row of the block above
         # the input instead
         assert (
-            isinstance(block, FloatContainer) and len(block.floats) == 4
-        )  # the effort slider, the sub-agents menu, the /btw box, the queue picker
+            isinstance(block, FloatContainer) and len(block.floats) == 5
+        )  # the effort slider, the sub-agents menu, the /btw box, the queue picker, the rewind picker (N5)
         assert all(f.bottom == 0 and f.left == 0 and f.right == 0 for f in block.floats)
         inner = block.content
         assert isinstance(inner, ConditionalContainer)  # hidden until the rows below are known

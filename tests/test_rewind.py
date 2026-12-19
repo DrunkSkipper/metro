@@ -17,8 +17,9 @@ import pytest
 from conftest import Call, FakeMCP, FakeProvider, FakeTool, Say, ScriptedRepl, collect, make_loop
 
 from metro import rewind
-from metro.app import build_runtime
+from metro.app import Runtime, build_runtime
 from metro.config import Config
+from metro.session import read_records
 from metro.types import HookNotice, Role
 
 
@@ -314,3 +315,71 @@ def test_git_dir_is_asked_once_per_cwd_and_a_tree_made_later_is_found(tmp_path: 
     repo(bare, "a=1")
     assert rewind.git_dir(bare) == (bare / ".git").resolve() and len(rev_parses()) == 3
     assert rewind.git_dir(bare) == (bare / ".git").resolve() and len(rev_parses()) == 3  # kept: no third subprocess
+
+
+# -- a partial rewind: the named paths of the last turn, the rest kept (N5, 2026-12-19)
+
+
+async def _turn_that_edits(tmp_path: Path, files: dict[str, str]) -> Runtime:
+    """A real turn over `files` (path → what the turn writes): the pair is taken by the loop itself, the record's
+    `turn` a real one. The edit tool is a static allow, as the snapshot test above."""
+    cfg = Config()
+    cfg.no_hooks = True
+    cfg.no_mcp = True
+    cfg.permissions = {**cfg.permissions, "allow_tools": ["edit"]}
+
+    async def edit_it() -> None:
+        for path, text in files.items():
+            (tmp_path / path).write_text(text)
+
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Call("edit", {"text": "a"}), Say("edited")]))
+    rt.loop.tools.add(FakeTool("edit", on_run=edit_it))
+    await collect(rt.loop, "edit it")
+    return rt
+
+
+async def test_named_paths_go_back_alone_and_the_pair_stays_while_paths_remain(tmp_path: Path) -> None:
+    """`/rewind a.txt`: that path back to the turn's start, the turn's other edits kept; the pair is spent only
+    when the last path of the turn is back, so the bare form still has the rest. Each path is a record."""
+    repo(tmp_path, "a=1", "b=1")
+    loop = (await _turn_that_edits(tmp_path, {"a": "the turn\n", "b": "the turn\n", "new": "the turn's new file\n"})).loop
+    pair = loop.rewind
+    done, text, wrote = await loop.rewind_paths(["a", "nope"])
+    assert done and wrote == ["a"] and (tmp_path / "a").read_text() == "1\n" and (tmp_path / "b").read_text() == "the turn\n"
+    assert "rewound 1 path: a · the last turn did not change: nope" == text and loop.rewind is pair  # the rest is still offered
+    rec = [r for r in read_records(loop.session.path) if r["type"] == "rewind"]
+    assert [(r["path"], r["turn"]) for r in rec] == [("a", 1)]  # additive, its path and turn named
+    done, text, wrote = await loop.rewind_paths(["b", "new"])
+    assert done and sorted(wrote) == ["b", "new"] and (tmp_path / "b").read_text() == "1\n" and not (tmp_path / "new").exists()
+    assert loop.rewind is None  # every path of the turn is back: spent
+
+
+async def test_a_partial_rewind_is_refused_on_its_path_alone_and_names_it(tmp_path: Path) -> None:
+    """The clash guard on the named paths only: the user's later edit of another path of the turn does not block
+    the one asked for; the named one's own does, by name, and nothing is written."""
+    repo(tmp_path, "a=1", "b=1")
+    rt = await _turn_that_edits(tmp_path, {"a": "the turn\n", "b": "the turn\n"})
+    loop = rt.loop
+    edit(tmp_path / "b", "the user")
+    done, text, wrote = await loop.rewind_paths(["a"])
+    assert done and wrote == ["a"] and (tmp_path / "b").read_text() == "the user\n"  # the other path's clash is not this one's
+    edit(tmp_path / "a", "the turn again, then the user")
+    done, text, wrote = await loop.rewind_paths(["a"])
+    assert not done and text.startswith("cannot rewind: changed since that turn ended — a") and wrote == []
+    assert (tmp_path / "a").read_text() == "the turn again, then the user\n"  # refused: nothing written
+
+
+async def test_the_command_forks_one_path_at_once_and_several_to_the_picker(tmp_path: Path) -> None:
+    """`/rewind` bare: one changed path is put back at once, as ever; several open the picker over them, the
+    first picked. `x` puts the picked path back and its row goes; `a` the rest, and the box closes with the list."""
+    repo(tmp_path, "a=1", "b=1")
+    rt = await _turn_that_edits(tmp_path, {"a": "the turn\n", "b": "the turn\n"})
+    loop = rt.loop
+    out = io.StringIO()
+    repl = ScriptedRepl(rt.cfg, tmp_path, script=[], runtime=rt, out=out, history=None)
+    await repl._cmd_rewind("")
+    assert repl.rewind_pick == 0 and repl.rewind_paths == ["a", "b"] and (tmp_path / "a").read_text() == "the turn\n"
+    await repl._rewind_put_back(picked=True)
+    assert repl.rewind_pick == 0 and repl.rewind_paths == ["b"] and (tmp_path / "a").read_text() == "1\n"  # the row gone, the box stays
+    await repl._rewind_put_back(all=True)
+    assert repl.rewind_pick is None and (tmp_path / "b").read_text() == "1\n" and loop.rewind is None

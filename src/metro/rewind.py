@@ -42,10 +42,12 @@ def own_excludes(root: Path) -> list[str]:
 
 @dataclass(slots=True)
 class Snapshots:
-    """The two trees of a turn: the worktree at its start and at its end. `end` is None while the turn runs."""
+    """The two trees of a turn: the worktree at its start and at its end. `end` is None while the turn runs;
+    `turn` is the turn's own number (a `rewind` record names it, N5) — 0 for a pair made before the field."""
 
     start: str
     end: str | None = None
+    turn: int = 0
 
 
 def _git(root: Path, *args: str, index: Path | None = None) -> str:
@@ -118,12 +120,15 @@ def conflict(root: Path, start: str, end: str, now: str) -> set[str]:
     return between(root, start, end) & between(root, end, now)
 
 
-def restore(root: Path, gitdir: Path, start: str, end: str) -> list[str]:
+def restore(root: Path, gitdir: Path, start: str, end: str, only: set[str] | None = None) -> list[str]:
     """The turn's paths back to `start` — and no others: the files the turn touched, written through a temporary
     index (`checkout-index -- <paths>`, the user's index untouched), a path the start tree does not hold removed.
+    `only`: the named paths of the turn alone (a partial rewind, N5) — one the turn did not touch is not written.
     Returns the paths it touched. Whole-tree would be simpler and wrong: `checkout-index -a` writes every file of
     the start tree, overwriting the user's later edits of files the turn never went near (the first test caught it)."""
     paths = sorted(between(root, start, end))
+    if only is not None:
+        paths = [p for p in paths if p in only]
     if not paths:
         return []
     index = gitdir / "metro-rewind-restore.index"

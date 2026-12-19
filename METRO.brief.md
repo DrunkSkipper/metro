@@ -135,7 +135,9 @@ none between prompts inside it. A block removed from a message already sent brea
 **Sessions** are append-only JSONL under `$METRO_DIR/sessions/` — the audit log. **Records are
 additive: a new `type` is fine, an existing record's shape never changes.** `replay()` rebuilds the
 message list. **`/rewind` puts the last turn's file edits back**, touching only the paths the turn
-changed, refusing while the user changed one of those since; the transcript is not rewound.
+changed, refusing while the user changed one of those since; the transcript is not rewound. With paths,
+those alone go back (a `rewind` record each; the pair spent when the tree holds nothing of the turn); bare
+over several, a picker — x one, a all, esc keeps all.
 `find_session` takes an id by the random half of it. A session's file is created by its first record
 (`SessionStore.create` keeps the header in memory; a staged `tool_weight` rides with it): one that ran
 no turn and saved no context is never saved. A result block's `summary`, `diff`, `duration_ms`,

@@ -131,6 +131,11 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         ]
     if mode == "inject":
         script = [c.Call("Bash", {"command": "sleep 4"}), c.Say("first with the addition")]
+    if mode == "rewind":  # a turn that edits two files of a git tree: `/rewind` opens the picker over them
+        script = [
+            c.Call("Bash", {"command": "printf 'the turn\\n' > a.txt && printf 'the turn too\\n' > b.txt"}),
+            c.Say("edited both"),
+        ]
     if mode == "wide":
         # an answer with a bullet longer than the terminal is wide: the terminal wraps it, and
         # every row of it must keep the ground and the rows under it must start where they should
@@ -247,6 +252,12 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         collapse_tools=mode == "collapse",  # the fold of a finished turn's rows: its own scenario alone
     )
     work = Path(cwd)
+    if mode == "rewind":  # a git tree with two tracked files: the pair is taken, `/rewind` has what to put back
+        subprocess.run(["git", "init", "-q"], cwd=work, check=True)
+        for name in ("a.txt", "b.txt"):
+            (work / name).write_text("before\n")
+        subprocess.run(["git", "add", "."], cwd=work, check=True)
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "init"], cwd=work, check=True)
     if mode in ("resume", "resume-answers"):
         # `metro --resume`'s path: the transcript-mode run's session (the same METRO_DIR), loaded into
         # a fresh screen; the model is never asked — the script says so (`resume-answers`: the successor
@@ -1548,6 +1559,34 @@ def run_inject(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> d
         t.type("and the tests too")
         t.wait("joined", "joins the running turn", timeout=timeout, settle=0.1)  # the turn ticker redraws every 0.25s
         t.wait("done", "first with the addition", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_rewind_picker(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """The rewind picker over the real prompt (N5, 2026-12-19): a turn edits `a.txt` and `b.txt` of a git tree
+    (`edited`); `/rewind` opens the picker — a row a path, the first in reverse video (`open`); x puts `a.txt`
+    back and its row goes, the box stays over `b.txt` (`one`); esc keeps the rest, the box goes (`kept`) —
+    `b.txt` still holds the turn's edit."""
+    t = _Pty(width, height, mode="rewind")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("edited", "edited both", timeout=timeout, settle=0.1)
+        t.type("/rewind")
+        t.wait("open", "rewind · 2 paths", timeout=timeout, settle=0.1)
+        t.raw("x")  # the picked path back: its row goes, the box stays over the other
+        t.wait("one", "rewind · 1 path", timeout=timeout, settle=0.1)
+        t.key(b"\x1b")  # esc: the rest kept, the box goes
+        t.gone("kept", "rewind ·", timeout=timeout, settle=0.1)
+        a, b = (t.tmp / "work" / n for n in ("a.txt", "b.txt"))
+        assert a.read_text() == "before\n" and b.read_text() == "the turn too\n", (a.read_text(), b.read_text())
         t.type("/exit")
         code = t.close()
         if code != 0:

@@ -834,7 +834,7 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
         if gitdir is None:
             return
         try:
-            self.rewind = Snapshots(start, await rewind.take_async(self.ctx.root, gitdir, "end"))
+            self.rewind = Snapshots(start, await rewind.take_async(self.ctx.root, gitdir, "end"), turn=self.turn)
         except (RuntimeError, OSError):
             self.rewind = None  # nothing to offer this turn: said by the command when asked (`nothing to rewind`)
 
@@ -870,6 +870,53 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
             f"rewound the last turn: {len(wrote)} path{'s' if len(wrote) != 1 else ''} put back (the transcript keeps what was undone)",
         )
 
+    async def rewind_paths(self, paths: Sequence[str]) -> tuple[bool, str, list[str]]:
+        """`/rewind <path>…` (N5, 2026-12-19): the named paths of the last finished turn put back, the rest kept —
+        `rewind_last`'s rule on them alone (a path changed since the turn ended is refused by name). The pair
+        stays while paths of the turn remain, so the whole-turn form still has them; each path is a `rewind`
+        record. Returns (done, what to say, the paths written)."""
+        pair = self.rewind
+        if pair is None or pair.end is None:
+            return False, (self._rewind_why or "nothing to rewind: no finished turn with a snapshot"), []
+        gitdir = rewind.git_dir(self.ctx.root)
+        if gitdir is None:
+            return False, "cannot rewind: no longer in a git tree", []
+        turn_paths = await asyncio.to_thread(rewind.between, self.ctx.root, pair.start, pair.end)
+        wanted = [p for p in paths if p in turn_paths]
+        unknown = [p for p in paths if p not in turn_paths]
+        if not wanted:
+            return False, "nothing to rewind: the last turn did not change " + ", ".join(unknown[:8]), []
+        try:
+            now = await rewind.take_async(self.ctx.root, gitdir, "now")
+            clash = await asyncio.to_thread(rewind.conflict, self.ctx.root, pair.start, pair.end, now)
+            hit = clash & set(wanted)
+            if hit:
+                return (
+                    False,
+                    (
+                        "cannot rewind: changed since that turn ended — "
+                        + ", ".join(sorted(hit)[:8])
+                        + (f", and {len(hit) - 8} more" if len(hit) > 8 else "")
+                        + ". Put them back, or commit them and rewind by hand"
+                    ),
+                    [],
+                )
+            wrote = await asyncio.to_thread(rewind.restore, self.ctx.root, gitdir, pair.start, pair.end, set(wanted))
+            after = await rewind.take_async(self.ctx.root, gitdir, "after")  # the tree as the restore left it
+        except (RuntimeError, OSError) as e:
+            return False, f"rewind failed: {e}", []
+        finally:
+            rewind.clean(gitdir)
+        for path in wrote:
+            self.session.append("rewind", path=path, turn=pair.turn)
+        # spent when the tree holds nothing of the turn. The tree says it, not this call's list: a path an earlier
+        # call put back is not "left", or the picker would offer it again (2026-12-19, the test caught that)
+        left = set(turn_paths) & await asyncio.to_thread(rewind.between, self.ctx.root, pair.start, after)
+        if not left:
+            self.rewind = None  # every path of the turn is back: the pair is spent
+        note = f" · the last turn did not change: {', '.join(unknown[:4])}" if unknown else ""
+        return True, f"rewound {len(wrote)} path{'s' if len(wrote) != 1 else ''}: {', '.join(wrote[:8])}{note}", wrote
+
     async def diff_last(self) -> tuple[str, list[str]]:
         """`/diff`: the last finished turn's patch (`rewind.patch` of its pair) and the paths it names. The pair
         is not spent: a diff reads. Empty paths — a turn that changed no file — are an empty patch."""
@@ -879,6 +926,14 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
         paths = sorted(await asyncio.to_thread(rewind.between, self.ctx.root, pair.start, pair.end))
         text, _ = await asyncio.to_thread(rewind.patch, self.ctx.root, pair.start, pair.end)
         return text, paths
+
+    async def rewind_candidates(self) -> tuple[list[str], str]:
+        """The last finished turn's paths, for the picker (`/rewind` bare over several, N5): the pair not spent,
+        nothing read from the worktree. Empty with the reason when there is nothing to rewind."""
+        pair = self.rewind
+        if pair is None or pair.end is None:
+            return [], self._rewind_why or "nothing to rewind: no finished turn with a snapshot"
+        return sorted(await asyncio.to_thread(rewind.between, self.ctx.root, pair.start, pair.end)), ""
 
     def live_facts(self) -> list[str]:
         """What the harness knows of this moment, for a question asked beside the turn (`/status`): whether a

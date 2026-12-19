@@ -328,7 +328,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the turn changed** and **refuses, naming them, while the user changed one of those since**
   (every question is two trees against a third — a tree against the index reads an untracked
   file as deleted). The transcript is not rewound. Outside a git tree: silent
-  until asked. **`/diff` reads that pair** (`rewind.patch`, not spent): the terminal to `SHOW_MAX` chars, then a
+  until asked. **A partial rewind** (`/rewind <path>…`, N5 2026-12-19): the named paths alone, the rest of the
+  turn kept — the same guard on them alone, a `rewind` record per path (its turn named), the pair spent when
+  the *tree* holds nothing of the turn (never by a call's own list: an earlier call's path is not "left");
+  bare over several paths, a picker (a row a path, x one, a all, esc keeps all — the queue picker's shape). **`/diff` reads that pair** (`rewind.patch`, not spent): the terminal to `SHOW_MAX` chars, then a
   file under `.metro/scratch`; **the chat one document** (`send_file`, the one multipart request), never text —
   a diff in parts lands mid-hunk; a daemon without it gets the head as text.
   A new session's file is created by its first record (`SessionStore.create` keeps the

@@ -1040,3 +1040,26 @@ def test_queue_opens_a_picker_and_enter_puts_the_item_on_the_line() -> None:
     assert not any(r[:1] and r[:1] in "╭│╰" for r in dropped.splitlines()) and "1 queued" not in dropped
     done = "\n".join(rows(shots["done"]))
     assert "first with the addition" in done and "\n> /usage" not in done  # the turn answered; the dropped command was never dispatched
+
+
+def test_rewind_opens_a_picker_x_puts_one_path_back_and_esc_keeps_the_rest() -> None:
+    """The real key path (N5, 2026-12-19): `/rewind` over a turn that changed two paths opens the picker — a row
+    a path, the first in reverse video; x puts the picked path back and its row goes, the box stays over the
+    other; esc keeps the rest and the box goes. The files say it: `a.txt` back to `before`, `b.txt` the turn's."""
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    shots = pty_harness.run_rewind_picker(80, 16)
+    opened = rows(shots["open"])
+    frame = [i for i, r in enumerate(opened) if r[:1] and r[:1] in "╭│╰"]
+    assert len(frame) == 4 and opened[frame[0]].startswith("╭─ rewind · 2 paths of the last turn")  # two rows
+    assert "1. a.txt" in opened[frame[1]] and "2. b.txt" in opened[frame[2]] and "x put back" in opened[frame[3]]
+    body = shots["open"].buffer[frame[1]]
+    assert {c.reverse for i, c in body.items() if 2 <= i <= 9} == {True}  # the picked row in reverse video
+    one = rows(shots["one"])
+    frame1 = [i for i, r in enumerate(one) if r[:1] and r[:1] in "╭│╰"]
+    assert len(frame1) == 3 and one[frame1[0]].startswith("╭─ rewind · 1 path of the last turn")
+    assert "b.txt" in one[frame1[1]] and "a.txt" not in "\n".join(one[i] for i in frame1)  # its row gone, the other's kept
+    kept = "\n".join(rows(shots["kept"]))
+    assert not any(r[:1] and r[:1] in "╭│╰" for r in kept.splitlines())  # the box is gone
