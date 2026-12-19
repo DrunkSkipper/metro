@@ -292,3 +292,25 @@ async def test_to_the_chat_the_patch_is_one_document(tmp_path: Path) -> None:
             assert "the diff sent as" in out.getvalue() and "+2" in out.getvalue()  # said here; the terminal has it too
         elif note:
             assert "1 file: a" in texts[0]["text"] and note in out.getvalue()  # the head as text, the miss said
+
+
+def test_git_dir_is_asked_once_per_cwd_and_a_tree_made_later_is_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`git_dir` is a subprocess at every turn's start and end; a directory's git dir never moves under it, so
+    it is kept for the process once found (2026-12-19). None is not kept: a tree made later is found."""
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
+    calls: list[list[str]] = []
+    real = rewind.subprocess.run
+
+    def counting(argv, **kw):
+        calls.append(argv)
+        return real(argv, **kw)
+
+    monkeypatch.setattr(rewind.subprocess, "run", counting)
+    monkeypatch.chdir(tmp_path)
+    bare = tmp_path / "bare"
+    bare.mkdir()
+    rev_parses = lambda: [c for c in calls if c[1:2] == ["rev-parse"]]  # noqa: E731 — `repo()` runs git too
+    assert rewind.git_dir(bare) is None and rewind.git_dir(bare) is None and len(rev_parses()) == 2  # asked again
+    repo(bare, "a=1")
+    assert rewind.git_dir(bare) == (bare / ".git").resolve() and len(rev_parses()) == 3
+    assert rewind.git_dir(bare) == (bare / ".git").resolve() and len(rev_parses()) == 3  # kept: no third subprocess

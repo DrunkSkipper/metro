@@ -556,3 +556,83 @@ async def test_a_staged_record_rides_with_the_first_one_written(tmp_path: Path) 
     await idle.session_start()
     await idle.aclose("exit")
     assert not idle.session.path.exists()  # the end of a session that never started keeps nothing, staged or not
+
+
+# -- the one way a runtime ends: each close runs whatever the one before did (2026-12-19, the review's A1/A2/A9)
+
+
+class _Closing(FakeProvider):
+    """A provider that counts its closes."""
+
+    def __init__(self, script: list) -> None:
+        super().__init__(script)
+        self.closes = 0
+
+    async def close(self) -> None:
+        self.closes += 1
+
+
+class _RaisingHooks:
+    """A hooks table whose SessionEnd raises: the user's command, a timeout, a bad exit."""
+
+    async def run(self, event: str, data: dict) -> object:
+        raise RuntimeError("SessionEnd hook: boom")
+
+    async def close(self) -> None:
+        return None
+
+
+async def test_a_raising_session_end_hook_does_not_stop_the_other_closes(tmp_path: Path) -> None:
+    """`aclose` runs each stage whatever the one before did: the record written, the hook's failure a row in
+    `last_task_rows` (the front-ends say them), the provider closed, the file shut — and a second call is a
+    no-op, as ever."""
+    provider = _Closing([])
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("one")]))
+    rt.provider = provider
+    rt.hooks = _RaisingHooks()
+    await collect(rt.loop, "one")  # a session that ran a turn is on disk; its end is read back below
+    await rt.aclose("exit")
+    assert [r["type"] for r in read_records(rt.session.path)][-1] == "session_end"  # the transcript says it ended
+    assert any("session_end hooks did not close: RuntimeError" in row for row in rt.last_task_rows)
+    assert provider.closes == 1
+    await rt.aclose("exit")
+    assert provider.closes == 1  # once
+
+
+async def test_the_shadow_classifier_s_provider_is_the_runtime_s_to_close(tmp_path: Path) -> None:
+    """A runtime with a shadow classifier owns two providers; `aclose` closes both (2026-12-19: the shadow's
+    client, eager, stayed open per runtime — one socket a `/clear`)."""
+    from metro import app as app_module
+
+    shadow = _Closing([])
+    real = app_module.attach_shadow
+
+    def fake_attach(cfg, permissions, session, *, loop=None, notes):  # `permissions.auto` is set before this runs
+        permissions.auto.attach_shadow(shadow, "local")
+        return shadow
+
+    provider = _Closing([])
+    app_module.attach_shadow = fake_attach
+    try:
+        rt = build_runtime(Config(), tmp_path, provider=provider)
+    finally:
+        app_module.attach_shadow = real
+    assert rt.shadow is shadow
+    await rt.aclose("exit")
+    assert provider.closes == 1 and shadow.closes == 1
+
+
+async def test_a_resume_whose_build_fails_shuts_the_file_and_says_why(tmp_path: Path) -> None:
+    """`resume_runtime` opens the store and writes `session_resume` before the build: a build that raises
+    leaves the file closed and the transcript ending in `session_end` with the cause (the review's A9)."""
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Say("one")]))
+    await collect(rt.loop, "one")
+    await rt.aclose("exit")
+    meta = find_session("latest", cwd=tmp_path)
+    with pytest.raises(ValueError, match="the build"):
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr("metro.app.build_runtime", lambda *a, **k: (_ for _ in ()).throw(ValueError("the build failed")))
+            resume_runtime(Config(), meta)
+    kinds = [r["type"] for r in read_records(meta.path)]
+    assert kinds[-2:] == ["session_resume", "session_end"]
+    assert "resume failed: ValueError" in [r for r in read_records(meta.path) if r["type"] == "session_end"][-1]["reason"]

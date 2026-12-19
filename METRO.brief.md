@@ -69,7 +69,8 @@ decision's.
 **Wiring** (`app.py`): config → provider → skills → instructions → *frozen* system prompt → tools →
 `PermissionPolicy` (+ `AutoModeClassifier` as `.auto`) → `MCPManager` → `Compactor` → `AgentLoop` →
 `Runtime`. Every way a runtime ends is `Runtime.aclose(reason=…)` — never a by-hand record, never
-twice. A resume comes back on a *repaired* transcript (`session.repair_pairing`: an unanswered tail, a
+twice; each close runs whatever the one before did (a raising hook is a row, not the end of the others),
+and the shadow classifier's provider is the runtime's to close too. A resume comes back on a *repaired* transcript (`session.repair_pairing`: an unanswered tail, a
 pairing broken mid-list) and seeds the read-before-write guard from it (`tools.files.seed_read_files`).
 A project's executable config (`.mcp.json`, hooks) loads only where `config.cwd_trusted` is
 true. A frontend resolves permission asks its own way — and only resolves them: an ask that reaches
@@ -140,7 +141,9 @@ no turn and saved no context is never saved. A result block's `summary`, `diff`,
 
 **Compaction** (`compact.py`) is client-side: trigger at `context_limit × compact_at`, split at the
 k-th-from-last real user turn so a pair is never cut; the summary is the fast model's, the first user
-message after. The soft ceiling (`compact_turn_end`) compacts after a turn that ends above the floor —
+message after. **The running turn's start is `loop.turn_first`**, moved by the cut — a front-end never
+holds an index of its own (a compaction at a turn's first step took three turns' recaps, 2026-12-19).
+The soft ceiling (`compact_turn_end`) compacts after a turn that ends above the floor —
 never after a cancelled or failed turn. `CompactionProgress` carries the summary's chars against
 `expected_summary_chars` — a power law measured on the real compactions, never a fixed ratio.
 

@@ -56,13 +56,25 @@ def _git(root: Path, *args: str, index: Path | None = None) -> str:
     return proc.stdout
 
 
+_GIT_DIRS: dict[Path, Path] = {}  # `cwd` → its git dir, kept for the process once found (2026-12-19, the review's A6:
+# a `rev-parse` subprocess at every turn's start and end, 2.4 ms warm on the loop's thread — the tree never moves under a cwd;
+# None is not kept, so a tree made later in the session is found)
+
+
 def git_dir(cwd: Path) -> Path | None:
     """The repository's `.git` directory from `cwd` (a worktree's own), None outside one."""
+    try:
+        return _GIT_DIRS[cwd]
+    except KeyError:
+        pass
     try:
         proc = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], cwd=cwd, capture_output=True, text=True, check=False, timeout=10)
     except (OSError, subprocess.TimeoutExpired):
         return None
-    return Path(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else None
+    found = Path(proc.stdout.strip()) if proc.returncode == 0 and proc.stdout.strip() else None
+    if found is not None:
+        _GIT_DIRS[cwd] = found
+    return found
 
 
 def take(root: Path, gitdir: Path, name: str) -> str:

@@ -5339,6 +5339,37 @@ async def test_an_auto_compaction_moves_the_kept_rows_the_same_way(tmp_path: Pat
     assert repl._shell_at == {1}
 
 
+async def test_a_turn_that_compacted_mid_flight_keeps_its_recap_and_its_rows(tmp_path: Path) -> None:
+    """The turn's slice is `loop.turn_first`, moved by the compaction with the messages (2026-12-19, the
+    architecture review's A3). A front-end's own index went stale at the cut: a compaction at a turn's
+    *first* step (where they fire — the context is over the cliff when the turn starts) removes more
+    messages than the turn holds, `messages[first:]` came back empty, and that turn got neither its recap
+    nor its ⚠ row. Here the third, fourth and fifth turns compact at their first step."""
+    cfg = replace(Config(), no_hooks=True, scroll="metro", permission_mode="yolo", compact_at=0.0)
+    fake = FakeProvider([Say(f"answer {n}") for n in range(1, 6)])
+    fake.complete_line = "did the thing"  # the recap's line: `complete()` answers it outside the script
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    repl = ScriptedRepl(
+        cfg,
+        tmp_path,
+        script=["one", "two", "three", "four", "five", "/exit"],
+        scroll="metro",
+        runtime=rt,
+        out=io.StringIO(),
+        history=None,
+    )
+    await repl.run()
+    loop = rt.loop
+    assert (
+        loop.messages[0].text.startswith("<summary>")
+        and len([r for r in read_records(rt.session.path) if r["type"] == "compaction"])
+        == 3  # the third turn on: three real turns already exceed keep_turns
+    )
+    assert [m.text for m in loop.messages[loop.turn_first :]] == ["five", "answer 5"]  # the last turn's own messages, after its cut
+    recaps = [r for r in read_records(rt.session.path) if r["type"] == "recap"]
+    assert [r["recap"] for r in recaps] == ["did the thing"] * 5  # every turn got its line, the two compacted ones too
+
+
 # -- the Question tool in the chat: the REPL's inbox ----------------------------------------------------------------
 
 

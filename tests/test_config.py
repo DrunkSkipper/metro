@@ -98,6 +98,24 @@ def test_unknown_provider_and_keys(tmp_path: Path) -> None:
     assert apply_toml(Config(), {"shell": "/bin/sh"}).shell == "/bin/sh"
 
 
+def test_an_unknown_top_level_key_is_refused_naming_its_table() -> None:
+    """The top level had no check (2026-12-19, the review's A5): a provider's key written there — `fast_model`,
+    `context_limit` — was dropped without a word. The scalar keys are `Config`'s own fields, derived: a field
+    added to the dataclass is a key at once."""
+    from dataclasses import fields
+
+    from metro.config import SCALARS, TABLE_FIELDS, TOP_LEVEL_TABLES
+
+    with pytest.raises(ConfigError, match=r"unknown top-level key\(s\): fast_model — `fast_model` is \[providers.<name>\]"):
+        apply_toml(Config(), {"fast_model": "glm-flash"})
+    with pytest.raises(ConfigError, match=r"unknown top-level key\(s\): compac_at"):
+        apply_toml(Config(), {"compac_at": 0.5})
+    with pytest.raises(ConfigError, match=r"`theme` is \[ui\] theme"):
+        apply_toml(Config(), {"theme": "terminal"})
+    assert SCALARS == frozenset(f.name for f in fields(Config)) - TABLE_FIELDS - TOP_LEVEL_TABLES
+    assert not SCALARS & {"providers", "prices", "artifactory"} and "compact_at" in SCALARS  # `[artifactory]` stays a table
+
+
 def test_config_files_layer_over_the_users_own(tmp_path: Path) -> None:
     """`--config FILE` adds a layer; it never replaces the user's file (`~/.metro/config.toml`, with
     metro's home), and only the explicit one must exist."""

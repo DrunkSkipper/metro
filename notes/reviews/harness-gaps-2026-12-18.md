@@ -123,7 +123,27 @@ ranges refused; declared secrets redacted as every result is. It runs where `Bas
 `--network none`: a host call, the daemon's relay, or a networked sandbox — a design choice to take first).
 Then the classifier's prompt names it (a fetch is a read), and the endpoint's own tools can be switched off per
 provider. S–M. Evidence: no `Fetch` in `tools/`, no URL tool in the registry; `web_fetch` is the endpoint's
-alone (`config.py:222`).
+alone (`config.py:222`). **Built the same night** ("go", 03:00): `tools/fetch.py` + `tools/html.py`, on the host as a
+read (`is_read_only`: never the classifier's, allowed in plan and read-only modes), 13 tests over a mock transport.
+
+**N16. Permission allow rules that are regexes — `allow_bash_re`** (the user, 2026-12-19 03:10: "add to new features -
+permits that allow regexes - like clab/ssh calls"). An allow rule for a shell command is a prefix today (`allow_bash`,
+`permissions.allow_bash`; `_prefix_match`, `permissions.py:174`): `ssh sbx` allows every `ssh sbx …` and nothing can say
+"any `sbx` call whose inner command is a read", "a `clab deploy|inspect` of any lab, never a `destroy`", or "an
+`rsync` into `sbx:vfedyaev/<anything>`" — so those calls go to the classifier every time (2 s a verdict, its asks
+the user's). Design: a third list beside `allow_bash`/`deny_bash`, `allow_bash_re: ["^ssh ([-\\w]+ )?sbx (grep|cat|ls|rg) .*",
+"^clab (deploy|inspect) .*", "^rsync .* sbx:vfedyaev/"]` — `re.fullmatch` **per shell segment**, as the prefix is judged
+per segment (every segment still needs a rule of either kind), after the deny rules (a deny prefix on any segment
+wins) and **only on a `simple` command** (`complexities`: no substitution, backticks, redirection, background job or
+newline — the prefix rule's own guard): a regex may be broader in what it matches, never in what it is matched
+against. A user's declaration in config.toml, never a session grant (`a` keeps granting prefixes); an invalid
+regex is a `ConfigError` at load naming the rule; `/permissions` lists the compiled rules beside the prefixes. The
+symmetric `deny_bash_re` in the same change. Why not the classifier's prompt: the user's rule of 2026-12-18 ("classify
+the inner ssh command, ssh itself neutral") is what it already does — a static rule is for the calls the user
+*knows* are reads, so they cost nothing and never ask. S. Evidence: `_decide_bash`, `permissions.py:455-482` —
+`by_rule` a prefix per segment, `simple` gating the auto-allow, `session_allow_bash` the `a` grants.
+Tests: a regex passes a simple command and asks a compound one; a deny prefix wins over a matching regex;
+an invalid regex is refused at load; `a` grants a prefix, never a regex.
 
 **Not gaps — closed tonight by the numbers.** H11 (permission rules in a project): 478 asks, 0 denied, the last on
 12-12 — auto mode and the sandbox answered it. A smaller context for speed: the median step is 6–7 s from under
@@ -240,7 +260,8 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "N12", "status": "the user's, 2026-12-18 20:38", "title": "Search in the viewer highlights and colours its matches", "tier": "smaller", "size": "S-M", "touches": ["viewer.py", "layout.py"]},
     {"id": "N13", "status": "built 2026-12-18 21:00", "title": "A tool call's result a few shades darker than the model's text", "tier": "smaller", "size": "S", "touches": ["theme.py", "render.py", "transcript.py"]},
     {"id": "N14", "status": "built 2026-12-18 21:45", "title": "A command queued under a turn said nothing: a dim row at Enter", "tier": "smaller", "size": "S", "touches": ["repl.py"]},
-    {"id": "N15", "status": "the user's, 2026-12-19 02:20", "title": "A home-brewed web fetch: a Fetch tool of metro's own, HTML to markdown, bounded", "tier": "next", "size": "S-M", "touches": ["tools/fetch.py", "tools/__init__.py", "auto_mode.py", "config.py"]},
+    {"id": "N15", "status": "built 2026-12-19: tools/fetch.py + tools/html.py, a read on the host, 13 tests", "title": "A home-brewed web fetch: a Fetch tool of metro's own, HTML to markdown, bounded", "tier": "done", "size": "S", "touches": ["tools/fetch.py", "tools/html.py", "app.py"]},
+    {"id": "N16", "status": "the user's, 2026-12-19 03:10", "title": "Permission allow rules that are regexes: allow_bash_re, per segment, simple commands only", "tier": "next", "size": "S", "touches": ["permissions.py", "config.py", "repl.py"]},
     {"id": "H3", "status": "stands, smaller", "title": "The prompt line: @file, a pasted block, path completion, a picture in, #", "tier": "smaller", "size": "S each", "touches": ["completion.py", "layout.py", "repl.py"]},
     {"id": "H4", "status": "stands, half built", "title": "Telegram out and in: a picture out, a document in, a voice note in", "tier": "smaller", "size": "S-M", "touches": ["telegram_api.py", "docker/telegram/server.py"]},
     {"id": "H5", "status": "built 2026-12-18: OpenAIProvider, ProviderConfig.wire, the recorded ollama frames", "title": "A second provider adapter (OpenAI-compatible)", "tier": "done", "size": "M", "touches": ["provider/"]},

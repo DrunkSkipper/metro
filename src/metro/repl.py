@@ -3249,7 +3249,6 @@ class Repl:
         self.last_prompt = text
         images, self._turn_images = self._turn_images, []  # taken once: a retried prompt does not resend its picture
         loop = self.rt.loop
-        first = len(loop.messages)  # the turn's messages: from here to its end, the recap's range
         self._turn_sources = source_fingerprint(self._sources_dir)  # the turn's start: what its end is compared against
         self.turn_cancelled = False
         to_chat, mirror_note = self._reply_goes_to_chat()  # the prompt came from the chat, or the mirror is on (`/tg`)
@@ -3277,7 +3276,7 @@ class Repl:
                     self.exit_code = facts.exit_code
                     self.turn_cancelled = True
                     self.sound_pending = None  # a cancelled turn is the user's own doing: no cue
-                    if self.printer.silent and not any(m.role is Role.ASSISTANT for m in loop.messages[first:]):
+                    if self.printer.silent and not any(m.role is Role.ASSISTANT for m in loop.messages[loop.turn_first :]):
                         # cut before a message landed — only thought, or nothing: the list closes no turn, so the
                         # window would show the prompt alone (the user, 2026-12-06). The line is kept for it, as
                         # the printed REPL prints it.
@@ -3314,7 +3313,7 @@ class Repl:
             cue = self.sound_pending
             self.sound_pending = None
             self._cue(cue)  # at the turn's end: a turn's end or an error, never a cancel
-            recap = await self._recap(loop, text, first)  # the fast model's line: kept on the answer, drawn under the usage
+            recap = await self._recap(loop, text)  # the fast model's line: kept on the answer, drawn under the usage
             if (
                 not self.metro_scroll and loop.turn
             ):  # under `terminal`: the ledger after the usage line, the window renders it from the list
@@ -3326,18 +3325,18 @@ class Repl:
             self._invalidate()
         if to_chat:
             await self._answer_to_chat(
-                "".join(said), failure, note=self._tg_note, unchecked=unchecked_edit(loop.messages[first:], loop.check)
+                "".join(said), failure, note=self._tg_note, unchecked=unchecked_edit(loop.messages[loop.turn_first :], loop.check)
             )
         self._tg_said, self._tg_note = [], ""  # the turn is over: an ask outside one leads into nothing
 
-    async def _recap(self, loop: AgentLoop, prompt: str, first: int) -> list[str]:
+    async def _recap(self, loop: AgentLoop, prompt: str) -> list[str]:
         """The turn's summary (`recap.summarise`, the user's choice 2026-12-06: a model's line): fetched
         after the answer is on screen — under `metro` in a task of its own (the window re-renders when
         the line lands; the prompt is never held), under `terminal` awaited here, bounded by
         `RECAP_TIMEOUT_S` (the prompt is idle at a turn's end; the recap prints with the usage line, as
         it always did). Returns the rows to print under `terminal`; a turn with no answer to summarise
         returns its count alone."""
-        rows = loop.messages[first:]
+        rows = loop.messages[loop.turn_first :]
         answer = recap_answer(rows)
         if answer is None or answer.recap:
             return recap_lines(rows, prompt, check=loop.check)

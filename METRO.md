@@ -174,7 +174,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   an unanswered tail, and a pairing broken mid-list — the results back under their calls) and seeds the
   read-before-write guard from the transcript (`tools.files.seed_read_files`). Every way a runtime
   ends is `Runtime.aclose(reason=…)` — the `session_end` record, the SessionEnd hooks, then the
-  closes; never a by-hand record or a second close (it is idempotent). A project's executable
+  closes; never a by-hand record or a second close (it is idempotent). **Each close runs whatever the one
+  before did**: a raising SessionEnd hook or a dead transport's close never leaves the provider and the
+  session file open — the failure is a row in `last_task_rows` — and the shadow classifier's provider
+  (`Runtime.shadow`) is the runtime's to close as the main one is. A project's executable
   config (`.mcp.json` servers, settings hooks) loads only where `config.cwd_trusted(cwd)` is true —
   or `build_runtime(trusted=True)`: the Telegram front-end's `allowed_dirs` are trusted
   (`_default_factory`). A frontend built around an existing loop gets its activity through
@@ -331,7 +334,10 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **Compaction** (`compact.py`) is client-side: `loop.context_used` is the last response's
   usage, trigger at `context_limit × compact_at`, split at the k-th-from-last *real* user turn so
   a tool_use/tool_result pair is never cut; the fast model's `<summary>` becomes the first user
-  message and is billed on the fast model. The summary streams (`provider.complete(on_text=…)`, the
+  message and is billed on the fast model. **The running turn's start is `loop.turn_first`**, moved by
+  the cut with the messages — a front-end's slice is `messages[turn_first:]`, never an index of its own
+  (a compaction at a turn's first step removed more than the turn held, and that turn lost its recap,
+  2026-12-19). The summary streams (`provider.complete(on_text=…)`, the
   same request at `utility_effort`); `CompactionProgress` carries its chars against
   `expected_summary_chars` — a power law measured on the real compactions, never a fixed ratio — and
   `StatusModel.progress` never goes back and holds 99 until done. **The soft ceiling**

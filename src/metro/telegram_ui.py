@@ -634,7 +634,6 @@ class TelegramFrontend:
         model = state.model
         assert model is not None
         loop = rt.loop
-        first = len(loop.messages)  # the turn's messages: the recap's range
         model.turn = loop.turn + 1
         model.api_turn = 0
         model.set_activity("thinking…")
@@ -682,10 +681,12 @@ class TelegramFrontend:
                 summary += f" · ${model.cost_usd:.4f}"
             # the turn's count under the receipt: the answer was sent as its own message above, so the
             # receipt does not quote it again (the terminal's rows do — there the answer is the row above)
-            count = count_line(loop.messages[first:])
+            count = count_line(loop.messages[loop.turn_first :])
             if count:
                 summary += f"\n  ↳ {count}"
-            if unchecked_edit(loop.messages[first:], loop.check):  # the turn's last edit, never checked: the terminal's closing row
+            if unchecked_edit(
+                loop.messages[loop.turn_first :], loop.check
+            ):  # the turn's last edit, never checked: the terminal's closing row
                 summary += f"\n  ↳ {UNCHECKED}"
             await self._swallow(lambda: self.bus.edit(status_id, summary))
 

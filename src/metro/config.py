@@ -14,7 +14,7 @@ import re
 import subprocess
 import tomllib
 from collections.abc import Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, fields, replace
 from pathlib import Path
 from typing import Any
 
@@ -598,40 +598,77 @@ def guard_level(value: Any) -> str:
     raise ConfigError(f"degenerate_guard must be one of {', '.join(GUARD_LEVELS)}")
 
 
+# the top level's tables, each read by its own block of `apply_toml`; `[artifactory]` is `artifactory_mcp.settings`'s,
+# read around Config
+TOP_LEVEL_TABLES = frozenset(
+    {
+        "sandbox",
+        "providers",
+        "prices",
+        "permissions",
+        "tools",
+        "mcp",
+        "telegram",
+        "markdown",
+        "ui",
+        "themes",
+        "repl",
+        "sound",
+        "status",
+        "artifactory",
+    }
+)
+# `Config` fields a table (or the loader) sets: every other field is a top-level scalar key, derived — a field
+# added to the dataclass is a key at once, never a name forgotten in a list by hand (2026-12-19, the review's A5)
+TABLE_FIELDS = frozenset(
+    {
+        "providers",
+        "sandbox",
+        "prices",
+        "permissions",
+        "write_roots",
+        "mcp_servers",
+        "mcp_disabled",
+        "mcp_defer",
+        "mcp_defer_floor",
+        "mcp_full",
+        "telegram",
+        "status",
+        "theme",
+        "themes",
+        "themes_dir",
+        "theme_files",
+        "code_theme",
+        "editing_mode",
+        "sound",
+        "clear_screen",
+        "auto_restart",
+        "scroll",
+        "startup_offer",
+        "collapse_tools",
+        "config_paths",
+    }
+)
+SCALARS = frozenset(f.name for f in fields(Config)) - TABLE_FIELDS - TOP_LEVEL_TABLES
+# where a key the user wrote at the top level really lives: the refusal's hint
+TABLE_OF = {
+    **{f.name: "[providers.<name>]" for f in fields(ProviderConfig) if f.name != "name"},
+    **{k: "[permissions]" for k in DEFAULT_PERMISSIONS},
+    "write_roots": "[tools] write_roots",
+    "theme": "[ui] theme",
+    "code_theme": "[markdown] code_theme",
+    **{k: "[mcp]" for k in ("servers", "disabled", "defer_tools", "defer_floor", "full")},
+    **{k: "[repl]" for k in ("editing_mode", "clear_screen", "auto_restart", "scroll", "startup_offer", "collapse_tools")},
+}
+
+
 def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
     data = expand_vars(data)
+    if unknown := set(data) - SCALARS - TOP_LEVEL_TABLES:
+        hints = " · ".join(f"`{k}` is {TABLE_OF[k]}" for k in sorted(unknown) if k in TABLE_OF)
+        raise ConfigError(f"unknown top-level key(s): {', '.join(sorted(unknown))}" + (f" — {hints}" if hints else ""))
     scalars: dict[str, Any] = {}
-    for key in (
-        "provider",
-        "model",
-        "auto_mode_model",
-        "auto_mode_shadow",
-        "auto_mode_shadow_json",
-        "base_url",
-        "max_tokens",
-        "effort",
-        "permission_mode",
-        "max_turns",
-        "degenerate_guard",
-        "max_agents",
-        "max_agent_turns",
-        "max_tool_calls",
-        "check",
-        "no_mcp",
-        "no_hooks",
-        "no_sandbox",
-        "no_telegram",
-        "no_status",
-        "compact_at",
-        "compact_turn_end",
-        "keep_turns",
-        "keep_thinking_turns",
-        "keep_results_turns",
-        "keep_input_turns",
-        "thinking_last_step",
-        "debug",
-        "shell",
-    ):
+    for key in SCALARS:
         if key in data:
             scalars[key] = data[key]
     if scalars:

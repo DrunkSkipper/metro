@@ -159,6 +159,7 @@ class Compactor:
                 task.cancel()
         summary = summary_message(summary_text)
         loop.messages[:] = [summary, *kept]
+        loop.turn_first = max(1, loop.turn_first - split + 1)  # the running turn's start moved with its messages
         after = estimate_tokens(loop.messages)
         loop.context_used = after
         result = Compaction(

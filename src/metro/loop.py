@@ -465,6 +465,8 @@ class AgentLoop:
         self.prices = prices or {}
         self.messages: list[Message] = list(messages or [])
         self.turn = 0
+        self.turn_first = len(self.messages)  # the running turn's first message: its slice is `messages[turn_first:]` — moved by a
+        # mid-turn compaction (`compact.py`, the one cut), so a front-end never holds an index of its own (2026-12-19)
         self.usage = Usage()
         self.cost_usd = 0.0
         self.side_usage = Usage()  # the side questions' (`/btw`): the whole system prompt each — shown by /usage apart, never a turn's
@@ -693,6 +695,7 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
         self.turn += 1
         self.running = True
         self.session.append("turn_start", turn=self.turn)
+        self.turn_first = len(self.messages)
         await self._snapshot_start()  # the tree as the turn found it (`/rewind`)
         yield TurnStarted(self.turn)
         st = _TurnState()
