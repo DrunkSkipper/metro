@@ -1048,7 +1048,7 @@ async def test_permission_ask_is_answered_at_the_live_prompt(tmp_path: Path, mon
             task.cancel()
 
     assert await run() == 0
-    assert seen[0] == "Write" and "Allow? [y]es [n]o [<why>] [a]lways" in seen[1]  # type: ignore[operator]
+    assert seen[0] == "Write" and "Allow? [y]es [n]o [a]lways this session · a no may say why" in seen[1]  # type: ignore[operator]
     tool_calls = tool.calls
     assert tool_calls == [{"text": "x"}]
     text = out.getvalue()
@@ -1947,7 +1947,7 @@ async def test_allow_question_is_a_yellow_layout_row(tmp_path: Path, monkeypatch
             task.cancel()
 
     assert await run() == 0
-    question = "  Allow? [y]es [n]o [<why>] [a]lways this session\n"
+    question = "  Allow? [y]es [n]o [a]lways this session · a no may say why\n"
     assert seen and (f"bold {MONOKAI.warn}", question) in seen[0]  # a layout row above the glyph
     assert "Allow?" not in out.getvalue()  # the question is layout, not a printed line
 
@@ -1990,7 +1990,7 @@ async def test_an_always_asks_question_offers_no_always(tmp_path: Path) -> None:
     running = asyncio.get_running_loop()
     host = PermissionRequest(ToolCall("t1", "Bash", {"command": "!host ls"}), "!host ls", running.create_future(), always=False)
     rows, keys, labels = await ask(host)
-    assert "  Allow? [y]es [n]o [<why>]\n" in rows and not any("[a]lways" in r for r in rows)
+    assert "  Allow? [y]es [n]o · a no may say why\n" in rows and not any("[a]lways" in r for r in rows)
     assert keys == {"y": True, "n": True, "a": False}
     assert labels == ["Allow", "Deny"] and host.future.result() is False
 

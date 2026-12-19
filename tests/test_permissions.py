@@ -652,7 +652,7 @@ async def test_an_always_asks_question_offers_no_always(tmp_path: Path, monkeypa
     rm = PermissionRequest(call("Bash", command="rm x.py"), "rm x.py", running.create_future())
     assert await ask(rm) is True and p.session_allow_bash == ["rm"]
     assert said == [
-        "  Allow? [y]es [n]o [<why>]: ",
+        "  Allow? [y]es [n]o — a no may say why (`n <why>`): ",
         "  Allow? [y]es [n]o [a]lways rm… this session: ",
     ]  # `<why>`: `n <words>` is allowed (N9)
 
@@ -734,6 +734,6 @@ async def test_the_one_shot_s_n_takes_the_reason_after_it(monkeypatch: pytest.Mo
     ask = make_terminal_ask(None, input_fn=typed)
     req = PermissionRequest(call("Bash", command="rm x.py"), "rm x.py", running.create_future())
     assert await ask(req) is False and req.denied_why == "Not this file — the fix belongs in src/"
-    assert said == ["  Allow? [y]es [n]o [<why>]: "]
+    assert said == ["  Allow? [y]es [n]o — a no may say why (`n <why>`): "]
     bare = PermissionRequest(call("Bash", command="rm x.py"), "rm x.py", running.create_future())
     assert await make_terminal_ask(None, input_fn=lambda c: "N")(bare) is False and bare.denied_why == ""

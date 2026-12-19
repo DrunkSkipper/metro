@@ -99,7 +99,9 @@ def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = inpu
         if not sys.stdin.isatty():
             return False  # the Printer explains; scripts must never hang on a prompt
         always = policy is not None and req.always
-        choices = f"  Allow? [y]es [n]o {always_choice(policy, req.call)}: " if always else "  Allow? [y]es [n]o [<why>]: "
+        choices = (
+            f"  Allow? [y]es [n]o {always_choice(policy, req.call)}: " if always else "  Allow? [y]es [n]o — a no may say why (`n <why>`): "
+        )
         try:
             answer = (await asyncio.to_thread(input_fn, choices)).strip()
         except EOFError:

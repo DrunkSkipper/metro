@@ -1159,7 +1159,7 @@ class Repl:
                     (self.theme.pt_style("dim"), cut((DENIED_HINT if self.pt.default_buffer.text else DENY_HINT).strip() + "\n", width))
                 )
             else:
-                rows.append((question, f"  Allow? [y]es [n]o [<why>]{always}\n"))
+                rows.append((question, f"  Allow? [y]es [n]o{always} · a no may say why\n"))  # N9: `n` opens the reason line
         if self.question is not None:  # the Question tool's menu: a box of rows above the line, which is its answer field
             text = self.pt.default_buffer.text
             hint = TYPED_HINT if text else TYPING_HINT if self.question_typing else QUESTION_HINT
