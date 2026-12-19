@@ -83,6 +83,11 @@ short of a config edit and a reload. S: `/add-dir <path>`. The user's to change:
 **N7. A turn's timeline.** `turn_end` has no duration, `records.Step` no time; `metro stats --verbose` lists a
 turn's counts alone. Over the real sessions the model took 49.4 h and tools, asks and questions 37.5 h — but not
 per turn. S: `metro sessions <id> --timeline`, each step's model seconds and tool seconds: where a 24-minute turn went.
+**Built (2026-12-19):** `records.timeline(turn)` — the model's seconds, the tools' as the *union* of the calls'
+spans, the rest as wait; `metro sessions <id> --timeline [N]`, a bar of the three and the slowest calls. On the
+real 130-minute turn: 26 model, 79 tools (two reviews, three sbx polls), 25 wait. **Found on the way:** the
+transcript's two clocks (`Message.ts` a UTC float, every other `ts` a naive local ISO) — `metro stats`' spans
+were off by the writer's zone off the writer's machine; `writer_zone` measures it off the file now.
 
 **N8. Diagnostics through an LSP.** H15's measurement closed lint-on-edit for *this* tree (3 of 298 checks); the
 lever is a tree whose check is long. clangd on a C/C++ tree gives an unused include or a typo in milliseconds,
@@ -266,7 +271,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "N4", "status": "measured 2026-12-18 evening: the refusal built, the whitespace match not (4 of 26)", "title": "Three edit failures with a lever: the near-line miss, the not-read refusal, the stale read", "tier": "experiment", "size": "S-M", "evidence": "462 of 4,880 edits failed; of 172 near-misses the first line is in the file for 106 and a later line differs (43 within reach, a long anchor's tail in the replay); 123 not read first", "touches": ["tools/files.py"]},
     {"id": "N5", "status": "built as paths 2026-12-19: /rewind <path>…, a rewind record per path, a picker (pty-proven); the hunk picker not built", "title": "Partial revert of a turn", "tier": "done (paths)", "size": "S", "touches": ["loop.py", "rewind.py", "repl.py", "widgets.py"]},
     {"id": "N6", "status": "new 2026-12-18", "title": "A second write root for a session", "tier": "smaller", "size": "S", "evidence": "roots fixed at build, app.py:378", "touches": ["commands.py", "repl.py", "app.py"], "note": "the user's to change: it shapes the guards"},
-    {"id": "N7", "status": "new 2026-12-18", "title": "A turn's timeline: model and tool seconds a step", "tier": "smaller", "size": "S", "evidence": "turn_end has no duration; Step has no time", "touches": ["session.py", "records.py", "cli.py"]},
+    {"id": "N7", "status": "built 2026-12-19: records.timeline + metro sessions --timeline; the two clocks fixed by writer_zone", "title": "A turn's timeline: model and tool seconds a step", "tier": "done", "size": "S", "touches": ["records.py", "cli.py", "stats.py"]},
     {"id": "N8", "status": "new 2026-12-18", "title": "Diagnostics through an LSP", "tier": "after C0", "size": "M", "evidence": "no lsp/clangd in src; the lever is a tree with a long check", "touches": ["tools/", "config.py"]},
     {"id": "N9", "status": "new 2026-12-18", "title": "A denial carries no reason", "tier": "smaller", "size": "S", "evidence": "a fixed text; 478 asks, none denied", "touches": ["loop.py", "repl.py", "layout.py"]},
     {"id": "N10", "status": "the user's, 2026-12-18 evening", "title": "A waiting prompt is neither listed nor editable before it runs", "tier": "smaller", "size": "S-M", "evidence": "three queues: /queue edits slash commands alone; _telegram_taken is unseen; an edited Telegram message is shaped as another", "touches": ["repl.py", "layout.py", "docker/telegram/server.py", "telegram_ui.py"]},

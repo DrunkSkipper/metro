@@ -10,7 +10,7 @@ import select
 import sys
 from dataclasses import replace
 from pathlib import Path
-from typing import TextIO
+from typing import TYPE_CHECKING, Any, TextIO
 
 from metro import __version__
 from metro.app import Runtime, build_runtime, expand_slash, resume_runtime
@@ -22,6 +22,9 @@ from metro.worktree import Worktree, WorktreeError
 from metro.worktree import create as create_worktree
 from metro.worktree import linked as worktree_linked
 from metro.worktree import status as worktree_status
+
+if TYPE_CHECKING:
+    from rich.console import Console
 
 VERBS = ("doctor", "sessions", "stats", "telegram", "mcp", "sandbox", "schedule")
 
@@ -441,6 +444,9 @@ def _sessions(rest: list[str]) -> int:
     p.add_argument("--limit", type=int, default=20)
     p.add_argument("--dump", action="store_true", help="print the transcript")
     p.add_argument("--usage", action="store_true", help="print usage totals only")
+    p.add_argument(
+        "--timeline", nargs="?", const=3, type=int, default=None, metavar="N", help="the last N turns' time: model, tools, wait (default 3)"
+    )
     ns = p.parse_args(rest)
     from rich.console import Console
 
@@ -457,11 +463,53 @@ def _sessions(rest: list[str]) -> int:
         if ns.dump:
             console.print(dump(records), markup=False, highlight=False)
             return 0
+        if ns.timeline is not None:
+            return _timeline(records, ns.timeline, console)
         if not ns.usage:
             console.print(f"[bold]{meta.id}[/] · {meta.frontend} · {meta.model} · {meta.cwd}  (started {meta.started[:19]})")
         console.print(f"turns {meta.turns} · " + format_usage(meta.tokens_in, meta.tokens_out, meta.cache_read, meta.cost_usd))
         return 0
     return _sessions_table(ns.cwd, ns.limit)
+
+
+def _timeline(records: list[dict[str, Any]], last: int, console: Console) -> int:
+    """`metro sessions <id> --timeline [N]` (N7): where each of the last N turns' time went — the model's, the tools',
+    the rest — as a bar of the three, and under each turn its slowest calls with where they sat in it. A call over
+    `SLEEP_SUSPECT_S` carries `asleep?`: the machine slept under it. Printed with no markup: a command's `[` is text."""
+    from rich.text import Text
+
+    from metro.records import SLEEP_SUSPECT_S, SLEEP_UNDER, timeline, turns, writer_zone
+
+    todo = turns(records, writer_zone(records))[-max(1, last) :]
+    for t in todo:
+        head = f"turn {t.number} · {(t.prompt or '(no prompt)')[:60].strip()}"
+        if not t.stop and not t.seconds:
+            console.print(head + " · never ended", markup=False, highlight=False)
+            continue
+        console.print(head, style="bold", markup=False, highlight=False)
+        if t.seconds < 30:
+            console.print(f"  {t.seconds:4.0f} s", markup=False, highlight=False)  # too short for a bar: its buckets are rounding
+            continue
+        sp = timeline(t)
+        shares = [("model", sp.model, "cyan"), ("tools", sp.tools, "green"), ("wait", sp.wait, "yellow")]
+        legend = " · ".join(f"{n} {w / 60:.1f}" for n, w, _ in shares if w)
+        room = max(8, console.width - 22 - len(legend))  # 15 of prefix, ` · ` twice: the bar fits, never a wrap
+        bar = Text()
+        for _, w, color in shares:  # styles on Text, never markup: the prompt's and a command's `[` are text
+            if w:
+                bar.append("█" * max(1, round(w / t.seconds * room)), style=color)
+        console.print(f"  {t.seconds / 60:6.1f} min · ", bar, f" · {legend}", markup=False, soft_wrap=True)
+        for c in sorted(t.calls, key=lambda c: -c.duration_ms)[:4]:
+            what = " ".join(
+                str(c.input.get("command") or c.input.get("path") or c.input.get("description") or c.input.get("prompt") or "").split()
+            )[:72]
+            asleep = (
+                f" [{SLEEP_SUSPECT_S / 60:.0f}+ min: asleep?]" if c.tool in SLEEP_UNDER and c.duration_ms >= SLEEP_SUSPECT_S * 1000 else ""
+            )
+            console.print(
+                f"      {c.duration_ms / 1000:6.0f}s @{c.at / 60:5.1f}min  {c.tool}  {what!r}{asleep}", markup=False, highlight=False
+            )
+    return 0
 
 
 def _sessions_table(cwd: Path | None, limit: int = 20) -> int:

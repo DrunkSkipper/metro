@@ -318,6 +318,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   (a sub-agent's whole transcript under the parent's: `agents.py`). A picture's bytes are a file
   beside the transcript (`<id>.images/`), the record naming it. `metro.records` reads a transcript into
   its turns (`sessions`, `turns`, `read_turns`); `metro stats` is the turn-economy report over them.
+  **The transcript carries two clocks**: a `message` record's `ts` is `Message.ts`, `time.time()` (UTC); every
+  other record's is `datetime.now().isoformat()`, the writer's local time with no offset. Read as written, a
+  span over the two is off by the writer's zone on any other machine — so `writer_zone(records)` measures the
+  zone off the file (the median of ISO-as-UTC less the float beside it, to the quarter hour) and `epoch(ts, zone)`
+  takes it off; `read_turns` does both, a caller with records in hand passes its own. Never a module-level zone.
+  `metro sessions <id> --timeline [N]` (N7): the last turns' time as the model's, the tools' (the *union* of
+  the calls' spans) and the rest, with the slowest calls; a `Bash`/`Task` call over ten minutes is `asleep?`.
   `replay()` rebuilds the message list (compaction and restore records applied); the transcript is the
   audit log (`metro sessions <id> --dump`). A result block records `duration_ms`, `truncated`,
   `summary` and `diff` with the message — the frontends' rows, never on the wire. **Records are

@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from metro.recap import EDITS, edit_unchecked
-from metro.records import Call, Step, declared_check, read_records, sessions
+from metro.records import Call, Step, declared_check, read_records, sessions, writer_zone
 from metro.records import turns as turns_of
 from metro.tools.bash import is_check
 
@@ -135,7 +135,7 @@ def summary(since: str = "", *, verbose: bool = False, root: Path | None = None)
         count += 1
         records = read_records(path)
         declared = declared_check(records)  # the unchecked-edit warning is said only where a check is named
-        for t in turns_of(records):  # not `turns`: that name is the report's own list
+        for t in turns_of(records, writer_zone(records)):  # not `turns`: that name is the report's own list
             seq = t.calls
             names = [norm(c.tool) for c in seq]
             same = collections.Counter((n, json.dumps(c.input, sort_keys=True)) for n, c in zip(names, seq, strict=True))
