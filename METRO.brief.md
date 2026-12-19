@@ -250,7 +250,7 @@ reporting only in this mode; **Enter must not move the screen**.
 
 **The recap** (`recap.py`): dim `↳` rows under the usage line — asked, the count of calls, the fast
 model's one line; it sits on the turn's answer. A finished turn's tool rows fold
-(`collapse_tools`); a turn whose last edit went unchecked ends with one warning row. **A cancelled
+(`collapse_tools`); a turn whose last edit went unchecked ends with one warning row — prose is no edit. **A cancelled
 turn never auto-restarts** — if it wrote the sources, the next turn brings them in, and says so.
 
 **Ctrl-O** is the viewer on the alternate screen (`viewer.py`), rows from `viewer.ViewerCache` warmed

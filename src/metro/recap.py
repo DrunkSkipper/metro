@@ -103,6 +103,8 @@ def breakdown_line(messages: Sequence[Message]) -> str | None:
 
 
 EDITS = ("Write", "Update")  # the tools whose success is a changed file — a created one carries no hunks (`diff`), so the name is read
+DOCS = (".md", ".txt", ".rst")  # prose: an edit to one is no code edit (`unchecked_edit`, 2026-12-19 — every
+# docs-only turn after a green check raised the row, and a warning that is usually false is read no more)
 UNCHECKED = "⚠ last edit unchecked"
 
 
@@ -123,13 +125,14 @@ def unchecked_edit(messages: Sequence[Message], check: str | None) -> bool:
     """Did the turn's last edit go unchecked — said only where the project declares a check (`check`; None:
     nothing is claimed, whatever ran)? Read off the transcript: an edit is a write tool's result that is not
     an error, a check a `Bash` call that is one (`tools.bash.is_check`) and did not fail. Nothing for a turn
-    that only read, and no `✓` for a checked one (the user, 2026-12-05: no checks in the ledger)."""
+    that only read, and no `✓` for a checked one (the user, 2026-12-05: no checks in the ledger). An edit to
+    prose (`DOCS`, by the path the call names) is not an edit here: nothing a check runs was changed."""
 
     def flags(call: ToolUseBlock, res: ToolResultBlock | None) -> tuple[bool, bool]:
         if res is None or res.is_error:
             return False, False  # refused, failed or never answered: nothing changed, nothing was checked
         if call.name in EDITS:
-            return True, False
+            return not str(call.input.get("path") or call.input.get("file_path") or "").endswith(DOCS), False
         return False, call.name == "Bash" and is_check(str(call.input.get("command") or ""), check)
 
     return bool(check) and edit_unchecked(flags(call, res) for call, res in _pairs(messages))

@@ -281,6 +281,12 @@ def test_an_edit_no_passed_check_followed_is_one_warning_row_and_a_checked_one_i
     assert unchecked_edit([*created], check) is True
     assert unchecked_edit([*refused], check) is False and unchecked_edit([*read], check) is False
     assert unchecked_edit([*edit], None) is False and unchecked_edit([*edit], "") is False  # no check named: nothing claimed
+    # prose is no code edit (2026-12-19: every docs-only turn after a green check raised the row)
+    doc = turn((use(1, "Update", path="README.md"), "Updated README.md", False))
+    assert unchecked_edit([*passed, *doc], check) is False  # the check still stands: nothing it runs was changed
+    assert unchecked_edit([*doc, *passed, *doc], check) is False
+    assert unchecked_edit([*doc, *passed, *edit], check) is True  # a code edit after it, as ever
+    assert unchecked_edit([*doc], check) is False  # a docs-only turn claims nothing
     answer = Message(Role.ASSISTANT, [TextBlock("done")])
     assert recap_lines([user_message("fix it"), *edit, answer], "fix it", check=check) == [
         "asked: fix it",

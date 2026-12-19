@@ -732,7 +732,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   a tool step has its results after its last assistant message, and the line goes under *them*. **A turn
   whose last edit went unchecked ends with one warning row** (`⚠ last edit unchecked`, `recap.unchecked_edit`:
   a write tool's result that is not an error, no check that passed after it; only where the project declares
-  a check, never a `✓` for a checked one) — under the usage line with the ledger, or alone under the turn's
+  a check, never a `✓` for a checked one; **prose is no edit** (`recap.DOCS`, by the path — 2026-12-19: every
+  docs-only turn after a green check raised the row, and a warning that is usually false is read no more) —
+  under the usage line with the ledger, or alone under the turn's
   last message when a cancel left no answer; `metro stats` counts it with the same fold. **A
   cancelled turn never auto-restarts** (Ctrl-C is a stop, not a continuation): if it wrote the sources,
   the next turn that ends on its own brings them in — and it is **said**, never silent.
