@@ -1,6 +1,6 @@
 ---
 name: tg-inbox-live-state
-description: How to tell whether the REPL's Telegram inbox is really connected to the daemon (sockets on both sides — the log says nothing), why a probe must never poll with a synthetic session id, how to verify that a Telegram command reached the REPL and in what order (the session's records + the daemon log's UTC stamps), and where a swept button press routes (`sent.json`) — read before the router's TTLs; and the shape of a dead chat default after a restart that followed a `/clear` (2026-12-18)
+description: How to tell whether the REPL's Telegram inbox is really connected to the daemon (sockets on both sides — the log says nothing), why a probe must never poll with a synthetic session id, how to verify that a Telegram command reached the REPL and in what order (the session's records + the daemon log's UTC stamps), and where a swept button press routes (`sent.json`) — read before the router's TTLs; the shape of a dead chat default after a restart that followed a `/clear` (2026-12-18); and a plain message "not delivered" with two live sessions — the chat's default, a busy one holding it silently (2026-12-19)
 metadata:
   type: feedback
 ---
@@ -140,3 +140,22 @@ daemon's queue is the fact: `poll_telegram(session=<this session's key>, poll_se
 what it returns was not being taken (four taps, ten minutes). A sessionless poll is no listing: it claims unclaimed
 updates. `docker logs` shows the taps arriving and never who took them. Since 20:50 the loop says a fault, an end and
 a reconnect, and `/tg` prints the inbox's key, polling or stopped, and its last poll — read that first.
+
+**A plain message "not delivered" while two of the user's sessions are live — the chat's default, not the inbox**
+(2026-12-19 11:26; all 30 turns of the session terminal-typed, taps delivered within half a second, four plain
+messages of the evening never reached it). A plain message goes to the chat's *default*: the first live session to register
+after the daemon's start or after the old default died (`Router.register`; `~/.metro/telegram/sessions.json` is only
+a *picked* default — here a 12-09 session). A busy default keeps every plain message in its own queue until its turn
+ends — no sweep (it is live), no word in the chat; the other session, 7.5 h into one turn, had taken the default
+during a sleep. **The idle inbox was fine** (`notes/scratch/probe_inbox_idle.py`: a real `MCPBus` + `TelegramInbox`
+over the real transport takes a routed message in 0.11 s, a restart's shape included). **The facts, in order**:
+`sent.json` (which key the bot's sends are recorded under — a *reply* routes to the sender whatever the default; a
+pasted quote does not), `notes/scratch/probe_turn_origins.py <id>` (which turns were the chat's — run it on the *other*
+session too: there the proof was, its `telegram` turns 36–37 at 12:18 and 12:25), and only then the inbox. `/sessions` in
+the chat names the default (`(default)`) and moves it; since 2026-12-19 the daemon says in the chat when it parks a
+message for a session in a turn, and a `/sessions` row marks the ones in a turn and counts what waits. **Never drain
+another session's queue** (12:51, my error): `poll_telegram(session=<other>)` is a *take*, not a listing — no client
+id, nothing kept pending. Asked to drop two obsolete messages, I polled from a half-hour-old log and took a new one
+instead (`Go with 2+3 while waiting on core`, sent 12:35) for good: the queue holds what is there *now*. The
+stranded messages are the user's — they resend after `/sessions`, or the turn ends. A poll under *this* session's
+own key is safe only while `[]` is the expected answer; it drops what it returns.

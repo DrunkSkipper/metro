@@ -217,7 +217,9 @@ async def test_a_plain_message_mid_turn_reaches_the_live_repl_however_the_defaul
     (queued,) = d.router.queue
     assert queued["session"] == "20261206T030005"
     queued["queued_at"] -= tg.ROUTED_TIMEOUT_S + 200
-    assert d.router.expired() == [] and api.calls == []  # not the sweep's: the turn is still reading nothing, and will
+    assert d.router.expired() == []  # not the sweep's: the turn is still reading nothing, and will take it
+    [(kind, call)] = api.calls  # said in the chat meanwhile (2026-12-19): for whom it waits — never answered as lost
+    assert kind == "send" and "queued for <code>metro</code>" in call["text"] and "in a turn" in call["text"]
 
 
 @pytest.mark.asyncio
@@ -956,3 +958,96 @@ async def test_send_file_is_one_document_and_a_reply_to_it_routes_home(tmp_path:
     empty = tg.TelegramDaemon(FakeAPI(), store_dir=tmp_path / "none", seed_users=("9",))  # type: ignore[arg-type]
     with pytest.raises(tg.ToolError, match="message it once"):
         await empty.mcp.call_tool("send_file", {"name": "x.patch", "text": "x"})
+
+
+# -- a message parked for a session in a turn (2026-12-19) ------------------------------------
+
+
+def test_a_session_remembers_when_its_turn_began() -> None:
+    """`busy_since`: the beat that first finds a session busy — `/sessions` and the queue notice say how long it
+    has been turning. Kept across the beats, gone when it is idle. A row born busy knows nothing (the daemon
+    restarted under the turn): None, never a number that undersays the turn's age."""
+    s = tg.Sessions(ttl=100)
+    s.beat("A", "metro · a", "1")
+    assert s.turn_seconds("A") is None and s.table["A"]["busy_since"] is None  # idle
+    s.beat("A", "metro · a", "1", busy=True)
+    first = s.turn_seconds("A")
+    assert first is not None and first < 1
+    s.table["A"]["busy_since"] -= 8 * 3600 + 50 * 60
+    s.beat("A", "metro · a", "1", busy=True)
+    assert s.turn_seconds("A") == pytest.approx(8 * 3600 + 50 * 60, abs=5)  # the beats do not restart the clock
+    assert [tg.turn_age(x) for x in (None, 30, 48 * 60, 8 * 3600 + 50 * 60, 12 * 3600 + 40 * 60)] == [
+        "",
+        "under a minute",
+        "48 min",
+        "8 h 50 min",
+        "12 h",
+    ]
+    s.idle("A")
+    s.beat("A", "metro · a", "1")
+    assert s.table["A"]["busy"] is False and s.turn_seconds("A") is None
+    s.beat("B", "metro · b", "1", busy=True)  # born busy: the daemon restarted under the turn
+    assert s.table["B"]["busy"] is True and s.table["B"]["busy_since"] is None and s.turn_seconds("B") is None
+
+
+@pytest.mark.asyncio
+async def test_a_message_queued_for_a_session_in_a_turn_is_said_in_the_chat(tmp_path: Path) -> None:
+    """A session in a turn takes no plain message until the turn ends — and the chat is told at once (the user,
+    2026-12-19: "this message was not delivered to repl via tg" — four messages of an evening sat behind another
+    instance's eight-hour turn, the chat's default, and ran there when it ended; nothing said so). Said for whom
+    and for how long it has been turning; `/sessions` is named where another instance is live to take new
+    messages. A tap, the reply a question awaits and a `/status` come back under the turn, and an idle session
+    takes its message at once: no word for any of them."""
+    api = FakeAPI()
+    tg.Store(tmp_path).write("chats.json", {"1": "1"})
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1")  # the chat's default…
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1", busy=True)  # …and its turn began: eight hours ago
+    d.sessions.table["A"]["busy_since"] -= 8 * 3600 + 50 * 60
+    said = len(api.calls)
+    rec = d.daemon.shape(wire(1, user=1, chat=1, text="Push"))[0]
+    await d._command_or_queue(rec)
+    kind, call = api.calls[said]
+    assert kind == "send" and rec["session"] == "A"  # still its own: parked, not re-routed
+    text = call["text"]
+    assert "<code>Push</code>" in text and "<code>metro · a</code>" in text and "in a turn for 8 h 50 min" in text
+    assert "/sessions" not in text and "when the turn ends" in text  # the only instance: nowhere else to send
+    assert [u["text"] for u in d.router.queue] == ["Push"]  # parked for it, as before
+    tg._touch(d.router, d.sessions, "B", "metro · b", "1")  # another instance is live: the way out is named
+    said = len(api.calls)
+    await d._command_or_queue(d.daemon.shape(wire(2, user=1, chat=1, text="and this"))[0])
+    assert "/sessions" in api.calls[said][1]["text"]
+    # what comes back under the turn, and what an idle session takes at once: no word
+    d.router.record_send(5, "A")  # the message the callback helper taps (`message_id` 5): the tap is A's
+    d.router.await_reply(78, "A")
+    d.router.record_send(79, "B")
+    said = len(api.calls)
+    await d._command_or_queue(d.daemon.shape(callback(3, user=1, chat=1, data="allow:c1"))[0])
+    await d._command_or_queue(d.daemon.shape(wire(4, user=1, chat=1, text="42", reply_to=78))[0])
+    await d._command_or_queue(d.daemon.shape(wire(5, user=1, chat=1, text="/status"))[0])
+    await d._command_or_queue(d.daemon.shape(wire(6, user=1, chat=1, text="hi b", reply_to=79))[0])
+    assert len(api.calls) == said
+    out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True}))
+    assert [(u["kind"], u.get("data") or u["text"]) for u in out] == [("callback", "allow:c1"), ("message", "42"), ("message", "/status")]
+    assert [u["text"] for u in d.router.queue] == ["Push", "and this", "hi b"]
+
+
+@pytest.mark.asyncio
+async def test_sessions_rows_say_which_instance_is_in_a_turn_and_what_waits_for_it(tmp_path: Path) -> None:
+    """`/sessions`: a row says the default, an instance in a turn and for how long, and how many messages wait
+    for it — the picker is where a user learns why the chat seems deaf (2026-12-19). A row born busy (the
+    daemon restarted under the turn) says "in a turn" and no age it cannot know."""
+    api = FakeAPI()
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1")
+    tg._touch(d.router, d.sessions, "B", "metro · b", "1")
+    tg._touch(d.router, d.sessions, "A", "metro · a", "1", busy=True)
+    d.sessions.table["A"]["busy_since"] -= 8 * 3600
+    tg._touch(d.router, d.sessions, "C", "metro · c", "2", busy=True)
+    d.router.push({"kind": "message", "text": "Push"}, "1")  # the chat's default (A): parked behind its turn
+    d.router.push({"kind": "message", "text": "and this"}, "1")
+    assert await d._command({"chat_id": "1", "from": "1"}, "/sessions")
+    rows_ = api.calls[-1][1]["markup"]["inline_keyboard"]
+    assert [row[0]["text"] for row in rows_] == ["metro · a  (default · in a turn 8 h · 2 queued)", "metro · b"]
+    assert await d._command({"chat_id": "2", "from": "1"}, "/sessions")
+    assert [row[0]["text"] for row in api.calls[-1][1]["markup"]["inline_keyboard"]] == ["metro · c  (default · in a turn)"]

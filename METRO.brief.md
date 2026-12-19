@@ -218,7 +218,7 @@ provider's, then its `fast_model`, then the main model. `/model <id>` sets it an
 record — what a resume comes back on.
 
 **Telegram is MCP end to end — one dockerised daemon for every client** (`docker/telegram/`): the one
-long-poller; routing by reply-to, else the chat's default session; a whitelist of Telegram users; the
+long-poller; routing by reply-to, else the chat's default session — a message for one in a turn waits there, and the chat is told (a `/sessions` row marks it); a whitelist of Telegram users; the
 first line of every message is the instance's name. Every tool takes Markdown; **the URL carries the
 token, so no log may quote it**. `/help` is the daemon's (`BOT_COMMANDS`); `/status` is the instance's —
 the session's own answer, **out-of-band** (a busy session's poll takes it with its taps); the

@@ -4721,3 +4721,21 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   its own content, never by a counter.
 - open: the stats' compound split by the chain's first command; the shadow's first samples (the session is
   still in `yolo` — none until `auto`).
+
+## 2026-12-19 (13:05) — the chat's default; a drain that took what it should not have
+
+- did: "why am i seeing this in tg bot? … not delivered to repl via tg", read to the cause. The idle inbox
+  was fine (a real inbox over the real transport takes a routed message in 0.11 s,
+  `notes/scratch/probe_inbox_idle.py`, a restart's shape included): the messages went to the chat's *default*
+  — the other live session, hours into a turn — and a busy session holds them, silent, until it ends. The
+  daemon says so now (`_say_queued`), and a `/sessions` row marks the ones in a turn and counts what waits.
+- learned: **a plain message goes to the chat's default, and the default is whichever live session registered
+  first** — `sessions.json` holds only a *picked* one (here a ten-days-dead session);
+  `probe_turn_origins.py <id>` says in one table which of a session's turns were the chat's.
+- broke: **draining another session's queue dropped a message not mine to drop.** `poll_telegram(session=
+  <other>)` is a take, not a listing: it returned a message sent after my last look at the log (`Go with 2+3
+  while waiting on core`, 12:35) and took it for good — I had named two obsolete ones and read the user's
+  "yes" as covering them. The queue holds what is there *now*, and no listing exists. The user resends after
+  `/sessions`, or the turn ends.
+- open: a read-only listing of a session's queue (the `/sessions` count is in; the messages are not); the
+  daemon is rebuilt only on the user's word.

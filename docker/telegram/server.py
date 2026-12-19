@@ -18,7 +18,7 @@ One process, one bot token, any number of metro instances and Claude Code sessio
   too — the button data stays the caller's `<decision>:<call id>`). A session is *live* while it
   polls (a heartbeat on every `poll_telegram`); silent for `SESSION_TTL_S`, it leaves the list. A busy
   poll — a heartbeat — takes the session's taps and nothing else: an ask waits on its tap, its
-  messages wait for the turn.
+  messages wait for the turn — the chat is told (`_say_queued`), and `/sessions` marks it.
 - **the bot's own commands** are answered here, not by any instance: `/sessions` (an inline keyboard
   of the live ones; a tap makes it the default), `/allow <id|@name>` and `/revoke <id|@name>` —
   admin-only: the first whitelisted user is the admin.
@@ -121,6 +121,19 @@ def is_status(text: str) -> bool:
     answered beside it, never waiting for it (2026-12-19, the user: "make /status be sent out-of-band")."""
     head = text.strip().split(maxsplit=1)[0].lower() if text.strip() else ""
     return head.split("@")[0] == "/status"
+
+
+def turn_age(seconds: float | None) -> str:
+    """How long a session has been in a turn, as the chat reads it (`7 h 50 min`, `48 min`, `under a minute`);
+    empty when the daemon cannot know — its row was born busy, the daemon restarted under the turn."""
+    if seconds is None:
+        return ""
+    if seconds < 60:
+        return "under a minute"
+    hours, minutes = int(seconds // 3600), int(seconds % 3600 // 60)
+    if not hours:
+        return f"{minutes} min"
+    return f"{hours} h" + (f" {minutes} min" if hours < 10 and minutes else "")
 
 
 def menu_command(name: str, description: str) -> dict[str, str] | None:
@@ -365,7 +378,16 @@ class Router:
             self.pending[session] = (self.pending.get(session) or []) + mine
             self.taken_by[session] = client
         return mine
-        return mine
+
+    def under_a_turn(self, u: dict[str, Any], session: str) -> bool:
+        """What a busy session's heartbeat takes now (`take_callbacks`): its taps, the typed reply to a message
+        that awaits one, its `/status`. Everything else of its queue waits for the turn's end — the chat is
+        told then (`TelegramDaemon._say_queued`)."""
+        if u["kind"] == "callback":
+            return True
+        if u["kind"] != "message":
+            return False
+        return self.awaiting.get(u.get("reply_to")) == session or is_status(str(u.get("text") or ""))
 
     def take_callbacks(self, session: str) -> list[dict[str, Any]]:
         """The taps routed to a *busy* session, the replies to its messages that await one (a question's
@@ -374,14 +396,7 @@ class Router:
         reading). Never an unclaimed one. Only those: a reply to any other message of the session's — a
         follow-up quoting the turn's answer — stays queued, the next prompt."""
 
-        def takes(u: dict[str, Any]) -> bool:
-            if u["kind"] == "callback":
-                return True
-            if u["kind"] != "message":
-                return False
-            return self.awaiting.get(u.get("reply_to")) == session or is_status(str(u.get("text") or ""))
-
-        mine = [u for u in self.queue if u.get("session") == session and takes(u)]
+        mine = [u for u in self.queue if u.get("session") == session and self.under_a_turn(u, session)]
         self.queue = [u for u in self.queue if u not in mine]
         return mine
 
@@ -395,11 +410,23 @@ class Sessions:
 
     def beat(self, session: str, name: str, chat_id: str, *, busy: bool = False, commands: list[tuple[str, str]] | None = None) -> None:
         row = self.table.get(session)
+        was_busy = bool(row and row.get("busy"))
+        busy = busy or was_busy
+        # when its turn began, as the daemon can know it: the beat that first found it busy — `/sessions` and
+        # the queue notice say how long (`turn_seconds`). Kept across the beats; a row born busy knows nothing
+        # (the daemon restarted under the turn): None, never a number that undersays the turn's age
+        if not busy:
+            since = None
+        elif was_busy:
+            since = (row or {}).get("busy_since")
+        else:
+            since = None if row is None else time.monotonic()
         self.table[session] = {
             "name": name,
             "chat_id": chat_id,
             "last_seen": time.monotonic(),
-            "busy": busy or bool(row and row.get("busy")),
+            "busy": busy,
+            "busy_since": since,
             # the session's commands, as its instance reports them on every beat (`commands=`: an MCP
             # prompt a `server_prompt`); None until it said — an older client, or one with none
             "commands": list(commands) if commands is not None else (row or {}).get("commands"),
@@ -408,6 +435,13 @@ class Sessions:
     def idle(self, session: str) -> None:
         if session in self.table:
             self.table[session]["busy"] = False
+
+    def turn_seconds(self, session: str) -> float | None:
+        """How long the session has been in a turn; None when it is idle, or when the daemon cannot know."""
+        row = self.table.get(session)
+        if not row or not row.get("busy") or row.get("busy_since") is None:
+            return None
+        return time.monotonic() - row["busy_since"]
 
     def live(self, chat_id: str | None = None) -> list[tuple[str, dict[str, Any]]]:
         # a busy session's liveness outlives the idle TTL: it is in a turn, and a turn can be long — its
@@ -806,6 +840,33 @@ class TelegramDaemon:
             return
         self.router.push(rec, rec["chat_id"])
         self.wake.set()
+        await self._say_queued(rec)
+
+    async def _say_queued(self, rec: dict[str, Any]) -> None:
+        """A message routed to a session in a turn waits there until the turn ends — said in the chat at once:
+        for whom, for how long it has been turning, and that `/sessions` moves new messages elsewhere. Until
+        2026-12-19 nothing said so: four messages of an evening sat behind another instance's eight-hour turn
+        (the chat's default) and ran there, one by one, when it ended — the first a prompt "Push" to a session
+        it was never meant for (the user: "this message was not delivered to repl via tg"). What comes back
+        under the turn — a tap, the reply a question awaits, `/status` — is no waiting message."""
+        session = rec.get("session")
+        row = self.sessions.table.get(session or "")
+        if not row or not row.get("busy") or self.router.under_a_turn(rec, session or ""):
+            return
+        what = " ".join((rec.get("text") or "").split())[:80] or "a photo"
+        age = turn_age(self.sessions.turn_seconds(session or ""))
+        note = (
+            f"⏳ {code_span(what)} is queued for {code_span(row.get('name') or session)} — in a turn"
+            + (f" for {age}" if age else "")
+            + ". "
+        )
+        note += "It runs when the turn ends"
+        if any(s != session for s, _ in self.sessions.live(rec["chat_id"])):
+            note += "; `/sessions` sends new messages to another instance"
+        try:
+            await self.daemon.say(rec["chat_id"], note + ".")
+        except TelegramError as e:  # the notice is the daemon's courtesy: a Telegram fault is said here, never fatal to the queue
+            log.warning("queued: %s", redact(str(e)))
 
     async def _refuse(self, rec: dict[str, Any], text: str) -> bool:
         """A REPL command that needs the terminal (`/model`'s picker, `/theme`'s…): refused here, said
@@ -841,13 +902,22 @@ class TelegramDaemon:
             if not live:
                 await self.daemon.say(chat, "No metro instance is live.")
                 return True
-            # a list of rows: one session a row (the flat list was a 400 from Telegram, 2026-12-03)
-            keyboard = {
-                "inline_keyboard": [
-                    [{"text": f"{v['name']}{'  (default)' if self.router.defaults.get(chat) == s else ''}", "callback_data": f"sess:{s}"}]
-                    for s, v in live
-                ]
-            }
+
+            # a list of rows: one session a row (the flat list was a 400 from Telegram, 2026-12-03); a row says
+            # what waits there — in a turn, for how long, how many messages queued (2026-12-19)
+            def marks(session: str, v: dict[str, Any]) -> str:
+                parts: list[str] = []
+                if self.router.defaults.get(chat) == session:
+                    parts.append("default")
+                if v.get("busy"):
+                    age = turn_age(self.sessions.turn_seconds(session))
+                    parts.append("in a turn" + (f" {age}" if age else ""))
+                waiting = sum(1 for u in self.router.queue if u.get("session") == session)
+                if waiting:
+                    parts.append(f"{waiting} queued")
+                return f"  ({' · '.join(parts)})" if parts else ""
+
+            keyboard = {"inline_keyboard": [[{"text": f"{v['name']}{marks(s, v)}", "callback_data": f"sess:{s}"}] for s, v in live]}
             await self.daemon.api.send_message(chat, "Send new messages to:", reply_markup=keyboard)
             return True
         if cmd == "help":
