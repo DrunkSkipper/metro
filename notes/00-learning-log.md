@@ -4739,3 +4739,29 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   `/sessions`, or the turn ends.
 - open: a read-only listing of a session's queue (the `/sessions` count is in; the messages are not); the
   daemon is rebuilt only on the user's word.
+
+## 2026-12-19 (19:40) — N8 measured, then built in another shape; N4's tail closed by a number
+
+- did: the user's "go with built-in search" — DuckDuckGo, the pick, was captcha-walled from this egress on its
+  first request (`cc=sre`: html and lite alike, an image challenge), and the user took the server-side
+  `web_search` over a keyed backend: nothing built. N8 ("diagnostics through an LSP"): measured on sbx first,
+  as the item's own M asked — and the measurement reversed the design. `clangd --check` against pt-ngfw's
+  7,628-file database: 0.13 s on a small header, 8.7 s on a file that pulls in half the tree, no warm case; a
+  live LSP session's `didChange` → diagnostics 12.8 s, and `--background-index` minutes to the first answer (the
+  first probe hung to the kill on it). So a one-shot command, no LSP client: `diagnostics` in the project's
+  settings, `{file}`/`{root}` in it, the `Diagnostics` tool through the session's own `Bash` — the check's twin.
+  Its first probe found a real type error at `configurator.cc:81`, no build. Then the user's "commit, push,
+  continue the list": five pushed, and N4's "not read first" tail measured — 63 of 70 refusals recover in two
+  steps; the 30 "Update next" are multi-edit batches (a sibling's edit in the same step), and the refusal that
+  *does* carry content (`modified since it was read`) recovers no better. Nothing to build.
+- learned: **measure the shape the item names before building it.** N8's text said LSP; the box said one-shot.
+  **A test's traceback line is counted from the file, not from the last edit** — six rounds went to a
+  `_set_effort` that worked, the raise being in `_rebuild` four lines below it (and that raise *was* the bug:
+  A7, the swap gave the new runtime the config's effort). **A "next call" count is not a retry count** when
+  the step is a multi-edit batch.
+- broke: nothing in the tree. On sbx the probes left nothing (a scratch copy removed, no clangd alive; the
+  "5 builds" were two other users' code-servers and my own pgrep). Two probes wrote to `/tmp` on sbx before the
+  rule was remembered — removed.
+- open: pt-ngfw's `.metro/settings.json` declares no `diagnostics` yet (the command is in the checklist row);
+  the installed metro (`uv tool`, 12-12) lacks N8–N10, the ask row and the plain-message inject — the ngfw
+  session gets them on an upgrade; N5's hunk picker and N6 `/add-dir` stand, the user's.

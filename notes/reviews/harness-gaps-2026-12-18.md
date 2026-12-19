@@ -63,7 +63,12 @@ counted first lines alone.
   (`tools/files.py:_nearest`) — the first line found, the excerpt centred on the first line after it that differs,
   the anchor's own quoted; the retry copies the right line without a Read (85 of 103 retries succeeded before).
 - *Not read first — 123* (79 / 44: four a day since 12-07). The refusal (`:428`) could carry what a Read would: the
-  model retries in the next step instead of Read, then retry. Stands, small.
+  model retries in the next step instead of Read, then retry. **Measured, not built (2026-12-19):** over the 70
+  refusals the sessions hold, 63 recover in two steps (a Read, then the edit — ok); the 30 "Update next" are
+  multi-edit batches, a sibling file's edit in the same step, not a retry of the refused one. And the refusal that
+  *does* carry content (`modified since it was read`, `_since_read`) recovers no better: 15 Update-next against the
+  not-read one's 28, the same shape. A refusal's content does not shorten the recovery; the line as it stands —
+  "read it with Read first" — is the whole lever. Nothing to build.
 - *Modified since it was read — 71* (49 / 17; 10 whitespace-only, a formatter): small since the "format last" rule.
   Nothing to build.
 

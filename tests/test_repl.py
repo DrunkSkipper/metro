@@ -6231,3 +6231,41 @@ async def test_a_chat_command_edited_in_the_chat_is_replaced_where_it_waits(tmp_
         ("1", 8),
     ]  # an edited one carries no id: a restart must not read it as run
     assert "message 7 edited in the chat: its new words wait in its place" in out.getvalue()
+
+
+async def test_a_clear_and_a_resume_come_back_on_the_live_effort_and_mode(tmp_path: Path) -> None:
+    """A7 (2026-12-19): the mode was carried (`_apply_mode` writes `self.cfg` too) — the effort was not: it
+    lives on the old runtime's provider, and `_swap` gave the new one the config's. Ctrl-T to `high`, `/clear`,
+    and the next turn ran at `medium`, silently — the restart's successor gets the live effort ("a restart is the
+    same session resumed", 2026-12-05), and a swap is that too."""
+    from conftest import Say
+
+    import metro.repl as repl_mod
+
+    cfg = Config()
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("one")]))
+    out = io.StringIO()
+    repl = ScriptedRepl(cfg, tmp_path, script=["hi", "/clear", "/usage", ""], runtime=rt, out=out, history=None)
+    repl._prompt = ScriptedRepl._prompt.__get__(repl)
+    built: list = []
+
+    def fake_build(cfg, cwd, on_activity=None, **kw):
+        new = build_runtime(cfg, cwd, provider=FakeProvider([Say("two")]), on_activity=on_activity)
+        new.mcp = FakeMCP()
+        built.append(new)
+        return new
+
+    real_build = repl_mod.build_runtime
+    repl_mod.build_runtime = fake_build
+    try:
+        await repl.run()
+    finally:
+        repl_mod.build_runtime = real_build
+    assert len(built) == 1
+    # the live picks, as the keys make them: before the /clear the user had chosen `high` and `yolo`
+    repl._set_effort("high")
+    repl._apply_mode("yolo")
+    assert repl.rt.provider.effort == "high" and repl.rt.loop.permissions.mode == "yolo"  # the pick landed
+    await repl._rebuild(build_runtime(repl.cfg, tmp_path, provider=FakeProvider([Say("three")])), reason="test")
+    assert repl.rt.provider.effort == "high", "the swap gave the new runtime the config's effort"
+    assert repl.rt.loop.permissions.mode == "yolo", "the swap gave the new runtime the startup mode"

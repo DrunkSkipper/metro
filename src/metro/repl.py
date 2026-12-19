@@ -5010,6 +5010,14 @@ class Repl:
         self.last_prompt = None
         self._sessions = None  # a new or resumed session changes /resume's list
         self._drawn.add(self.rt.session.id)  # its rows are this screen's from here on
+        # the live picks carry to the new runtime, as a restart's successor gets them (2026-12-05, 2026-12-11): a
+        # swap is the same session continued. Until 2026-12-19 the mode came back by a side door (`_apply_mode`
+        # rewrites `self.cfg`, the resume's config) and the effort not at all — Ctrl-T to `high`, `/clear`, and the
+        # next turn ran at the file's `medium`, silently (A7)
+        if self.restart_effort in EFFORT_LEVELS:
+            self.rt.provider.effort = self.restart_effort  # `_set_effort` keeps it live
+        if self.cfg.permission_mode in PERMISSION_MODES and self.rt.loop.permissions is not None:
+            self.rt.loop.permissions.mode = self.cfg.permission_mode  # `_apply_mode` keeps it live
         self.model.session_id = self.rt.session.id
         self.model.tokens_in = self.model.tokens_out = self.model.cache_read = 0
         self.model.cost_usd = 0.0
