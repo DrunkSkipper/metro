@@ -133,6 +133,8 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         script = [c.Call("Bash", {"command": "sleep 4"}), c.Say("first with the addition")]
     if mode == "queue-tg":  # the `inject` turn, longer, and a chat command arriving under it (N10): `/queue` lists it third
         script = [c.Call("Bash", {"command": "sleep 8"}), c.Say("first with the addition")]
+    if mode == "inject-tg":  # the same turn, and a *plain* chat message arriving under it: it joins the turn, as a typed one does
+        script = [c.Call("Bash", {"command": "sleep 8"}), c.Say("first with the addition")]
     if mode == "rewind":  # a turn that edits two files of a git tree: `/rewind` opens the picker over them
         script = [
             c.Call("Bash", {"command": "printf 'the turn\\n' > a.txt && printf 'the turn too\\n' > b.txt"}),
@@ -339,6 +341,21 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
 
     async def run() -> int:  # built inside the loop, as `cli._run` builds it (a draft is seeded at construction)
         cls = Held if mode == "restart-typed" else Repl
+        if mode == "inject-tg":
+            # the daemon's busy heartbeat now hands a plain message over (2026-12-19): the inbox's record fed under
+            # the turn, once, a second in — and the REPL injects it, as it does a typed prompt
+            class FedPlain(Repl):
+                async def _turn(self, text: str, *a: Any, **kw: Any) -> None:
+                    loop = asyncio.get_running_loop()
+                    loop.call_later(
+                        1.0,
+                        lambda: self._telegram_record(
+                            {"kind": "message", "text": "and from the phone too", "chat_id": "1", "message_id": 7, "from": "1"}
+                        ),
+                    )
+                    return await super()._turn(text, *a, **kw)
+
+            cls = FedPlain
         if mode == "queue-tg":
             # the inbox's record fed under the turn, as the daemon's heartbeat would hand it: once, a second in
             class Fed(Repl):
@@ -1609,6 +1626,28 @@ def run_inject(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> d
         t.wait("slow", "sleep 4", timeout=timeout, settle=0.1)  # the call line: the turn is under way
         t.type("and the tests too")
         t.wait("joined", "joins the running turn", timeout=timeout, settle=0.1)  # the turn ticker redraws every 0.25s
+        t.wait("done", "first with the addition", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_inject_tg(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """A plain chat message arriving under a turn, over the real prompt (2026-12-19, the user: "why does this
+    message not being added to running queue, like it does from repl?"): echoed at once as `> and from the phone
+    too (joins the running turn)` while the call is still open (`joined`) — nothing in `_telegram_taken`, the
+    toolbar counts nothing queued — and the answer is the same turn's (`done`), no turn after it."""
+    t = _Pty(width, height, mode="inject-tg")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type(PROMPT)
+        t.wait("slow", "sleep 8", timeout=timeout, settle=0.1)  # the call line: the turn is under way
+        t.wait("joined", "and from the phone too", timeout=timeout, settle=0.1)  # the turn ticker redraws every 0.25s
         t.wait("done", "first with the addition", timeout=timeout)
         t.type("/exit")
         code = t.close()

@@ -401,15 +401,19 @@ class Router:
 
     def under_a_turn(self, u: dict[str, Any], session: str) -> bool:
         """What a busy session's heartbeat takes now (`take_callbacks`): its taps, the typed reply to a message
-        that awaits one, its `/status`. Everything else of its queue waits for the turn's end — the chat is
-        told then (`TelegramDaemon._say_queued`)."""
-        if u["kind"] == "callback":
-            return True
+        that awaits one, its `/status` — and its plain messages (2026-12-19, the user: "why does this message not
+        being added to running queue, like it does from repl?"). The REPL's rule since 12-09 is that a plain message
+        under a turn joins it (`inject`); until now the daemon kept it for the turn's end, so the rule never ran:
+        the user typed at a phone and watched a 108-minute turn end before the words reached the model. A
+        `/command` or `! shell` still waits: nothing of them can be injected, as at the terminal."""
         if u["kind"] != "message":
-            return False
+            return u["kind"] == "callback"
         if u.get("edited"):
             return True  # the edit of a message the session took: it says where that one waits (`_command_or_queue`)
-        return self.awaiting.get(u.get("reply_to")) == session or is_status(str(u.get("text") or ""))
+        text = str(u.get("text") or "")
+        if self.awaiting.get(u.get("reply_to")) == session or is_status(text):
+            return True
+        return bool(text) and not text.startswith(("/", "!"))  # a plain message joins the turn, as a typed one does
 
     def take_callbacks(self, session: str) -> list[dict[str, Any]]:
         """The taps routed to a *busy* session, the replies to its messages that await one (a question's
@@ -890,7 +894,8 @@ class TelegramDaemon:
         2026-12-19 nothing said so: four messages of an evening sat behind another instance's eight-hour turn
         (the chat's default) and ran there, one by one, when it ended — the first a prompt "Push" to a session
         it was never meant for (the user: "this message was not delivered to repl via tg"). What comes back
-        under the turn — a tap, the reply a question awaits, `/status` — is no waiting message."""
+        under the turn — a tap, the reply a question awaits, `/status`, a plain message (it joins the turn) —
+        is no waiting message: only a `/command` or `! shell` waits, and is said."""
         session = rec.get("session")
         row = self.sessions.table.get(session or "")
         if not row or not row.get("busy") or self.router.under_a_turn(rec, session or ""):

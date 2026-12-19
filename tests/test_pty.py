@@ -1119,3 +1119,21 @@ def test_the_viewers_search_paints_every_match_and_the_current_one_as_a_block() 
         assert {c[:2] for c in on} == {("272822", "66d9ef")} and on[0][2:], kind  # under the cursor: bold, underlined
         assert {c[:2] for c in off} == {("272822", "66d9ef")} and not off[0][3] and not off[0][2], kind  # off it: plain
     del rows
+
+
+@pytest.mark.slow
+def test_a_plain_chat_message_under_a_turn_joins_it() -> None:
+    """2026-12-19, the user: "why does this message not being added to running queue, like it does from repl?"
+    The daemon's busy heartbeat hands a plain message to the session now, and the REPL injects it as a typed
+    prompt: the row says `(joins the running turn)` while the call is open, nothing is queued, and the turn's
+    answer follows in the same turn — no second turn, nothing waiting for the one after."""
+
+    def text(shot: Any) -> str:
+        return "\n".join(r.rstrip() for r in shot.display)
+
+    shots = pty_harness.run_inject_tg(80, 14)
+    joined = text(shots["joined"])
+    assert "> and from the phone too" in joined and "(joins the running turn)" in joined  # echoed at once
+    assert "● Bash (sleep 8)" in joined and "queued" not in joined  # the call still open; nothing queued
+    done = text(shots["done"])
+    assert "first with the addition" in done

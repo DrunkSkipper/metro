@@ -612,10 +612,13 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   Without a url the private stdio child is the server and `metro telegram` polls through it;
   `run_telegram` finds the daemon in `mcp.json` (an `http` server named telegram) — never a stdio
   poller beside the daemon. Around the tools: a taken message gets a 🫡 reaction; a busy session
-  (`poll_telegram` with `busy`) takes only the session's own taps, the replies to its messages that
-  await one and its `/status` (**out-of-band**, 2026-12-19: `Router.take_callbacks`, `is_status` — answered
-  beside the turn, never waiting for it) — none of its other messages, which wait for the turn's end and are
-  **said in the chat to be waiting** (`TelegramDaemon._say_queued`: for whom, how long it has turned; a
+  (`poll_telegram` with `busy`) takes the session's own taps, the replies to its messages that
+  await one, its `/status` (**out-of-band**, 2026-12-19: `Router.take_callbacks`, `is_status` — answered
+  beside the turn, never waiting for it) and its **plain messages** — `Router.under_a_turn` is the one
+  definition — which the REPL then injects into the turn, as a typed prompt is (until 2026-12-19 the daemon
+  held them for the turn's end, so the REPL's rule never ran: the user asked at a phone "why does this
+  message not being added to running queue, like it does from repl?"). A `/command` or `! shell` waits for the
+  turn's end and is **said in the chat to be waiting** (`TelegramDaemon._say_queued`: for whom, how long it has turned; a
   `/sessions` row marks the ones in a turn and counts what waits — 2026-12-19: four messages of an evening
   ran in another instance, the chat's default, when its eight-hour turn ended) — gets `typing` in its chat
   every 4 s, and **outlives the idle TTL** (`Sessions.live`: `BUSY_TTL_S` an hour, `SESSION_TTL_S` idle); a message nobody takes is

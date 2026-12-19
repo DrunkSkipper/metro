@@ -207,7 +207,9 @@ def test_a_live_instance_takes_over_a_dead_default() -> None:
 async def test_a_plain_message_mid_turn_reaches_the_live_repl_however_the_default_began(tmp_path: Path) -> None:
     """End to end on the daemon, the morning of 2026-12-06: `sessions.json` names yesterday's session,
     today's REPL heartbeats in a turn, a plain message arrives — routed to today's, still queued past
-    the sweep's 120 s, nothing answered in the chat; the turn's end takes it."""
+    the sweep's 120 s, nothing answered as lost. Since 2026-12-19 its next heartbeat takes it and the
+    REPL injects it into the turn (the user: "why does this message not being added to running queue,
+    like it does from repl?") — until then it waited for the turn's end, and the chat was told."""
     store = tg.Store(tmp_path)
     store.write("sessions.json", {"1": "20261205T014402"})
     api = FakeAPI()
@@ -217,9 +219,10 @@ async def test_a_plain_message_mid_turn_reaches_the_live_repl_however_the_defaul
     (queued,) = d.router.queue
     assert queued["session"] == "20261206T030005"
     queued["queued_at"] -= tg.ROUTED_TIMEOUT_S + 200
-    assert d.router.expired() == []  # not the sweep's: the turn is still reading nothing, and will take it
-    [(kind, call)] = api.calls  # said in the chat meanwhile (2026-12-19): for whom it waits — never answered as lost
-    assert kind == "send" and "queued for <code>metro</code>" in call["text"] and "in a turn" in call["text"]
+    assert d.router.expired() == []  # not the sweep's: its session is live and takes it
+    assert api.calls == []  # nothing said: a plain message does not wait — it joins the turn
+    taken = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "20261206T030005", "busy": True}))
+    assert [u["text"] for u in taken] == ["Tg connectivity is up"] and not d.router.queue
 
 
 @pytest.mark.asyncio
@@ -645,11 +648,12 @@ async def _tool(d: Any, name: str, args: dict[str, Any]) -> str:
 
 
 @pytest.mark.asyncio
-async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_only_taps(tmp_path: Path) -> None:
+async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_its_taps_and_its_plain_messages(tmp_path: Path) -> None:
     """The receipt: the poll that takes a message reacts to it (🫡). A busy heartbeat (`busy=True`)
-    keeps the session live and marked busy and takes no message — the turn is not reading — but a
-    tap on its own ask comes back: the ask waits on it (2026-12-04, an instance could not allow its
-    own ask from the chat while its turn ran)."""
+    keeps the session live and marked busy and takes a tap on its own ask — the ask waits on it
+    (2026-12-04, an instance could not allow its own ask from the chat while its turn ran) — and a plain
+    message, since 2026-12-19: the REPL injects it into the turn, as a typed one is injected. A command
+    waits for the turn's end, and is said."""
     api = FakeAPI()
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
     rec = d.daemon.shape(wire(1, user=1, chat=1, text="run it"))[0]
@@ -658,21 +662,24 @@ async def test_a_taken_message_gets_its_reaction_and_a_busy_heartbeat_takes_only
     assert api.calls[-1] == ("react", {"chat": "1", "id": 10, "emoji": "🫡"})
     assert d.sessions.table["A"]["busy"] is False
     await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True})
-    d.router.push({"kind": "message", "text": "later"}, "1")
+    d.router.push({"kind": "message", "text": "a clarification"}, "1")  # plain: joins the turn
+    d.router.push({"kind": "message", "text": "/effort low"}, "1")  # a command: nothing of it can be injected
     d.router.record_send(77, "A")
     d.router.push({"kind": "callback", "message_id": 77, "data": "allow:c1", "callback_id": "cb1"}, "1")
     out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True}))
-    assert [u["data"] for u in out] == ["allow:c1"] and [u["text"] for u in d.router.queue] == ["later"]
+    assert [(u["kind"], u.get("data") or u["text"]) for u in out] == [("message", "a clarification"), ("callback", "allow:c1")]
+    assert [u["text"] for u in d.router.queue] == ["/effort low"]  # the command waits for the turn's end
     assert d.sessions.table["A"]["busy"] is True
-    await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A"})
-    assert d.sessions.table["A"]["busy"] is False and not d.router.queue
+    out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 1, "session": "A"}))  # the turn over: an idle poll
+    assert d.sessions.table["A"]["busy"] is False
+    assert [u["text"] for u in out] == ["/effort low"] and not d.router.queue  # the command runs now, and only now
 
 
 @pytest.mark.asyncio
 async def test_a_busy_session_takes_its_status_and_no_other_command(tmp_path: Path) -> None:
     """2026-12-19, the user: "make /status be sent out-of-band". A heartbeat under a running turn takes the
-    session's `/status` (`/status@bot focus` too) with its taps and typed replies — the instance answers it
-    beside the turn — and nothing else of its messages: another command waits for the turn's end."""
+    session's `/status` (`/status@bot focus` too) with its taps, typed replies and plain messages (2026-12-19)
+    — the instance answers it beside the turn — but no other command: that waits for the turn's end."""
     api = FakeAPI()
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
     tg._touch(d.router, d.sessions, "A", "metro · a", "1", busy=True)
@@ -681,9 +688,9 @@ async def test_a_busy_session_takes_its_status_and_no_other_command(tmp_path: Pa
     for rec in recs:
         d.router.push(rec, rec["chat_id"])
     out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True}))
-    assert [u["text"] for u in out] == ["/status@mybot the tests"]  # taken under the turn, its receipt given
-    assert api.calls[-1] == ("react", {"chat": "1", "id": recs[0]["message_id"], "emoji": "🫡"})
-    assert [u["text"] for u in d.router.queue] == ["/metro_status", "a follow-up"]
+    assert [u["text"] for u in out] == ["/status@mybot the tests", "a follow-up"]  # the status beside the turn; the message joins it
+    assert {c[1]["id"] for c in api.calls if c[0] == "react"} >= {recs[0]["message_id"], recs[2]["message_id"]}  # each take's receipt
+    assert [u["text"] for u in d.router.queue] == ["/metro_status"]  # the other command waits for the turn's end
 
 
 @pytest.mark.asyncio
@@ -747,8 +754,8 @@ async def test_a_menu_is_a_button_a_row_and_a_busy_heartbeat_takes_the_reply_to_
     """The Question tool's menu in the chat (2026-12-07): `one_a_row` lays each button on its own row; a
     `force_reply` message has no keyboard — it awaits a typed reply, which routes by the message it
     answers (`sent`). A busy heartbeat hands that reply over: the turn is not reading, the question waits
-    on it — and only that: a reply to any other message of the session's (a follow-up quoting the turn's
-    answer) stays queued, the next prompt, as ever."""
+    on it. A follow-up quoting the turn's answer is a plain message, and joins the turn (2026-12-19); a
+    command would stay queued for the turn's end."""
     api = FakeAPI()
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
     d.daemon.shape(wire(1, user=1, chat=1))  # the whitelisted user's chat: where the daemon answers
@@ -768,10 +775,13 @@ async def test_a_menu_is_a_button_a_row_and_a_busy_heartbeat_takes_the_reply_to_
     d.router.record_send(500, "A")  # one of the session's answers: a follow-up may quote it under the turn
     d.router.push({"kind": "message", "reply_to": 500, "text": "follow-up"}, "1")
     d.router.push({"kind": "message", "reply_to": int(bar), "text": "my own words"}, "1")
-    d.router.push({"kind": "message", "text": "later"}, "1")  # answers nothing of A's: the next prompt, when the turn reads
+    d.router.push({"kind": "message", "text": "/effort low"}, "1")  # a command: the turn's end
     out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True}))
-    assert [(u["kind"], u.get("text")) for u in out] == [("message", "my own words")]  # the typed answer, under the running turn
-    assert [u["text"] for u in d.router.queue] == ["follow-up", "later"]
+    assert [(u["kind"], u.get("text")) for u in out] == [
+        ("message", "follow-up"),
+        ("message", "my own words"),
+    ]  # both plain: under the running turn
+    assert [u["text"] for u in d.router.queue] == ["/effort low"]  # the command alone waits
 
 
 @pytest.mark.asyncio
@@ -1000,12 +1010,12 @@ def test_a_session_remembers_when_its_turn_began() -> None:
 
 @pytest.mark.asyncio
 async def test_a_message_queued_for_a_session_in_a_turn_is_said_in_the_chat(tmp_path: Path) -> None:
-    """A session in a turn takes no plain message until the turn ends — and the chat is told at once (the user,
+    """A `/command` sent to a session in a turn waits for the turn's end — and the chat is told at once (the user,
     2026-12-19: "this message was not delivered to repl via tg" — four messages of an evening sat behind another
     instance's eight-hour turn, the chat's default, and ran there when it ended; nothing said so). Said for whom
     and for how long it has been turning; `/sessions` is named where another instance is live to take new
-    messages. A tap, the reply a question awaits and a `/status` come back under the turn, and an idle session
-    takes its message at once: no word for any of them."""
+    messages. A tap, the reply a question awaits, a `/status` and a plain message (it joins the turn, since the
+    same day) come back under the turn, and an idle session takes anything at once: no word for any of them."""
     api = FakeAPI()
     tg.Store(tmp_path).write("chats.json", {"1": "1"})
     d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
@@ -1013,18 +1023,21 @@ async def test_a_message_queued_for_a_session_in_a_turn_is_said_in_the_chat(tmp_
     tg._touch(d.router, d.sessions, "A", "metro · a", "1", busy=True)  # …and its turn began: eight hours ago
     d.sessions.table["A"]["busy_since"] -= 8 * 3600 + 50 * 60
     said = len(api.calls)
-    rec = d.daemon.shape(wire(1, user=1, chat=1, text="Push"))[0]
+    rec = d.daemon.shape(wire(1, user=1, chat=1, text="/effort low"))[0]
     await d._command_or_queue(rec)
     kind, call = api.calls[said]
     assert kind == "send" and rec["session"] == "A"  # still its own: parked, not re-routed
     text = call["text"]
-    assert "<code>Push</code>" in text and "<code>metro · a</code>" in text and "in a turn for 8 h 50 min" in text
+    assert "<code>/effort low</code>" in text and "<code>metro · a</code>" in text and "in a turn for 8 h 50 min" in text
     assert "/sessions" not in text and "when the turn ends" in text  # the only instance: nowhere else to send
-    assert [u["text"] for u in d.router.queue] == ["Push"]  # parked for it, as before
+    assert [u["text"] for u in d.router.queue] == ["/effort low"]  # parked for it, as before
+    said = len(api.calls)
+    await d._command_or_queue(d.daemon.shape(wire(7, user=1, chat=1, text="a plain one"))[0])
+    assert len(api.calls) == said  # a plain message is not said: it joins the turn at the next heartbeat
     tg._touch(d.router, d.sessions, "B", "metro · b", "1")  # another instance is live: the way out is named
     said = len(api.calls)
-    await d._command_or_queue(d.daemon.shape(wire(2, user=1, chat=1, text="and this"))[0])
-    assert "/sessions" in api.calls[said][1]["text"]
+    await d._command_or_queue(d.daemon.shape(wire(2, user=1, chat=1, text="/usage"))[0])
+    assert "/sessions" in api.calls[said][1]["text"]  # a command is said; a plain message would join the turn, unsaid
     # what comes back under the turn, and what an idle session takes at once: no word
     d.router.record_send(5, "A")  # the message the callback helper taps (`message_id` 5): the tap is A's
     d.router.await_reply(78, "A")
@@ -1036,8 +1049,13 @@ async def test_a_message_queued_for_a_session_in_a_turn_is_said_in_the_chat(tmp_
     await d._command_or_queue(d.daemon.shape(wire(6, user=1, chat=1, text="hi b", reply_to=79))[0])
     assert len(api.calls) == said
     out = json.loads(await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "A", "busy": True}))
-    assert [(u["kind"], u.get("data") or u["text"]) for u in out] == [("callback", "allow:c1"), ("message", "42"), ("message", "/status")]
-    assert [u["text"] for u in d.router.queue] == ["Push", "and this", "hi b"]
+    assert [(u["kind"], u.get("data") or u["text"]) for u in out] == [
+        ("message", "a plain one"),  # from the step above: plain, so it waited on the daemon for this heartbeat
+        ("callback", "allow:c1"),
+        ("message", "42"),
+        ("message", "/status"),
+    ]
+    assert [u["text"] for u in d.router.queue] == ["/effort low", "/usage", "hi b"]  # A's two commands wait; hi b is B's
 
 
 @pytest.mark.asyncio
