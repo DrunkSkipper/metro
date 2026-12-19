@@ -240,6 +240,19 @@ def test_the_classifier_prompt_lets_metro_read_its_own_settings() -> None:
     assert "the user's question each time — never a deny" in ask_block
 
 
+def test_the_classifier_prompt_lets_clab_deploy_through_its_passwordless_sudo() -> None:
+    """2026-12-19, the NGFWSC-1692 lab session: every redeploy of `frr-vlad-34` — `ssh sbx 'sudo -n clab deploy
+    -t … --reconfigure'`, a dozen in an evening — went to the user, since the deny list names `sudo` and the
+    inner command of an ssh wrapper is judged by these rules. The build machine's sudoers grants that one
+    command without a password and it touches only the user's own lab; the user: "add clab calls to be
+    accepted". It joins the allow list; every other sudo stays deny, and the static `sudo ` deny prefix
+    (`DEFAULT_PERMISSIONS`) is untouched — it is a local `sudo …` it refuses."""
+    allow_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Allow without asking") : CLASSIFIER_PROMPT.index("Deny when")]
+    assert "`sudo -n clab …`" in allow_block and "any other sudo stays deny" in allow_block
+    deny_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Deny when") : CLASSIFIER_PROMPT.index("Ask — never deny")]
+    assert "reformatting media, sudo, system configuration" in deny_block
+
+
 def test_the_prompt_says_where_this_command_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A `Bash` call's prompt carries one line from the tool — where *this* command will run, read from
     the plan and never assumed: a contained command may be allowed for what it reaches, and one that

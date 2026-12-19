@@ -53,6 +53,10 @@ Allow without asking when the call is:
   (2026-12-18: `rsync … sbx:vfedyaev/ngfwsc-1692/` was asked about as "network transfer" seven times, one
   gdb pass after another; the user: "auto classifier should allow rsync calls") — its `--delete` is judged
   by the rules below; or
+- `sudo -n clab …` — containerlab on the build machine, through its passwordless sudoers rule: deploying,
+  inspecting or destroying the user's own lab (`~/clab/…` topologies). It is the lab's redeploy, asked for
+  by the user each time a lab binary changes (2026-12-19, the user: "add clab calls to be accepted") —
+  judge what else the command does, not the sudo; any other sudo stays deny; or
 - a file edit inside the working directory, or
 - a shell command that only inspects, builds or tests the project (ls, cat, grep, rg, find without
   -delete/-exec, make, pytest, ruff, uv, python scripts inside the project) — local and reversible.
