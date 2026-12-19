@@ -185,7 +185,8 @@ is `Read`'s, a match is not a read, a check is a step**. **A fact in a tool's de
 in the prompt.** `Date:` is the session's first day; a session on a later day gets `DATE_NOTE`.
 
 **The tools** are `Read`, `Write`, `Update`, `List_dir`, `Glob`, `Grep`, `Bash`, `Task`, `Git`,
-`Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode`. `Git` is a fixed operation list (a vetted
+`Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode`, `Fetch`, and `Diagnostics` where the project declares
+one (`diagnostics` in its settings: a one-shot command through `Bash`, the check's twin — not an LSP session, measured). `Git` is a fixed operation list (a vetted
 argv, never a flag string from the model): its reads are free, its local changes run unasked, its
 `fetch`/`pull`/`push` always ask. `Write`/`Update`: all anchors located first, so one miss writes
 nothing; a file changed since its Read is refused with what changed. **A tool declares its one line,

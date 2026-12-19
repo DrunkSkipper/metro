@@ -463,12 +463,21 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   gets `DATE_NOTE` under each prompt (`date_note`), where a hook's context goes, never in the echo. The Harness
   sends a plain search to the `Grep` tool and a
   pipeline to the shell; **a range is `Read`'s**, **a match is not a read**, **a check is a step**.
+  **A project's diagnostics are its check's twin** (N8, 2026-12-19): `diagnostics` in its settings files
+  (`config.project_diagnostics`, trusted as the check is), `{file}` and `{root}` in it, offered as the
+  `Diagnostics` tool alone — a one-shot command through the session's `Bash`, never an LSP session: measured on
+  sbx, `clangd --check` is 0.13 s on a small header and 8.7 s on a file that pulls in half of pt-ngfw; a live
+  session's `didChange` 12.8 s, its background index minutes to the first answer. Not read-only (the project's
+  subprocess: yolo allows, read-only and plan deny, ask asks), a kept path refused before any run, the file
+  shell-quoted; the result is the diagnostics' lines first (`path:line:col: severity:` leading with the file in
+  any spelling), the tool's own noise last. Its description teaches it — no prompt line (the rule below).
   **A fact in a tool's description beats a rule in the prompt**: the tools carry their own contracts.
   Every rule's number is `metro stats`' (`notes/turn-stats.py` wraps it) and lives in the README's log,
   not here. The architecture map is a script, `notes/archmap.py`, kept by the orchestrator; sub-agents
   get one finite question each with a step budget (`~/.metro/skills/architecture-review`).
 - **The tools** are `Read`, `Write`, `Update`, `List_dir`, `Glob`, `Grep`, `Bash`, `Task`, `Git`,
-  `Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode` (Claude Code's casing, so its hook matchers
+  `Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode`, `Fetch`, and `Diagnostics` where the project declares
+  one (Claude Code's casing, so its hook matchers
   apply; the permission lists use the same names). **A tool's risk is per call** (`is_read_only_call(args)`,
   `is_local_call(args)`, `always_asks(args)`; `tools.read_only_call` / `local_call` / `always_asks` are
   the one answer the policy, the loop's grouping and a sub-agent's `ReadOnlyView` share — never three

@@ -423,6 +423,7 @@ class Config:
     # could be counted). 0 = off.
     max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS
     check: str | None = None  # a project's check command where its own settings name none (`project_check`)
+    diagnostics: str | None = None  # …and its diagnostics command, `{file}` in it (`project_diagnostics`)
     sandbox: dict[str, Any] = field(default_factory=dict)  # `[sandbox]`: the Bash container's image, network, volumes (`metro.sandbox`)
     max_agents: int = 4  # sub-agents (the Agent tool) running at a time; more wait their turn
     max_agent_turns: int = DEFAULT_MAX_TURNS  # steps a sub-agent may take at most: the ceiling on its `max_turns`
@@ -547,6 +548,20 @@ def project_check(cfg: Config, cwd: Path, *, trusted: bool) -> str | None:
         if isinstance(named, str) and named.strip():
             declared = " ".join(named.split())  # the last one wins: a local file over the shared one
     return declared or (" ".join(cfg.check.split()) if cfg.check and cfg.check.strip() else None)
+
+
+def project_diagnostics(cfg: Config, cwd: Path, *, trusted: bool) -> str | None:
+    """What "diagnostics" are in this project: the last `diagnostics` among its settings files, else
+    `cfg.diagnostics` — a shell command with `{file}` in it (and `{root}`: the tree's directory), run for one
+    file by the `Diagnostics` tool (N8, 2026-12-19). Read only in a trusted directory, as the check is: it is a
+    command. Measured on sbx before it was built: `clangd --check` answers in 0.13 s (a small header) to 8.7 s
+    (a file that pulls in half of pt-ngfw); a live LSP session was the slower shape (12.8 s a `didChange`)."""
+    declared = None
+    for data in _settings_tables(cwd, trusted=trusted):
+        named = data.get("diagnostics")
+        if isinstance(named, str) and named.strip():
+            declared = " ".join(named.split())  # the last one wins: a local file over the shared one
+    return declared or (" ".join(cfg.diagnostics.split()) if cfg.diagnostics and cfg.diagnostics.strip() else None)
 
 
 def project_sandbox(cfg: Config, cwd: Path, *, trusted: bool) -> dict[str, Any]:

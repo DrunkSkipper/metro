@@ -29,6 +29,7 @@ from metro.config import (
     metro_dir,
     project_check,
     project_deny_paths,
+    project_diagnostics,
     project_sandbox,
     repo_root,
 )
@@ -57,6 +58,7 @@ from metro.tools.agent import Agent, AgentDef, AgentRegistry
 from metro.tools.bash import Bash
 from metro.tools.deferred import NAME as LOADER
 from metro.tools.deferred import LoadArguments
+from metro.tools.diagnostics import Diagnostics
 from metro.tools.fetch import Fetch
 from metro.tools.files import builtin_tools, keep_scratch_untracked, seed_read_files
 from metro.tools.git import Git
@@ -498,10 +500,12 @@ def build_tools(
     agents: AgentRegistry | None = None,
     defs: dict[str, AgentDef] | None = None,
     check: str | None = None,
+    diagnostics: str | None = None,  # the project's diagnostics command (`config.project_diagnostics`): the Diagnostics tool's
     trusted: bool = True,
     tasks: TaskRegistry | None = None,
 ) -> ToolRegistry:
     ctx.skills = skills
+    bash = Bash(check=check, sandbox=sandbox_settings(cfg, cwd, trusted=trusted), tasks=tasks)  # the session's one runner
     agent = (
         Agent(cfg.max_agents, registry=agents, max_turns_cap=cfg.max_agent_turns, defs=defs) if cfg.max_agents > 0 else None
     )  # 0 = none at all
@@ -510,7 +514,10 @@ def build_tools(
             *builtin_tools(),
             *search_tools(),
             Fetch(),  # N15 (2026-12-19): a read of the public web, on the host — the sandbox has no network
-            Bash(check=check, sandbox=sandbox_settings(cfg, cwd, trusted=trusted), tasks=tasks),
+            bash,
+            # N8 (2026-12-19): where the project declares one — the check's twin, a cheaper look than the check,
+            # through the session's own Bash (its sandbox question, its cut, its cancel)
+            *([Diagnostics(diagnostics, bash=bash)] if diagnostics else []),
             *([TaskTool(tasks)] if tasks is not None else []),
             Git(),
             ExitPlanMode(),
@@ -667,7 +674,18 @@ def build_runtime(
         fast_model=pc.fast_model,
         system=system_prompt,
         session=session,
-        tools=build_tools(cfg, cwd, ctx, skills, agents, defs=build_agents(cwd), check=check, trusted=trusted, tasks=tasks),
+        tools=build_tools(
+            cfg,
+            cwd,
+            ctx,
+            skills,
+            agents,
+            defs=build_agents(cwd),
+            check=check,
+            diagnostics=project_diagnostics(cfg, cwd, trusted=trusted),
+            trusted=trusted,
+            tasks=tasks,
+        ),
         permissions=permissions,
         compactor=Compactor(
             limit=pc.context_limit,
