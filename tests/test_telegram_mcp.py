@@ -74,16 +74,42 @@ def test_markdown_to_html_renders_tables_as_aligned_pre_blocks() -> None:
 
 
 def test_markdown_to_html_italics_strike_quotes_and_literal_tags() -> None:
-    """`*italic*` (a lone `*` of arithmetic or a list bullet stays text), `~~strike~~`, a blockquote in
-    italics (Telegram's HTML has none); a tag written in the text is shown literally — the text is
-    markdown, never HTML — and a line that happens to start with `<pre>` too (the table pass used to
-    let one through as a real tag)."""
+    """`*italic*` (a lone `*` of arithmetic or a list bullet stays text), `~~strike~~`; a tag written
+    in the text is shown literally — the text is markdown, never HTML — and a line that happens to
+    start with `<pre>` too (the table pass used to let one through as a real tag)."""
     assert markdown_to_html("*it* and ~~gone~~") == "<i>it</i> and <s>gone</s>"
     assert markdown_to_html("2*3*4 * item\n**/*.py a*b*c") == "2*3*4 * item\n**/*.py a*b*c"
-    assert markdown_to_html("> quoted **x**\n>\nafter") == "<i>quoted <b>x</b></i>\n&gt;\nafter"
+    assert markdown_to_html("> quoted **x**\n>\nafter") == "<blockquote>quoted <b>x</b>\n</blockquote>\nafter"
     assert markdown_to_html("<b>not html</b> & <pre>x</pre>\n<pre>literal</pre>") == (
         "&lt;b&gt;not html&lt;/b&gt; &amp; &lt;pre&gt;x&lt;/pre&gt;\n&lt;pre&gt;literal&lt;/pre&gt;"
     )
+
+
+def test_markdown_to_html_lists_quotes_spoilers_as_the_chat_shows_them() -> None:
+    """The structure is Telegram's own (2026-12-19, the user: "tg supports rich markdown … better
+    readability"): a list's markers `•` and a nested `◦` (a no-break indent; a `**bold**` or `*italic*`
+    lead is not a bullet), task boxes, a quote as `<blockquote>` — collapsed when long, a heading in it
+    bold — a spoiler under a tap, an image as its link. Inside code and table cells nothing moves."""
+    indent = "\u00a0\u00a0"
+    assert markdown_to_html("- one\n  - two\n    - three\n* star\n+ plus") == (
+        f"\u2022 one\n{indent}\u25e6 two\n{indent}{indent}\u25aa three\n\u2022 star\n\u2022 plus"
+    )
+    assert markdown_to_html("- [ ] open\n- [x] shut") == "\u2610 open\n\u2611 shut"
+    assert markdown_to_html("**bold** lead\n*it* leads too\n- a bullet") == "<b>bold</b> lead\n<i>it</i> leads too\n\u2022 a bullet"
+    assert markdown_to_html("> see?\n> - and a list\n> # heading\nafter") == (
+        "<blockquote>see?\n\u2022 and a list\n<b>heading</b></blockquote>\nafter"  # a question in a quote is not bolded whole
+    )
+    long = "> " + "word " * 100
+    assert markdown_to_html(long).startswith("<blockquote expandable>")
+    assert markdown_to_html("> short").startswith("<blockquote>short")
+    assert markdown_to_html("> | a | b |\n> |---|---|\n> | 1 | 2 |\nafter").startswith(
+        "<i>"
+    )  # a quote takes no <pre>: a line at a time, as before
+    assert markdown_to_html("hide ||this one|| now\na || b || c") == (
+        "hide <tg-spoiler>this one</tg-spoiler> now\na || b || c"  # `||` with a space is an operator, not a spoiler
+    )
+    assert markdown_to_html("![pic](https://a.b/c.png) ![](https://a.b/d.png)") == ('<a href="https://a.b/c.png">pic</a> https://a.b/d.png')
+    assert markdown_to_html("```\n- [ ] raw\n> raw ||x||\n```") == "<pre><code>- [ ] raw\n&gt; raw ||x||</code></pre>"
 
 
 def test_code_span_holds_any_text() -> None:
@@ -107,6 +133,11 @@ def test_split_parts_header_and_numbering() -> None:
     assert (
         len(parts) >= 3 and all(len(p) <= 3800 for p in parts) and "".join(parts).replace("<b>", "").replace("</b>", "").count("x") == 9000
     )
+    # a new section starts a new part once the current one is half full (2026-12-19): the part opens on
+    # the heading, whole — not on the list that follows it in the last part's tail
+    half = "word " * 420  # ~2,100 chars as sent: past half of a part, under all of it
+    parts = split_parts("Intro\n\n" + half + "\n\n## Next section\n\n" + half, "H")
+    assert len(parts) == 2 and parts[1].startswith("<b>H</b>\n<b>(2/2)</b> <b>Next section</b>")
 
 
 def test_resolve_token_and_proxy(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -62,11 +62,21 @@ def read_chat_id(path: Path | None) -> str | None:
 # Every tool takes Markdown and `markdown_to_html` is the one conversion (`parse_mode: HTML`); no
 # caller writes HTML. The contract used to be split — `send_telegram` took markdown, `post_status`
 # and `ask_permission` HTML — and a `<b>` typed into the former reached the chat literally
-# (2026-12-04, twice in a day).
+# (2026-12-04, twice in a day). The structure too is the chat's own (2026-12-19, the user: "tg supports
+# rich markdown … better readability"; 234 bullet lines and 12 headings in 86 real answers, a quote in
+# italics on a premise gone stale): a list's markers `•` / `◦`, a task box, a real quote bar, a spoiler.
 
 
 _TABLE_ROW = re.compile(r"^\s*\|(.+)\|\s*$")
 _TABLE_RULE = re.compile(r"^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$")
+_QUOTE = re.compile(r"^\s*>+\s?(.*)$")
+_BULLET = re.compile(r"^(\s*)[-*+]\s+(.*)$")
+_TASK = re.compile(r"^(\s*)[-*+]\s+\[([ xX])\]\s*(.*)$")
+_HEADING = re.compile(r"^#{1,6}\s+\S")
+BULLETS = ("\u2022", "\u25e6", "\u25aa")  # • ◦ ▪ by nesting; a deeper level keeps the last
+TASK_BOX = {" ": "\u2610", "x": "\u2611"}  # ☐ ☑
+EXPAND_AT = 400  # a quote past this many chars arrives collapsed, a tap opens it
+INDENT = "\u00a0\u00a0"  # a level's indent: a no-break space, where a run of spaces may fold on a client
 
 
 def _tables(segment: str, hold: Callable[[str], str]) -> str:
@@ -98,8 +108,9 @@ def _tables(segment: str, hold: Callable[[str], str]) -> str:
 def markdown_to_html(text: str) -> str:
     """Markdown → Telegram HTML: fenced blocks and GFM tables (`_tables`) become `<pre>`s, held out
     of the inline pass (a placeholder, restored at the end — a stray backtick or `*` around one
-    must not swallow it); every other line is inline markdown (`_inline`). A `<tag>` written in the
-    text is shown literally: the text is markdown, never HTML."""
+    must not swallow it); a run of `>` lines is one quote (`_block`), a list line gets its marker
+    (`_marks`); every other line is inline markdown (`_inline`). A `<tag>` written in the text is
+    shown literally: the text is markdown, never HTML."""
     held: list[str] = []
 
     def hold(block: str) -> str:
@@ -109,13 +120,65 @@ def markdown_to_html(text: str) -> str:
     out: list[str] = []
     for i, segment in enumerate(text.split("```")):
         if i % 2 == 0:
-            out.append("\n".join(_inline(line) for line in _tables(segment, hold).split("\n")))
+            out.append(_block(segment, hold))
         else:
             lang, _, code = segment.partition("\n")
             lang = html.escape(lang.strip())
             open_tag = f'<pre><code class="language-{lang}">' if lang else "<pre><code>"
             out.append(hold(f"{open_tag}{html.escape(code.rstrip(chr(10)))}</code></pre>"))
     return re.sub(r"\x01(\d+)\x01", lambda m: held[int(m.group(1))], "".join(out))
+
+
+def _block(segment: str, hold: Callable[[str], str]) -> str:
+    """The lines of a non-code segment, its tables held (`_tables`). A run of `>` lines is one quote —
+    Telegram's own (`<blockquote>`, Bot API 7.0; until 2026-12-19 italics stood in for it), collapsed
+    by default when long — each line through `_marks` and the inline marks. A quote line that holds a
+    table (held, or still under its `>`, which `_tables` does not see) or a code block cannot be one
+    (the quote takes no `<pre>`): that run stays as it was, a line at a time. Every other line: its list marker, then `_inline`."""
+    lines = _tables(segment, hold).split("\n")
+    out: list[str] = []
+    i = 0
+    while i < len(lines):
+        if not _QUOTE.match(lines[i]):
+            out.append(_inline(_marks(lines[i])))
+            i += 1
+            continue
+        j = i
+        while j < len(lines) and _QUOTE.match(lines[j]):
+            j += 1
+        run = lines[i:j]
+        held_or_table = any("\x01" in ln or _TABLE_ROW.match(_QUOTE.match(ln).group(1)) for ln in run)  # type: ignore[union-attr]
+        if held_or_table:  # a table under a `>` is no table to `_tables`: kept out of a quote, a line at a time
+            out.extend(_inline(ln) for ln in run)
+        else:
+            body = "\n".join(_quoted(_QUOTE.match(ln).group(1)) for ln in run)  # type: ignore[union-attr]
+            expanded = " expandable" if len(re.sub(r"<[^>]+>", "", body)) > EXPAND_AT else ""
+            out.append(hold(f"<blockquote{expanded}>{body}</blockquote>"))
+        i = j
+    return "\n".join(out)
+
+
+def _quoted(content: str) -> str:
+    """One line of a quote: a heading in it is bold, the rest the inline marks."""
+    if m := re.match(r"#{1,6}\s+(.*)$", content):
+        return f"<b>{_rest(html.escape(_marks(m.group(1))))}</b>"
+    return _rest(html.escape(_marks(content)))
+
+
+def _marks(line: str) -> str:
+    """A list line with the marker the chat shows: `- x` → `• x`, one level deeper → `◦ x` (a
+    no-break indent), `- [ ] x` → `☐ x`. The raw line, before escaping — the markers are text. A
+    `**bold**` or `*italic*` lead is not a bullet: the marker is one character before a space."""
+    if m := _TASK.match(line):
+        return f"{INDENT * _level(m.group(1))}{TASK_BOX[m.group(2).lower()]} {m.group(3)}"
+    if m := _BULLET.match(line):
+        level = min(_level(m.group(1)), len(BULLETS) - 1)
+        return f"{INDENT * _level(m.group(1))}{BULLETS[level]} {m.group(2)}"
+    return line
+
+
+def _level(indent: str) -> int:
+    return indent.replace("\t", "    ").count(" ") // 2
 
 
 def _inline(line: str) -> str:
@@ -125,7 +188,7 @@ def _inline(line: str) -> str:
     if m := re.match(r"^\s*>+\s?(.*)$", line):  # the raw line: a `>` is `&gt;` once escaped
         if not m.group(1).strip():
             return s  # a bare `>` is text
-        return f"<i>{_rest(html.escape(m.group(1)))}</i>"  # a blockquote: Telegram's HTML has none, italics carry it
+        return f"<i>{_rest(html.escape(m.group(1)))}</i>"  # a quote that could not be one (`_block`): italics
     out = _rest(s)
     if is_question(line):  # a question to the user is bold; nested <b> is rejected, so flattened
         out = f"<b>{out.replace('<b>', '').replace('</b>', '')}</b>"
@@ -133,8 +196,9 @@ def _inline(line: str) -> str:
 
 
 def _rest(s: str) -> str:
-    """The inline marks of one escaped line: code spans (`code_span`'s fence rule), `**bold**`,
-    `__italic__` / `*italic*` (a lone `*` of arithmetic or a list bullet is text), `~~strike~~`, links."""
+    """The inline marks of one escaped line: code spans (`code_span`'s fence rule), an image as its
+    link, `||spoiler||`, `**bold**`, `__italic__` / `*italic*` (a lone `*` of arithmetic or a list
+    bullet is text), `~~strike~~`, links."""
     spans: list[str] = []
 
     def code(m: re.Match[str]) -> str:
@@ -145,6 +209,8 @@ def _rest(s: str) -> str:
         return f"\x00{len(spans) - 1}\x00"
 
     s = re.sub(r"(?<!`)(`+)(?!`)((?:(?!\x01).)+?)(?<!`)\1(?!`)", code, s)
+    s = re.sub(r"!\[([^\]]*)\]\((https?://[^)\s]+)\)", lambda m: f"[{m.group(1)}]({m.group(2)})" if m.group(1) else m.group(2), s)
+    s = re.sub(r"\|\|(?!\s)(.+?)(?<!\s)\|\|", r"<tg-spoiler>\1</tg-spoiler>", s)
     s = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", s)
     s = re.sub(r"(?<![\w_])__(.+?)__(?![\w_])", r"<i>\1</i>", s)
     s = re.sub(r"(?<![\w*\\])\*(?![\s*])(.+?)(?<![\s\\])\*(?![\w*])", r"<i>\1</i>", s)
@@ -171,13 +237,20 @@ def _hard_cut(text: str, limit: int) -> int:
 
 
 def split_parts(text: str, header: str | None = None, max_len: int = MAX_PART) -> list[str]:
-    """Split markdown on paragraph boundaries, convert, stamp the header; numbered when > 1 part."""
+    """Split markdown on paragraph boundaries, convert, stamp the header; numbered when > 1 part.
+    A new section (a paragraph opening on a heading) starts a new part once the current one is half
+    full (2026-12-19): a part that opens on a heading reads whole, where one that opens mid-list
+    resumes the last part's."""
     reserve = len(html.escape(header)) + len(header or "") + 24 if header else 24
+    room = max_len - reserve
     chunks: list[str] = []
     current = ""
     for para in text.split("\n\n"):
         candidate = f"{current}\n\n{para}" if current else para
-        if current and len(markdown_to_html(candidate)) + reserve > max_len:
+        if current and (
+            len(markdown_to_html(candidate)) + reserve > max_len
+            or (_HEADING.match(para) and len(markdown_to_html(current)) + reserve > room // 2)
+        ):
             chunks.append(current)
             current = para
         else:

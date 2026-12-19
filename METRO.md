@@ -613,7 +613,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   instance's name (`config.session_label`) — a REPL-born session's too: its inbox bus takes the label and
   its MCP manager's `decorate` stamps the model's own `send_telegram` with it (`repl._tg_name`). **Every tool
   takes Markdown** and `markdown_to_html` is
-  the one conversion (`parse_mode` is HTML, so a `<tag>` typed into a text shows literally; `Daemon.say`
+  the one conversion (`parse_mode` is HTML, so a `<tag>` typed into a text shows literally; the structure
+  is Telegram's own — list markers `•`/`◦`, `<blockquote>`, `||spoiler||`, a task box; a long answer's
+  parts open on a heading; `Daemon.say`
   for the daemon's own words). Secrets: `~/.metro/mcp/telegram.env`, mounted read-only; **the URL
   carries the token, so no log may quote it** (`TelegramError` names the method and the error type
   only; `redact`; httpx2 at WARNING; a 409 is said, not hidden). Clients: metro (`[telegram] url` /
