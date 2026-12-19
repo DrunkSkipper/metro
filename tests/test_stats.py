@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 from conftest import FakeProvider
@@ -20,8 +21,12 @@ def test_the_old_spellings_are_theirs_and_what_is_no_tool_is_one_row() -> None:
 
 
 async def test_the_known_tools_are_the_runtime_s(tmp_path: Path) -> None:
-    """`stats.TOOLS` is a list by hand: a tool added to the runtime and not here would fold into `(not a tool)`."""
-    rt = build_runtime(Config(no_mcp=True), tmp_path, provider=FakeProvider([]))
+    """`stats.TOOLS` is a list by hand: a tool added to the runtime and not here would fold into `(not a tool)`.
+    With every conditional tool switched on — `Diagnostics` rides only where a project declares the command —
+    so a tool that is not always registered is held here too (N8 was the first such, 2026-12-19)."""
+    (tmp_path / ".metro").mkdir(exist_ok=True)
+    (tmp_path / ".metro" / "settings.json").write_text(json.dumps({"diagnostics": "true {file}"}))
+    rt = build_runtime(Config(no_mcp=True), tmp_path, provider=FakeProvider([]), trusted=True)
     try:
         from metro.stats import TOOLS
 

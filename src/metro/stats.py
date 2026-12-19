@@ -40,6 +40,7 @@ TOOLS = frozenset(
     {
         "Agent",
         "Bash",
+        "Diagnostics",  # offered only where a project declares one (N8): the guard below builds such a runtime
         "ExitPlanMode",
         "Fetch",
         "Git",
