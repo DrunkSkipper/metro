@@ -39,6 +39,8 @@ QUESTION_ROWS = 12  # a question's box: the sentence, then at most this many opt
 QUESTION_HINT = " ↑/↓ or 1-9 pick · enter choose · esc skip "
 TYPING_HINT = " type on the line below · enter send · esc back "
 TYPED_HINT = " enter send "
+DENY_HINT = " why not? type on the line below · enter deny with it · esc deny "
+DENIED_HINT = " enter deny with the line · esc deny without "
 TYPE_ROW = "Type something"
 
 

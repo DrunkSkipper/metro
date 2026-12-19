@@ -184,7 +184,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `AgentLoop.on_activity`. Permission asks reach the frontend as `PermissionRequest.future`; each
   frontend resolves it its own way (terminal `y/n/a`, Telegram buttons, one-shot = deny without a
   TTY) — **and only resolves it: an ask that reaches one is the user's question in every mode, yolo
-  included** (what yolo covers, the policy has already allowed). **A run's closing facts are read once,
+  included** (what yolo covers, the policy has already allowed). **A no carries its reason** (N9):
+  `PermissionRequest.denied_why`, set by the front-end before it resolves False, rides the result as
+  `Permission denied: by the user: <words>` — the terminal's `n` opens the reason line (Enter denies with
+  it, Esc without; the y/n/a keys dead meanwhile: a typed `y` once allowed the call), the one-shot's
+  `n <words>`, the chat's typed reply to the ask (its buttons are the allow, its keyboard the no). **A run's closing facts are read once,
   for every front-end** (`types.TurnFacts`): `see(ev)`
   over the events gives `failure` (the ✗ line — the loop's error, or `cancelled`), `exit_code` (0, 1 on
   a `LoopError`, `CANCELLED_EXIT` = 130 on a cancelled turn) and `cue` (an error's over a turn's, a

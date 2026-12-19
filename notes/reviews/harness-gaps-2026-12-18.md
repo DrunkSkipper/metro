@@ -96,6 +96,12 @@ without a build. M: after C0 — no check has run in pt-ngfw through metro yet.
 **N9. A denial carries no reason.** A "no" is a fixed text (`loop.py:1147` → `:1163`: `Permission denied:
 Permission denied by user`); a prompt typed during the turn rides the next results as a separate injection. S: `n`
 followed by the user's line, as the result's text. Leverage low tonight: 478 asks, none denied.
+**Built (2026-12-19):** `PermissionRequest.denied_why`, set by the front-end before it resolves False, rides the
+result (`Permission denied: by the user: <words>`; the bare text as ever). Three front-ends: the REPL's `n` opens a
+reason line (Enter with it, Esc without — the Question's typed-answer keys on the same buffer); the one-shot's
+`n <words>`; the chat's typed reply to the ask's message. The pty scenario caught two traps a scripted test could
+not: a typed `y` in a reason allowed the call (the answer keys are dead while the line is open), a typed `n`
+closed it bare (no `n`-again binding: a reason may start with n).
 
 **N10. A waiting prompt is neither listed nor editable before it runs** (the user, the same evening: "prompts
 queued, but not sent should be available to edit inside prompt history"). Three places a prompt waits, none of
@@ -273,7 +279,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "N6", "status": "new 2026-12-18", "title": "A second write root for a session", "tier": "smaller", "size": "S", "evidence": "roots fixed at build, app.py:378", "touches": ["commands.py", "repl.py", "app.py"], "note": "the user's to change: it shapes the guards"},
     {"id": "N7", "status": "built 2026-12-19: records.timeline + metro sessions --timeline; the two clocks fixed by writer_zone", "title": "A turn's timeline: model and tool seconds a step", "tier": "done", "size": "S", "touches": ["records.py", "cli.py", "stats.py"]},
     {"id": "N8", "status": "new 2026-12-18", "title": "Diagnostics through an LSP", "tier": "after C0", "size": "M", "evidence": "no lsp/clangd in src; the lever is a tree with a long check", "touches": ["tools/", "config.py"]},
-    {"id": "N9", "status": "new 2026-12-18", "title": "A denial carries no reason", "tier": "smaller", "size": "S", "evidence": "a fixed text; 478 asks, none denied", "touches": ["loop.py", "repl.py", "layout.py"]},
+    {"id": "N9", "status": "built 2026-12-19: denied_why on the request; the REPL's reason line, the one-shot's n <why>, the chat's typed reply", "title": "A denial carries no reason", "tier": "done", "size": "S", "touches": ["types.py", "loop.py", "repl.py", "render.py"]},
     {"id": "N10", "status": "the user's, 2026-12-18 evening", "title": "A waiting prompt is neither listed nor editable before it runs", "tier": "smaller", "size": "S-M", "evidence": "three queues: /queue edits slash commands alone; _telegram_taken is unseen; an edited Telegram message is shaped as another", "touches": ["repl.py", "layout.py", "docker/telegram/server.py", "telegram_ui.py"]},
     {"id": "N11", "status": "built 2026-12-18 21:45", "title": "The question box shows its context as raw markdown", "tier": "smaller", "size": "S", "touches": ["layout.py", "tools/question.py"]},
     {"id": "N12", "status": "the user's, 2026-12-18 20:38", "title": "Search in the viewer highlights and colours its matches", "tier": "smaller", "size": "S-M", "touches": ["viewer.py", "layout.py"]},

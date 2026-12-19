@@ -643,6 +643,15 @@ class AllowAll(Policy):
         return Allow("yolo")
 
 
+class AskAll(Policy):
+    """Every call asks (N9's tests, 2026-12-19): the loop yields a `PermissionRequest` the test answers itself."""
+
+    def decide(self, call, tool, ctx):
+        from metro.types import Ask
+
+        return Ask("test asks")
+
+
 def make_loop(
     provider: FakeProvider,
     tmp_path: Path,

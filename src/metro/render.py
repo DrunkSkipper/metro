@@ -93,21 +93,25 @@ def always_choice(policy: Any, call: Any) -> str:
 def make_terminal_ask(policy: Any = None, *, input_fn: Callable[..., str] = input) -> Any:
     """y / n / a(always, this session) on a terminal; deny without one (scripts never hang). `a` only
     where `PermissionRequest.always` says a grant would hold: a call that asks whatever the grants say
-    offers none."""
+    offers none. `n <words>` denies with them (N9): the words ride the result, so the model reads why."""
 
     async def ask(req: PermissionRequest) -> bool:
         if not sys.stdin.isatty():
             return False  # the Printer explains; scripts must never hang on a prompt
         always = policy is not None and req.always
-        choices = f"  Allow? [y]es [n]o {always_choice(policy, req.call)}: " if always else "  Allow? [y]es [n]o: "
+        choices = f"  Allow? [y]es [n]o {always_choice(policy, req.call)}: " if always else "  Allow? [y]es [n]o [<why>]: "
         try:
-            answer = (await asyncio.to_thread(input_fn, choices)).strip().lower()
+            answer = (await asyncio.to_thread(input_fn, choices)).strip()
         except EOFError:
             answer = ""
-        if answer in ("a", "always") and always:
+        word, _, why = answer.partition(" ")
+        if word.lower() in ("a", "always") and always:
             policy.grant(req.call)
             return True
-        return answer in ("y", "yes")
+        if word.lower() in ("n", "no"):
+            req.denied_why = why.strip()
+            return False
+        return word.lower() in ("y", "yes")
 
     return ask
 

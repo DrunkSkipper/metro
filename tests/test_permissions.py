@@ -651,7 +651,10 @@ async def test_an_always_asks_question_offers_no_always(tmp_path: Path, monkeypa
     assert await ask(host) is False  # an `a` typed anyway: no grant, and not an allow
     rm = PermissionRequest(call("Bash", command="rm x.py"), "rm x.py", running.create_future())
     assert await ask(rm) is True and p.session_allow_bash == ["rm"]
-    assert said == ["  Allow? [y]es [n]o: ", "  Allow? [y]es [n]o [a]lways rm… this session: "]
+    assert said == [
+        "  Allow? [y]es [n]o [<why>]: ",
+        "  Allow? [y]es [n]o [a]lways rm… this session: ",
+    ]  # `<why>`: `n <words>` is allowed (N9)
 
 
 # -- allow and deny rules that are regexes (N16, 2026-12-19: "permits that allow regexes — like clab/ssh calls")
@@ -712,3 +715,25 @@ def test_a_broken_regex_is_refused_at_load_naming_its_table_and_a_session_grant_
     p = policy(allow_bash_re=[SSH_SBX], deny_bash_re=[r"halt"])
     assert p.describe()["allow_bash_re"] == [SSH_SBX] and p.describe()["deny_bash_re"] == ["halt"]
     assert "allow_bash_re" in DEFAULT_PERMISSIONS and DEFAULT_PERMISSIONS["allow_bash_re"] == []  # ships empty
+
+
+async def test_the_one_shot_s_n_takes_the_reason_after_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """N9 (2026-12-19): `n <words>` on a terminal denies with the words on the request; `n` alone is the bare no;
+    `y` and `a` are as ever (the match is case-insensitive, the words keep their case)."""
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    from metro.render import make_terminal_ask
+    from metro.types import PermissionRequest
+
+    running = asyncio.get_running_loop()
+    said: list[str] = []
+
+    def typed(choices: str) -> str:
+        said.append(choices)
+        return "n Not this file — the fix belongs in src/"
+
+    ask = make_terminal_ask(None, input_fn=typed)
+    req = PermissionRequest(call("Bash", command="rm x.py"), "rm x.py", running.create_future())
+    assert await ask(req) is False and req.denied_why == "Not this file — the fix belongs in src/"
+    assert said == ["  Allow? [y]es [n]o [<why>]: "]
+    bare = PermissionRequest(call("Bash", command="rm x.py"), "rm x.py", running.create_future())
+    assert await make_terminal_ask(None, input_fn=lambda c: "N")(bare) is False and bare.denied_why == ""

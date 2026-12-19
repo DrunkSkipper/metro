@@ -38,6 +38,7 @@ from metro.types import (
     MessageDone,
     MessageStart,
     ModelInfo,
+    PermissionRequest,
     Prices,
     ProviderEvent,
     QuestionRequest,
@@ -46,6 +47,7 @@ from metro.types import (
     TextBlock,
     TextDelta,
     ThinkingDelta,
+    ToolCall,
     ToolInputDelta,
     ToolResultBlock,
     ToolUseBlock,
@@ -1046,7 +1048,7 @@ async def test_permission_ask_is_answered_at_the_live_prompt(tmp_path: Path, mon
             task.cancel()
 
     assert await run() == 0
-    assert seen[0] == "Write" and "Allow? [y]es [n]o [a]lways" in seen[1]  # type: ignore[operator]
+    assert seen[0] == "Write" and "Allow? [y]es [n]o [<why>] [a]lways" in seen[1]  # type: ignore[operator]
     tool_calls = tool.calls
     assert tool_calls == [{"text": "x"}]
     text = out.getvalue()
@@ -1945,7 +1947,7 @@ async def test_allow_question_is_a_yellow_layout_row(tmp_path: Path, monkeypatch
             task.cancel()
 
     assert await run() == 0
-    question = "  Allow? [y]es [n]o [a]lways this session\n"
+    question = "  Allow? [y]es [n]o [<why>] [a]lways this session\n"
     assert seen and (f"bold {MONOKAI.warn}", question) in seen[0]  # a layout row above the glyph
     assert "Allow?" not in out.getvalue()  # the question is layout, not a printed line
 
@@ -1970,8 +1972,10 @@ async def test_an_always_asks_question_offers_no_always(tmp_path: Path) -> None:
     repl = ScriptedRepl(Config(), tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
 
     def bound(key: str) -> bool:  # our answer binding for the key, and whether it is live now
+        # `n` opens the reason line since N9 (2026-12-19): its binding is `_deny`, live while the ask waits all the same
         return any(
-            getattr(b.handler, "__name__", "") == "_answer" and b.filter() for b in repl.pt.app.key_bindings.get_bindings_for_keys(key)
+            getattr(b.handler, "__name__", "") in ("_answer", "_deny") and b.filter()
+            for b in repl.pt.app.key_bindings.get_bindings_for_keys(key)
         )
 
     async def ask(req: PermissionRequest) -> tuple[list[str], dict[str, bool], list[str]]:
@@ -1986,7 +1990,7 @@ async def test_an_always_asks_question_offers_no_always(tmp_path: Path) -> None:
     running = asyncio.get_running_loop()
     host = PermissionRequest(ToolCall("t1", "Bash", {"command": "!host ls"}), "!host ls", running.create_future(), always=False)
     rows, keys, labels = await ask(host)
-    assert "  Allow? [y]es [n]o\n" in rows and not any("[a]lways" in r for r in rows)
+    assert "  Allow? [y]es [n]o [<why>]\n" in rows and not any("[a]lways" in r for r in rows)
     assert keys == {"y": True, "n": True, "a": False}
     assert labels == ["Allow", "Deny"] and host.future.result() is False
 
@@ -6098,3 +6102,62 @@ async def test_a_repl_names_itself_to_the_chat(tmp_path: Path, monkeypatch: pyte
     assert rt.mcp.decorate("telegram", "post_status", {"text": "x"}) == {"text": "x"}  # no header there: a plain status line
     assert rt.mcp.decorate("gitlab", "send_telegram", {"text": "x"}) == {"text": "x"}  # another server's tool of that name
     await rt.aclose()
+
+
+async def test_n_on_an_ask_opens_the_reason_line_and_the_words_ride_the_no(tmp_path: Path) -> None:
+    """N9 (2026-12-19): `n` on an ask makes the prompt line the reason field (what was typed there is kept for
+    after); Enter denies with the line's words, Esc without them, `n` again on an empty line is the bare no —
+    and the draft comes back on the prompt in every case."""
+    tool = FakeTool("Write", output="Wrote")
+    rt = build_runtime(Config(), tmp_path, provider=FakeProvider([Call("Write", {"text": "x"}), Say("done")]))
+    rt.loop.tools.add(tool)
+    repl = ScriptedRepl(Config(), tmp_path, script=["a draft in progress", ""], runtime=rt, out=io.StringIO(), history=None)
+    running = asyncio.get_running_loop()
+    req = PermissionRequest(ToolCall("t", "Write", {"text": "x"}), 'Write {"text": "x"}', running.create_future())
+    repl.pending = req
+    repl.pt.default_buffer.insert_text("a draft in progress")
+
+    repl._deny_open()  # the `n` key
+    assert repl.denying and repl.pt.default_buffer.text == "" and repl._denied_draft == "a draft in progress"
+    ask_rows = [t[1].strip() for t in repl._prompt_message() if "deny" in t[1]]
+    assert ask_rows == ["why not? type on the line below · enter deny with it · esc deny"]
+    repl.pt.default_buffer.insert_text("not this one")
+    ask_rows = [t[1].strip() for t in repl._prompt_message() if "deny" in t[1]]
+    assert ask_rows == ["enter deny with the line · esc deny without"]
+    repl._deny_close("not this one")  # Enter
+    assert req.future.result() is False and req.denied_why == "not this one"
+    assert not repl.denying and repl.pending is None and repl.pt.default_buffer.text == "a draft in progress"
+
+    bare = PermissionRequest(ToolCall("t", "Write", {"text": "y"}), "y", running.create_future())
+    repl.pending = bare
+    repl._deny_open()
+    repl._deny_close("")  # Esc, nothing typed
+    assert bare.future.result() is False and bare.denied_why == "" and repl.pt.default_buffer.text == "a draft in progress"
+
+
+async def test_a_typed_reply_to_the_chat_s_ask_denies_with_its_words(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """N9 (2026-12-19): the chat's permission ask says "reply to deny, with the reason" — a tap is the allow, the
+    keyboard the no. The reply comes home on the inbox's busy heartbeat: the ask is denied with the words (the
+    result the model reads), the terminal's ask closes, and the chat's message is edited to `→ DENY: <words>`."""
+    mcp, inbox = _ChatMCP(), _InboxMCP({"kind": "message", "text": "go"})
+    repl, _ = _phone_repl(tmp_path, monkeypatch, mcp, inbox, script=[Call("Slow", {"text": "x"}), Say("done")])
+    repl.rt.loop.permissions.mode = "ask"  # the helper builds yolo; a Write must ask here
+    repl.rt.loop.tools.add(FakeTool("Slow", is_read_only=False, output="ran"))
+
+    async def reply() -> None:
+        async with asyncio.timeout(5):
+            while not _asks(mcp) or repl.pending is None:  # noqa: ASYNC110 — the turn is waiting on the ask
+                await asyncio.sleep(0.01)
+        assert "_Reply to deny, with the reason_" in _asks(mcp)[0]["text"]
+        inbox.records.append({"kind": "message", "text": "not this one — the lab is live", "reply_to": int(repl._telegram_ask_msg)})
+
+    replying = asyncio.ensure_future(reply())
+    await repl.run()
+    await replying
+    messages = repl.rt.loop.messages
+    results = [b.content for m in messages for b in m.content if isinstance(b, ToolResultBlock)]
+    assert results == ["Permission denied: by the user: not this one — the lab is live"]
+    assert [m.text for m in messages if m.text] == ["[from telegram] go", "done"]  # the reply was the no, not a prompt
+    assert any("denied via Telegram — not this one" in line for line in repl.out.getvalue().splitlines())
+    assert _edits(mcp) == [(101, "⚠ **Slow**\n→ DENY: not this one — the lab is live", True)]  # the ask's record: the words under the no
+    assert repl.pending is None and repl._telegram_ask is None

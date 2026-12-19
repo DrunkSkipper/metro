@@ -590,6 +590,9 @@ class PermissionRequest:
     future: asyncio.Future[bool]
     reason: str = ""
     always: bool = True
+    denied_why: str = ""  # the user's words on a no (N9, 2026-12-19): set by the front-end before it resolves False —
+    # `n <words>` on a terminal, a typed reply to the chat's ask — and carried by the result ("Permission denied by
+    # user: <words>"), so the model reads why and changes course instead of asking again the same way
 
 
 @dataclass(slots=True)

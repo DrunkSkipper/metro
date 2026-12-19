@@ -236,6 +236,8 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         # `/btw` beside a turn whose next call asks (ask mode): the answer's box is open when the ask
         # arrives and must close for it — its swallow-all ate the y/n/a (the /btw sweep, A1)
         script = [c.Call("Slow", {"text": "wait"}), c.Say("side answer"), c.Call("Noisy", {"text": "bang"}), c.Say("turn done")]
+    if mode == "deny-why":  # one call that asks: `n`, the reason, Enter (N9) — one only, so the turn ends on the no
+        script = [c.Call("Noisy", {"text": "bang"}), c.Say("turn done")]
     sources = Path(cwd).parent / "src"  # `restart`: a stand-in for metro's package, so the real tree is never touched
     if mode in ("restart", "restart-typed"):
         # the turn edits "metro's sources" → at its end the REPL restarts itself (`auto_restart`), the
@@ -244,7 +246,7 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
     # the startup offer (`_offer_startup`) is on for its own scenario alone: every other one starts in a
     # fresh folder, where the menu would sit on the first prompt
     cfg = Config(
-        permission_mode="ask" if mode == "btw-ask" else "yolo",
+        permission_mode="ask" if mode in ("btw-ask", "deny-why") else "yolo",
         no_mcp=True,
         no_sandbox=True,
         scroll=scroll,
@@ -273,6 +275,8 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
     rt = build_runtime(cfg, work, provider=c.FakeProvider(script))
     if mode == "btw-ask":
         rt.loop.tools.add(c.FakeTool("Slow", is_read_only=True, delay=2.0))  # the window the scenario types /btw into
+        rt.loop.tools.add(c.FakeTool("Noisy"))  # asks in ask mode
+    if mode == "deny-why":
         rt.loop.tools.add(c.FakeTool("Noisy"))  # asks in ask mode
     if mode == "task-under-turn":
         rt.loop.tools.add(
@@ -1454,6 +1458,36 @@ def run_btw_ask(width: int = 80, height: int = 18, *, timeout: float = 60.0) -> 
         assert not any("╭─ btw" in str(row) for row in t.screen.display), "the /btw box is still up over the ask"
         t.key(b"y")
         t.wait("done", "turn done", timeout=timeout)
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_deny_why(width: int = 80, height: int = 14, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """`n` on an ask over the real keys (N9, 2026-12-19): the reason line opens — the ask's row says what Enter
+    does — the words typed land on it, Enter denies with them, and the transcript's result under the call says
+    so: "Permission denied: by the user: <the words>". The tool never ran."""
+    t = _Pty(width, height, mode="deny-why")
+    t.settle = 0.1
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("run")
+        t.wait("asked", "Allow? [y]es [n]o", timeout=timeout)
+        t.key(b"n")
+        t.wait("why", "why not?", timeout=timeout)
+        t.raw("not this one")  # the words alone: a user types after the line is up, never in the key's own write
+        t.wait("typed", "enter deny with the line", timeout=timeout)
+        import copy
+
+        t.shots["before-enter"] = copy.deepcopy(t.screen)
+        t.key(b"\r")
+        t.wait("done", "turn done", timeout=timeout)
+        t.wait("result", "by the user: not this one", timeout=timeout)
         t.type("/exit")
         code = t.close()
         if code != 0:

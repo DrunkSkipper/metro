@@ -1063,3 +1063,16 @@ def test_rewind_opens_a_picker_x_puts_one_path_back_and_esc_keeps_the_rest() -> 
     assert "b.txt" in one[frame1[1]] and "a.txt" not in "\n".join(one[i] for i in frame1)  # its row gone, the other's kept
     kept = "\n".join(rows(shots["kept"]))
     assert not any(r[:1] and r[:1] in "╭│╰" for r in kept.splitlines())  # the box is gone
+
+
+def test_n_on_an_ask_takes_the_reason_on_the_line_and_enter_denies_with_it() -> None:
+    """The real key path (N9, 2026-12-19): `n` opens the reason line, the words typed land on it, Enter denies
+    with them; the transcript's result under the call carries them and the tool never ran. Until then a no was
+    a fixed text and the reason rode nowhere."""
+    shots = pty_harness.run_deny_why(80, 14)
+    rows = lambda shot: [r.rstrip() for r in shot.display]  # noqa: E731
+    assert any("why not?" in r for r in rows(shots["why"]))
+    assert any("enter deny with the line" in r for r in rows(shots["typed"]))
+    assert any("not this one" in r for r in rows(shots["typed"]))  # the words on the line
+    assert any("by the user: not this one" in r for r in rows(shots["result"]))
+    assert not any("Noisy" in r and "ran" in r for r in rows(shots["result"]))  # never run

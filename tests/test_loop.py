@@ -1315,3 +1315,35 @@ async def test_a_session_on_a_later_day_is_told_today_under_its_prompt(tmp_path:
     first_day.system = environment_block(tmp_path, now=dt.datetime.now())
     await collect(first_day, "and now?")
     assert first_day.messages[0].text == "and now?"
+
+
+async def test_a_no_with_words_rides_the_result(tmp_path: Path) -> None:
+    """N9 (2026-12-19): a front-end sets `denied_why` before it resolves the future False, and the result the model
+    reads is "Permission denied by user: <the words>" — the bare text when none were given, as ever."""
+    from conftest import AskAll
+
+    tool = FakeTool("Write")
+    loop = make_loop(FakeProvider([Call("Write", {"text": "x"}), Say("ok")]), tmp_path, tools=[tool], permissions=AskAll())
+    seen: list[str] = []
+
+    async def run() -> None:
+        async for ev in loop.run_turn("hi"):
+            if isinstance(ev, PermissionRequest):
+                seen.append(ev.denied_why)
+                ev.denied_why = "not the right file — fix src/ instead"
+                ev.future.set_result(False)
+
+    await run()
+    r = loop.messages[2].tool_results()[0]
+    assert tool.calls == [] and r.is_error
+    assert r.content == "Permission denied: by the user: not the right file — fix src/ instead"
+    assert seen == [""]  # the field is the front-end's to fill: empty until it does
+    bare = make_loop(FakeProvider([Call("Write", {"text": "x"}), Say("ok")]), tmp_path, tools=[FakeTool("Write")], permissions=AskAll())
+
+    async def run_bare() -> None:
+        async for ev in bare.run_turn("hi"):
+            if isinstance(ev, PermissionRequest):
+                ev.future.set_result(False)  # a no with no words: the text as ever
+
+    await run_bare()
+    assert bare.messages[2].tool_results()[0].content == "Permission denied: Permission denied by user"  # the old text, doubled as ever

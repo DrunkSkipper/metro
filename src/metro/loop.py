@@ -1316,11 +1316,14 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
                         for notice in self._hook_notices(outcome):
                             yield notice
                 try:
-                    yield PermissionRequest(call, d.preview, fut, d.reason, always=not always_asks(tool, call.input) and i not in pre)
+                    req = PermissionRequest(call, d.preview, fut, d.reason, always=not always_asks(tool, call.input) and i not in pre)
+                    yield req
                     allowed = await fut
                 finally:
                     self._activity(None)
-                d = Allow("asked") if allowed else Deny("Permission denied by user")
+                # the user's words on a no ride the result (N9): the model reads why, and changes course. The
+                # result is "Permission denied: <reason>" — the bare reason is the old text, kept byte for byte
+                d = Allow("asked") if allowed else Deny(f"by the user: {req.denied_why}" if req.denied_why else "Permission denied by user")
             decisions.append(d)
         self._account_auto(st)
         for i, (call, d) in enumerate(zip(calls, decisions, strict=True)):

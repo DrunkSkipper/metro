@@ -185,6 +185,8 @@ from metro.types import (
 )
 from metro.viewer import ViewerCache, show_transcript
 from metro.widgets import (
+    DENIED_HINT,
+    DENY_HINT,
     QUESTION_HINT,
     TYPED_HINT,
     TYPING_HINT,
@@ -508,6 +510,8 @@ class Repl:
         self.printer.tool_names = frozenset(self.rt.loop.tools.names())  # a tool named in prose wears the tool colour
         self.pending: PermissionRequest | None = None
         self.question: QuestionRequest | None = None  # the Question tool's open menu, one at a time (`_ask_question`)
+        self.denying = False  # `n` on an ask (N9): the line is the reason field — Enter denies with it, Esc denies without
+        self._denied_draft = ""  # the prompt's text before the line became the reason field: back after the deny
         self.question_pick = 0  # its picked row: an index into the options; past the last, `Type something`
         self.question_typing = False  # Enter chose `Type something`: the line is the answer field, digits included
         self.question_first = 0  # the first option row shown (↑/↓ past `QUESTION_ROWS`)
@@ -1039,13 +1043,36 @@ class Repl:
         pending = Condition(lambda: self.pending is not None) & plain
 
         def offered(key: str) -> Condition:
-            return pending & Condition(lambda: self.pending is not None and (key != "a" or self.pending.always))
+            # dead while the reason line is open (N9): a typed `y` in "why not" allowed the call — the pty
+            # scenario lost the y of its reason to the allow key and the ask came back for the next call
+            return (
+                pending
+                & ~Condition(lambda: self.denying)
+                & Condition(lambda: self.pending is not None and (key != "a" or self.pending.always))
+            )
 
-        for key, value in (("y", "allow"), ("n", "deny"), ("a", "always")):
+        for key, value in (("y", "allow"), ("a", "always")):
 
             @kb.add(key, filter=offered(key))
             def _answer(event: Any, value: str = value) -> None:
                 self._answer(value)
+
+        @kb.add("n", filter=offered("n"))
+        def _deny(event: Any) -> None:
+            self._deny_open()
+
+        # `n` opened the reason line (N9): Enter denies with the line's words, Esc without them. No `n`-again —
+        # a reason may start with n ("not this file"), and the first keystroke of it must be text (the pty
+        # scenario typed "not this one" and lost its n to a bare deny)
+        denying = pending & Condition(lambda: self.denying)
+
+        @kb.add("enter", filter=denying)
+        def _deny_send(event: Any) -> None:
+            self._deny_close(self.pt.default_buffer.text.strip())
+
+        @kb.add("escape", filter=denying)
+        def _deny_bare(event: Any) -> None:
+            self._deny_close("")
 
         # the Question tool's menu (`Repl._ask_question`): rows right above the input, the line under it
         # the answer field. Picking — nothing typed: ↑/↓ and a digit move the pick (`0` is `Type
@@ -1127,7 +1154,12 @@ class Repl:
             question = self.printer.theme.warn_style  # a prompt_toolkit style string, not ANSI
             policy = self.rt.loop.permissions
             always = f" {always_choice(policy, self.pending.call)}" if self.pending.always else ""
-            rows.append((question, f"  Allow? [y]es [n]o{always}\n"))
+            if self.denying:
+                rows.append(
+                    (self.theme.pt_style("dim"), cut((DENIED_HINT if self.pt.default_buffer.text else DENY_HINT).strip() + "\n", width))
+                )
+            else:
+                rows.append((question, f"  Allow? [y]es [n]o [<why>]{always}\n"))
         if self.question is not None:  # the Question tool's menu: a box of rows above the line, which is its answer field
             text = self.pt.default_buffer.text
             hint = TYPED_HINT if text else TYPING_HINT if self.question_typing else QUESTION_HINT
@@ -2064,9 +2096,30 @@ class Repl:
             if policy is not None:
                 policy.grant(req.call)
         self.pending = None
+        self.denying = False
         if not req.future.done():
             req.future.set_result(value != "deny")
         self._invalidate()
+
+    def _deny_open(self) -> None:
+        """`n` on an ask: the line becomes the reason field (N9). What was typed on the prompt is kept for
+        after; the ask's row says what Enter and Esc do."""
+        if self.pending is None:
+            return
+        self.denying = True
+        self._denied_draft = self.pt.default_buffer.text
+        self.pt.default_buffer.reset()
+        self._invalidate()
+
+    def _deny_close(self, why: str) -> None:
+        """Enter with the reason on the line, or Esc: the ask denied — with the words when there are any."""
+        req = self.pending
+        if req is not None and not req.future.done():
+            req.denied_why = why
+        self.denying = False
+        self.pt.default_buffer.reset()
+        self.pt.default_buffer.insert_text(self._denied_draft)
+        self._answer("deny")
 
     async def _ask(self, req: PermissionRequest) -> bool:
         # the chat gets every ask when the REPL receives Telegram ("report to tg": the user may be
@@ -2105,8 +2158,9 @@ class Repl:
         assert mcp is not None
         await self._lead_to_chat()  # the lead-in first: the ask reads after it
         call_id = req.call.id
-        why = f"\n*auto-check: {req.reason}*" if req.reason else ""  # Markdown: the server converts
-        text = f"⚠ **{display_tool_name(req.call.name)}**\n{code_span(req.preview)}{why}"
+        why = f"\n*auto-check: {req.reason}*" if req.reason else ""
+        # a tap is the answer; a typed reply is the no and its why (N9)
+        text = f"⚠ **{display_tool_name(req.call.name)}**\n{code_span(req.preview)}{why}\n_Reply to deny, with the reason_"
         buttons = [["Allow", f"allow:{call_id}"], ["Deny", f"deny:{call_id}"]]
         if req.always:  # no "always" for a call that asks whatever the grants say (`!host`, a push): it would cover nothing
             buttons.append(["Always (session)", f"always:{call_id}"])
@@ -2124,7 +2178,9 @@ class Repl:
         assert mcp is not None
         self._telegram_ask = None
         decided = req.future.done() and not req.future.cancelled()
-        decision = ("ALLOW" if req.future.result() else "DENY") if decided else "DENY"  # Ctrl-C: a deny
+        decision = (
+            (f"DENY: {req.denied_why}" if req.denied_why else "DENY") if not (decided and req.future.result()) else "ALLOW"
+        )  # Ctrl-C: a deny
         msg_id, self._telegram_ask_msg = getattr(self, "_telegram_ask_msg", ""), ""
         if msg_id.isdigit():
             await mcp.call(
@@ -2832,8 +2888,26 @@ class Repl:
 
     def _telegram_reply(self, rec: dict[str, Any]) -> bool:
         """A message the inbox brought under a turn, answering a message that awaits one: the typed answer
-        to the open question — True, and the inbox lets it be. Anything else (a `/command` or `! shell`, a
-        reply whose question is gone) is the next input, as any Telegram message under a turn is."""
+        to the open question — or a typed reply to the chat's permission ask, which is a denial with those
+        words (N9: the buttons are the allow, the keyboard the no and its why) — True, and the inbox lets it
+        be. Anything else (a `/command` or `! shell`, a reply whose question is gone) is the next input, as any
+        Telegram message under a turn is."""
+        ask = self._telegram_ask
+        if (
+            ask is not None
+            and not ask.future.done()
+            and self._telegram_ask_msg
+            and str(rec.get("reply_to") or "") == self._telegram_ask_msg
+        ):
+            text = str(rec.get("text") or "").strip()
+            if text and not text.startswith(("/", "!")):
+                self.printer.note(f"  → {display_tool_name(ask.call.name)}: denied via Telegram — {text.partition(chr(10))[0][:60]}")
+                ask.denied_why = text
+                if self.pending is ask:
+                    self._answer("deny")
+                else:
+                    ask.future.set_result(False)
+                return True
         req = self._telegram_question
         if req is None or req.future.done() or not self._telegram_typing_msg:
             return False
