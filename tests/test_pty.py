@@ -390,7 +390,7 @@ def test_the_viewer_searches_with_slash_as_in_vim() -> None:
 
     def paint(shot: Any, x: int) -> tuple[str, str, bool, bool]:
         cell = shot.buffer[0][x]  # the row `✻ Plan first.`: the match is at columns 2-5
-        return cell.fg, cell.bg, bool(cell.bold), bool(cell.reverse)
+        return cell.fg, cell.bg, bool(cell.bold), bool(cell.underscore)  # the current match: bold and underlined (N12), never reverse
 
     assert rows(shots["open"])[10] == "  ↳ All **good**." and cursor(shots["open"]) == (
         10,
@@ -403,7 +403,7 @@ def test_the_viewer_searches_with_slash_as_in_vim() -> None:
     accepted = shots["accepted"]
     assert rows(accepted)[:10] == rows(search)[:10] and "/Plan" not in rows(accepted) and cursor(accepted) == (0, 2)
     on_cursor = (_hex(MONOKAI.bg), _hex(MONOKAI.accent), True, True)
-    assert {paint(search, x) for x in range(2, 6)} == {on_cursor}  # previewed: the match under the cursor, reversed and bold
+    assert {paint(search, x) for x in range(2, 6)} == {on_cursor}  # previewed: the match under the cursor, bold and underlined
     assert {paint(accepted, x) for x in range(2, 6)} == {on_cursor}
     below = shots["below"]
     assert cursor(below) == (1, 0) and {paint(below, x) for x in range(2, 6)} == {(_hex(MONOKAI.bg), _hex(MONOKAI.accent), False, False)}
@@ -1101,3 +1101,21 @@ def test_the_picker_lists_a_chat_command_waiting_for_the_turn_after() -> None:
     assert "queue: item 2 → /effort low" in reopened and "2. /effort low" in reopened
     done = "\n".join(rows(shots["done"]))
     assert "first with the addition" in done and "effort: low (applied" not in done  # still waiting: the next turn's
+
+
+@pytest.mark.slow
+def test_the_viewers_search_paints_every_match_and_the_current_one_as_a_block() -> None:
+    """N12 (2026-12-19): a kept `/` search paints every match on the accent's ground — the thinking's white rows
+    and the result's grey ones alike — and the one under the cursor is the same block, bold and underlined, never
+    `reverse` (the user: "only text is colored" on white thought text — `n` had landed on each match in turn)."""
+
+    def rows(shot: Any) -> list[str]:
+        return [r.rstrip() for r in shot.display]
+
+    painted = pty_harness.run_search_paint(100, 14)
+    for kind in ("thinking", "result"):
+        on, off = painted[kind]["on"], painted[kind]["off"]
+        assert on and off, kind  # the match is on screen both times
+        assert {c[:2] for c in on} == {("272822", "66d9ef")} and on[0][2:], kind  # under the cursor: bold, underlined
+        assert {c[:2] for c in off} == {("272822", "66d9ef")} and not off[0][3] and not off[0][2], kind  # off it: plain
+    del rows

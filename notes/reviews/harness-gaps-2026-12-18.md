@@ -126,6 +126,14 @@ rows left out. The one-shot's printed menu (`make_terminal_question`) is still t
 **N12. Search in the viewer highlights and colours its matches** (the user, 20:38: "search in repl/transcript should
 use highlight + color"). Ctrl-O's `/` is prompt_toolkit's incremental search: no match is marked. S–M: a search
 state on the window — the current match in `accent`, the others dim-lit — kept off the memo key's hot path.
+**Built (2026-12-19) — and the diagnosis was wrong.** The paint existed since 12-06 (`viewer_style`'s `search` /
+`incsearch`: the ground colour as ink on the accent's ground); measured in a pty, every kept match was painted, the
+thinking's white rows included. The user's exact words settled it: "for grey text highlight is correct, for white
+thought text — only text is colored" — `n` lands the cursor on each match in turn, and the *current* one was
+`noinherit bold reverse`: cyan text on the dark row, no block. One word: `reverse` → `underline`. The current match is
+the same block, bold and underlined; `run_search_paint` reads the cells.
+- **A lesson**: "no highlight" was true of one cell in four — the one the user was looking at. Measure the cell
+  under the cursor first.
 
 **N13. A tool call's result a few shades darker than the model's text — built** (the user, 20:52: "tool call results should
 use color a few shades darker than model response"). The theme role `result`, both renderers; the CHANGELOG's row.
@@ -288,7 +296,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "N9", "status": "built 2026-12-19: denied_why on the request; the REPL's reason line, the one-shot's n <why>, the chat's typed reply", "title": "A denial carries no reason", "tier": "done", "size": "S", "touches": ["types.py", "loop.py", "repl.py", "render.py"]},
     {"id": "N10", "status": "built 2026-12-19 (one list: in/q/tg; an edit in the chat replaces its message where it waits)", "title": "A waiting prompt is neither listed nor editable before it runs", "tier": "done", "size": "S-M", "touches": ["repl.py", "docker/telegram/server.py"]},
     {"id": "N11", "status": "built 2026-12-18 21:45", "title": "The question box shows its context as raw markdown", "tier": "smaller", "size": "S", "touches": ["layout.py", "tools/question.py"]},
-    {"id": "N12", "status": "the user's, 2026-12-18 20:38", "title": "Search in the viewer highlights and colours its matches", "tier": "smaller", "size": "S-M", "touches": ["viewer.py", "layout.py"]},
+    {"id": "N12", "status": "built 2026-12-19: the current match was reverse (cyan text, no block) — now bold + underline on the same ground; the diagnosis in the entry above was wrong, the paint existed", "title": "Search in the viewer highlights and colours its matches", "tier": "done", "size": "S", "touches": ["transcript.py"]},
     {"id": "N13", "status": "built 2026-12-18 21:00", "title": "A tool call's result a few shades darker than the model's text", "tier": "smaller", "size": "S", "touches": ["theme.py", "render.py", "transcript.py"]},
     {"id": "N14", "status": "built 2026-12-18 21:45", "title": "A command queued under a turn said nothing: a dim row at Enter", "tier": "smaller", "size": "S", "touches": ["repl.py"]},
     {"id": "N15", "status": "built 2026-12-19: tools/fetch.py + tools/html.py, a read on the host, 13 tests", "title": "A home-brewed web fetch: a Fetch tool of metro's own, HTML to markdown, bounded", "tier": "done", "size": "S", "touches": ["tools/fetch.py", "tools/html.py", "app.py"]},

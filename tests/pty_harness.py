@@ -1934,3 +1934,55 @@ def main(argv: list[str]) -> int:
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv[1:]))
+
+
+def run_search_paint(width: int = 100, height: int = 14, *, timeout: float = 60.0) -> dict[str, Any]:
+    """`/` in the viewer paints every kept match, the one under the cursor included (N12, 2026-12-19). The user:
+    "for grey text highlight is correct, for white thought text highlight is not present, only text is colored" —
+    `n` had put the cursor on each match in turn, and the current one was `reverse`: cyan text on the dark row.
+    Returns the cells of a match per kind of row — the thinking's (white), the result's (grey) — with the cursor on
+    it and off it: all the accent's ground."""
+    out: dict[str, Any] = {}
+    for needle, label in (("Plan", "thinking"), ("ok", "result")):
+        t = _Pty(width, height, mode="transcript")
+        t.settle = 0.1
+        try:
+            _open_viewer(t, timeout)
+            t.raw("/" + needle)
+            t.wait("search", "/" + needle, timeout=timeout)
+            t.key(b"\r")
+            t.gone("accepted", "/" + needle, timeout=timeout)
+            t.wait("on", needle, timeout=timeout, settle=0.1)  # Enter put the cursor on the first match
+            # bound as defaults: the lambda must not close over the loop's variables (B023)
+            _until(lambda screen=t.screen, word=needle: any(c[2] and c[3] for c in _cells(screen, word)), timeout)  # bold AND underlined
+            on = _cells(t.screen, needle)
+            t.key(b"gg")
+            t.wait("top", "run the command", timeout=timeout)
+            t.key(b"j")  # the cursor off it
+            t.wait("off", needle, timeout=timeout, settle=0.3)
+            out[label] = {"on": on, "off": _cells(t.screen, needle)}
+            out[label]["shots"] = {"on": t.shots["on"], "off": t.shots["off"]}
+        finally:
+            t.close()
+    return out
+
+
+def _until(condition, timeout: float, step: float = 0.05) -> None:
+    """A bounded wait on a condition of the screen (never a bare sleep): its cells settle a frame after its text."""
+    deadline = time.monotonic() + timeout
+    while not condition():
+        if time.monotonic() > deadline:
+            raise TimeoutError("the condition never held")
+        time.sleep(step)
+
+
+def _cells(screen: pyte.Screen, needle: str) -> list[tuple[str, str, bool, bool]]:
+    """Every `needle` on screen as (fg, bg, bold, underline) — its first cell's, per occurrence."""
+    found = []
+    for y in range(screen.lines):
+        row = screen.buffer[y]
+        text = "".join(c.data for c in row.values())
+        if needle in text:
+            c = row[text.index(needle)]
+            found.append((c.fg, c.bg, bool(c.bold), bool(c.underscore)))  # pyte's name for underline
+    return found

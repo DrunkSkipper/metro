@@ -321,10 +321,13 @@ def test_markdown_rules_follow_the_theme() -> None:
     )  # no role: the text colour; neither: no code
     assert viewer_style(TERMINAL)["transcript.result"] == ""  # no role, no text colour: the terminal's own
     # `/` in the viewer (prompt_toolkit's top-level `search` / `incsearch` classes): a match is the
-    # accent's ground with the theme's ink on it; under the cursor the same, reversed and bold
+    # accent's ground with the theme's ground colour as its ink (9:1 on monokai's; its white 1.55:1, 2026-12-19);
+    # under the cursor the same, bold and underlined — never `reverse` (it was cyan text on a dark row:
+    # "only text is colored", the user)
     searched = viewer_style(MONOKAI)
     assert searched["search"] == searched["incsearch"] == f"noinherit {MONOKAI.bg} bg:{MONOKAI.accent}"
-    assert searched["search.current"] == searched["incsearch.current"] == f"noinherit bold reverse {MONOKAI.bg} bg:{MONOKAI.accent}"
+    assert searched["search.current"] == searched["incsearch.current"] == f"noinherit bold underline {MONOKAI.bg} bg:{MONOKAI.accent}"
+    assert "reverse" not in searched["search.current"]
     # inline code — a function or a variable named in prose — is the theme's `code` (a role of its own,
     # 2026-12-03), not bold, on the prompt's ground; a theme without `code` falls back to `ok`
     assert MONOKAI.code and MONOKAI.markdown_styles()["markdown.code"] == f"{MONOKAI.code} on {MONOKAI.prompt_bg}"

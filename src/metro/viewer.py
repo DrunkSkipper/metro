@@ -508,7 +508,10 @@ async def show_transcript(
     the cursor after the last text, not after a code block's background padding.
 
     `/` is vim's search, on prompt_toolkit's incremental search over this buffer: the first match
-    is previewed as the pattern is typed, Enter keeps it and paints every match, `n` / `N` walk them
+    is previewed as the pattern is typed, Enter keeps it and paints every match — the theme's ground colour
+    on the accent's ground (9:1 on monokai; its white ink 1.55:1, 2026-12-19), the one under the cursor the same
+    block bold and underlined, never `reverse` (that was cyan text on a dark row: "only text is colored", the
+    user) — `n` / `N` walk them
     round the ends, Esc leaves the cursor where `/` was typed, `/` then Enter clears the paint. While
     a pattern is typed the viewer's own keys are off, so the `q` of `/query` is a letter. A match is
     one row of the buffer — plain text, never across rows (the user, 2026-12-06: "transcript should

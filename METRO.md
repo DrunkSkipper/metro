@@ -735,7 +735,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   the next turn that ends on its own brings them in — and it is **said**, never silent.
 - **Ctrl-O** is the viewer on the alternate screen (`viewer.py`: vim normal-mode keys, the wheel a
   notch, a notch down at the end closes, `/` prompt_toolkit's incremental search — the motions off
-  while a pattern is typed). Rows come from `viewer.ViewerCache`, rendered per message and warmed
+  while a pattern is typed; a match is the accent's ground with the theme's ground colour as ink, the current one
+  bold and underlined, never `reverse` — that read as "only text is colored", 2026-12-19). Rows come from `viewer.ViewerCache`, rendered per message and warmed
   newest first in **one worker thread** — nothing between messages goes through the event loop, and a
   message whose call is not answered is passed over, never spun on; `lines()` is memoised, the identity
   pass on every call (a message replaced in place re-renders); the live thinking it adds is `Printer.uncommitted_thinking`, never `thinking_all`. **The viewer and the `/btw` box are side

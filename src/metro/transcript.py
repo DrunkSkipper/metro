@@ -110,10 +110,13 @@ def viewer_style(theme: Theme) -> dict[str, str]:
         "transcript.help": "reverse",
     }
     # `/` in the viewer (prompt_toolkit's `search` / `incsearch` classes): a match is the accent's
-    # ground with the theme's ink on it; the one under the cursor, its colour instead, bold
+    # ground with the theme's ground colour as its ink (on `#66d9ef` it is 9:1; the text's white 1.55:1,
+    # measured 2026-12-19); the one under the cursor the same, bold and underlined — never `reverse`,
+    # which turned it into cyan text on a dark row: "highlight is not present, only text is colored"
+    # (the user, 2026-12-18: every match `n` lands on was the un-highlighted one)
     if theme.accent:
         painted = " ".join(filter(None, ("noinherit", theme.bg or theme.fg, f"bg:{theme.accent}")))
-        on_cursor = painted.replace("noinherit", "noinherit bold reverse", 1)
+        on_cursor = painted.replace("noinherit", "noinherit bold underline", 1)
         for name in ("search", "incsearch"):
             style[name] = painted
             style[f"{name}.current"] = on_cursor
