@@ -706,6 +706,17 @@ class RetryScheduled:
 
 
 @dataclass(slots=True)
+class SpendNotice:
+    """A turn crossed `[spend] warn_tokens` (H31, 2026-12-20): context re-sent so far — input and cache
+    reads, a rate limit's unit, not a bill's — its steps, and the next crossing (each doubling). Said
+    once a crossing, by every front-end its own way; nothing is ended."""
+
+    tokens: int
+    steps: int
+    next_at: int
+
+
+@dataclass(slots=True)
 class CompactionStarted:
     pass
 

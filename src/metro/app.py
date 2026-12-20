@@ -699,6 +699,7 @@ def build_runtime(
         degenerate_guard=cfg.degenerate_guard,
         max_tokens=pc.max_tokens,
         prices=cfg.prices,
+        spend_warn_tokens=cfg.spend_warn_tokens,
         messages=messages,
         on_activity=on_activity,
         hooks=hooks,

@@ -42,6 +42,7 @@ from metro.types import (
     QuestionRequest,
     RetryScheduled,
     Role,
+    SpendNotice,
     TurnFacts,
     TurnFinished,
     TurnStep,
@@ -98,6 +99,8 @@ class JsonFrontend:
             self.drain()
         elif isinstance(ev, RetryScheduled):
             self.line({"type": "system", "subtype": "retry", "attempt": ev.attempt, "delay_s": ev.delay_s, "reason": ev.reason})
+        elif isinstance(ev, SpendNotice):  # `[spend] warn_tokens`, off by default (H31): a system row, the next crossing with it
+            self.line({"type": "system", "subtype": "spend", "tokens": ev.tokens, "steps": ev.steps, "next_at": ev.next_at})
         elif isinstance(ev, CompactionStarted):
             self.line({"type": "system", "subtype": "compaction", "phase": "start"})
         elif isinstance(ev, CompactionFinished):

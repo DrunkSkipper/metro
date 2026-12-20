@@ -226,7 +226,7 @@ background: 42 kills all time, 21 of them `uv run` runs — a live count by date
 | H28 | a desktop notification when a turn ends or asks | **built 2026-12-20**: `[sound] notify` — the cue's second sink, the mute's own lever (the user: "Plus controlled by the same lever as mute") |
 | H29 | custom keybindings | `[keys]` names vi or emacs; the bindings are hard-coded (`repl.py:681`) |
 | H30 | structured output for a headless run | no output schema in `provider/` |
-| H31 | a spend cap: a session, a turn, a day | `max_turns` and `max_agent_turns` alone |
+| H31 | a spend cap: a session, a turn, a day | `max_turns` and `max_agent_turns` alone. **Built 2026-12-20, as a said line, off by default** — the user: "I only have rate limits, no pricing can be applied. Make this optional." Measured first: of 559 turns the median $0.73, p99 $24.97, max $40.85 — and every one of the twelve costliest ended `end_turn`, 150–270 steps of real work, no runaway left to stop (the guard ended that class 12-10); 85 % of it cache reads. A cap that ends would cut the productive turns, so `spend_warn_tokens` (input + cache reads, a rate limit's unit) says `⚠ this turn: 16M of context re-sent · 140 steps · next at 32M` at the threshold and each doubling. No hard cap |
 | H32 | hooks at four more moments | none of `PreQuestion`, `TaskCompleted`, `ConfigChange`, `InstructionsLoaded` in `EVENTS` |
 | H33 | sub-agents that write, in a worktree of their own | L: an architecture pass first |
 | H34 | a remote tree: the tools over ssh | L: the same |
@@ -336,7 +336,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "H28", "status": "built 2026-12-20: [sound] notify — true, or asks-only for the ask's cue alone; the mute's own lever", "title": "A desktop notification when a turn ends or asks", "tier": "done", "size": "S", "touches": ["sound.py", "repl.py"]},
     {"id": "H29", "status": "stands", "title": "Custom keybindings", "tier": "smaller", "size": "S", "touches": ["config.py", "layout.py", "repl.py"]},
     {"id": "H30", "status": "stands", "title": "Structured output for a headless run", "tier": "after an architecture pass", "size": "S-M", "touches": ["cli.py", "json_ui.py", "provider/"]},
-    {"id": "H31", "status": "stands", "title": "A spend cap: a session, a turn, a day", "tier": "smaller", "size": "S", "touches": ["config.py", "loop.py"]},
+    {"id": "H31", "status": "built 2026-12-20 as a said line, off by default: `spend_warn_tokens` (context re-sent, a rate limit's unit) — a SpendNotice at the threshold and each doubling; no hard cap (the twelve costliest turns were real work)", "title": "A spend cap: a session, a turn, a day", "tier": "done", "size": "S", "touches": ["config.py", "loop.py", "status.py"]},
     {"id": "H32", "status": "stands", "title": "Hooks at four more moments", "tier": "smaller", "size": "S each", "touches": ["hooks.py", "loop.py", "tools/tasks.py"]},
     {"id": "H33", "status": "stands", "title": "Sub-agents that write, in a worktree of their own", "tier": "after an architecture pass", "size": "L", "touches": ["tools/agent.py", "loop.py"]},
     {"id": "H34", "status": "stands", "title": "A remote tree: the tools over ssh", "tier": "after an architecture pass", "size": "L", "touches": ["tools/", "sandbox.py", "permissions.py"]},

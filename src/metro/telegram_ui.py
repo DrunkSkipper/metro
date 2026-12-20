@@ -28,7 +28,7 @@ from metro.permissions import PermissionPolicy
 from metro.prompts import status_question
 from metro.recap import UNCHECKED, count_line, unchecked_edit
 from metro.session import SessionError, find_session, format_usage, list_sessions
-from metro.status import StatusModel, human_tokens, metro_status, render_telegram, retry_row, status_facts
+from metro.status import StatusModel, human_tokens, metro_status, render_telegram, retry_row, spend_row, status_facts
 from metro.telegram_api import TelegramError, code_span, read_chat_id, resolve_token
 from metro.telegram_mcp import CLOSED_NOTE
 from metro.text import display_tool_name
@@ -40,6 +40,7 @@ from metro.types import (
     QuestionRequest,
     QuestionSpec,
     RetryScheduled,
+    SpendNotice,
     TextDelta,
     TurnFacts,
 )
@@ -658,6 +659,8 @@ class TelegramFrontend:
                     state.mode = ev.mode  # a plan approved: the mode it was entered from is back
                 elif isinstance(ev, RetryScheduled):
                     await self._swallow(lambda ev=ev: self.bus.send(retry_row(ev)))
+                elif isinstance(ev, SpendNotice):  # `[spend] warn_tokens`, off by default (H31)
+                    await self._swallow(lambda ev=ev: self.bus.send(spend_row(ev)))
                 elif isinstance(ev, HookNotice):
                     await self._swallow(lambda ev=ev: self.bus.send(f"⚠ {ev.text}"))
         finally:

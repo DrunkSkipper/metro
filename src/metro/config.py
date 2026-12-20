@@ -447,6 +447,7 @@ class Config:
     no_telegram: bool = False  # REPL: do not receive Telegram messages, even with the daemon configured
     no_status: bool = False
     prices: dict[str, Prices] = field(default_factory=lambda: dict(DEFAULT_PRICES))  # the table, the user's `[prices.<model>]` over it
+    spend_warn_tokens: int = 0  # `[spend] warn_tokens`: a row each time a turn re-sends this much context (input + cache reads); 0 = off
     compact_at: float = 0.8
     compact_turn_end: int = 250_000  # the soft ceiling: a turn that ends above it is compacted before the next prompt (tokens; 0 = off)
     keep_turns: int = 2
@@ -710,7 +711,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
             raise ConfigError(f"effort must be one of {', '.join(EFFORT_LEVELS)}")
         if "degenerate_guard" in scalars:
             scalars["degenerate_guard"] = guard_level(scalars["degenerate_guard"])
-        for key in ("keep_thinking_turns", "keep_results_turns", "keep_input_turns", "max_tool_calls"):
+        for key in ("keep_thinking_turns", "keep_results_turns", "keep_input_turns", "max_tool_calls", "spend_warn_tokens"):
             if key in scalars and (isinstance(scalars[key], bool) or not isinstance(scalars[key], int) or scalars[key] < 0):
                 raise ConfigError(f"{key} must be an integer >= 0 (0 = off)")
         if "thinking_last_step" in scalars and not isinstance(scalars["thinking_last_step"], bool):

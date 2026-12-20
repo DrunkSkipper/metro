@@ -1364,3 +1364,41 @@ async def test_a_model_s_prices_come_from_its_family_and_a_priced_none_is_said_o
             if isinstance(ev, TurnFinished):
                 notes.append(ev.note)
     assert "no prices for `mystery-7b`" in notes[0] and notes[1] == notes[2] == "", notes
+
+
+async def test_a_spend_notice_is_off_by_default_and_then_one_a_crossing_each_doubling(tmp_path: Path) -> None:
+    """H31 (2026-12-20), the user's shape: "I only have rate limits, no pricing can be applied. Make this
+    optional." The unit is context re-sent — input and cache reads, a rate limit's — and a row, never an
+    end: off by default; on, one at the threshold and one at each doubling, with the steps so far. The
+    fake's step reports 100 fresh + 50 cached: 150 of context a step."""
+    from metro.types import SpendNotice
+
+    tool = FakeTool("probe")  # a step a `Call`: a `Say` ends the turn
+    script = [Call("probe", {"text": str(i)}) for i in range(4)] + [Say("done")]  # 5 steps, 150 of context each
+    loop = make_loop(FakeProvider([*script]), tmp_path, tools=[tool])
+    off = [ev for ev in await collect(loop, "hi") if isinstance(ev, SpendNotice)]
+    assert off == []
+
+    script = [Call("probe", {"text": str(i)}) for i in range(4)] + [Say("done")]
+    loop = make_loop(FakeProvider([*script]), tmp_path, tools=[tool], spend_warn_tokens=300)
+    notes = [ev async for ev in loop.run_turn("hi") if isinstance(ev, SpendNotice)]
+    assert [(n.tokens, n.steps, n.next_at) for n in notes] == [(300, 2, 600), (600, 4, 1200)], notes
+
+
+def test_the_spend_row_is_one_wording_for_every_front_end() -> None:
+    from metro.status import spend_row
+    from metro.types import SpendNotice
+
+    assert spend_row(SpendNotice(16_000_000, 140, 32_000_000)) == "⚠ this turn: 16.0M of context re-sent · 140 steps · next at 32.0M"
+
+
+def test_spend_warn_tokens_is_a_top_level_scalar_off_by_default(tmp_path: Path) -> None:
+    from metro.config import Config, ConfigError, load_config
+
+    assert Config().spend_warn_tokens == 0
+    f = tmp_path / "c.toml"
+    f.write_text("spend_warn_tokens = 20000000\n")
+    assert load_config([f]).spend_warn_tokens == 20_000_000
+    f.write_text("spend_warn_tokens = -1\n")
+    with pytest.raises(ConfigError, match="must be an integer >= 0"):
+        load_config([f])

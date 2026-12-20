@@ -75,6 +75,7 @@ from metro.types import (
     QuestionRequest,
     RetryScheduled,
     Role,
+    SpendNotice,
     StepUsage,
     StopReason,
     TextBlock,
@@ -359,6 +360,7 @@ class _TurnState:
     text_line: str = ""  # the line still streaming
     text_offset: int = 0  # where it starts in the step's text
     unchecked: int = 0  # characters since the guard last looked
+    spend_next: int = 0  # the `[spend] warn_tokens` crossing this turn announces next (0 = off): each doubling
     calls: list[list[str]] = field(default_factory=list)  # the current response's calls as they start: `[id, name, input json]`
     input_runs: dict[str, int] = field(default_factory=dict)  # the whitespace run each call's input ends on, by call id (`_guard_input`)
     extra_usage: Usage = field(default_factory=Usage)  # not this loop's own requests:
@@ -433,6 +435,7 @@ class AgentLoop:
         max_tool_calls: int = DEFAULT_MAX_TOOL_CALLS,  # a response with more calls ends the turn; 0 = no cap
         max_tokens: int = 64_000,
         prices: dict[str, Prices] | None = None,
+        spend_warn_tokens: int = 0,
         fast_model: str | None = None,
         messages: list[Message] | None = None,
         on_activity: Callable[[str | None], None] | None = None,
@@ -470,6 +473,7 @@ class AgentLoop:
         self.usage = Usage()
         self.cost_usd = 0.0
         self._unpriced_said: set[str] = set()  # the models said to have no prices, once each a session
+        self.spend_warn_tokens = int(spend_warn_tokens)  # `[spend] warn_tokens` (config → app): 0 = off
         self.side_usage = Usage()  # the side questions' (`/btw`): the whole system prompt each — shown by /usage apart, never a turn's
         self.side_cost_usd = 0.0
         self.side_questions = 0
@@ -688,6 +692,21 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
             return self.prices[model]
         stem = model.rsplit("/", 1)[-1].split("[", 1)[0].strip().lower()
         return self.prices.get(stem, Prices())
+
+    def _spend_crossed(self, st: _TurnState) -> SpendNotice | None:
+        """`[spend] warn_tokens` (H31): context re-sent this turn — input and cache reads, a rate limit's
+        unit, not a bill's (the user: "I only have rate limits, no pricing can be applied") — past its
+        threshold and the last crossing's doubling. Off by default; a row, never an end."""
+        if not self.spend_warn_tokens:
+            return None
+        sent = st.usage.input_tokens + st.usage.cache_read_input_tokens
+        if sent < (st.spend_next or self.spend_warn_tokens):
+            return None
+        at = self.spend_warn_tokens
+        while at <= sent:  # the next crossing: the next doubling of the threshold past what was sent
+            at *= 2
+        st.spend_next = at
+        return SpendNotice(sent, st.api_turns, at)
 
     def say_unpriced(self, model: str) -> str | None:
         """The row for a model with no prices, once a session per id: the first turn on it, at its end."""
@@ -1089,6 +1108,8 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
             self._append(msg)
             st.text.clear()  # in the list now: a later cancel has nothing of this step to keep
             st.usage = st.usage + (msg.usage or Usage())
+            if (notice := self._spend_crossed(st)) is not None:
+                yield notice
             if (count := msg.context_count) is not None:  # a server-tool step's usage is not the prompt's
                 self.context_used = count
             stop = msg.stop_reason or StopReason.UNKNOWN

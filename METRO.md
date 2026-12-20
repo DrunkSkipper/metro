@@ -212,7 +212,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   cut, and the turn goes on**: a run of `INPUT_WHITESPACE_RUN` (1,000) under every level but `off`
   closes the stream, the step is answered as a `max_tokens` cut is (stop reason `degenerate`, the
   partial input kept under `_raw`, bounded — `types.cut_input`), the model re-issues; twice in a row
-  ends the turn. No turn cap by default (`max_turns=None`; `--max-turns` opts in). A step that asks a
+  ends the turn. No turn cap by default (`max_turns=None`; `--max-turns` opts in). **A spend notice is a
+  row, never an end, and off by default** (`spend_warn_tokens`, 0; H31, 2026-12-20 — the user: "I only have
+  rate limits, no pricing can be applied"): context re-sent this turn (input + cache reads, a rate limit's
+  unit) past the threshold and at each doubling is a `SpendNotice`, every front-end its own row
+  (`status.spend_row`), the JSON one a `system`/`spend` line. A step that asks a
   question (`Question`, `ExitPlanMode`) carries nothing else. Tool step: permissions decided first in
   model order (so asks appear in order), then `is_read_only` tools run concurrently, everything else
   sequentially in model order.
