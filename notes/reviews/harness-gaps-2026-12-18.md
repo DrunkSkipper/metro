@@ -340,7 +340,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "H32", "status": "stands", "title": "Hooks at four more moments", "tier": "smaller", "size": "S each", "touches": ["hooks.py", "loop.py", "tools/tasks.py"]},
     {"id": "H33", "status": "stands", "title": "Sub-agents that write, in a worktree of their own", "tier": "after an architecture pass", "size": "L", "touches": ["tools/agent.py", "loop.py"]},
     {"id": "H34", "status": "stands", "title": "A remote tree: the tools over ssh", "tier": "after an architecture pass", "size": "L", "touches": ["tools/", "sandbox.py", "permissions.py"]},
-    {"id": "H35", "status": "stands", "title": "A benchmark: recorded tasks against two prompts or efforts", "tier": "after an architecture pass", "size": "M", "touches": ["cli.py", "stats.py", "json_ui.py"]}
+    {"id": "H35", "status": "stands — and with no tasks to run: measured 2026-12-20, 67 distinct first prompts over 117 sessions, the repeats the test suites' own (write hello.txt x11, one, hi, go); one real pair (show phase 2 status: 6287 steps against 685 — a runaway, the degenerate guard's ground). Candidate tasks are recorded as real work repeats, before a pass is worth its cost", "title": "A benchmark: recorded tasks against two prompts or efforts", "tier": "after an architecture pass (and a corpus)", "size": "M", "touches": ["cli.py", "stats.py", "json_ui.py"]}
   ]
 }
 ```
