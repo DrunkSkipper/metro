@@ -71,8 +71,8 @@ def test_the_box_keeps_the_sentence_whole_wraps_each_option_and_pages_them() -> 
     text = fragment_list_to_text(question_box(long, 0, 0, "", width=40))
     assert len({len(r) for r in text.split("\n")}) == 1 and "".join(text.split()).count("x") == 200 and "x" * 29 + "…" not in text
 
-    # the context above the sentence, dim, in the same box — a blank row between — and never more than half the
-    # sentence's room: the options must still show (2026-12-09)
+    # the context above the sentence, dim, in the same box — a blank row between; its room is what the sentence and the
+    # options leave, never less than half the sentence's (2026-12-20 — until then half was the most): the options still show
     with_context = QuestionSpec("Which?", [QuestionOption("a", ""), QuestionOption("b", "")], "", "Why: " + "fact " * 60)
     rows = [r.strip(" │") for r in fragment_list_to_text(question_box(with_context, 0, 0, "dim-style", width=64)).split("\n")]
     first_opt = rows.index("1 · a")
@@ -83,6 +83,15 @@ def test_the_box_keeps_the_sentence_whole_wraps_each_option_and_pages_them() -> 
     huge = QuestionSpec("Which?", [QuestionOption("a", ""), QuestionOption("b", "")], "", "fact " * 400)
     text = fragment_list_to_text(question_box(huge, 0, 0, "dim-style", width=64))
     assert text.count("more lines)") == 1 and "0 · Type something" in text  # over half the room: cut once, the options still shown
+    # a plan is a long context with two options (2026-12-20): it gets what they leave — the cap less the sentence, the
+    # options and the frame's own rows — and reads further than half; with options enough to fill the page, half stands
+    plan = "\n".join(f"- step {n}" for n in range(60))
+    two = QuestionSpec("Which?", [QuestionOption("a", ""), QuestionOption("b", "")], "", plan)
+    drawn = fragment_list_to_text(question_box(two, 0, 0, "", width=64, height=40))
+    assert sum("step" in row for row in drawn.split("\n")) == 21 and "… (39 more lines)" in drawn  # cap 28: 28 - 1 - 2 - 4
+    twelve = QuestionSpec("Which?", [QuestionOption(f"o{n}", "") for n in range(12)], "", plan)
+    drawn = fragment_list_to_text(question_box(twelve, 0, 0, "", width=64, height=40))
+    assert sum("step" in row for row in drawn.split("\n")) == 14  # cap // 2: the options need the page
     # the context, the sentence and the labels in the theme's text colour, the sentence bold — as the REPL's own
     # text (the user, 2026-12-12: white, not grey); a description stays dim
     styled = question_box(spec, 0, 0, "dim-style", width=64, fg="fg-style")

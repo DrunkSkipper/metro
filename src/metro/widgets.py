@@ -320,8 +320,8 @@ def question_box(
 ) -> StyleAndTextTuples:
     """The Question tool's menu (`Repl._prompt_message`), no row past `width` cells: the context as the
     model's markdown (`context_rows`: the theme's rules, as the transcript draws it — its plain words with no
-    style of their own, the text colour of the window it is drawn in; at most half the sentence's room, `…`
-    where it is cut); the sentence, wrapped and
+    style of their own, the text colour of the window it is drawn in; the room the sentence and the options
+    leave, never less than half the sentence's — `…` where it is cut); the sentence, wrapped and
     always whole; then the options from `question_first` on, each as many rows as its label and its description
     take (`option_rows`) — at most `QUESTION_ROWS - 1` rows of them, `…` where options are cut above and below —
     and, always last and always shown, `0 · Type something`. The sentence and the labels are in the
@@ -331,11 +331,15 @@ def question_box(
     inner = max(20, width) - 4
     cap = max(6, height - 12)  # the sentence's rows: a plan is a long one, and the box must leave the screen its input
     context = context_rows(spec.context, inner, color=color, code_theme=code_theme, theme=theme) if spec.context else []
-    if len(context) > cap // 2:  # the context gets at most half the sentence's room: the options must show
-        context = [*context[: cap // 2], [(fg, f"… ({len(context) - cap // 2} more lines)")]]
     text = wrap(spec.question, inner) or [""]
     if len(text) > cap:
         text = [*text[:cap], f"… ({len(text) - cap} more lines)"]
+    # the context gets the room the sentence and the options leave, never less than half the sentence's: the options
+    # show, and a plan — a question's context since 2026-12-20 — reads as far as the screen has rows for it
+    options = sum(len(option_rows(n, o, o.label == spec.default, inner)) for n, o in enumerate(spec.options, 1))
+    room = max(cap // 2, cap - len(text) - options - 4)
+    if len(context) > room:
+        context = [*context[:room], [(fg, f"… ({len(context) - room} more lines)")]]
     sentence = f"bold {fg}".strip()
     rows: list[StyleAndTextTuples] = [list(line) for line in context]
     if context:

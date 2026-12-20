@@ -18,7 +18,7 @@ from typing import Any, Protocol, TextIO
 
 from metro import __version__
 from metro.config import metro_dir
-from metro.types import ImageBlock, Message, Role, ToolResultBlock, _image_ext, summary_message, user_message
+from metro.types import ImageBlock, Message, Plan, Role, ToolResultBlock, _image_ext, summary_message, user_message
 
 
 def sessions_dir(root: Path | None = None) -> Path:
@@ -182,6 +182,30 @@ def read_records(path: Path) -> list[dict[str, Any]]:
             except json.JSONDecodeError:
                 continue
     return records
+
+
+def last_plan(path: Path) -> Plan | None:
+    """The last plan the model published in a transcript (`progress` records), as it stood — its `done` and its
+    note with it; None when there is none or no file yet. Only a line that says `progress` is parsed: the REPL asks
+    at every start and for every session it swaps in (`Repl._restore_plan`), and a transcript runs to megabytes."""
+    found: dict[str, Any] | None = None
+    try:
+        with path.open(encoding="utf-8") as fh:
+            for line in fh:
+                if '"progress"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except json.JSONDecodeError:
+                    continue  # a torn last line, dropped as `read_records` drops it
+                if rec.get("type") == "progress":
+                    found = rec
+    except OSError:
+        return None  # a session that saved nothing yet has published nothing
+    if found is None:
+        return None
+    steps = tuple(s for s in found.get("steps") or [] if isinstance(s, str))
+    return Plan(steps, max(0, min(int(found.get("done") or 0), len(steps))), str(found.get("note") or ""))
 
 
 # --- resume -------------------------------------------------------------------------

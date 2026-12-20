@@ -20,6 +20,7 @@ from metro.session import (
     dump,
     find_session,
     format_usage,
+    last_plan,
     latest_prompt,
     list_sessions,
     read_records,
@@ -29,6 +30,7 @@ from metro.session import (
 )
 from metro.types import (
     Message,
+    Plan,
     Prices,
     Role,
     StopReason,
@@ -636,3 +638,18 @@ async def test_a_resume_whose_build_fails_shuts_the_file_and_says_why(tmp_path: 
     kinds = [r["type"] for r in read_records(meta.path)]
     assert kinds[-2:] == ["session_resume", "session_end"]
     assert "resume failed: ValueError" in [r for r in read_records(meta.path) if r["type"] == "session_end"][-1]["reason"]
+
+
+def test_the_last_plan_of_a_transcript_is_read_back_as_it_stood(tmp_path: Path) -> None:
+    """`last_plan`: the last `progress` record of a transcript, its `done` clamped to its steps — a line is parsed only
+    when it says `progress`; a torn last line, a session without a plan and one that saved nothing yet give None
+    (2026-12-20: `/loop` after a restart was to find the plan the process that published it had lost)."""
+    path = write_session(tmp_path, "20260101T100000-abc", tmp_path)
+    with path.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"type": "progress", "turn": 1, "steps": ["a", "b"], "done": 1, "note": ""}) + "\n")
+        fh.write(json.dumps({"type": "message", "content": "progress is a word in a text that is no plan"}) + "\n")
+        fh.write(json.dumps({"type": "progress", "turn": 3, "steps": ["x", "y", "z"], "done": 9, "note": "third"}) + "\n")
+        fh.write('{"type": "progress", "turn": 4')  # torn: a crash mid-write
+    assert last_plan(path) == Plan(("x", "y", "z"), 3, "third")
+    assert last_plan(write_session(tmp_path, "20260101T110000-def", tmp_path)) is None  # a session that published no plan
+    assert last_plan(tmp_path / "sessions" / "20260101T120000-none.jsonl") is None  # one that saved nothing yet

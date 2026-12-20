@@ -4775,7 +4775,7 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   the installed metro (`uv tool`, 12-12) lacks N8–N10, the ask row and the plain-message inject — the ngfw
   session gets them on an upgrade; N5's hunk picker and N6 `/add-dir` stand, the user's.
 
-## 2026-12-20 (23:30) — the small list swept by measurement; prices; `/loop`
+## 2026-12-20 (15:35) — the small list swept by measurement; prices; `/loop`
 
 - did: "go with small first" — each of the nine small standing items measured before any code, and the
   measurement closed most: H16's "17× the Git tool" was one turn (the 12-05 runaway: 4,430 `git status`);
@@ -4798,3 +4798,24 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   over a JSON line is not.
 - open: the architecture-pass three — H34 (a remote tree; N8's measurement is its first fact), H30
   (structured output), H33 (writing sub-agents); H10/H19/H24/H29 need a day that uses them.
+
+## 2026-12-20 (21:35) — the plan box is the question's; the plan outlives the process
+
+- did: "plan what's left", in plan mode — the user's new rule ("use plan mode as default for complex
+  tasks"): the thirteen standing rows read, a 12-bullet plan published in their chosen order. The first
+  plan box showed its markdown raw ("should use one class for all such tasks - questions, plan, etc."):
+  it already was one class (`question_box`) — `ExitPlanMode` put the plan in the *sentence*, plain text
+  by contract. It is the `context` now (`widgets.context_rows`), the sentence asks; the context's room is
+  what the sentence and the options leave, never less than half. And `Repl.last_plan` was memory-only: the
+  restart this fix brings would have emptied the plan before the `/loop` it was published for —
+  `session.last_plan` reads the last `progress` record at start and at every swap.
+- learned: **a typed reply to a plan box is neither `Go ahead` nor `Revise`: plan mode stays.** The fix the
+  reply asks for is itself a change — it goes through the next plan, not beside it (the first edit was
+  refused, rightly). **A feature meant to be used across a restart is traced across the restart**: `/loop`
+  was built and tested inside one process, and the plan it reads died with it. `_restart_if_due` was read
+  before it was blamed — `_running()` holds a `/btw` beside the chain; nothing to fix there. **A style is
+  asserted only where the theme was passed**: `question_box` without `color`/`theme` hands styleless
+  fragments, and `bold` is in none of them.
+- broke: nothing in the tree. The heading above said 23:30 for an entry written at 15:35 — the sandbox's
+  `date` is UTC: read the commits' `%ci` and add three.
+- next: `/loop` over the 12 (its own pty scenario first); the H34 and H33 designs end in `ExitPlanMode`.

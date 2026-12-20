@@ -135,6 +135,7 @@ from metro.session import (
     SessionMeta,
     find_session,
     format_usage,
+    last_plan,
     list_sessions,
     session_row,
 )
@@ -583,6 +584,7 @@ class Repl:
         self.loop_done_before = 0
         self.last_plan: Plan | None = None  # the last plan the model published (`ProgressUpdate`): what `/loop` works —
         # the status line's row is the turn's and is cleared at its end; the plan outlives the turn
+        self._restore_plan()  # …and the process: a resume, a restart's successor, comes back on the session's last one
         self.exiting = False
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
         self._tasks: set[asyncio.Task] = set()
@@ -1425,6 +1427,13 @@ class Repl:
         self.rt.loop.on_activity = self._on_activity  # an injected runtime (tests) reports too
         if self.rt.loop.notice_event is None:
             self.rt.loop.notice_event = asyncio.Event()  # a notice that lands before the watcher runs still wakes it
+
+    def _restore_plan(self) -> None:
+        """The plan is the session's, not the process's: the last one published (`progress` records) is where a resume
+        and a restart's successor come back, so `/loop` finds it without a new `Progress` (2026-12-20: the first plan
+        meant for a loop died with the process that published it, at the restart its own fix brought)."""
+        path = getattr(self.rt.session, "path", None)  # a NullSession has none: nothing published, nothing to find
+        self.last_plan = last_plan(path) if path is not None else None
 
     def _models_arrived(self) -> None:
         """A fetched list landed: an open `/model ` popup offers it now, its completion run again;
@@ -5227,6 +5236,7 @@ class Repl:
         stopped = self.rt.last_task_rows  # the tasks `aclose` stopped: said here — until 2026-12-12 no front-end read these rows
         self.rt = runtime
         self._bind_runtime()  # the callbacks on the new runtime's own objects: until 2026-12-12 a `/clear` left them unset
+        self._restore_plan()  # the plan is the session's: the one swapped in comes back on its own last one
         if old_loop.notice_event is not None:
             old_loop.notice_event.set()  # the notice watcher, parked on the old loop's event: one look, and it reads the new loop
         for row in stopped:

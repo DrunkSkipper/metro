@@ -6490,3 +6490,20 @@ async def test_ctrl_c_on_a_looped_turn_ends_the_loop(tmp_path: Path) -> None:
     assert repl.loop_left == 0
     assert "loop off — cancelled" in repl.out.getvalue()
     assert len(fake.requests) == 1  # "second" was never handed over
+
+
+async def test_a_repl_comes_back_on_its_session_s_last_plan(tmp_path: Path) -> None:
+    """The plan is the session's, not the process's (2026-12-20): a REPL built on a session that published one — a
+    restart's successor, a resume — finds it without a new `Progress`, at the `done` it stood; a session that saved
+    none has none."""
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    rt.session.append("progress", turn=1, steps=["first", "second"], done=1, note="on the second")
+    rt.mcp = FakeMCP()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    assert repl.last_plan == Plan(("first", "second"), 1, "on the second")
+
+    fresh = build_runtime(cfg, tmp_path, provider=FakeProvider([]))
+    fresh.mcp = FakeMCP()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=fresh, out=io.StringIO(), history=None)
+    assert repl.last_plan is None  # nothing published, nothing saved: no plan to continue

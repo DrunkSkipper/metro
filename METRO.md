@@ -290,7 +290,9 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   `..`, a symlink leading out, `$VAR`, a brace or one path outside asks. **Plan mode** (`-p plan`,
   `/plan`, `/mode plan`) is read-only with a way out: reads run, every change is refused with the way
   out named (`PLAN_NOTE`), and `ExitPlanMode` — asked as `Question` is — ends it on `Go ahead`, back
-  in the mode it was entered from; a sub-agent is never offered it. The loop takes a
+  in the mode it was entered from; a sub-agent is never offered it. **The plan is the question's `context`** —
+  the one field every front-end renders as markdown; the sentence asks (2026-12-20: in the sentence, plain text
+  by contract, its `**` was on show). A reply that is neither option keeps the mode. The loop takes a
   `PermissionPolicy` as it is (`decide_async`, `.auto`); the classifier's spend rides the turn's
   `extra_usage`. **Kept paths** (`[permissions] deny_paths`, a trusted project's
   `permissions.deny_paths` beside them — it can only add): a pattern names a file or a directory, a
@@ -815,7 +817,8 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   silent until 2026-12-18) and `_drain` runs it in order —
   **`/loop [N|off]` is the plan going on by itself** (2026-12-20, the user: "so i don't need to tell you go every
   time a bullet point is complete"): the last plan the model published (`Repl.last_plan`, kept past the turn —
-  the status line's row is the turn's) has its next bullet become the next turn, after what the user queued
+  the status line's row is the turn's — and past the process: `session.last_plan` reads the transcript's last
+  `progress` record at start and at every swap) has its next bullet become the next turn, after what the user queued
   runs (`_loop_continue`, a loop over `_run_input(drain=True)` inside `_run_then_drain`), each looped turn
   marked `[loop]` (the recap's `asked:` row quotes the bullet, never the wording). Stops, each said: every
   bullet done; a cancelled turn (Ctrl-C is a stop, never a continuation) or one that ended in an error; the

@@ -14,10 +14,12 @@ from prompt_toolkit.formatted_text import fragment_list_to_text
 from metro.app import build_runtime
 from metro.config import Config
 from metro.permissions import PLAN_NOTE, PermissionPolicy
+from metro.theme import MONOKAI
 from metro.tools import ToolContext
 from metro.tools.files import ReadFile
-from metro.tools.plan import APPROVE, ExitPlanMode
+from metro.tools.plan import APPROVE, SENTENCE, ExitPlanMode
 from metro.types import ModeChanged, QuestionSpec, ToolCall
+from metro.widgets import question_box
 
 
 def test_plan_mode_refuses_every_change_and_says_the_way_out(tmp_path: Path) -> None:
@@ -42,13 +44,27 @@ def test_entering_plan_remembers_where_it_came_from() -> None:
     assert p.mode == "auto" and p.plan_from == ""
 
 
-def test_the_tool_asks_with_the_plan_as_the_sentence() -> None:
-    """`Go ahead` is the recommended option: the loop reads an approval off that, never off a name."""
+def test_the_tool_asks_with_the_plan_as_the_context() -> None:
+    """`Go ahead` is the recommended option: the loop reads an approval off that, never off a name. The plan is the
+    `context` — the one field every front-end renders as markdown — and the sentence a sentence (2026-12-20)."""
     tool = ExitPlanMode()
     spec = tool.question({"plan": "1. do x\n2. check y"})
-    assert isinstance(spec, QuestionSpec) and spec.question == "Plan:\n1. do x\n2. check y"
+    assert isinstance(spec, QuestionSpec) and spec.context == "1. do x\n2. check y" and spec.question == SENTENCE
     assert [o.label for o in spec.options] == [APPROVE, "Revise"] and spec.default == APPROVE
     assert tool.question({"plan": "  "}) is None and tool.question({}) is None
+
+
+def test_the_plan_s_markdown_is_drawn_by_the_question_s_own_box() -> None:
+    """Through the box every question uses: `**bold**` a style and the backticks gone, the sentence whole above the
+    two options (the user, 2026-12-20: "plan's markdown is not rendered - should use one class for all such tasks -
+    questions, plan, etc." — in the sentence it was plain text by contract)."""
+    spec = ExitPlanMode().question({"plan": "1. **Change** `repl.py`\n2. Check: `make check`"})
+    box = question_box(spec, 0, 0, "dim-style", width=64, fg="fg-style", color="truecolor", theme=MONOKAI)
+    text = fragment_list_to_text(box)
+    assert "**" not in text and "`" not in text and "Change repl.py" in " ".join(text.split())
+    assert ("bold", "Change") in box  # the markdown's bold is a style, not asterisks on show
+    assert (f"{MONOKAI.code} bg:{MONOKAI.prompt_bg}", "repl.py") in box  # inline code on its ground, as the transcript draws it
+    assert "Go ahead with this plan?" in text and "1 · Go ahead" in text and "2 · Revise" in text
 
 
 @pytest.mark.parametrize(("reply", "approved"), [(APPROVE, True), ("Revise", False)])
