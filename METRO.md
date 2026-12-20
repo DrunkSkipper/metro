@@ -590,7 +590,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   cache-read tokens under a 346k prompt (ngfw session, 2026-12-19) — so `Message.context_count` is None on a
   step that ran them (`ran_server_tools`), `loop.context_used` keeps the last clean step's, and a compaction
   is never triggered by one. `[status]` is the
-  toolbar `StatusTheme`; `[markdown] code_theme` drives rich code blocks. `[providers.<name>] effort`
+  toolbar `StatusTheme` — its colours, and **the user's own bar** (H27, 2026-12-20): `segments = [names]`
+  picks from the table and orders it (`status.SEGMENTS`: `cwd`, `git`, `model`, `effort`, `turn`, `queued`,
+  `context`, `cost`, `muted`, `mcp`, `session`); no list is the bar as it has been, a name not there is a
+  `ConfigError` naming them, the separator is the bar's (a dropped part leaves no gap), and the permission
+  mode is no segment (the footer's first words). `[markdown] code_theme` drives rich code blocks. `[providers.<name>] effort`
   (`EFFORT_LEVELS`, default `medium`) is sent as `output_config.effort` per streamed request, read per
   request so the REPL can change it live (Ctrl-T), while `complete()` (classifier, compaction
   summaries) is pinned to `utility_effort=low`. `debug` (`--debug`) is never a body — and covers

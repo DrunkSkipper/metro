@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
 from conftest import FakeProvider, Say, collect, make_loop
 from prompt_toolkit.styles import default_ui_style, merge_styles
 
@@ -20,9 +21,9 @@ from metro.theme import MONOKAI
 from metro.types import CompactionFinished, CompactionProgress, Usage
 
 
-def text(m: StatusModel) -> str:
-    """The toolbar as plain text: what the fragments say."""
-    return "".join(t for _, t in render_toolbar(m))
+def text(m: StatusModel, *, theme: StatusTheme | None = None) -> str:
+    """The toolbar as plain text: what the fragments say (under `theme`, when a test configures one)."""
+    return "".join(t for _, t in render_toolbar(m, theme=theme))
 
 
 def sample(tmp_path: Path) -> StatusModel:
@@ -245,3 +246,59 @@ def test_observe_is_the_frontends_intake(tmp_path: Path) -> None:
     m.observe(CompactionFinished(155, 40))  # a new prefix: the next ↓ stand-in is the whole context, not less the old cache
     m.observe(TurnStep(4, 40))
     assert m.step_counts(0) == (40, 0)
+
+
+def test_a_configured_list_in_the_default_order_is_the_default_bar(tmp_path: Path) -> None:
+    """H27 (2026-12-20): `segments` is a named table and `[status] segments` picks from it and orders it. A
+    list in the table's own order renders the bar as it has been — every fragment, style and text — so no
+    list (`segments=None`) is the same bar by construction."""
+    from metro.status import DEFAULT_SEGMENTS, DEFAULT_THEME, SEGMENTS
+
+    m = sample(tmp_path)
+    m.set_activity("⏵ bash ls")
+    m.queued = 2
+    m.muted = True
+    same = StatusTheme(segments=list(DEFAULT_SEGMENTS))
+    assert (
+        list(DEFAULT_SEGMENTS)
+        == list(SEGMENTS)
+        == ["cwd", "git", "model", "effort", "turn", "queued", "context", "cost", "muted", "mcp", "session"]
+    )
+    assert render_toolbar(m, theme=same) == render_toolbar(m) == render_toolbar(m, theme=DEFAULT_THEME)
+    assert text(m) == "✻ harness git:(main)✗ glm-5.4 turn 3 · 2 2 queued 12% $0.0123 🔇 mcp 2/3 #20261129"
+
+
+def test_a_configured_list_picks_and_orders_and_a_dropped_part_leaves_no_gap(tmp_path: Path) -> None:
+    """The user's own bar: the named segments in the list's order, the others gone; a separator goes between
+    two parts that are shown, never where a part was dropped (the bar's, not a segment's)."""
+    theme = StatusTheme(segments=["context", "cwd", "cost"])
+    m = sample(tmp_path)
+    m.set_activity("⏵ bash ls")
+    assert text(m, theme=theme) == "12% ✻ harness $0.0123"  # context, cwd, cost — the list's order
+    m.cost_usd = 0.0  # a part with nothing yields no rows — and no gap where it stood
+    assert text(m, theme=theme) == "12% ✻ harness"
+    m.ctx_used = 0
+    assert text(m, theme=theme) == "✻ harness"  # the bar's own mark stays with cwd, alone
+    assert text(m, theme=StatusTheme(segments=["session", "mcp"])) == "#20261129 mcp 2/3"  # the list's order
+    assert text(m, theme=StatusTheme(segments=["mcp", "session"])) == "mcp 2/3 #20261129"
+    for theme in (StatusTheme(segments=["cwd"]), StatusTheme(segments=[])):
+        assert text(m, theme=theme) == ("✻ harness" if theme.segments else "")
+
+
+def test_a_segment_not_in_the_table_is_refused_with_the_names(tmp_path: Path) -> None:
+    """A typo never reaches the REPL: `[status] segments` refuses a name not in `SEGMENTS`, and a non-list —
+    as `[status]` refuses an unknown key."""
+    theme = StatusTheme.from_toml({"segments": ["cwd", "git"]})
+    assert theme.segments == ("cwd", "git")
+    for bad, words in (
+        (["cwd", "branh"], "branh"),
+        (["mode"], "mode"),
+        ("cwd", "must be a list"),
+        ([1, 2], "must be a list"),
+        ("all", "must be a list"),
+        ([], "at least one segment"),  # an empty bar is a wish wrongly spelled, not a bar
+    ):
+        with pytest.raises(ValueError, match=words):
+            StatusTheme.from_toml({"segments": bad})
+    with pytest.raises(ValueError, match="the names: cwd, git, model"):
+        StatusTheme.from_toml({"segments": ["cwd", "nope"]})

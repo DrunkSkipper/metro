@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import subprocess
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -252,48 +252,104 @@ def split_activity(text: str) -> tuple[str, str]:
     return "…", text
 
 
-def segments(m: StatusModel) -> list[Seg]:
+def _seg_cwd(m: StatusModel) -> list[Seg]:
     # ✻ rather than the robbyrussell ➜: the bar must never be mistaken for the zsh prompt
-    segs: list[Seg] = [Seg("✻ ", "green", bold=True), Seg(m.cwd.name, "cyan")]
-    if m.git_branch:
-        segs += [
-            Seg(" ", "dim"),
-            Seg("git:(", "blue", bold=True),
-            Seg(m.git_branch, "plain"),
-            Seg(")", "red"),
-        ]
-        if m.git_dirty:
-            segs.append(Seg("✗", "yellow", bold=True))
-    if m.model:
-        segs += [Seg(" ", "dim"), Seg(m.model, "cyan", bold=True)]
-    if m.effort:
-        segs += [Seg(" ", "dim"), Seg(f"effort {m.effort}", "magenta", bold=True)]
+    return [Seg("✻ ", "green", bold=True), Seg(m.cwd.name, "cyan")]
+
+
+def _seg_git(m: StatusModel) -> list[Seg]:
+    if not m.git_branch:
+        return []
+    segs = [Seg("git:(", "blue", bold=True), Seg(m.git_branch, "plain"), Seg(")", "red")]
+    if m.git_dirty:
+        segs.append(Seg("✗", "yellow", bold=True))
+    return segs
+
+
+def _seg_model(m: StatusModel) -> list[Seg]:
+    return [Seg(m.model, "cyan", bold=True)] if m.model else []
+
+
+def _seg_effort(m: StatusModel) -> list[Seg]:
+    return [Seg(f"effort {m.effort}", "magenta", bold=True)] if m.effort else []
+
+
+def _seg_turn(m: StatusModel) -> list[Seg]:
     # what the turn is doing (`… thinking…`, `⏵ executing Bash`) is not here: it is the prompt
     # block's row above the thinking line, with the current step's token count (`Repl._prompt_message`)
-    if m.turn and m.activity:
-        segs += [Seg(" ", "dim"), Seg(f"turn {m.turn}", "dim"), Seg(f" · {m.api_turn}", "dim")]
-    if m.queued:
-        segs += [Seg(" ", "dim"), Seg(f"{m.queued} queued", "yellow")]
-    if m.ctx_used:
-        pct = m.ctx_pct
-        # a bare percentage like Claude Code's bar; the absolute numbers only once it matters
-        segs += [Seg(" ", "dim"), Seg(f"{pct:.0f}%", "yellow", bold=True)]
-        if pct >= 80:
-            segs.append(Seg(f" ({human_tokens(m.ctx_used)}/{human_tokens(m.ctx_limit)})", "dim"))
+    if not (m.turn and m.activity):
+        return []
+    return [Seg(f"turn {m.turn}", "dim"), Seg(f" · {m.api_turn}", "dim")]
+
+
+def _seg_queued(m: StatusModel) -> list[Seg]:
+    return [Seg(f"{m.queued} queued", "yellow")] if m.queued else []
+
+
+def _seg_context(m: StatusModel) -> list[Seg]:
+    if not m.ctx_used:
+        return []
+    pct = m.ctx_pct
+    # a bare percentage like Claude Code's bar; the absolute numbers only once it matters
+    segs = [Seg(f"{pct:.0f}%", "yellow", bold=True)]
+    if pct >= 80:
+        segs.append(Seg(f" ({human_tokens(m.ctx_used)}/{human_tokens(m.ctx_limit)})", "dim"))
+    return segs
+
+
+def _seg_cost(m: StatusModel) -> list[Seg]:
     # the session's token totals are not here: `/usage` has them, and while a turn runs the
     # prompt block's row above the thinking line counts its current step (`Repl._prompt_message`)
-    if m.cost_usd:
-        segs += [Seg(" ", "dim"), Seg(f"${m.cost_usd:.4f}", "dim")]
-    # the permission mode is not here: the footer's first words under the toolbar are it, in its colour (the
-    # user, 2026-12-18: "yolo mode not needed in status line - it's already in footer")
-    if m.muted:
-        segs.append(Seg(" 🔇", "yellow"))
-    if m.mcp_total:
-        ok = "dim" if m.mcp_ok == m.mcp_total else "yellow"
-        segs += [Seg(" ", "dim"), Seg(f"mcp {m.mcp_ok}/{m.mcp_total}", ok)]
-    if m.session_id:
-        segs += [Seg(" ", "dim"), Seg(f"#{m.session_id[:8]}", "dim")]
-    return segs
+    return [Seg(f"${m.cost_usd:.4f}", "dim")] if m.cost_usd else []
+
+
+def _seg_muted(m: StatusModel) -> list[Seg]:
+    return [Seg("🔇", "yellow")] if m.muted else []
+
+
+def _seg_mcp(m: StatusModel) -> list[Seg]:
+    if not m.mcp_total:
+        return []
+    ok = "dim" if m.mcp_ok == m.mcp_total else "yellow"
+    return [Seg(f"mcp {m.mcp_ok}/{m.mcp_total}", ok)]
+
+
+def _seg_session(m: StatusModel) -> list[Seg]:
+    return [Seg(f"#{m.session_id[:8]}", "dim")] if m.session_id else []
+
+
+# the toolbar's segments by name — what `[status] segments` picks from and orders (H27, 2026-12-20). One
+# each; a part that has nothing (no branch, nothing queued) yields no rows, and takes no separator with it.
+# Not a segment: the permission mode — the footer's first words under the toolbar are it, in its colour
+# (the user, 2026-12-18: "yolo mode not needed in status line - it's already in footer").
+SEGMENTS: dict[str, Callable[[StatusModel], list[Seg]]] = {
+    "cwd": _seg_cwd,
+    "git": _seg_git,
+    "model": _seg_model,
+    "effort": _seg_effort,
+    "turn": _seg_turn,
+    "queued": _seg_queued,
+    "context": _seg_context,
+    "cost": _seg_cost,
+    "muted": _seg_muted,
+    "mcp": _seg_mcp,
+    "session": _seg_session,
+}
+DEFAULT_SEGMENTS = tuple(SEGMENTS)  # the bar as it has been
+
+
+def segments(m: StatusModel, names: Sequence[str] = DEFAULT_SEGMENTS) -> list[Seg]:
+    """The bar's segments, in `names`' order — the default list is the bar as it has been, byte for byte
+    (`test_a_configured_list_in_the_default_order_is_the_default_bar`)."""
+    out: list[Seg] = []
+    for name in names:
+        part = SEGMENTS[name](m)
+        if not part:
+            continue
+        if out:
+            out.append(Seg(" ", "dim"))  # the separator: the bar's, not a segment's — a dropped part leaves no gap
+        out.extend(part)
+    return out
 
 
 @dataclass
@@ -301,23 +357,29 @@ class StatusTheme:
     """Toolbar colours: `bg` paints the whole row ("" = the terminal's own background, the
     default), `styles` override segment colours by name (`_STYLES`). Values are prompt_toolkit
     style strings: `#rgb`, `#rrggbb`, `ansi…` palette names, Pygments colour names, optionally
-    with attributes (`#0f0 bold`)."""
+    with attributes (`#0f0 bold`). `segments` is the user's own bar (H27, 2026-12-20): the names
+    to show, in order — None, the bar as it has been."""
 
     bg: str = ""
     styles: dict[str, str] = field(default_factory=dict)
+    segments: tuple[str, ...] | None = None
 
     @classmethod
     def from_toml(cls, data: dict[str, Any]) -> StatusTheme:
-        """Parse the `[status]` table; ValueError on unknown keys or colours prompt_toolkit
-        rejects (surfaced as ConfigError by the loader, so a typo never reaches the REPL)."""
+        """Parse the `[status]` table; ValueError on unknown keys, a segment not in `SEGMENTS`, or colours
+        prompt_toolkit rejects (surfaced as ConfigError by the loader, so a typo never reaches the REPL)."""
         # lazy: config is imported by `metro --version`, which must not pay for prompt_toolkit
         from prompt_toolkit.styles import Style
 
-        unknown = set(data) - {"bg", *_STYLES}
+        unknown = set(data) - {"bg", "segments", *_STYLES}
         if unknown:
             raise ValueError(f"unknown keys: {', '.join(sorted(unknown))}")
         theme = cls()
+        if "segments" in data:
+            theme.segments = _segments_of(data["segments"])
         for key, value in data.items():
+            if key == "segments":
+                continue
             if not isinstance(value, str):
                 raise ValueError(f"{key} must be a string")
             try:
@@ -353,6 +415,19 @@ class StatusTheme:
         return style
 
 
+def _segments_of(value: Any) -> tuple[str, ...]:
+    """`[status] segments`: a list of the segment names (`SEGMENTS`), the order to show them in — a name
+    not there, or not a list, is refused (H27)."""
+    if not isinstance(value, list) or not all(isinstance(name, str) for name in value):
+        raise ValueError("segments must be a list of segment names")
+    if not value:
+        raise ValueError("segments must name at least one segment")  # an empty bar is a wrong list, not a wish
+    unknown = [name for name in value if name not in SEGMENTS]
+    if unknown:
+        raise ValueError(f"segments: unknown {', '.join(repr(n) for n in unknown)} — the names: {', '.join(SEGMENTS)}")
+    return tuple(value)
+
+
 DEFAULT_THEME = StatusTheme()
 
 
@@ -360,7 +435,9 @@ def render_toolbar(m: StatusModel, *, theme: StatusTheme | None = None) -> list[
     """prompt_toolkit formatted text fragments for `bottom_toolbar`. The row background is not
     baked in here: `theme.toolbar_style()` paints the whole Window, fragments only colour text."""
     theme = theme or DEFAULT_THEME
-    return [(theme.pt_style(s.style, bold=s.bold), s.text) for s in segments(m)]
+    return [
+        (theme.pt_style(s.style, bold=s.bold), s.text) for s in segments(m, DEFAULT_SEGMENTS if theme.segments is None else theme.segments)
+    ]  # () is a bar of nothing, not the default
 
 
 def render_telegram(m: StatusModel, now: float | None = None, *, chars: int = 0) -> str:

@@ -222,7 +222,7 @@ background: 42 kills all time, 21 of them `uv run` runs — a live count by date
 | H23 | the daemon's refused list names `/export` and `/doctor` | `docker/telegram/server.py:85` |
 | H24 | the sound cues' pty scenario | the pty child is always silenced (`tests/pty_harness.py:105-108`) |
 | H25 | `scroll = terminal`: rows for the endpoint's own tools | no branch in `Printer.handle` (`render.py`) |
-| H27 | a status line of the user's own | the segments are fixed (`status.py:254-294`); `[status]` is colours |
+| H27 | a status line of the user's own | **built 2026-12-20**: `[status] segments = [names]` over the table (`status.SEGMENTS`), the bar as it has been by default; the user's pick: "A named-segments list" |
 | H28 | a desktop notification when a turn ends or asks | **built 2026-12-20**: `[sound] notify` — the cue's second sink, the mute's own lever (the user: "Plus controlled by the same lever as mute") |
 | H29 | custom keybindings | `[keys]` names vi or emacs; the bindings are hard-coded (`repl.py:681`) |
 | H30 | structured output for a headless run | no output schema in `provider/` |
@@ -332,7 +332,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "H23", "status": "built 2026-12-19: /export and /doctor are off the refused list, /status routes to the session", "title": "The daemon's refused list names /export and /doctor", "tier": "done", "size": "S", "touches": ["docker/telegram/server.py"]},
     {"id": "H24", "status": "stands", "title": "The sound cues' pty scenario", "tier": "smaller", "size": "S", "touches": ["tests/test_pty.py", "tests/pty_harness.py"]},
     {"id": "H25", "status": "stands", "title": "scroll = terminal: rows for the endpoint's own tool calls", "tier": "smaller", "size": "S", "touches": ["render.py"]},
-    {"id": "H27", "status": "stands", "title": "A status line of the user's own", "tier": "smaller", "size": "S", "touches": ["status.py", "config.py"]},
+    {"id": "H27", "status": "built 2026-12-20: `[status] segments = [names]` over `status.SEGMENTS` — picks and orders, a typo a ConfigError naming the table", "title": "A status line of the user's own", "tier": "done", "size": "S", "touches": ["status.py", "config.py"]},
     {"id": "H28", "status": "stands", "title": "A desktop notification when a turn ends or asks", "tier": "smaller", "size": "S", "touches": ["sound.py", "repl.py"]},
     {"id": "H29", "status": "stands", "title": "Custom keybindings", "tier": "smaller", "size": "S", "touches": ["config.py", "layout.py", "repl.py"]},
     {"id": "H30", "status": "stands", "title": "Structured output for a headless run", "tier": "after an architecture pass", "size": "S-M", "touches": ["cli.py", "json_ui.py", "provider/"]},

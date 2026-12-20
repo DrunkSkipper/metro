@@ -568,3 +568,18 @@ def test_who_scrolls_by_default_and_configurable() -> None:
     assert apply_toml(Config(), {"repl": {"scroll": "terminal"}}).scroll == "terminal"
     with pytest.raises(ConfigError, match="scroll must be metro or terminal"):
         apply_toml(Config(), {"repl": {"scroll": "mouse"}})
+
+
+def test_status_segments_merge_like_the_other_tables(tmp_path: Path) -> None:
+    """H27 (2026-12-20): `[status] segments` through the loader — a layer that sets only a colour keeps an
+    earlier layer's list, a later list wins, and a name not in the table is a ConfigError that names them."""
+    a, b = tmp_path / "a.toml", tmp_path / "b.toml"
+    a.write_text('[status]\nsegments = ["context", "cwd", "cost", "git"]\n')
+    b.write_text('[status]\ncyan = "#0ff"\n')
+    cfg = load_config([a, b])
+    assert cfg.status.segments == ("context", "cwd", "cost", "git") and cfg.status.styles == {"cyan": "#0ff"}
+    b.write_text('[status]\nsegments = ["cwd"]\n')
+    assert load_config([a, b]).status.segments == ("cwd",)
+    a.write_text('[status]\nsegments = ["cwd", "branh"]\n')
+    with pytest.raises(ConfigError, match="unknown 'branh' — the names: cwd, git, model"):
+        load_config([a])

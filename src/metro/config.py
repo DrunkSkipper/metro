@@ -850,6 +850,7 @@ def apply_toml(cfg: Config, data: dict[str, Any]) -> Config:
                 cfg.status,
                 bg=theme.bg if "bg" in section else cfg.status.bg,
                 styles={**cfg.status.styles, **theme.styles},
+                segments=theme.segments if "segments" in section else cfg.status.segments,
             ),
         )
     return cfg
