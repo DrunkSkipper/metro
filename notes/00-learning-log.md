@@ -4774,3 +4774,27 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - open: pt-ngfw's `.metro/settings.json` declares no `diagnostics` yet (the command is in the checklist row);
   the installed metro (`uv tool`, 12-12) lacks N8–N10, the ask row and the plain-message inject — the ngfw
   session gets them on an upgrade; N5's hunk picker and N6 `/add-dir` stand, the user's.
+
+## 2026-12-20 (23:30) — the small list swept by measurement; prices; `/loop`
+
+- did: "go with small first" — each of the nine small standing items measured before any code, and the
+  measurement closed most: H16's "17× the Git tool" was one turn (the 12-05 runaway: 4,430 `git status`);
+  H17 one PDF touch in twenty days; H18, H32 unasked (the skills carry the keys the loader reads, no hook
+  configured anywhere). H31's ground was a bug: every cost read $0.0000 — the shipped price table was
+  `{}` and `prices_for` fell to zero in silence. `DEFAULT_PRICES` (Z.ai's list, that day) and a family-stem
+  lookup; December prices at ~$1,495 at list, **85 % of it cache reads**. H31 itself as the user shaped it
+  ("I only have rate limits, no pricing can be applied. Make this optional"): `spend_warn_tokens`, a said
+  line at each doubling, off by default, no cap — the twelve costliest turns were all real work. Then
+  `/loop`: the plan's next bullet is the next turn, after the queue, until done / cancelled / errored /
+  stuck / the cap; an ask pauses it (the pick).
+- learned: **a count over the record is a lead, not a finding, until its one biggest row is read.** Three
+  "levers" today (H16's 17×, a first "48 not-read in-process", the 215 root refusals) each shrank to nothing
+  or to a bug elsewhere once the top row was looked at — the runaway, the model's thinking quoting a
+  phrase, grep output quoting "write roots". **The first `/loop` draft read `model.plan` for the plan** —
+  a string, the status line's row, cleared at the turn's end; the scripted tests caught it before it
+  shipped (the chain "worked" and never armed). A status model's field is a *row*, never the record's.
+- broke: nothing in the tree. Two scripts broke two JSON rows of the checklist in one afternoon (a raw
+  quote in a JSON string, a duplicated key) — two lines by hand were the right tool; a `re` substitution
+  over a JSON line is not.
+- open: the architecture-pass three — H34 (a remote tree; N8's measurement is its first fact), H30
+  (structured output), H33 (writing sub-agents); H10/H19/H24/H29 need a day that uses them.
