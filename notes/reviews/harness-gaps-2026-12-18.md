@@ -212,8 +212,8 @@ background: 42 kills all time, 21 of them `uv run` runs — a live count by date
 | H11 | permission rules where the work is | stands, no lever (§2) |
 | H12 | sessions: titles, search by content, fork, retention, a picker for `/resume` | **the picker built 2026-12-20**: a bare `/resume` over this directory's 12 recent (`session_row`: the first prompt, the age, the turns); `/rename`, `--grep`, retention stand — 118 sessions, nobody has typed a name |
 | H15 | diagnostics on an edit | measured, skipped; N8 is the other lever |
-| H16 | Git: restore, revert, tag, blame, merge, rebase | twelve operations (`tools/git.py:41-44`) |
-| H17 | Read of a PDF | "looks like a binary file (not displayed)" |
+| H16 | Git: restore, revert, tag, blame, merge, rebase | twelve operations (`tools/git.py:41-44`). **Measured 2026-12-20: the lever was a ghost.** The shell's `git` outnumbered the tool's 17× — but 4,430 of the 6,601 were one turn, the 12-05 runaway the degenerate guard now ends. Without it: ~2,200 over twenty days, **one `git status` a turn** — the ordinary look-around. The residue that needs the tool: `stash` (pop 16, push 11, list 7) and `branch --show-current` (12), ~50 calls in twenty days — a small tail, when asked for |
+| H17 | Read of a PDF | "looks like a binary file (not displayed)". **Measured 2026-12-20: one PDF touch in twenty days.** Closed until a day brings more |
 | H18 | skill frontmatter: `allowed-tools`, `when_to_use`, `context` | parsed, used nowhere (`skills.py:105-119`) |
 | H19 | plugins: install and update | the cache alone is read |
 | H20 | CI on a push | written, untracked: the token has no `workflow` scope |
@@ -322,8 +322,8 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "H11", "status": "stands, no lever", "title": "Permission rules in a project", "tier": "-", "size": "S-M", "evidence": "0 asks since 12-13", "note": "the user's to change"},
     {"id": "H12", "status": "the picker built 2026-12-20 (a bare /resume over this directory's 12 recent); titles, search, fork, retention stand", "title": "Sessions: titles, search, fork, retention, a picker", "tier": "done (partly)", "size": "S each", "touches": ["session.py", "cli.py", "repl.py"]},
     {"id": "H15", "status": "measured, skipped", "title": "Diagnostics on an edit", "tier": "experiment", "size": "S-M", "touches": ["config.py", "tools/files.py"]},
-    {"id": "H16", "status": "stands", "title": "Git: restore, revert, tag, blame, merge, rebase", "tier": "smaller", "size": "S each", "touches": ["tools/git.py"]},
-    {"id": "H17", "status": "stands", "title": "Read of a PDF", "tier": "smaller", "size": "S", "touches": ["tools/files.py"]},
+    {"id": "H16", "status": "measured 2026-12-20, nothing to build: the 17× was the 12-05 runaway (4,430 of 6,601); without it one git status a turn — stash and branch --show-current a ~50-call tail, when asked", "title": "Git: restore, revert, tag, blame, merge, rebase", "tier": "closed", "size": "S each", "touches": ["tools/git.py"]},
+    {"id": "H17", "status": "closed 2026-12-20: one PDF touch in twenty days", "title": "Read of a PDF", "tier": "closed", "size": "S", "touches": ["tools/files.py"]},
     {"id": "H18", "status": "stands", "title": "Skill frontmatter: allowed-tools, when_to_use, context", "tier": "smaller", "size": "S-M", "touches": ["skills.py"]},
     {"id": "H19", "status": "stands", "title": "Plugins: install and update", "tier": "smaller", "size": "M", "touches": ["skills.py", "cli.py"]},
     {"id": "H20", "status": "stands", "title": "CI on a push", "tier": "project", "size": "S", "touches": [".github/workflows/check.yml"]},
