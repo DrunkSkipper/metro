@@ -102,7 +102,7 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
     from metro.repl import Repl
     from metro.session import find_session
 
-    async def silent(name: str) -> None:
+    async def silent(*args: object, **kw: object) -> None:
         return None  # the suite is silent (conftest's `silent_cues`): a scenario's turn end never reaches a speaker
 
     snd._play = silent

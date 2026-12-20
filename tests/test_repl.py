@@ -25,7 +25,7 @@ from prompt_toolkit.layout import ConditionalContainer
 from metro import __version__
 from metro.app import build_runtime, resume_runtime
 from metro.commands import from_telegram, parse_shell, parse_slash, shell_body, telegram_echo
-from metro.config import EFFORT_LEVELS, Config, load_config
+from metro.config import EFFORT_LEVELS, Config, load_config, session_label
 from metro.layout import GLYPH
 from metro.provider import ProviderError
 from metro.repl import _NOTICES, Repl
@@ -4848,7 +4848,7 @@ def cues(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
 
     seen: list[str] = []
 
-    async def record(name: str) -> None:
+    async def record(name: str, *args: object, **kw: object) -> None:
         seen.append(name)
 
     monkeypatch.setenv("METRO_DIR", str(tmp_path))
@@ -5045,7 +5045,7 @@ async def test_the_way_out_lets_a_cue_finish_playing(tmp_path: Path, monkeypatch
     repl = ScriptedRepl(cfg, tmp_path, script=[], scroll="metro", runtime=rt, out=io.StringIO(), history=None)
     done: list[str] = []
 
-    async def slow_glass(name: str) -> None:
+    async def slow_glass(name: str, *args: object, **kw: object) -> None:
         await asyncio.sleep(0.15)  # afplay's second, shrunk
         done.append(name)
 
@@ -6269,3 +6269,38 @@ async def test_a_clear_and_a_resume_come_back_on_the_live_effort_and_mode(tmp_pa
     await repl._rebuild(build_runtime(repl.cfg, tmp_path, provider=FakeProvider([Say("three")])), reason="test")
     assert repl.rt.provider.effort == "high", "the swap gave the new runtime the config's effort"
     assert repl.rt.loop.permissions.mode == "yolo", "the swap gave the new runtime the startup mode"
+
+
+async def test_the_notification_carries_the_session_name_and_the_answer_or_the_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """H28 (2026-12-20): the cue's second sink. `Repl._cue` names the session as the chat does and gives the
+    notification its text — the answer's opening on a turn's end, the ✗ line on an error, the call's line on an
+    ask — read at the cue, never waited for (the recap is fetched after it)."""
+    seen: list[tuple[str, str, str, str]] = []
+
+    def fake_play(event: str, sound: object, title: str = "", body: str = "") -> None:
+        seen.append((event, "", title, body))
+
+    from conftest import retryable
+
+    import metro.repl as repl_mod
+    from metro import loop as loop_mod
+
+    monkeypatch.setattr(loop_mod, "backoff_delay", lambda attempt: 0.0)  # the retries' backoff is not this test's subject
+    cfg = Config()
+    gone = retryable("ReadTimeout: the endpoint went silent")  # every attempt: the retries exhaust, the turn errors
+    script: list = [Say("The fix is in: one line in files.py."), *([Fail(gone)] * 8)]
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider(script))
+    repl = ScriptedRepl(cfg, tmp_path, script=["hi", "again", ""], runtime=rt, out=io.StringIO(), history=None)
+    real = repl_mod.play
+    repl_mod.play = fake_play
+    try:
+        await repl.run()
+    finally:
+        repl_mod.play = real
+    kinds = [s[0] for s in seen]
+    assert kinds == ["turn_end", "error"], seen
+    assert all(s[2] == session_label(tmp_path, "20261218T164454-ab613f4a") or s[2].startswith(f"{tmp_path.name} · ") for s in seen), seen
+    assert seen[0][3].startswith("The fix is in"), seen
+    assert "endpoint went silent" in seen[1][3], seen

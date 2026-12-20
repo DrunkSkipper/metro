@@ -109,6 +109,7 @@ from metro.recap import (
     recap_answer,
     recap_lines,
     summarise_turn,
+    summary_rows,
     turn_recaps,
     unchecked_edit,
 )
@@ -2159,7 +2160,7 @@ class Repl:
             if to_terminal:
                 self.pending = req  # the question is a layout row right above the input (see _prompt_message)
                 self._invalidate()
-                self._cue("ask")  # the ask's cue, unless the user is here
+                self._cue("ask", req.preview)  # the ask's cue, unless the user is here
             return await req.future
         finally:
             if posted is not None:
@@ -2283,7 +2284,7 @@ class Repl:
         if self._prompt_live():
             self._question_draft, buf.text = buf.text, ""  # the line is the answer field: its own text waits
         self._invalidate()
-        self._cue("ask")
+        self._cue("ask", req.spec.question)
         try:
             return await req.future
         finally:
@@ -3509,7 +3510,10 @@ class Repl:
             self.printer.close_calls()  # a turn that died in the handler leaves its ●s to no one
             cue = self.sound_pending
             self.sound_pending = None
-            self._cue(cue)  # at the turn's end: a turn's end or an error, never a cancel
+            # at the turn's end: a turn's end or an error, never a cancel. The notification's body is the ✗ line on
+            # an error, else the answer's opening (`summary_rows`: the recap's line when one has landed) — read
+            # here, never waited for: the recap is a model's call, fetched after
+            self._cue(cue, self._cue_body(loop, facts) if cue else "")
             recap = await self._recap(loop, text)  # the fast model's line: kept on the answer, drawn under the usage
             if (
                 not self.metro_scroll and loop.turn
@@ -4000,7 +4004,8 @@ class Repl:
     async def _cmd_sound(self, args: str) -> bool:
         """The cues, and the mute (the user, 2026-12-06: "rework sound capability from hook to harness
         natural feature, together with mute ability"). `/sound off` writes `~/.metro/sound-muted` — a
-        file, so a restart keeps it; `/sound on` removes it. `[sound]` in the config names the files."""
+        file, so a restart keeps it; `/sound on` removes it. `[sound]` in the config names the files, and
+        `notify = true` adds a desktop notification to each cue — silenced by the same lever."""
         arg = args.strip()
         if arg in ("on", "off"):
             self._set_muted(arg == "off")
@@ -4011,6 +4016,8 @@ class Repl:
                 name = self.cfg.sound.files.get(event, "")
                 self.printer.message(f"  {event}: {name.rsplit('/', 1)[-1] if name else 'the terminal bell'}")
             self.printer.message(f"  a turn answered within {ATTENDED_S:.0f}s of your last key is being watched: no cue")
+        if self.cfg.sound.notify:
+            self.printer.message("  a desktop notification with each cue ([sound] notify = true) — the same mute")
         self.printer.message("  /sound on|off · Ctrl-S")
         return False
 
@@ -4070,13 +4077,27 @@ class Repl:
             await self._answer_to_chat(self._tg_row(), None)
         return False
 
-    def _cue(self, event: str | None) -> None:
+    def _cue_title(self) -> str:
+        """The notification's title: the session's name as the chat knows it (`config.session_label`)."""
+        return session_label(self.cwd, self.rt.session.id)
+
+    def _cue_body(self, loop: AgentLoop, facts: TurnFacts) -> str:
+        """The notification's text on a turn's end: the ✗ line on an error (or a cancel, which never cues),
+        else the answer's opening — the recap's line when one has landed (`summary_rows`)."""
+        if facts.failure:
+            return facts.failure
+        answer = recap_answer(loop.messages)
+        return " ".join(summary_rows(answer)) if answer else ""
+
+    def _cue(self, event: str | None, body: str = "") -> None:
         """The cue, in a task of its own — never on a turn's or an ask's path, and never a fault there:
         `play` answers None when nothing is to sound (muted, watched, off), and the task is dropped when
-        done so the set never grows."""
+        done so the set never grows. `body` is the desktop notification's text (`[sound] notify`): the
+        call's line on an ask, the answer's opening on a turn's end, the error on an error — the same
+        decision as the sound's, the same mute."""
         if event is None:
             return
-        task = play(event, self.cfg.sound)
+        task = play(event, self.cfg.sound, title=self._cue_title(), body=body)
         if task is None:
             return
         self.sounds.add(task)

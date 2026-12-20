@@ -223,7 +223,7 @@ background: 42 kills all time, 21 of them `uv run` runs — a live count by date
 | H24 | the sound cues' pty scenario | the pty child is always silenced (`tests/pty_harness.py:105-108`) |
 | H25 | `scroll = terminal`: rows for the endpoint's own tools | no branch in `Printer.handle` (`render.py`) |
 | H27 | a status line of the user's own | the segments are fixed (`status.py:254-294`); `[status]` is colours |
-| H28 | a desktop notification when a turn ends or asks | sound or the chat alone; `Notification` is a hook event |
+| H28 | a desktop notification when a turn ends or asks | **built 2026-12-20**: `[sound] notify` — the cue's second sink, the mute's own lever (the user: "Plus controlled by the same lever as mute") |
 | H29 | custom keybindings | `[keys]` names vi or emacs; the bindings are hard-coded (`repl.py:681`) |
 | H30 | structured output for a headless run | no output schema in `provider/` |
 | H31 | a spend cap: a session, a turn, a day | `max_turns` and `max_agent_turns` alone |
@@ -261,8 +261,11 @@ background: 42 kills all time, 21 of them `uv run` runs — a live count by date
    qwen3:4b at 0.7–1.3 s a verdict) and is on in `~/.metro/config.toml`; samples gather from the first session
    in `auto`. The switch itself still waits on the data. **Next, the user's (02:20): N15, a home-brewed web
    fetch.**
-1. C0 — a build day in pt-ngfw or FRR: the 17 turns so far only read. Its record re-ranks H15/N8, H34, the sandbox
-   image and the host calls.
+1. ~~C0 — a build day in pt-ngfw or FRR: the 17 turns so far only read. Its record re-ranks H15/N8, H34, the sandbox
+   image and the host calls.~~ **Dropped by the user (2026-12-20, "drop c0").** The Mac's tree has no build of its own
+   (its `compile_commands.json` is sbx's, rsynced back by accident; sbx's is a month stale), so the day would
+   need a check that syncs and builds remotely — a decision about the tree, not a harness item. H15/N8, H34 and
+   the sandbox image stay ranked as they are, on the record as it is.
 2. N2 and N3 — two rows from state the harness already holds; an evening together.
 3. N4 is settled as far as its record supports (its experiment and the refusal, §2); next H3's remainder (`@file`, a
    pasted block, a picture in); H12 (a session picker, `--grep`,

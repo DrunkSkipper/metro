@@ -768,7 +768,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   default** (`editing_mode`, `/keys vi|emacs`): no binding may start with Escape under vim
   (prompt_toolkit holds a key back while it could prefix a longer one); both timers are Vim's and low
   (`layout.KEY_FLUSH_TIMEOUT`, `KEY_PREFIX_TIMEOUT`). Ctrl-S mutes the sound (`sound.py`; the mute a
-  file under metro's home), and **a cue is awaited on the way out** (`Repl._drain_cues`, bounded by
+  file under metro's home), and **a desktop notification is the cue's second sink under the same lever**
+  (H28, 2026-12-20: `[sound] notify = true`, off by default — `play`'s one decision, so the mute, Ctrl-S,
+  `[sound] enabled = false` and the watched-turn rule silence both; `osascript` on a Mac, `notify-send`
+  elsewhere, probed at run time; the text is the caller's, read at the cue — the answer's opening, the ✗
+  line, a call's line — never the recap, which is a model's call fetched after), and **a cue is awaited on the way out** (`Repl._drain_cues`, bounded by
   `PLAY_TIMEOUT_S`, beside the recap's drain — on an exit's and on a restart's).
 - **`/btw`** is `AgentLoop.ask` — the session prompt plus `SIDE_QUESTION_PROMPT`, no tools, nothing
   recorded — answered in a float over the block whose rows **the block reserves** (`popup_height`,

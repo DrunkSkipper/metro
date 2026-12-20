@@ -98,10 +98,14 @@ def silent_cues(monkeypatch: pytest.MonkeyPatch, tmp_path_factory: pytest.TempPa
         files[event] = str(path)
     monkeypatch.setattr(snd, "DEFAULT_SOUNDS", files)
 
-    async def silent(name: str) -> None:
-        return None
+    async def silent(*args: object, **kw: object) -> None:
+        return None  # **kw: a keyword the caller grows must reach the fake (its signature is never a test's subject)
+
+    async def no_notification(*args: object, **kw: object) -> None:
+        return None  # the cue's second sink (H28): never a real osascript from a test
 
     monkeypatch.setattr(snd, "_play", silent)
+    monkeypatch.setattr(snd, "_notify", no_notification)
 
 
 @pytest.fixture(autouse=True)

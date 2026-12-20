@@ -13,6 +13,7 @@ from metro.config import load_config
 from metro.sound import Sound, from_toml, muted, play, set_muted
 
 _REAL_PLAY = snd._play  # taken at import, before `silent_cues` (conftest, autouse) makes the player a no-op for a test
+_REAL_NOTIFY = snd._notify  # …and the notification's sink, stubbed there too: a test of it wants the real one
 
 
 @pytest.fixture
@@ -21,7 +22,7 @@ def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
     player: `_play` is replaced by a recorder, so nothing reaches a speaker."""
     calls: list[str] = []
 
-    async def record(name: str) -> None:
+    async def record(name: str, *args: object, **kw: object) -> None:
         calls.append(name)
 
     monkeypatch.setenv("METRO_DIR", str(tmp_path))
@@ -101,7 +102,7 @@ def test_a_missing_file_is_the_bell_not_silence(monkeypatch: pytest.MonkeyPatch,
     monkeypatch.setenv("METRO_DIR", str(tmp_path))
     run: list[str] = []
 
-    async def record(name: str) -> None:
+    async def record(name: str, *args: object, **kw: object) -> None:
         run.append(name)
 
     monkeypatch.setattr(snd, "_play", record)
@@ -167,3 +168,90 @@ def test_the_config_file_section_is_read(tmp_path: Path, monkeypatch: pytest.Mon
     monkeypatch.setenv("METRO_DIR", str(tmp_path))
     cfg = load_config([cfg_file])
     assert cfg.sound.enabled is False and cfg.sound.files["turn_end"] == "/tmp/ding.aiff"
+
+
+def test_a_notification_is_the_cues_second_sink_under_the_same_lever(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+    """H28 (2026-12-20, the user: "Plus controlled by the same lever as mute"): with `[sound] notify` on the
+    task that plays the sound notifies too — and the decision is `play`'s alone: muted, disabled or watched
+    means neither. The notifier is probed at run time; none, and the sound is alone."""
+    seen: dict[str, object] = {}
+
+    class Proc:
+        async def wait(self) -> int:
+            return 0
+
+        def kill(self) -> None: ...
+
+    async def spawn(*args: str, **kw: object) -> Proc:
+        seen["args"] = args
+        return Proc()
+
+    monkeypatch.setattr(snd, "_play", _REAL_PLAY)
+    monkeypatch.setattr(snd.shutil, "which", lambda name: "/usr/bin/osascript" if name == "osascript" else "/usr/bin/afplay")
+    monkeypatch.setattr(snd.asyncio, "create_subprocess_exec", spawn)
+    on = Sound(notify=True)
+    calls: list[tuple[str, str]] = []
+    seen_notify: list[tuple[str, str, str]] = []
+
+    async def record_notify(event: str, title: str, body: str) -> None:
+        seen_notify.append((event, title, body))
+
+    monkeypatch.setattr(snd, "_notify", record_notify)
+
+    async def main() -> None:
+        task = play("turn_end", on, title="metro · x", body="the answer's opening")
+        calls.append(("task", "made" if task else "none"))
+        await task
+        for dead in (Sound(notify=True, last_key=__import__("time").monotonic()), replace(on, enabled=False)):
+            calls.append(("task", "made" if play("turn_end", dead) else "none"))
+        set_muted(True)
+        calls.append(("task", "made" if play("turn_end", on) else "none"))
+        set_muted(False)
+
+    asyncio.run(main())
+    assert calls == [("task", "made"), ("task", "none"), ("task", "none"), ("task", "none")]
+    assert seen_notify == [("turn_end", "metro · x", "the answer's opening")]
+
+
+def test_the_notifier_is_osascript_with_a_quoted_string_else_notify_send(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The argv the two notifiers take: an AppleScript string literal a quote or a backslash cannot end
+    (an answer's `"` is text, never script), a body cut to one line of `NOTIFY_CHARS`; `notify-send`
+    takes its two arguments as they are. A notifier that is not there shows nothing and raises nothing."""
+    seen: list[tuple[str, ...]] = []
+
+    class Proc:
+        async def wait(self) -> int:
+            return 0
+
+        def kill(self) -> None: ...
+
+    async def spawn(*args: str, **kw: object) -> Proc:
+        seen.append(args)
+        return Proc()
+
+    monkeypatch.setattr(snd.asyncio, "create_subprocess_exec", spawn)
+    monkeypatch.setattr(snd, "_notify", _REAL_NOTIFY)
+    monkeypatch.setattr(snd, "_notifier", lambda: ["/usr/bin/osascript", "-e"])
+    long = 'He said "stop" \\ now\nand the rest ' + "word " * 80
+
+    async def main() -> None:
+        await _REAL_NOTIFY("ask", "metro · x", long)
+        monkeypatch.setattr(snd, "_notifier", lambda: ["/usr/bin/notify-send"])
+        await _REAL_NOTIFY("ask", "metro · x", "a permission ask")
+        monkeypatch.setattr(snd, "_notifier", lambda: None)
+        await _REAL_NOTIFY("ask", "metro · x", "never shown")
+
+    asyncio.run(main())
+    assert seen[0][:2] == ("/usr/bin/osascript", "-e") and len(seen) == 2
+    script = seen[0][2]
+    assert script.startswith('display notification "') and script.endswith('with title "metro · x"')
+    body = script[len('display notification "') : script.index('" with title')]
+    shown = body.replace('\\"', '"').replace("\\\\", "\\")  # the escape is the transport's; the text shown is what was cut
+    assert shown.startswith('He said "stop" \\ now and the rest') and "\n" not in shown and len(shown) <= snd.NOTIFY_CHARS
+    assert seen[1] == ("/usr/bin/notify-send", "metro · x", "a permission ask")
+
+
+def test_the_config_section_takes_notify_and_nothing_else_changed(tmp_path: Path) -> None:
+    assert from_toml({}).notify is False and from_toml({"notify": True}).notify is True
+    with pytest.raises(ValueError, match="notify must be true or false"):
+        from_toml({"notify": "yes"})
