@@ -3588,6 +3588,8 @@ class Repl:
                     # owed at the turn's end, unless the user was here all along — and never over an
                     # error: the loop yields its `LoopError` first and `TurnFinished` after (loop.py)
                     self.sound_pending = self.sound_pending or facts.cue
+                    if ev.note:
+                        self.printer.note(f"  ⚠ {ev.note}")  # a kept row where it happened: a model with no prices
                 elif isinstance(ev, LoopError):
                     self.exit_code = facts.exit_code
                     if to_chat:

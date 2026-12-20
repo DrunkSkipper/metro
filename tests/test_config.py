@@ -583,3 +583,18 @@ def test_status_segments_merge_like_the_other_tables(tmp_path: Path) -> None:
     a.write_text('[status]\nsegments = ["cwd", "branh"]\n')
     with pytest.raises(ConfigError, match="unknown 'branh' — the names: cwd, git, model"):
         load_config([a])
+
+
+def test_the_price_table_ships_z_ai_s_and_a_user_s_entry_wins() -> None:
+    """Until 2026-12-20 the table was empty and every cost read $0.0000 — the toolbar's, every record's. The
+    built-in one is Z.ai's list (docs.z.ai/guides/overview/pricing, that day), the user's entry over it, and
+    one Config's table is never another's."""
+    from metro.config import DEFAULT_PRICES
+    from metro.types import Usage
+
+    cfg = Config()
+    assert cfg.prices["glm-5.4"] == DEFAULT_PRICES["glm-5.4"] == Prices(1.40, 4.40, 0.26)
+    million = Usage(input_tokens=1_000_000, output_tokens=1_000_000, cache_read_input_tokens=1_000_000)
+    assert million.cost_usd(cfg.prices["glm-5.4"]) == 6.06  # 1.40 + 4.40 + 0.26
+    cfg.prices["mine"] = Prices(9.0, 9.0, 9.0)
+    assert "mine" not in Config().prices and "mine" not in DEFAULT_PRICES

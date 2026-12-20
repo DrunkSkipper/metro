@@ -579,7 +579,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - **Config** (`config.py`): defaults → `~/.metro/config.toml` → `--config FILE` → CLI
   flags; `${VAR}` expanded from the environment, so no keys live in files. Provider key
   resolution: `key_env` → `key_file` → `ANTHROPIC_AUTH_TOKEN`/`ANTHROPIC_API_KEY` →
-  `~/.metro/settings.json`'s `env`. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
+  `~/.metro/settings.json`'s `env`. **Prices ship** (`config.DEFAULT_PRICES`, Z.ai's list as of
+  2026-12-20; `[prices."<model>"]` in a file overrides an entry) and `prices_for` finds a model by its family
+  stem (`glm-5.4[1m]`, `zai/glm-5.4`) — until then the table was empty and **every cost read $0.0000**, on the
+  toolbar, in every `turn_end` record, in `metro stats`; a model nobody priced is a row on the turn's
+  `TurnFinished.note`, once a session per id, never a silent zero. Default provider `zai` = GLM via Z.ai's Anthropic-compatible
   endpoint (bearer auth, `thinking={"type": "adaptive", …}` — without it reasoning leaks into the
   text channel; `cache_control=False` — the endpoint caches automatically and reports the reads, so
   `doctor`'s `cache` row counts repeats, a small probe missing the cache by nature) and **its own

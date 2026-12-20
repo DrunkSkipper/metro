@@ -392,6 +392,20 @@ def default_telegram() -> dict[str, Any]:
     return {**DEFAULT_TELEGRAM, "chat_id_file": str(metro_dir() / "telegram_chat_id")}
 
 
+# Z.ai's list prices, USD per million tokens (docs.z.ai/guides/overview/pricing, 2026-12-20). Until this table every
+# cost was $0.0000 — the toolbar's, every `turn_end` record's, `metro stats`' — on the provider metro is built
+# around: an empty table and `prices_for`'s silent zero. The user's `[prices."<model>"]` overrides an entry.
+DEFAULT_PRICES: dict[str, Prices] = {
+    "glm-5.4": Prices(1.40, 4.40, 0.26),
+    "glm-5.3": Prices(1.40, 4.40, 0.26),
+    "glm-5.2": Prices(1.40, 4.40, 0.26),
+    "glm-5.3-flash": Prices(0.15, 0.50, 0.03),  # the cached figure is the family's ratio: the page quotes none for Flash
+    "glm-5": Prices(1.00, 3.20, 0.20),
+    "glm-4.7": Prices(0.60, 2.20, 0.11),
+    "glm-4.6": Prices(0.60, 2.20, 0.11),
+}
+
+
 @dataclass
 class Config:
     provider: str = "zai"
@@ -432,7 +446,7 @@ class Config:
     no_sandbox: bool = False  # Bash runs on the host as before (no container); `[sandbox] enabled = false` is the setting's way
     no_telegram: bool = False  # REPL: do not receive Telegram messages, even with the daemon configured
     no_status: bool = False
-    prices: dict[str, Prices] = field(default_factory=dict)
+    prices: dict[str, Prices] = field(default_factory=lambda: dict(DEFAULT_PRICES))  # the table, the user's `[prices.<model>]` over it
     compact_at: float = 0.8
     compact_turn_end: int = 250_000  # the soft ceiling: a turn that ends above it is compacted before the next prompt (tokens; 0 = off)
     keep_turns: int = 2

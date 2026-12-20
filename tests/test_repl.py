@@ -4568,7 +4568,9 @@ async def test_the_viewer_opens_on_warmed_rows(tmp_path: Path) -> None:
         answer the turn's closing rows — built by the window's builders over the *whole* list (as the
         viewer calls them: a slice has its own first turn), not by the viewer's helper, so a drift
         between the two surfaces still fails here (the closing rows in the viewer since 2026-12-07)."""
-        usage = repl.printer.turn_usage_lines(many, None)
+        usage = repl.printer.turn_usage_lines(
+            many, rt.loop.prices_for(rt.loop.model)
+        )  # as the viewer builds it: the table is not empty since 2026-12-20
         recaps = turn_recaps(many)
         out: list = []
         for i in range(start, len(many) if stop is None else stop):

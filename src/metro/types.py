@@ -738,6 +738,7 @@ class TurnFinished:
     api_turns: int
     cancelled: bool
     context_used: int = 0  # tokens the next prompt will carry
+    note: str = ""  # a row the frontends say under the turn's usage line (a model with no prices, 2026-12-20)
 
 
 @dataclass(slots=True)

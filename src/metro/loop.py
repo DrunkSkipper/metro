@@ -469,6 +469,7 @@ class AgentLoop:
         # mid-turn compaction (`compact.py`, the one cut), so a front-end never holds an index of its own (2026-12-19)
         self.usage = Usage()
         self.cost_usd = 0.0
+        self._unpriced_said: set[str] = set()  # the models said to have no prices, once each a session
         self.side_usage = Usage()  # the side questions' (`/btw`): the whole system prompt each — shown by /usage apart, never a turn's
         self.side_cost_usd = 0.0
         self.side_questions = 0
@@ -680,7 +681,22 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
         return True
 
     def prices_for(self, model: str) -> Prices:
-        return self.prices.get(model, Prices())
+        """A model's prices: the table's entry, its family's (`glm-5.4[1m]`, `zai/glm-5.4`, an upper-case id —
+        the stem before a `[`, after a `/`, lowercased), and zero otherwise — said once a session below, so an
+        id nobody priced is a row and not a silent $0.0000 (every cost was one until 2026-12-20)."""
+        if model in self.prices:
+            return self.prices[model]
+        stem = model.rsplit("/", 1)[-1].split("[", 1)[0].strip().lower()
+        return self.prices.get(stem, Prices())
+
+    def say_unpriced(self, model: str) -> str | None:
+        """The row for a model with no prices, once a session per id: the first turn on it, at its end."""
+        if model in self.prices or model.rsplit("/", 1)[-1].split("[", 1)[0].strip().lower() in self.prices:
+            return None
+        if model in self._unpriced_said:
+            return None
+        self._unpriced_said.add(model)
+        return f'no prices for `{model}`: its cost reads $0 — `[prices."{model}"]` in the config names them'
 
     # -- the turn -------------------------------------------------------------------
 
@@ -799,7 +815,9 @@ session {self.session.id} · turn {self.turn} · model {self.model} · {dt.datet
             cost_usd=round(cost, 6),
             api_turns=st.api_turns,
         )
-        yield TurnFinished(st.stop, total, cost, st.api_turns + st.extra_api_turns, cancelled, self.context_used)
+        yield TurnFinished(
+            st.stop, total, cost, st.api_turns + st.extra_api_turns, cancelled, self.context_used, self.say_unpriced(self.model) or ""
+        )
         if self.compactor is not None and not cancelled and st.stop is StopReason.END_TURN and self.compactor.should_compact_turn_end(self):
             # the soft ceiling: the turn is closed and its answer on screen — the next prompt starts on a
             # summarised context, instead of the turn after it compacting at the cliff, mid-flight

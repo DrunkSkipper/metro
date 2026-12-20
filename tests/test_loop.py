@@ -1347,3 +1347,20 @@ async def test_a_no_with_words_rides_the_result(tmp_path: Path) -> None:
 
     await run_bare()
     assert bare.messages[2].tool_results()[0].content == "Permission denied: Permission denied by user"  # the old text, doubled as ever
+
+
+async def test_a_model_s_prices_come_from_its_family_and_a_priced_none_is_said_once(tmp_path: Path) -> None:
+    """`prices_for` finds a model by its family stem (`glm-5.4[1m]`, `zai/glm-5.4`, upper-case) and a model
+    nobody priced is a row on the turn's `TurnFinished` — once a session per id — where it was a silent
+    $0.0000 (2026-12-20: every cost in the record was zero)."""
+    provider = FakeProvider([Say("done"), Say("again"), Say("thrice")])
+    loop = make_loop(provider, tmp_path)
+    assert loop.prices_for("glm-5.4[1m]") == loop.prices_for("glm-5.4")
+    assert loop.prices_for("zai/GLM-5.4") == loop.prices_for("glm-5.4")
+    loop.model = "mystery-7b"
+    notes = []
+    for _ in range(3):
+        async for ev in loop.run_turn("hi"):
+            if isinstance(ev, TurnFinished):
+                notes.append(ev.note)
+    assert "no prices for `mystery-7b`" in notes[0] and notes[1] == notes[2] == "", notes
