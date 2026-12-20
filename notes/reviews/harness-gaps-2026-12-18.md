@@ -68,7 +68,11 @@ counted first lines alone.
   multi-edit batches, a sibling file's edit in the same step, not a retry of the refused one. And the refusal that
   *does* carry content (`modified since it was read`, `_since_read`) recovers no better: 15 Update-next against the
   not-read one's 28, the same shape. A refusal's content does not shorten the recovery; the line as it stands —
-  "read it with Read first" — is the whole lever. Nothing to build.
+  "read it with Read first" — is the whole lever. **Re-counted 2026-12-20, tool results only:** 50 refusals in 36
+  steps over 10 days (3.6 a day), most a single file; the earlier "123" and a first "48 in-process" both counted
+  the model's *thinking* quoting the phrase, and a probe matching relative against absolute paths. The seed is
+  sound (a resume re-registers 40+ files a session); the refusals left are a file changed under its read —
+  `_since_read`'s ground, refused rightly. Nothing to build.
 - *Modified since it was read — 71* (49 / 17; 10 whitespace-only, a formatter): small since the "format last" rule.
   Nothing to build.
 
