@@ -45,6 +45,7 @@ COMMANDS = (
     "effort",
     "sound",
     "tg",
+    "loop",
     "keys",
     "theme",
     "agents",
@@ -69,6 +70,7 @@ ARG_HINTS = {
     "save": " <name>",
     "sessions": " [all]",
     "queue": " [edit <n> <text>|drop <n>|list|clear]",
+    "loop": " [N|off]",
     "rewind": " [<path>...]",
     "schedule": ' ["<cron>" <prompt>|rm <n>|on|off <n>]',
     "effort": " [level]",
@@ -111,6 +113,7 @@ COMMAND_HELP = {
         "pick what waits behind the turn: enter edits an item, x drops it, c clears "
         "(edit <n> <text>, drop <n>, list, clear do the same on the line)"
     ),
+    "loop": "the plan goes on by itself: each bullet done is the next turn, until done, stuck, or off (N = turns at most)",
     "schedule": 'a prompt that starts itself: "<cron>" <prompt> adds one; rm, on, off take its number',
     "effort": "show or set the effort level (Ctrl-T)",
     "sound": "show the cues; on or off mutes (Ctrl-S) — kept across restarts",

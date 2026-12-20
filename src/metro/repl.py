@@ -225,6 +225,13 @@ from metro.worktree import (
     status as worktree_status,
 )
 
+LOOP_TURNS = 12  # `/loop` bare: turns at most, until a stop or `/loop off`
+LOOP_PROMPT = (
+    '[loop] Continue the plan — the next bullet is: "{step}". Do it, mark it done with Progress as you '
+    "finish it (the plan as it stands, its `done` moved), and stop when the bullet is done: the next one "
+    "is the next turn."
+)
+
 _EXIT = object()
 _TRANSCRIPT = object()  # Ctrl-O: the prompt returns this to open the transcript view
 _AGENT_HISTORY = object()  # Enter in the sub-agent menu: open that sub-agent's transcript
@@ -570,6 +577,12 @@ class Repl:
         self.last_prompt: str | None = None
         self.exit_code = 0
         self.turn_cancelled = False  # the turn that just ended was Ctrl-C'd: it never auto-restarts (the user stopped it)
+        # `/loop` (2026-12-20): the plan goes on by itself — the next bullet is the next turn, until a stop
+        self.loop_left = 0  # turns the loop may still start; 0 = off
+        self.loop_step: str | None = None  # the bullet the turn that runs was given (the stuck check: did `done` move?)
+        self.loop_done_before = 0
+        self.last_plan: Plan | None = None  # the last plan the model published (`ProgressUpdate`): what `/loop` works —
+        # the status line's row is the turn's and is cleared at its end; the plan outlives the turn
         self.exiting = False
         self.serialize_prompts = False  # tests: wait for a turn before returning the next input
         self._tasks: set[asyncio.Task] = set()
@@ -3377,6 +3390,7 @@ class Repl:
         try:
             result = await run
             await self._drain_rest()
+            await self._loop_continue()
             return result
         finally:
             self.queue.clear()
@@ -3385,6 +3399,66 @@ class Repl:
                 "terminal"  # the backstop: `_turn` resets it at the turn's end, the prompt loop where a Telegram `/command` ran
             )
             self._invalidate()
+
+    async def _loop_continue(self) -> None:
+        """`/loop`'s hand-over (2026-12-20): after a turn and its queue, the plan's next bullet is the
+        next turn, and again after that one — the chain goes on until a stop, each looped turn run as
+        a turn of its own (its queue drained first, as any turn's). The stops, each said: every bullet
+        done; the turn was cancelled, or ended in an error; the plan did not move (the same bullet
+        again — stuck); a cap (`loop_left`). An ask never stops it: the turn asked, the user answered,
+        the turn ended — the loop goes on (the user's pick: "Pause at an ask, then continue")."""
+        while self.loop_left:
+            plan = self.last_plan
+            if plan is None or plan.done >= len(plan.steps):
+                await self._loop_off("the plan is done")
+                return
+            if self.turn_cancelled or self.exit_code not in (0, None):
+                await self._loop_off("cancelled" if self.turn_cancelled else "the turn ended in an error")
+                return
+            if self.loop_step is not None and plan.done == self.loop_done_before:
+                await self._loop_off(f'stuck: "{self.loop_step}" again')  # `done` did not move past the bullet given
+                return
+            step = plan.steps[plan.done]
+            self.loop_left -= 1
+            self.loop_step, self.loop_done_before = step, plan.done
+            await self._drain_rest()  # what the user queued during the turn runs before the loop's next one
+            await self._run_input(LOOP_PROMPT.format(step=step), drain=True)
+            if self.loop_left == 0:
+                await self._loop_off("the cap (12 turns; /loop N raises it)")
+                return
+
+    async def _loop_off(self, why: str) -> None:
+        self.loop_left = 0
+        self.loop_step = None
+        self.printer.note(f"  loop off — {why}")
+        self._invalidate()
+
+    async def _cmd_loop(self, args: str) -> bool:
+        """`/loop`: the plan goes on by itself — each bullet done hands the model the next, until a stop
+        (the user, 2026-12-20: "so i don't need to tell you go every time a bullet point is complete").
+        Bare `/loop`: on, 12 turns at most; `/loop N`: on, N at most; `/loop off`: off. The plan as it
+        stands when switched on is the one it works."""
+        words = args.split()
+        if words and words[0] in ("off", "stop"):
+            await self._loop_off("asked")
+            return False
+        cap = LOOP_TURNS
+        if words:
+            if not words[0].isdigit():
+                self.printer.note(f"  /loop [N|off] — not {words[0]!r}")
+                self._invalidate()
+                return False
+            cap = int(words[0])
+        plan = self.last_plan
+        if plan is None or not plan.steps or plan.done >= len(plan.steps):
+            self.printer.note("  loop: no plan to continue — publish one with Progress first")
+            self._invalidate()
+            return False
+        self.loop_left = cap
+        self.loop_step = None  # a fresh run: the stuck check starts with the bullet it hands over
+        self.printer.note(f"  loop on · {cap} turns at most · {plan.done}/{len(plan.steps)} done · next: {plan.steps[plan.done]}")
+        self._invalidate()
+        return False
 
     async def _drain_rest(self) -> None:
         """Run whatever was queued meanwhile; also what was typed during a compaction, and the
@@ -3570,6 +3644,7 @@ class Repl:
                 self.model.observe(ev, chars=loop.streamed_chars)  # the counts every front-end keeps
                 facts.see(ev)  # the closing facts — the ✗ line, the exit code, the cue — read once, for every front-end
                 if isinstance(ev, ProgressUpdate):  # the plan goes to the chat too: one status line, edited in place
+                    self.last_plan = ev.plan  # kept past the turn: `/loop` works the last published plan
                     self._telegram_progress(ev.plan)
                 elif isinstance(ev, ModeChanged):
                     self._apply_mode(ev.mode)  # a plan approved under the turn: the mode it was entered from is back
@@ -5133,6 +5208,8 @@ class Repl:
 
         A Ctrl-C landing mid-swap (a queued /clear reconnecting MCP servers) waits for the swap
         and then takes effect: a half-swapped runtime is worse than a late cancel."""
+        if self.loop_left:  # a loop is this runtime's plan: a new session (/clear, /resume) has none — said, never carried
+            await self._loop_off("a new session")
         inside_drain = self.turn_task is asyncio.current_task()  # a queued /clear runs there
         task = asyncio.ensure_future(self._swap(runtime, wait_idle=not inside_drain, reason=reason))
         try:
@@ -5219,6 +5296,7 @@ _HANDLERS: dict[str, Callable[[Repl, str], Awaitable[bool]]] = {
     "resume": Repl._cmd_resume,
     "compact": Repl._cmd_compact,
     "queue": Repl._cmd_queue,
+    "loop": Repl._cmd_loop,
     "effort": Repl._cmd_effort,
     "sound": Repl._cmd_sound,
     "tg": Repl._cmd_tg,

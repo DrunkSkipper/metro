@@ -39,7 +39,9 @@ from metro.types import (
     MessageStart,
     ModelInfo,
     PermissionRequest,
+    Plan,
     Prices,
+    ProgressUpdate,
     ProviderEvent,
     QuestionRequest,
     Role,
@@ -1608,7 +1610,7 @@ async def test_the_plan_is_a_row_of_the_block_and_a_status_line_in_the_chat(tmp_
     from the terminal saw `typing` and nothing else — a 24-minute turn ended with the user asking for `status`)."""
     from types import SimpleNamespace
 
-    from metro.types import Plan, ProgressUpdate, ToolOutput
+    from metro.types import Plan, ToolOutput
 
     class MCP(FakeMCP):
         def __init__(self) -> None:
@@ -6399,3 +6401,92 @@ async def test_a_bare_resume_opens_a_picker_over_this_directory_s_sessions(tmp_p
     repl3._resume_session = fake_resume  # type: ignore[method-assign]
     await repl3.run()
     assert calls == [] and "no other session of this directory to resume" in out3.getvalue()
+
+
+def _looped_repl(tmp_path: Path, script: list) -> tuple[ScriptedRepl, FakeProvider]:
+    """A REPL around a runtime on `script` (the `/loop` tests, 2026-12-20); the fake's `Progress` steps
+    publish and move the plan, as the model's would. Its rows land in `repl.out`."""
+    cfg = replace(Config(), no_hooks=True, permission_mode="yolo")
+    fake = FakeProvider(script)
+    rt = build_runtime(cfg, tmp_path, provider=fake)
+    rt.mcp = FakeMCP()
+    repl = ScriptedRepl(cfg, tmp_path, script=[], runtime=rt, out=io.StringIO(), history=None)
+    repl._prompt = ScriptedRepl._prompt.__get__(repl)
+    return repl, fake
+
+
+async def test_loop_hands_each_done_bullet_to_the_next_turn_until_the_plan_is_done(tmp_path: Path) -> None:
+    """/loop (2026-12-20, the user: "so i don't need to tell you go every time a bullet point is complete"):
+    the plan's next bullet is the next turn, after the queue, until every bullet is done. The looped
+    turns are marked the loop's — `[loop]` on the prompt's first line, as a Telegram one carries its mark."""
+    fake_script = [
+        # the user's turn: the plan is published, the first bullet done
+        Call("Progress", {"steps": ["first", "second", "third"], "done": 0, "note": "starting"}),
+        Call("Progress", {"done": 1, "note": ""}),
+        Say("first done"),
+        # two looped turns, each moving the plan one bullet
+        Call("Progress", {"done": 2, "note": ""}),
+        Say("second done"),
+        Call("Progress", {"done": 3, "note": ""}),
+        Say("third done"),
+        Say("never reached"),  # the plan is done: the chain stops before a fourth turn
+    ]
+    repl, _ = _looped_repl(tmp_path, fake_script)
+    repl._start_turn("do the plan")
+    await repl._wait_idle()
+    await asyncio.gather(*list(repl._tasks))
+    assert repl.last_plan is not None and repl.last_plan.done == 1
+    repl._start_turn("/loop")
+    await repl._wait_idle()
+    await asyncio.gather(*list(repl._tasks))
+    prompts = [m.text for m in repl.rt.loop.messages if m.role.value == "user"]
+    looped = [p for p in prompts if p.startswith("[loop]")]
+    assert [p.split('"')[1] for p in looped] == ["second", "third"], looped  # the bullets handed over, in order
+    assert repl.loop_left == 0 and repl.loop_step is None
+    assert "loop off — the plan is done" in repl.out.getvalue()
+
+
+async def test_loop_stops_when_the_plan_did_not_move(tmp_path: Path) -> None:
+    """A looped turn that leaves `done` where it found it is stuck — the same bullet again: off, said."""
+    repl, fake = _looped_repl(tmp_path, [Say("I could not do it")])  # a looped turn that never calls Progress
+    repl.last_plan = Plan(("only", "later"), 0, "")
+    repl._start_turn("/loop")
+    await repl._wait_idle()
+    await asyncio.gather(*list(repl._tasks))
+    assert 'loop off — stuck: "only" again' in repl.out.getvalue()
+    assert repl.loop_left == 0 and len(fake.requests) == 1  # one looped turn, then off
+
+
+async def test_loop_off_and_a_bad_argument_are_said_and_the_cap_is_a_turn_count(tmp_path: Path) -> None:
+    repl, fake = _looped_repl(tmp_path, [Say("one"), Say("two")])
+    repl._start_turn("/loop on")  # not a number, not off
+    await repl._wait_idle()
+    assert "not 'on'" in repl.out.getvalue() and repl.loop_left == 0
+    repl.last_plan = Plan(("a", "b", "c"), 0, "")
+    repl._start_turn("/loop 1")  # one turn at most
+    await repl._wait_idle()
+    await asyncio.gather(*list(repl._tasks))
+    assert repl.loop_left == 0 and len(fake.requests) == 1
+    assert "loop off — the cap" in repl.out.getvalue()
+    repl.loop_left = 5
+    repl._start_turn("/loop off")
+    await repl._wait_idle()
+    assert repl.loop_left == 0 and "loop off — asked" in repl.out.getvalue()
+
+
+async def test_ctrl_c_on_a_looped_turn_ends_the_loop(tmp_path: Path) -> None:
+    """Ctrl-C is a stop, never a continuation (the rule a cancelled turn never auto-restarts): a looped
+    turn cancelled mid-flight leaves `/loop` off, said, and no next bullet is handed over."""
+    from conftest import driver
+
+    hold = Hold("working")
+    repl, fake = _looped_repl(tmp_path, [hold, Say("never reached")])
+    repl.last_plan = Plan(("first", "second"), 0, "")
+    d = driver(repl)
+    d.start_turn("/loop")
+    await asyncio.wait_for(hold.holding.wait(), 10)  # the looped turn's stream is out and held: the cancel lands mid-turn
+    d.cancel()
+    await d.wait_idle()
+    assert repl.loop_left == 0
+    assert "loop off — cancelled" in repl.out.getvalue()
+    assert len(fake.requests) == 1  # "second" was never handed over

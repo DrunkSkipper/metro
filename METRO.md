@@ -813,6 +813,15 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
 - Inputs during a turn: a prompt or skill *joins* the turn (`AgentLoop.inject`); a slash command
   queues (`_enqueue`: a dim `(queued #n: … — waits for the turn)` row at once, the toolbar counting too —
   silent until 2026-12-18) and `_drain` runs it in order —
+  **`/loop [N|off]` is the plan going on by itself** (2026-12-20, the user: "so i don't need to tell you go every
+  time a bullet point is complete"): the last plan the model published (`Repl.last_plan`, kept past the turn —
+  the status line's row is the turn's) has its next bullet become the next turn, after what the user queued
+  runs (`_loop_continue`, a loop over `_run_input(drain=True)` inside `_run_then_drain`), each looped turn
+  marked `[loop]` (the recap's `asked:` row quotes the bullet, never the wording). Stops, each said: every
+  bullet done; a cancelled turn (Ctrl-C is a stop, never a continuation) or one that ended in an error; the
+  plan did not move (the same bullet again — stuck); the cap (`LOOP_TURNS` 12; `/loop N`); `/clear`, `/resume`
+  (a loop is this runtime's plan). An ask pauses it, never stops it — the user's pick. From the chat it passes
+  as a command (nothing TTY-bound).
   `_run_input(drain=…)` is the single dispatcher; `Popups` is one state (`effort`, `agents`, `btw`, `queue` are
   views over it). **`/queue` is a picker** over all three waiting places (`queue_pick`: `_queue_items` — a
   pending injection `in`, a queued input `q`, a chat message taken under the turn `tg`; the toolbar's count is

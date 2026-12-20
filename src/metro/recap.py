@@ -42,6 +42,7 @@ RECAP_CHARS = 200  # the model's line: cut here, at a sentence's end
 RECAP_TIMEOUT_S = 8.0  # the recap must never hold the prompt: past this, the row is the old opening
 _TRAIL = re.compile(r"[\s:;,—-]+$")
 _MARK = re.compile(r"^\[from telegram\] ?")  # `prompts.TELEGRAM_MARK`: the model's, never the recap's
+_LOOP = re.compile(r'^\[loop\] Continue the plan — the next bullet is: "(.*)"\.')  # `repl.LOOP_PROMPT`'s opening
 
 
 def _pairs(messages: Sequence[Message]) -> list[tuple[ToolUseBlock, ToolResultBlock | None]]:
@@ -167,6 +168,8 @@ def question_line(prompt: str) -> str | None:
     are kept as written: the row is a quote. A Telegram prompt's mark (`[from telegram]`) is not: it is
     for the model (2026-12-06) — as is a note the harness put under the prompt (`split_hook_note`)."""
     prompt = _MARK.sub("", split_hook_note(prompt)[0].strip(), count=1)
+    if loop := _LOOP.match(prompt):  # a `/loop` hand-over: the bullet it gave, not the harness's wording for the model
+        return f'asked: loop → "{loop.group(1)}"'
     first = next((ln.strip() for ln in prompt.split("\n") if ln.strip()), "")
     if not first:
         return None

@@ -318,3 +318,12 @@ def test_a_turn_cancelled_on_a_tool_step_carries_its_warning_alone_under_the_res
     assert turn_recaps(answered, check=check, open_=True) == {
         3: ["asked: fix it", "1 tool call", "cut"]
     }  # the answer's rows stand; the warning waits
+
+
+def test_a_loop_hand_over_s_asked_row_is_the_bullet() -> None:
+    """`/loop`'s prompt is the harness's wording for the model (2026-12-20): the recap's row quotes the
+    bullet it handed over, never that wording — as a Telegram prompt's mark is not the row's."""
+    from metro.recap import question_line
+    from metro.repl import LOOP_PROMPT
+
+    assert question_line(LOOP_PROMPT.format(step="write the record")) == 'asked: loop → "write the record"'
