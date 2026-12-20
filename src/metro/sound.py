@@ -28,6 +28,7 @@ import shutil
 import sys
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Literal
 
 ATTENDED_S = 5.0  # a turn answered this soon after the last keystroke is being watched: no sound
 MUTE_FILE = "sound-muted"  # under metro's home; its presence is the mute — a restart keeps it
@@ -48,11 +49,13 @@ DEFAULT_SOUNDS: dict[str, str] = {
 class Sound:
     """`[sound]`: `enabled` (off = nothing is played, whatever the files), and a file per event — an
     empty name is the terminal bell, a path is played by the platform's player (`afplay` on a Mac).
-    `notify` adds a desktop notification to each cue (off by default): the same decision, the same mute."""
+    `notify` adds a desktop notification to a cue (off by default) — `True`, every cue; `"asks"`, an ask
+    alone (the moment the user must act; a turn's end stays sound-only — the user, 2026-12-20): the same
+    decision, the same mute."""
 
     enabled: bool = True
     files: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_SOUNDS))
-    notify: bool = False
+    notify: bool | Literal["asks"] = False
     last_key: float = 0.0  # monotonic: when the user last pressed a key (`Repl.attended()`)
 
 
@@ -97,7 +100,8 @@ def play(event: str, sound: Sound | None, title: str = "", body: str = "") -> as
     name = sound.files.get(event, "")
     if name and not Path(name).expanduser().is_file():
         name = ""  # a file gone: the bell, so a cue is never silent for a wrong path
-    return asyncio.create_task(_play(name, sound.notify, event, title, body))
+    notify = sound.notify is True or (sound.notify == "asks" and event == "ask")  # `"asks"`: the ask's cue alone
+    return asyncio.create_task(_play(name, notify, event, title, body))
 
 
 def _watched(sound: Sound) -> bool:
@@ -107,6 +111,7 @@ def _watched(sound: Sound) -> bool:
 
 
 async def _play(name: str, notify: bool = False, event: str = "", title: str = "", body: str = "") -> None:
+    # `notify` is the decision made in `play` (a bool by then: `True`, or `"asks"` resolved against the event)
     if not name:
         _bell()
     else:
@@ -182,8 +187,10 @@ def from_toml(section: dict) -> Sound:
     if not isinstance(enabled, bool):
         raise ValueError("[sound] enabled must be true or false")
     notify = section.get("notify", False)
-    if not isinstance(notify, bool):
-        raise ValueError("[sound] notify must be true or false")
+    if notify in ("all", "on"):  # the strings a hand writes for true
+        notify = True
+    if not ((type(notify) is bool) or notify == "asks"):  # by type: a TOML `1` is not a true the user wrote
+        raise ValueError('[sound] notify must be true, false, or "asks" (a notification on an ask alone)')
     files = dict(DEFAULT_SOUNDS)
     for event in EVENTS:
         if event in section:

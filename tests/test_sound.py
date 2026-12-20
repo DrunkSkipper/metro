@@ -253,5 +253,33 @@ def test_the_notifier_is_osascript_with_a_quoted_string_else_notify_send(monkeyp
 
 def test_the_config_section_takes_notify_and_nothing_else_changed(tmp_path: Path) -> None:
     assert from_toml({}).notify is False and from_toml({"notify": True}).notify is True
-    with pytest.raises(ValueError, match="notify must be true or false"):
+    with pytest.raises(ValueError, match='notify must be true, false, or "asks"'):
         from_toml({"notify": "yes"})
+
+
+async def test_asks_only_is_the_notification_lever_s_third_position(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+    """The user (2026-12-20, while H27 was being built): "for tg/notifications lever - add third option - asks
+    only". `[sound] notify = "asks"`: a notification on the ask's cue alone — a turn's end and an error still
+    sound, as configured, and show nothing. The decision is `play`'s one place, so the mute covers it as ever;
+    `all` / `on` are true, a TOML `1` is refused (it is not a true the user wrote)."""
+    from metro import sound as snd
+
+    monkeypatch.setattr(snd, "muted", lambda: False)
+    monkeypatch.setattr(snd, "_watched", lambda sound: False)
+    made: dict[str, bool] = {}
+
+    async def record(name: str, notify: bool = False, *args: object, **kw: object) -> None:
+        made[name] = notify
+
+    monkeypatch.setattr(snd, "_play", record)  # the real `play` runs; only the sink is recorded
+    for event in ("turn_end", "ask", "error"):
+        for value in (True, False, "asks"):
+            made.clear()
+            task = snd.play(event, Sound(notify=value, enabled=True))
+            assert task is not None  # the sound itself is never the notify flag's to silence
+            await task
+            assert made == {Sound().files[event]: value is True or (value == "asks" and event == "ask")}, (event, value)
+    assert from_toml({"notify": "all"}).notify is True and from_toml({"notify": "on"}).notify is True
+    for refused in (1, 0, "yes", None):
+        with pytest.raises(ValueError):
+            from_toml({"notify": refused})

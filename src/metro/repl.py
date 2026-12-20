@@ -4110,7 +4110,8 @@ class Repl:
         """The cues, and the mute (the user, 2026-12-06: "rework sound capability from hook to harness
         natural feature, together with mute ability"). `/sound off` writes `~/.metro/sound-muted` — a
         file, so a restart keeps it; `/sound on` removes it. `[sound]` in the config names the files, and
-        `notify = true` adds a desktop notification to each cue — silenced by the same lever."""
+        `notify = true` adds a desktop notification to each cue, `notify = "asks"` to an ask alone — both
+        silenced by the same lever."""
         arg = args.strip()
         if arg in ("on", "off"):
             self._set_muted(arg == "off")
@@ -4121,8 +4122,10 @@ class Repl:
                 name = self.cfg.sound.files.get(event, "")
                 self.printer.message(f"  {event}: {name.rsplit('/', 1)[-1] if name else 'the terminal bell'}")
             self.printer.message(f"  a turn answered within {ATTENDED_S:.0f}s of your last key is being watched: no cue")
-        if self.cfg.sound.notify:
+        if self.cfg.sound.notify is True:
             self.printer.message("  a desktop notification with each cue ([sound] notify = true) — the same mute")
+        elif self.cfg.sound.notify == "asks":
+            self.printer.message('  a desktop notification on an ask alone ([sound] notify = "asks") — the same mute')
         self.printer.message("  /sound on|off · Ctrl-S")
         return False
 
