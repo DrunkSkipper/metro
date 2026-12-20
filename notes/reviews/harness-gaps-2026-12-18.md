@@ -214,7 +214,7 @@ background: 42 kills all time, 21 of them `uv run` runs — a live count by date
 | H15 | diagnostics on an edit | measured, skipped; N8 is the other lever |
 | H16 | Git: restore, revert, tag, blame, merge, rebase | twelve operations (`tools/git.py:41-44`). **Measured 2026-12-20: the lever was a ghost.** The shell's `git` outnumbered the tool's 17× — but 4,430 of the 6,601 were one turn, the 12-05 runaway the degenerate guard now ends. Without it: ~2,200 over twenty days, **one `git status` a turn** — the ordinary look-around. The residue that needs the tool: `stash` (pop 16, push 11, list 7) and `branch --show-current` (12), ~50 calls in twenty days — a small tail, when asked for |
 | H17 | Read of a PDF | "looks like a binary file (not displayed)". **Measured 2026-12-20: one PDF touch in twenty days.** Closed until a day brings more |
-| H18 | skill frontmatter: `allowed-tools`, `when_to_use`, `context` | parsed, used nowhere (`skills.py:105-119`) |
+| H18 | skill frontmatter: `allowed-tools`, `when_to_use`, `context` | parsed, used nowhere (`skills.py:105-119`). **Measured 2026-12-20:** the skills carry the three keys the loader reads; none failed to load in twenty days — until a skill needs more |
 | H19 | plugins: install and update | the cache alone is read |
 | H20 | CI on a push | written, untracked: the token has no `workflow` scope |
 | H21 | the frozen build ships no `docker/` | `metro.spec:18-24`; `sandbox.py:51-53` finds the Dockerfile at the checkout's path |
@@ -227,7 +227,7 @@ background: 42 kills all time, 21 of them `uv run` runs — a live count by date
 | H29 | custom keybindings | `[keys]` names vi or emacs; the bindings are hard-coded (`repl.py:681`) |
 | H30 | structured output for a headless run | no output schema in `provider/` |
 | H31 | a spend cap: a session, a turn, a day | `max_turns` and `max_agent_turns` alone. **Built 2026-12-20, as a said line, off by default** — the user: "I only have rate limits, no pricing can be applied. Make this optional." Measured first: of 559 turns the median $0.73, p99 $24.97, max $40.85 — and every one of the twelve costliest ended `end_turn`, 150–270 steps of real work, no runaway left to stop (the guard ended that class 12-10); 85 % of it cache reads. A cap that ends would cut the productive turns, so `spend_warn_tokens` (input + cache reads, a rate limit's unit) says `⚠ this turn: 16M of context re-sent · 140 steps · next at 32M` at the threshold and each doubling. No hard cap |
-| H32 | hooks at four more moments | none of `PreQuestion`, `TaskCompleted`, `ConfigChange`, `InstructionsLoaded` in `EVENTS` |
+| H32 | hooks at four more moments | none of `PreQuestion`, `TaskCompleted`, `ConfigChange`, `InstructionsLoaded` in `EVENTS`. **Measured 2026-12-20:** no hook in any settings file, no hook record in twenty days — unasked |
 | H33 | sub-agents that write, in a worktree of their own | L: an architecture pass first |
 | H34 | a remote tree: the tools over ssh | L: the same |
 | H35 | a benchmark: recorded tasks against two prompts or efforts | M: H1, its base, is built now |
@@ -324,7 +324,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "H15", "status": "measured, skipped", "title": "Diagnostics on an edit", "tier": "experiment", "size": "S-M", "touches": ["config.py", "tools/files.py"]},
     {"id": "H16", "status": "measured 2026-12-20, nothing to build: the 17× was the 12-05 runaway (4,430 of 6,601); without it one git status a turn — stash and branch --show-current a ~50-call tail, when asked", "title": "Git: restore, revert, tag, blame, merge, rebase", "tier": "closed", "size": "S each", "touches": ["tools/git.py"]},
     {"id": "H17", "status": "closed 2026-12-20: one PDF touch in twenty days", "title": "Read of a PDF", "tier": "closed", "size": "S", "touches": ["tools/files.py"]},
-    {"id": "H18", "status": "stands", "title": "Skill frontmatter: allowed-tools, when_to_use, context", "tier": "smaller", "size": "S-M", "touches": ["skills.py"]},
+    {"id": "H18", "status": "measured 2026-12-20: the skills carry name/description/argument-hint, the three the loader reads; no skill failed to load in twenty days — until a skill needs more", "title": "Skill frontmatter: allowed-tools, when_to_use, context", "tier": "closed (unasked)", "size": "S-M", "touches": ["skills.py"]},
     {"id": "H19", "status": "stands", "title": "Plugins: install and update", "tier": "smaller", "size": "M", "touches": ["skills.py", "cli.py"]},
     {"id": "H20", "status": "stands", "title": "CI on a push", "tier": "project", "size": "S", "touches": [".github/workflows/check.yml"]},
     {"id": "H21", "status": "stands", "title": "The frozen build ships no sandbox Dockerfile", "tier": "project", "size": "S", "touches": ["metro.spec", "sandbox.py"]},
@@ -337,7 +337,7 @@ at a time: group 2 (N2, N3) is built, the next is group 3. Medium and large ones
     {"id": "H29", "status": "stands", "title": "Custom keybindings", "tier": "smaller", "size": "S", "touches": ["config.py", "layout.py", "repl.py"]},
     {"id": "H30", "status": "stands", "title": "Structured output for a headless run", "tier": "after an architecture pass", "size": "S-M", "touches": ["cli.py", "json_ui.py", "provider/"]},
     {"id": "H31", "status": "built 2026-12-20 as a said line, off by default: `spend_warn_tokens` (context re-sent, a rate limit's unit) — a SpendNotice at the threshold and each doubling; no hard cap (the twelve costliest turns were real work)", "title": "A spend cap: a session, a turn, a day", "tier": "done", "size": "S", "touches": ["config.py", "loop.py", "status.py"]},
-    {"id": "H32", "status": "stands", "title": "Hooks at four more moments", "tier": "smaller", "size": "S each", "touches": ["hooks.py", "loop.py", "tools/tasks.py"]},
+    {"id": "H32", "status": "measured 2026-12-20: no hook configured in any settings file and no hook record in twenty days — four more moments for hooks nobody writes", "title": "Hooks at four more moments", "tier": "closed (unasked)", "size": "S each", "touches": ["hooks.py", "loop.py", "tools/tasks.py"]},
     {"id": "H33", "status": "stands", "title": "Sub-agents that write, in a worktree of their own", "tier": "after an architecture pass", "size": "L", "touches": ["tools/agent.py", "loop.py"]},
     {"id": "H34", "status": "stands", "title": "A remote tree: the tools over ssh", "tier": "after an architecture pass", "size": "L", "touches": ["tools/", "sandbox.py", "permissions.py"]},
     {"id": "H35", "status": "stands — and with no tasks to run: measured 2026-12-20, 67 distinct first prompts over 117 sessions, the repeats the test suites' own (write hello.txt x11, one, hi, go); one real pair (show phase 2 status: 6287 steps against 685 — a runaway, the degenerate guard's ground). Candidate tasks are recorded as real work repeats, before a pass is worth its cost", "title": "A benchmark: recorded tasks against two prompts or efforts", "tier": "after an architecture pass (and a corpus)", "size": "M", "touches": ["cli.py", "stats.py", "json_ui.py"]}
