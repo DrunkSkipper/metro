@@ -29,7 +29,7 @@ from metro.config import EFFORT_LEVELS, Config, load_config, session_label
 from metro.layout import GLYPH
 from metro.provider import ProviderError
 from metro.repl import _NOTICES, Repl
-from metro.session import find_session, list_sessions, read_records, scan_session
+from metro.session import SessionMeta, find_session, list_sessions, read_records, scan_session
 from metro.status import StatusTheme, render_toolbar
 from metro.theme import MONOKAI
 from metro.types import (
@@ -1210,8 +1210,8 @@ async def test_bottom_prompt_pins_the_input_above_the_toolbar_outlined_by_rules(
         # sub-agent menu (both cover the input); the completion list is a row of the block above
         # the input instead
         assert (
-            isinstance(block, FloatContainer) and len(block.floats) == 5
-        )  # the effort slider, the sub-agents menu, the /btw box, the queue picker, the rewind picker (N5)
+            isinstance(block, FloatContainer) and len(block.floats) == 6
+        )  # the effort slider, the sub-agents menu, the /btw box, the queue picker, the rewind picker (N5), the session picker (H12)
         assert all(f.bottom == 0 and f.left == 0 and f.right == 0 for f in block.floats)
         inner = block.content
         assert isinstance(inner, ConditionalContainer)  # hidden until the rows below are known
@@ -6304,3 +6304,96 @@ async def test_the_notification_carries_the_session_name_and_the_answer_or_the_e
     assert all(s[2] == session_label(tmp_path, "20261218T164454-ab613f4a") or s[2].startswith(f"{tmp_path.name} · ") for s in seen), seen
     assert seen[0][3].startswith("The fix is in"), seen
     assert "endpoint went silent" in seen[1][3], seen
+
+
+def test_a_session_s_row_is_its_first_prompt_with_its_age_and_turns() -> None:
+    """H12: the `/resume` picker's row — the first prompt (the title nobody types), when it started, its turns."""
+    from datetime import datetime, timedelta
+
+    from metro.session import session_row
+
+    now = datetime(2026, 12, 20, 20, 0, 0)
+
+    def meta(prompt: str, turns: int, started: datetime) -> SessionMeta:
+        return SessionMeta(
+            id="20261220T200000-abcdef12",
+            path=Path("x"),
+            started=started.isoformat(),
+            cwd="/x",
+            model="m",
+            frontend="repl",
+            system_prompt="",
+            turns=turns,
+            first_prompt=prompt,
+        )
+
+    assert session_row(meta("fix the daemon's queue", 14, now - timedelta(minutes=90)), now) == "1h ago · 14 turns — fix the daemon's queue"
+    assert session_row(meta("", 0, now - timedelta(seconds=30)), now) == "1m ago · no turn — (no prompt)"
+    assert session_row(meta("x", 1, now - timedelta(days=3, hours=2)), now) == "3d ago · 1 turn — x"
+
+
+async def test_a_bare_resume_opens_a_picker_over_this_directory_s_sessions(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """H12 (2026-12-20): `/resume` with no argument — several other sessions of this directory, a picker
+    (the current one is no candidate); one, straight there, as the bare command always went; none, said.
+    Enter resumes the picked one through the same swap as `/resume <id>`; Esc keeps this session."""
+    import metro.repl as repl_mod
+
+    metas = [
+        SessionMeta(
+            id=f"20261220T1{n:05d}-aaaa000{n}",
+            path=tmp_path / f"s{n}.jsonl",
+            started=f"2026-12-20T19:0{n}:00",
+            cwd=str(tmp_path),
+            model="m",
+            frontend="repl",
+            system_prompt="",
+            turns=n + 1,
+            first_prompt=f"the {n}th session",
+        )
+        for n in range(3)
+    ]
+    monkeypatch.setattr(repl_mod, "list_sessions", lambda **kw: metas)
+    calls: list[str] = []
+    done = asyncio.Event()
+
+    async def fake_resume(meta: SessionMeta) -> None:
+        calls.append(meta.id)
+        done.set()
+
+    cfg = Config()
+    rt = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("one")]))
+    repl = ScriptedRepl(cfg, tmp_path, script=["hi", "/resume", ""], runtime=rt, out=io.StringIO(), history=None)
+    repl._resume_session = fake_resume  # type: ignore[method-assign]
+    await repl.run()
+    assert repl.resume_pick == 0, "three candidates: the picker is open on the newest"  # type: ignore[comparison-overlap]
+    assert [r.split(" — ")[1] for r in repl.resume_rows] == [
+        "the 0th session",
+        "the 1th session",
+        "the 2th session",
+    ]  # the list's order, newest first there
+    assert all(m.id != repl.rt.session.id for m in repl.resume_metas)  # this session is no candidate
+    repl._resume_move(1)
+    assert repl.resume_pick == 1
+    await repl._resume_picked()
+    await asyncio.wait_for(done.wait(), 5)
+    assert calls == [metas[1].id] and repl.resume_pick is None
+    repl._resume_move(1)
+    assert repl.resume_pick is None  # closed: a move reopens nothing
+
+    monkeypatch.setattr(repl_mod, "list_sessions", lambda **kw: metas[:1])
+    out = io.StringIO()
+    rt2 = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("two")]))
+    repl2 = ScriptedRepl(cfg, tmp_path, script=["hi", "/resume", ""], runtime=rt2, out=out, history=None)
+    calls.clear()
+    repl2._resume_session = fake_resume  # type: ignore[method-assign]
+    await repl2.run()
+    assert calls == [metas[0].id] and repl2.resume_pick is None, "one candidate: straight there, no picker"
+
+    monkeypatch.setattr(repl_mod, "list_sessions", lambda **kw: [])
+    out3 = io.StringIO()
+    rt3 = build_runtime(cfg, tmp_path, provider=FakeProvider([Say("three")]))
+    repl3 = ScriptedRepl(cfg, tmp_path, script=["hi", "/resume", ""], runtime=rt3, out=out3, history=None)
+    calls.clear()
+    repl3._resume_session = fake_resume  # type: ignore[method-assign]
+    await repl3.run()
+    assert calls == [] and "no other session of this directory to resume" in out3.getvalue()

@@ -201,6 +201,16 @@ def rewind_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> A
     return list_menu(rows, lambda n: f"rewind · {n} path{'s' if n != 1 else ''} of the last turn", REWIND_HINT, "(nothing to rewind)", dim)
 
 
+RESUME_HINT = " j/k select · enter resume · esc stay here "
+
+
+def resume_menu(rows: Callable[[], Sequence[StyleAndTextTuples]], dim: str) -> AnyContainer:
+    """The session picker (a bare `/resume`, H12): one row a recent session of this directory — its first
+    prompt, its age, its turns — enter resumes the picked one, esc keeps this session."""
+
+    return list_menu(rows, lambda n: f"resume · {n} session{'s' if n != 1 else ''} of this directory", RESUME_HINT, "(no session)", dim)
+
+
 ANSWER_HINT = " j/k scroll · esc close "
 
 

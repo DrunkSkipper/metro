@@ -105,7 +105,7 @@ COMMAND_HELP = {
     "rewind": "put the last turn's file edits back — all, the named paths, or a picker (refused if you changed one since)",
     "diff": "the last turn's patch — to the chat as a file when asked from there",
     "sessions": "recent sessions for this directory (all: every one, with its directory)",
-    "resume": "resume a session (the latest by default)",
+    "resume": "resume a session — bare: a picker over this directory's recent ones; by id or a saved context's name",
     "compact": "summarise the transcript, optionally focusing on a topic",
     "queue": (
         "pick what waits behind the turn: enter edits an item, x drops it, c clears "

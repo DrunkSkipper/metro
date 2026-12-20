@@ -402,6 +402,24 @@ def load_session(meta: SessionMeta, saved: dict[str, list[Message]] | None = Non
     return repair_pairing(replay(read_records(meta.path), saved, images=images_dir(meta.path)))
 
 
+def session_row(meta: SessionMeta, now: dt.datetime | None = None) -> str:
+    """A session as one line of the `/resume` picker (H12, 2026-12-20): its first prompt — the title nobody has
+    to type — then when it started and how many turns it ran. The prompt is one line already (`SessionMeta`);
+    its own row cuts it to the width."""
+    now = now or dt.datetime.now()
+    started = dt.datetime.fromisoformat(meta.started)
+    age = now - started
+    if age < dt.timedelta(hours=1):
+        when = f"{max(1, int(age.total_seconds() // 60))}m ago"
+    elif age < dt.timedelta(hours=24):
+        when = f"{int(age.total_seconds() // 3600)}h ago"
+    else:
+        when = f"{age.days}d ago"
+    turns = f"{meta.turns} turn{'s' if meta.turns != 1 else ''}" if meta.turns else "no turn"
+    prompt = meta.first_prompt or "(no prompt)"
+    return f"{when} · {turns} — {prompt}"
+
+
 def format_usage(tokens_in: int, tokens_out: int, cache_read: int, cost_usd: float) -> str:
     s = f"in {tokens_in} · out {tokens_out} · cache {cache_read}"
     return s + (f" · ${cost_usd:.4f}" if cost_usd else "")

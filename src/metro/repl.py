@@ -129,7 +129,15 @@ from metro.restart import RestartCarry
 from metro.rewind import SHOW_MAX
 from metro.sandbox import startup_note
 from metro.scroll import Scroll, WindowReader
-from metro.session import NullSession, SessionError, find_session, format_usage, list_sessions
+from metro.session import (
+    NullSession,
+    SessionError,
+    SessionMeta,
+    find_session,
+    format_usage,
+    list_sessions,
+    session_row,
+)
 from metro.sound import ATTENDED_S, PLAY_TIMEOUT_S, muted, play, set_muted
 from metro.status import (
     StatusModel,
@@ -197,6 +205,7 @@ from metro.widgets import (
     effort_slider,
     question_box,
     queue_menu,
+    resume_menu,
     rewind_menu,
 )
 from metro.worktree import (
@@ -223,6 +232,7 @@ _RESTART = object()  # the turn task's end: the sources changed, the prompt retu
 _INPUT = object()  # a Telegram message arrived while the prompt was idle: the loop dispatches it before re-prompting
 _NOTICES = object()  # a background task ended while the prompt was idle: the loop prints its row and re-prompts
 _QUIT_AGAIN_S = 3.0  # Ctrl-C or Ctrl-D on an empty prompt warns once; the second press within this quits
+RESUME_PICK_ROWS = 12  # the `/resume` picker's rows: this directory's recent sessions, newest first (H12)
 COMPLETION_ROWS = 6  # rows of the / popup above the input's rule (fewer when the list is shorter)
 # the restart's carry: its names and its two ends live in `metro.restart` (the tests read the names from here)
 
@@ -331,8 +341,8 @@ class _InputSignal(Exception):
 @dataclass
 class Popups:
     """Which popup is open over the input block — one at a time, by construction: `current` names it
-    (`effort`, `agents`, `btw`) or None, and `index` is the two menus' pick (`Repl.effort_pick`,
-    `Repl.agents_pick`). The three names stay readable and writable — a value opens, None / False
+    (`effort`, `agents`, `queue`, `rewind`, `resume`, `btw`) or None, and `index` is the menus' pick
+    (`Repl.effort_pick`, `Repl.agents_pick`, …). The names stay readable and writable — a value opens, None / False
     closes — so no opener has another to clear: until 2026-12-09 each of the three cleared the other
     two by hand, and a fourth would have had three to forget."""
 
@@ -386,6 +396,18 @@ class Popups:
                 self.current = None
             return
         self.current, self.index = "rewind", index
+
+    @property
+    def resume(self) -> int | None:
+        return self.index if self.current == "resume" else None
+
+    @resume.setter
+    def resume(self, index: int | None) -> None:
+        if index is None:
+            if self.current == "resume":
+                self.current = None
+            return
+        self.current, self.index = "resume", index
 
     @property
     def btw(self) -> bool:
@@ -555,6 +577,8 @@ class Repl:
         self._draft = ""  # typed text kept across the Ctrl-O detour
         self.popups = Popups()  # the effort slider, the sub-agents menu and the /btw answer box, one at a time
         self.rewind_paths: list[str] = []  # the picker's rows: the last turn's paths still to keep or put back (N5)
+        self.resume_metas: list[SessionMeta] = []  # the `/resume` picker's sessions (H12) and their rows
+        self.resume_rows: list[str] = []
         self.btw_answer: list[StyleAndTextTuples] = []  # the /btw box's rows (markdown fragments), empty = nothing to show
         self.btw_scroll = 0  # the first of them shown (`j`/`k` while the box is open)
         self.btw_cancelled = False  # Ctrl-C cut the answer: the box's title says `⏹`
@@ -594,7 +618,14 @@ class Repl:
             rule_style=self.theme.pt_style("dim"),
             footer=self._footer,
             label=self._showmode,
-            floats=[self._effort_float(), self._agents_float(), self._btw_float(), self._queue_float(), self._rewind_float()],
+            floats=[
+                self._effort_float(),
+                self._agents_float(),
+                self._btw_float(),
+                self._queue_float(),
+                self._rewind_float(),
+                self._resume_float(),
+            ],
             menu=self._completion_menu(),
             agents_bar=self._agents_bar_widget(),
             # the rows the open `/btw` box wants: the block reserves them (a float cannot leave the block)
@@ -687,6 +718,14 @@ class Repl:
     def rewind_pick(self, index: int | None) -> None:
         self.popups.rewind = index
 
+    @property
+    def resume_pick(self) -> int | None:
+        return self.popups.resume
+
+    @resume_pick.setter
+    def resume_pick(self, index: int | None) -> None:
+        self.popups.resume = index
+
     # -- the restart's carry: the names the class and the tests read, over the one object (`metro.restart`) --
 
     @property
@@ -741,7 +780,10 @@ class Repl:
         agents = Condition(lambda: self.agents_pick is not None)  # the sub-agent menu is open
         queue = Condition(lambda: self.queue_pick is not None)  # the queue picker is open
         rewind = Condition(lambda: self.rewind_pick is not None)  # the rewind picker is open (`/rewind`, N5)
-        plain = ~slider & ~agents  # the bindings a modal popup must not let through
+        resume = Condition(lambda: self.resume_pick is not None)  # the session picker is open (a bare `/resume`, H12)
+        # the bindings a modal popup must not let through: the session picker's Enter is its own, and the rewind
+        # picker's is swallowed (until 2026-12-20 a bare Enter there submitted the empty buffer behind it)
+        plain = ~slider & ~agents & ~resume & ~rewind
         emacs = Condition(lambda: self.pt.app.editing_mode == EditingMode.EMACS)
 
         @kb.add("enter", filter=plain)
@@ -897,6 +939,33 @@ class Repl:
         def _rewind_close(event: Any) -> None:
             self.rewind_pick = None
             self._invalidate()
+
+        # the session picker (a bare `/resume`, H12): j / k move, Enter resumes the picked one, esc keeps this
+        # session — the rewind picker's shape
+
+        @kb.add("j", filter=resume)
+        @kb.add("down", filter=resume)
+        def _resume_down(event: Any) -> None:
+            self._resume_move(1)
+
+        @kb.add("k", filter=resume)
+        @kb.add("up", filter=resume)
+        def _resume_up(event: Any) -> None:
+            self._resume_move(-1)
+
+        @kb.add("enter", filter=resume)
+        def _resume_enter(event: Any) -> None:
+            self._tasks.add(asyncio.ensure_future(self._resume_picked()))
+
+        @kb.add("escape", filter=resume)
+        @kb.add("c-c", filter=resume)
+        def _resume_close(event: Any) -> None:
+            self.resume_pick = None
+            self._invalidate()
+
+        @kb.add(Keys.Any, filter=resume)  # modal: nothing reaches the buffer behind the picker
+        def _swallow_resume(event: Any) -> None:
+            pass
 
         @kb.add(Keys.Any, filter=queue)  # modal: nothing reaches the buffer behind the picker
         def _swallow_queue(event: Any) -> None:
@@ -1569,6 +1638,41 @@ class Repl:
             self.rewind_pick = min(self.rewind_pick, len(self.rewind_paths) - 1)
         self._invalidate()
 
+    def _resume_float(self) -> Float:
+        """The session picker (`/resume` with no argument, H12): a menu over the input block, one row a recent
+        session of this directory — its first prompt, its age, its turns — the picked one in reverse video;
+        the rewind picker's shape."""
+        popup = resume_menu(self._resume_menu_rows, self.printer.theme.dim)
+        open_ = Condition(lambda: self.resume_pick is not None)
+        return Float(left=0, right=0, bottom=0, content=ConditionalContainer(popup, filter=open_))
+
+    def _resume_menu_rows(self) -> list[StyleAndTextTuples]:
+        inner = shutil.get_terminal_size().columns - 4
+        pick = min(self.resume_pick or 0, max(0, len(self.resume_rows) - 1))
+        return [
+            [("reverse" if n == pick else self.printer.theme.fg, cut(f" {n + 1}. {row}", inner).ljust(inner))]
+            for n, row in enumerate(self.resume_rows)
+        ]
+
+    def _resume_move(self, delta: int) -> None:
+        if self.resume_pick is None or not self.resume_rows:
+            return
+        self.resume_pick = max(0, min(len(self.resume_rows) - 1, self.resume_pick + delta))
+        self._invalidate()
+
+    async def _resume_picked(self) -> None:
+        """Enter: the picked session resumed as `/resume <id>` would; Esc: closed, this session kept. A picker
+        that found nothing says so and never opened."""
+        if self.resume_pick is None or not self.resume_metas:
+            return
+        meta = self.resume_metas[min(self.resume_pick, len(self.resume_metas) - 1)]
+        self.resume_pick = None
+        self._invalidate()  # the box goes at once: the resume is a rebuild, and a fault in it is said, never lost in a task
+        try:
+            await self._resume_session(meta)
+        except Exception as e:
+            await self._report(f"cannot resume {meta.id}: {type(e).__name__}: {e}")
+
     def _agents_float(self) -> Float:
         """The sub-agent menu as a full-width Float over the input block's bottom rows, like the
         effort slider: as tall as its rows (the title, one per sub-agent, the key hint)."""
@@ -1635,6 +1739,7 @@ class Repl:
         if self.popups.btw:
             self._close_btw()
         self.queue_pick = None  # the picker too: over a waiting ask its swallow-all would eat the y/n
+        self.resume_pick = None  # the session picker (H12): the same swallow-all, the same reason
 
     def _btw_show_deferred(self) -> None:
         """The ask is answered: a side answer that ended under it is shown now."""
@@ -4464,18 +4569,36 @@ class Repl:
             self.printer.message(f"resumed the context {args} ({n} messages)")
             self._anchor_head()
             return False
-        try:  # a session by id, the latest by default
-            meta = find_session(args or "latest", cwd=self.cwd if not args else None)
-        except SessionError as e:
-            self.printer.message(f"cannot resume: {e}")
-            return False
+        if not args:  # bare `/resume`: a picker over this directory's recent sessions (H12, 2026-12-20) — the
+            # latest alone goes straight there, as the bare command always did; the current session is no
+            # candidate (resuming it is the state already here)
+            metas = [m for m in list_sessions(cwd=self.cwd, limit=RESUME_PICK_ROWS + 1) if m.id != self.rt.session.id]
+            if len(metas) > 1:
+                self.resume_metas = metas[:RESUME_PICK_ROWS]
+                self.resume_rows = [session_row(m) for m in self.resume_metas]
+                self.resume_pick = 0
+                self._invalidate()
+                return False
+            if not metas:
+                self.printer.message("no other session of this directory to resume")
+                return False
+            meta = metas[0]
+        else:
+            try:  # a session by id
+                meta = find_session(args)
+            except SessionError as e:
+                self.printer.message(f"cannot resume: {e}")
+                return False
+        await self._resume_session(meta)
+        return False
+
+    async def _resume_session(self, meta: SessionMeta) -> None:
         fresh = meta.id not in self._drawn  # a transcript this screen has not shown: draw it below
         await self._rebuild(resume_runtime(self.cfg, meta, cwd=self.cwd, on_activity=self._on_activity), reason="switch")
         self.printer.message(f"resumed {meta.id} ({len(self.rt.loop.messages)} messages)")
         self._anchor_head()
         if fresh:
             self._replay()
-        return False
 
     async def _cmd_retry(self, args: str) -> bool:
         if not self.last_prompt:

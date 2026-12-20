@@ -1137,3 +1137,23 @@ def test_a_plain_chat_message_under_a_turn_joins_it() -> None:
     assert "● Bash (sleep 8)" in joined and "queued" not in joined  # the call still open; nothing queued
     done = text(shots["done"])
     assert "first with the addition" in done
+
+
+def test_a_bare_resume_opens_the_session_picker_and_enter_resumes_the_picked_one() -> None:
+    """The real key path (H12, 2026-12-20): `/resume` with no argument — a picker over this directory's other
+    sessions, a row a session (its first prompt), the first in reverse video; j moves the pick; enter resumes it,
+    the box gone and the resumed line naming the session. Until then the bare command took the latest blind."""
+    shots = pty_harness.run_resume_picker(80, 16)
+    rows = [r.rstrip() for r in shots["open"].display]
+    frame = [i for i, r in enumerate(rows) if r[:1] and r[:1] in "╭│╰"]
+    assert len(frame) == 4 and rows[frame[0]].startswith("╭─ resume · 2 sessions of this directory")  # two rows
+    assert "newer session's prompt" in rows[frame[1]] and "older session's prompt" in rows[frame[2]]  # newest first
+    assert "enter resume" in rows[frame[3]]
+    assert {c.reverse for i, c in shots["open"].buffer[frame[1]].items() if 2 <= i <= 9} == {True}  # the pick on the first
+    moved = [r.rstrip() for r in shots["moved"].display]
+    frame_m = [i for i, r in enumerate(moved) if r[:1] and r[:1] in "╭│╰"]
+    assert {c.reverse for i, c in shots["moved"].buffer[frame_m[2]].items() if 2 <= i <= 9} == {True}  # j: the pick on the second
+    assert {c.reverse for i, c in shots["moved"].buffer[frame_m[1]].items() if 2 <= i <= 9} == {False}
+    resumed = "\n".join(r.rstrip() for r in shots["resumed"].display)
+    assert not any(r[:1] and r[:1] in "╭│╰" for r in resumed.splitlines())  # the box is gone
+    assert "resumed 2026" in resumed

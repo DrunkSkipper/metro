@@ -258,6 +258,30 @@ def child(cwd: str, metro_dir: str, xdg_dir: str, mode: str = "", scroll: str = 
         collapse_tools=mode == "collapse",  # the fold of a finished turn's rows: its own scenario alone
     )
     work = Path(cwd)
+    if mode == "resume-pick":  # two other sessions of this directory under the child's METRO_DIR: the picker's rows (H12)
+        import metro.app as app_mod
+        from metro.session import SessionStore
+        from metro.types import Message, Role, TextBlock
+
+        # the picked session is resumed through `app.resume_runtime`, which builds a provider and wants a key
+        # the test world has not: the name it resolves is `app`'s own
+        _real_build = app_mod.build_runtime
+
+        def _fake_build(cfg, cwd, on_activity=None, **kw):
+            if kw.get("provider") is None:  # `resume_runtime` passes None explicitly: a key is wanted then
+                kw["provider"] = c.FakeProvider([c.Say("after the resume")])
+            return _real_build(cfg, cwd, on_activity=on_activity, **kw)
+
+        app_mod.build_runtime = _fake_build
+
+        for prompt in ("the older session's prompt", "the newer session's prompt"):  # oldest first: the next sleeps a second for its id
+            store = SessionStore.create(cwd=work, model="fake", provider="fake", system_prompt="", metro_root=Path(metro_dir))
+            store.append("turn_start", turn=1)
+            # as the loop appends one: the message's own float `ts` (`to_dict`), not the record's ISO stamp alone
+            store.append("message", **Message(role=Role.USER, content=[TextBlock(text=prompt)]).to_dict())
+            store.append("turn_end", turn=1)
+            store.close()
+            time.sleep(1.1)  # the ids carry the second: two of one second would order by their random half
     if mode == "rewind":  # a git tree with two tracked files: the pair is taken, `/rewind` has what to put back
         subprocess.run(["git", "init", "-q"], cwd=work, check=True)
         for name in ("a.txt", "b.txt"):
@@ -1677,6 +1701,30 @@ def run_rewind_picker(width: int = 80, height: int = 16, *, timeout: float = 60.
         t.gone("kept", "rewind ·", timeout=timeout, settle=0.1)
         a, b = (t.tmp / "work" / n for n in ("a.txt", "b.txt"))
         assert a.read_text() == "before\n" and b.read_text() == "the turn too\n", (a.read_text(), b.read_text())
+        t.type("/exit")
+        code = t.close()
+        if code != 0:
+            raise RuntimeError(f"the REPL exited with {code}")
+    except BaseException:
+        t.close()
+        raise
+    return t.shots
+
+
+def run_resume_picker(width: int = 80, height: int = 16, *, timeout: float = 60.0) -> dict[str, pyte.Screen]:
+    """The session picker over the real prompt (H12, 2026-12-20): two other sessions of this directory are
+    planted under the child's METRO_DIR; a bare `/resume` opens the picker — a row a session, its first prompt,
+    the first in reverse video (`open`); j moves the pick (`moved`); enter resumes the picked one and the box
+    goes (`resumed`) — the resumed line names it, and the screen is that session's."""
+    t = _Pty(width, height, mode="resume-pick")
+    try:
+        t.wait("startup", "/help", timeout=timeout)
+        t.type("/resume")
+        t.wait("open", "resume · 2 sessions", timeout=timeout, settle=0.1)
+        t.raw("j")
+        t.wait("moved", "2. ", timeout=timeout, settle=0.1)
+        t.key(b"\r")  # enter: the picked session resumed, the box gone
+        t.wait("resumed", "resumed 2026", timeout=timeout, settle=0.1)
         t.type("/exit")
         code = t.close()
         if code != 0:

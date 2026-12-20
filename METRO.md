@@ -349,7 +349,11 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   header in memory): one that ran no turn and saved no context is never saved. An id is
   `YYYYMMDDTHHMMSS-<8 hex>`; `find_session` (every resume path) takes it by a prefix of the whole id
   or of its random half — the date half is every session of that day's, so the random half is the one
-  a transcript names a session by.
+  a transcript names a session by. **A bare `/resume` is a picker** (H12, 2026-12-20): this directory's
+  other sessions, newest first, `RESUME_PICK_ROWS` (12) — a row its first prompt, its age, its turns
+  (`session.session_row`); j/k, Enter resumes through the same swap as `/resume <id>`, Esc keeps this one.
+  One other session, straight there as the bare command always went; none, said. A fault in the picked
+  resume is said on screen, never lost in the task. `/resume <id|name>` is as it was.
 - **Compaction** (`compact.py`) is client-side: `loop.context_used` is the last response's
   usage, trigger at `context_limit × compact_at`, split at the k-th-from-last *real* user turn so
   a tool_use/tool_result pair is never cut; the fast model's `<summary>` becomes the first user

@@ -210,7 +210,7 @@ background: 42 kills all time, 21 of them `uv run` runs — a live count by date
 | H7 | a fallback model | six attempts, then the turn ends; nine turns lost all time |
 | H10 | MCP sampling, elicitation, roots, OAuth | no capability declared (`mcp_client.py`) |
 | H11 | permission rules where the work is | stands, no lever (§2) |
-| H12 | sessions: titles, search by content, fork, retention, a picker for `/resume` | `/resume [name\|id]` takes an argument alone (`commands.py:65`); no `/rename`, `/export`, `--fork`, `--grep` |
+| H12 | sessions: titles, search by content, fork, retention, a picker for `/resume` | **the picker built 2026-12-20**: a bare `/resume` over this directory's 12 recent (`session_row`: the first prompt, the age, the turns); `/rename`, `--grep`, retention stand — 118 sessions, nobody has typed a name |
 | H15 | diagnostics on an edit | measured, skipped; N8 is the other lever |
 | H16 | Git: restore, revert, tag, blame, merge, rebase | twelve operations (`tools/git.py:41-44`) |
 | H17 | Read of a PDF | "looks like a binary file (not displayed)" |
