@@ -306,7 +306,8 @@ def _seg_context(m: StatusModel) -> list[Seg]:
 
 def _seg_cost(m: StatusModel) -> list[Seg]:
     # the session's token totals are not here: `/usage` has them, and while a turn runs the
-    # prompt block's row above the thinking line counts its current step (`Repl._prompt_message`)
+    # prompt block's row above the thinking line counts its current step (`Repl._prompt_message`). Not in the
+    # default bar since 2026-12-21 (the user: a flat plan has no bill): a name `[status] segments` may still pick
     return [Seg(f"${m.cost_usd:.4f}", "dim")] if m.cost_usd else []
 
 
@@ -337,17 +338,19 @@ SEGMENTS: dict[str, Callable[[StatusModel], list[Seg]]] = {
     "turn": _seg_turn,
     "queued": _seg_queued,
     "context": _seg_context,
-    "cost": _seg_cost,
     "muted": _seg_muted,
     "mcp": _seg_mcp,
     "session": _seg_session,
+    "cost": _seg_cost,  # opt-in: a `[status] segments` name, not in the default bar
 }
-DEFAULT_SEGMENTS = tuple(SEGMENTS)  # the bar as it has been
+# the default bar — `SEGMENTS` without `cost` (2026-12-21, the user: "drop the billing cost from status bar");
+# a config that names `cost` keeps it, by its own word
+DEFAULT_SEGMENTS = tuple(name for name in SEGMENTS if name != "cost")
 
 
 def segments(m: StatusModel, names: Sequence[str] = DEFAULT_SEGMENTS) -> list[Seg]:
-    """The bar's segments, in `names`' order — the default list is the bar as it has been, byte for byte
-    (`test_a_configured_list_in_the_default_order_is_the_default_bar`)."""
+    """The bar's segments, in `names`' order — the default list is the bar without the cost (2026-12-21), and a
+    list naming every segment renders the bar as it had been (`test_a_configured_list_in_the_default_order_is_the_default_bar`)."""
     out: list[Seg] = []
     for name in names:
         part = SEGMENTS[name](m)

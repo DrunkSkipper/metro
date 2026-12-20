@@ -52,15 +52,16 @@ def test_human_tokens() -> None:
 
 
 def test_toolbar_has_every_segment(tmp_path: Path) -> None:
-    """The bar: cwd, git, model, the turn's progress while something runs, context %, cost, MCP,
-    the session — not what the turn is doing (`… thinking…`, `⏵ executing bash`), not the session's token
-    totals (the first is the prompt block's row above the thinking line with the turn's own count,
-    `Repl._prompt_message`, the second `/usage`'s), and not the permission mode (the footer's first words).
-    Telegram's text has the activity and the step's count."""
+    """The bar: cwd, git, model, the turn's progress while something runs, context %, MCP,
+    the session — not the cost (2026-12-21, the user: "drop the billing cost from status bar" — a flat plan
+    has no bill; `/usage` and the turn's receipts keep it), not what the turn is doing (`… thinking…`, `⏵ executing
+    bash`), not the session's token totals (the first is the prompt block's row above the thinking line with the
+    turn's own count, `Repl._prompt_message`, the second `/usage`'s), and not the permission mode (the footer's first
+    words). Telegram's text has the activity and the step's count."""
     m = sample(tmp_path)
     m.set_activity("⏵ bash ls")
     line = text(m)
-    assert line.startswith("✻ harness git:(main)✗ glm-5.4 turn 3 · 2 12% $0.0123")
+    assert line.startswith("✻ harness git:(main)✗ glm-5.4 turn 3 · 2 12%") and "$" not in line
     assert "bash ls" not in line and "↓" not in line and "cache" not in line
     assert "mcp 2/3" in line and "#20261129" in line and not any(s.text == "ask" for s in segments(m))  # the mode: the footer's
     assert all(isinstance(t, str) for _, t in render_toolbar(m))
@@ -249,9 +250,10 @@ def test_observe_is_the_frontends_intake(tmp_path: Path) -> None:
 
 
 def test_a_configured_list_in_the_default_order_is_the_default_bar(tmp_path: Path) -> None:
-    """H27 (2026-12-20): `segments` is a named table and `[status] segments` picks from it and orders it. A
-    list in the table's own order renders the bar as it has been — every fragment, style and text — so no
-    list (`segments=None`) is the same bar by construction."""
+    """H27 (2026-12-20): `segments` is a named table and `[status] segments` picks from it and orders it. The
+    default list is the table without `cost` (2026-12-21); a list in the default order renders the same bar — every
+    fragment, style and text — so no list (`segments=None`) is that bar by construction. A list that names `cost`
+    keeps it, by its own word."""
     from metro.status import DEFAULT_SEGMENTS, DEFAULT_THEME, SEGMENTS
 
     m = sample(tmp_path)
@@ -259,13 +261,11 @@ def test_a_configured_list_in_the_default_order_is_the_default_bar(tmp_path: Pat
     m.queued = 2
     m.muted = True
     same = StatusTheme(segments=list(DEFAULT_SEGMENTS))
-    assert (
-        list(DEFAULT_SEGMENTS)
-        == list(SEGMENTS)
-        == ["cwd", "git", "model", "effort", "turn", "queued", "context", "cost", "muted", "mcp", "session"]
-    )
+    assert list(SEGMENTS) == ["cwd", "git", "model", "effort", "turn", "queued", "context", "muted", "mcp", "session", "cost"]
+    assert list(DEFAULT_SEGMENTS) == list(SEGMENTS)[:-1] and "cost" not in DEFAULT_SEGMENTS
     assert render_toolbar(m, theme=same) == render_toolbar(m) == render_toolbar(m, theme=DEFAULT_THEME)
-    assert text(m) == "✻ harness git:(main)✗ glm-5.4 turn 3 · 2 2 queued 12% $0.0123 🔇 mcp 2/3 #20261129"
+    assert text(m) == "✻ harness git:(main)✗ glm-5.4 turn 3 · 2 2 queued 12% 🔇 mcp 2/3 #20261129"
+    assert text(m, theme=StatusTheme(segments=["context", "cost"])) == "12% $0.0123"  # the name still there to pick
 
 
 def test_a_configured_list_picks_and_orders_and_a_dropped_part_leaves_no_gap(tmp_path: Path) -> None:
