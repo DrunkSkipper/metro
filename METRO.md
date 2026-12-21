@@ -484,7 +484,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   **A fact in a tool's description beats a rule in the prompt**: the tools carry their own contracts.
   Every rule's number is `metro stats`' (`notes/turn-stats.py` wraps it) and lives in the README's log,
   not here. The architecture map is a script, `notes/archmap.py`, kept by the orchestrator; sub-agents
-  get one finite question each with a step budget (`~/.metro/skills/architecture-review`).
+  get one finite question each with a step budget (`.metro/skills/architecture-review`).
 - **The tools** are `Read`, `Write`, `Update`, `List_dir`, `Glob`, `Grep`, `Bash`, `Task`, `Git`,
   `Skill`, `Agent`, `Question`, `Progress`, `ExitPlanMode`, `Fetch`, and `Diagnostics` where the project declares
   one (Claude Code's casing, so its hook matchers

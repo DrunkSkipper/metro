@@ -4909,3 +4909,24 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - next: the newline guard against the user's own `allow_bash_re` — a multi-line `ssh sbx 'bash -s' <<…` under a
   rule that names sbx could be allowed as its single-line twin is (a `permissions.py` change: propose first).
   The shadow, if ever on again: `qwen3:8b` at 0, on a machine that can afford 10 s a verdict.
+
+## 2026-12-22 — the skills bundled: `crash-investigation` from the 1692 retrospective
+- did: NGFWSC-1692 closed (both routes named; the Dec 17 one proven in the unit, on the customer's own binary in the
+  lab, and under ASan on the real daemon — pt-ngfw's memory has it). The user asked for the three days' steps analysed
+  as a memo, then: "this should be not a project memo, but incorporated in investigation skills" — so the retrospective
+  became `crash-investigation` (Step 1 = tracker comments, the fix MR's diff *and tests*, the binary's identity, the
+  dataplane census; an invariant read from code is a hypothesis; reproduce in the cheapest place that keeps the shape;
+  prove red → green; traps). Then "copy the relevant skills to metro repo": `crash-investigation`, `architecture-review`,
+  `annotate-changes` (+ `pdf.css`) now live in `.metro/skills/`; `review-full`, `mr-description`, `add-reviewers`,
+  `mr-review-queue`, `sbx-labs` stay home-only (user- and machine-specific: project ids, sbx).
+- learned: a batch `Update` is all-or-nothing — one wrong anchor in 16 edits rejected the lot; and a 30-line hunk
+  can hide an edit that did not land in it, so `rg` for the leftover strings after, not a "15 edits applied".
+  The repo copy of a skill written from one project must be genericised (ids, class names, a script path) — the
+  numbers stay, the names go.
+- broke: nothing of this change — but `make check` is red on two tests that fail on the committed tree too
+  (stashed my edits: still red). `test_records::test_a_transcript_reads_into_its_turns`: `read_turns()` and
+  `turns()` disagree in `started` by exactly 10800 s (a UTC/local read of the same record: green in a UTC CI, red on
+  this MSK Mac) and in `steps[].seconds`/`model` (one side's timing zero). `test_pty::test_a_bare_resume_…`: "no
+  other session of this directory to resume" — the picker never opens. Both predate this work; not touched.
+- next: those two — a ticket in the log, not fixed unasked. `Skill crash-investigation` loads it; `/reload`
+  refreshes the listing.

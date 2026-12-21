@@ -11,7 +11,7 @@ bootstrap: skills
 	uv sync
 
 skills:
-	@for d in .metro/skills/*/; do n=$${d%/}; n=$${n##*/}; install -d $(METRO_DIR)/skills/$$n && install -m644 $$d/SKILL.md $(METRO_DIR)/skills/$$n/SKILL.md; done
+	@for d in .metro/skills/*/; do n=$${d%/}; n=$${n##*/}; install -d $(METRO_DIR)/skills/$$n && install -m644 $$d/* $(METRO_DIR)/skills/$$n/; done
 
 # one-shot: make run P="explain this repo"
 run:
