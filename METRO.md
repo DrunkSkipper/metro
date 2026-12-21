@@ -602,8 +602,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   is never triggered by one. `[status]` is the
   toolbar `StatusTheme` — its colours, and **the user's own bar** (H27, 2026-12-20): `segments = [names]`
   picks from the table and orders it (`status.SEGMENTS`: `cwd`, `git`, `model`, `effort`, `turn`, `queued`,
-  `context`, `muted`, `mcp`, `session`, and `cost` — opt-in, not in the default bar since 2026-12-21: a flat plan has
-  no bill; `/usage` and the turn's receipts keep the figure); no list is the default bar, a name not there is a
+  `context`, `cost`, `muted`, `mcp`, `session`); no list is the bar as it has been, a name not there is a
   `ConfigError` naming them, the separator is the bar's (a dropped part leaves no gap), and the permission
   mode is no segment (the footer's first words). `[markdown] code_theme` drives rich code blocks. `[providers.<name>] effort`
   (`EFFORT_LEVELS`, default `medium`) is sent as `output_config.effort` per streamed request, read per
@@ -711,7 +710,7 @@ cli.py ─┬─ one-shot (run_oneshot)                telegram_ui.py ──┐
   to the chat is fetched by the daemon and rides its record — the prompt carries it as a picture, its
   caption as the words. The turn's plan (`Progress`) is one status line in the chat, edited in place.
 - **REPL** (`repl.py`, `layout.py`): one live prompt_toolkit prompt with `patch_stdout(raw=True)`;
-  the bottom toolbar *is* the status line (`StatusModel`: progress, the context %,
+  the bottom toolbar *is* the status line (`StatusModel`: progress, the context %, the cost,
   the effort — Ctrl-T or `/effort [level]` — and a 🔇 when muted; the permission mode is the footer's row under it,
   never a segment — 2026-12-18); the block's first row is what the turn is doing plus the current step's uncached `↓ in · ↑ out` (Z.ai reports zeros at `message_start`, so a stand-in holds until `message_done`); the prompt `message` is a callable —
   layout rows, never printed; thinking is buffered in `Printer` and never shown in the block (the
