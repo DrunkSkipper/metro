@@ -4819,3 +4819,26 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - broke: nothing in the tree. The heading above said 23:30 for an entry written at 15:35 — the sandbox's
   `date` is UTC: read the commits' `%ci` and add three.
 - next: `/loop` over the 12 (its own pty scenario first); the H34 and H33 designs end in `ExitPlanMode`.
+
+## 2026-12-21 (13:21) — the cost returns to the status bar
+
+- did: "get the current spent money back to status bar" — the drop of early today (`bf1634d`) undone: `cost` back in
+  `DEFAULT_SEGMENTS` where it stood, `status.py` the pre-drop file byte for byte; the two bar tests and
+  `METRO.md` with it; a row under the drop's own in the decisions table.
+- learned: a same-day reversal is a new decisions row, never an edit of the old one — the table reads as what
+  was decided, in order.
+- broke: nothing.
+- next: none.
+
+## 2026-12-21 — a first run's memory note, one character a row
+
+- did: the user, on the first run in `~/git/frr`: "one letter on a line" — rows of `metro: i`, `metro: n` … The
+  note `memory: N file(s) moved into <project>/.metro/memory` was a starred string among the start's notes
+  (`app.py`, since 12-12: `*(f"…" if moved else [])`): a string spreads into its characters, one note each, and
+  `Repl.run` printed each as its own `metro: ` row. Only a first run that moves a memory shows it, and no project
+  had been new since. The note joins the memory's list whole; a runtime test beside the migration one, red on the
+  old code (116 one-character notes).
+- learned: a starred conditional wants a list on both branches — the one sweep over `*(… if … else [])` found this
+  the only bare string. A garbled row is read back from its words: they named the one line composed with them.
+- broke: nothing now; the frr move itself was whole (10 files) — only its note.
+- next: none.
