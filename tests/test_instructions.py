@@ -269,6 +269,26 @@ def test_the_memory_that_lived_under_the_home_is_moved_into_the_project_once(tmp
     assert migrate_memory(plain) == [] and (stray / "x.md").exists() and not (plain / ".metro").exists()
 
 
+def test_the_start_says_a_memory_move_as_one_whole_note(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The runtime's start notes are whole lines. Until 2026-12-21 the moved note was a starred string among them
+    (`*(f"memory: …" if moved else [])`, since 12-12): a string spreads into its characters, one note each, and
+    the first run in a project with a memory to move printed every one as its own `metro: ` row (frr, the first
+    project new since). The move itself was whole; only the note was not."""
+    from conftest import FakeProvider
+
+    from metro.app import build_runtime
+    from metro.config import Config
+
+    monkeypatch.setenv("METRO_DIR", str(tmp_path / "home"))
+    repo = _repo(tmp_path)
+    old = tmp_path / "home" / "projects" / slug(repo) / "memory"
+    old.mkdir(parents=True)
+    (old / "x.md").write_text("---\nname: x\n---\ntext\n")
+    rt = build_runtime(Config(), repo, provider=FakeProvider([]))
+    assert rt.hook_notes[0] == f"memory: 1 file(s) moved into {memory_dir(repo)}"  # the memory's, before the start's other notes
+    assert all(len(note) > 1 for note in rt.hook_notes)  # whole lines, never a character each
+
+
 def test_empty_when_nothing_exists(tmp_path: Path) -> None:
     metro = tmp_path / "metro"
     metro.mkdir()

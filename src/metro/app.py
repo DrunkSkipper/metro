@@ -647,6 +647,8 @@ def build_runtime(
     tasks = TaskRegistry(log_root=repo_root(cwd) / TASK_LOG_DIR)
     memory_notes: list[str] = []
     moved = migrate_memory(cwd, notes=memory_notes)  # what lived under the home until 2026-12-11: moved once
+    if moved:  # said at the start, with the notes: whole, one line — a starred string among them was its characters (2026-12-21)
+        memory_notes.append(f"memory: {len(moved)} file(s) moved into {memory_dir(cwd)}")
     permissions = build_permissions(cfg, cwd, trusted=trusted)
     ctx.deny_paths = tuple(permissions.deny_paths)  # a sweep leaves out what the policy refuses: one list
     permissions.auto = AutoModeClassifier(provider, pc.auto_mode_model)  # resolved by `active_provider`
@@ -735,7 +737,7 @@ def build_runtime(
         agents=agents,
         tasks=tasks,
         hooks=hooks,
-        hook_notes=[*memory_notes, *(f"memory: {len(moved)} file(s) moved into {memory_dir(cwd)}" if moved else []), *hook_notes],
+        hook_notes=[*memory_notes, *hook_notes],
     )
 
 
