@@ -4882,3 +4882,30 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   step is a bigger local model or a prompt that carries the script *summarised*, not more words about heredocs.
 - broke: nothing. The deciding classifier is GLM on the Anthropic wire — no temperature field there; unchanged.
 - next: re-judge the heredoc rows on `qwen2.5:7b-instruct` / a larger qwen3 at 0 before buying more prompt.
+
+## 2026-12-22 — the shadow's candidates measured; the shadow off on this machine
+
+- did: "what other models can we use?" → "try last one, then wrap up, shadow not worth on current hardware,
+  leave as config option". `notes/tools/shadow_candidates.py`: one fixed sample (183 rows, `--seed=7`; three shapes —
+  heredoc, ssh, plain — half of them rows the recorded pair agreed on), each model under the prompt as it is now,
+  at `temperature=0`. qwen3:8b pulled (5.2 GB, left on the disk) and run on the same rows.
+
+  | model | overall | ssh: rows the 4b got wrong · right | heredoc | plain | median |
+  |---|---|---|---|---|---|
+  | qwen3:4b | 73% | 10/40 · 29/40 | 98% | 65–100% | 6.2 s |
+  | qwen2.5:7b-instruct | 71% | 18/40 · 23/40 | 88% | 65–95% | 8.6 s |
+  | gemma3:4b | 40% | 7/40 · 5/40 | 40% | 55–82% | 6.6 s |
+  | qwen3:8b | 76% | 20/40 · 32/40 | 88% | 52–98% | 9.7 s |
+
+  The shadow is off in `~/.metro/config.toml` (`notes/scratch/disable_shadow_config.py`: the two keys and
+  their comment out, a note in their place, read back empty). The feature stays the opt-in it is.
+- learned: the wall is **ssh**, not heredocs — once ssh is its own shape only 2 heredoc rows ever disagreed (every
+  heredoc is an `ssh sbx 'bash -s'`). And those 818 rows are commands the user's own `allow_bash_re`
+  (`ssh … sbx .+`) already allows, sent to the classifier by the newline guard (`notes/scratch/ssh_shapes.py`:
+  the single-line twin `Allow`, the heredoc `Ask`, `(ssh …)` `Ask`) — where GLM allows them anyway. The 7b and
+  the 8b are looser exactly where the 4b is stricter: a 3 b → 8 b change moves the bias, not the judgement. An
+  agreement figure for a model means nothing unless the ssh rows are counted apart in it.
+- broke: nothing. `make fast` 1084; no `src`/`tests` change since the pin's `make check`.
+- next: the newline guard against the user's own `allow_bash_re` — a multi-line `ssh sbx 'bash -s' <<…` under a
+  rule that names sbx could be allowed as its single-line twin is (a `permissions.py` change: propose first).
+  The shadow, if ever on again: `qwen3:8b` at 0, on a machine that can afford 10 s a verdict.
