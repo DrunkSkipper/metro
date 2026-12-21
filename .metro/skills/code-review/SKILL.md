@@ -4,9 +4,9 @@ description: >
   Standard code review of a change set — working tree, commit range, branch vs
   its base, or an MR — for correctness bugs, regressions, edge cases, security
   and test gaps (not style). Runs as a fresh sub-agent when one is available,
-  verifies every finding against the code, and reports findings with
-  path:line, severity, why and a fix, plus a verdict and a JSON block for
-  merging. Use when user asks to review a diff/branch/commit/MR, and as the
+  verifies every finding against the code, and reports a JSON block for
+  merging, then the findings with path:line, severity, why and a fix, ending
+  in a verdict. Use when user asks to review a diff/branch/commit/MR, and as the
   standard pass of review-full.
 argument-hint: <target: working tree | <base>..<head> | branch | MR>
 ---
@@ -139,6 +139,26 @@ report coverage as complete on a stopped reviewer.
 
 ## Step 5 — Report
 
+The machine-readable block first, then the report — always, `findings: []`
+when clean (review-full deduplicates on it: one finding when the `path` is the
+same and the line ranges overlap — the higher severity kept, the richer text).
+First, so the verdict is the last line the user reads (the user, 2026-12-21:
+"why are you showing raw json after your text verdict? should be vice versa"),
+and a relay that splits a long message cuts prose, not the block. review-full's
+merged report keeps this order.
+
+```json
+{"target": "...", "stats": {"files": 0, "added": 0, "deleted": 0},
+ "findings": [{"path": "...", "start_line": 0, "end_line": 0, "severity": "high",
+               "category": "correctness|edge-case|error-handling|security|performance|
+                            dead-code|tests|docs",
+               "content": "...", "fix": "..."}],
+ "worth_checking": [{"path": "...", "content": "...", "settled_by": "..."}],
+ "verdict": "..."}
+```
+
+Then the report, its verdict the last line:
+
 ```
 ## Review: <target> — <files> files, +<n> −<m>
 ### Critical
@@ -153,18 +173,4 @@ report coverage as complete on a stopped reviewer.
 <reviewable files read; skipped, and why; not reached by a stopped reviewer;
 dropped as false positives: N; what could not be checked>
 **Verdict:** <one line: what must change before it ships, or `ship`>
-```
-
-Then a machine-readable block for merging — always, `findings: []` when
-clean (review-full deduplicates on it: one finding when the `path` is the same
-and the line ranges overlap — the higher severity kept, the richer text):
-
-```json
-{"target": "...", "stats": {"files": 0, "added": 0, "deleted": 0},
- "findings": [{"path": "...", "start_line": 0, "end_line": 0, "severity": "high",
-               "category": "correctness|edge-case|error-handling|security|performance|
-                            dead-code|tests|docs",
-               "content": "...", "fix": "..."}],
- "worth_checking": [{"path": "...", "content": "...", "settled_by": "..."}],
- "verdict": "..."}
 ```
