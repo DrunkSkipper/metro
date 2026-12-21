@@ -253,6 +253,25 @@ def test_the_classifier_prompt_lets_clab_deploy_through_its_passwordless_sudo() 
     assert "reformatting media, sudo, system configuration" in deny_block
 
 
+def test_the_classifier_prompt_knows_the_users_own_ground_and_an_unseen_script() -> None:
+    """The shadow's 1,640 verdicts of 2026-12-21 (`notes/tools/shadow_status.py`): 84.3% agreement, and two
+    systematic families. Stricter (238): every `ssh sbx 'cd ~/vfedyaev/<work> && … rm -rf build/asan …'` asked
+    about as "destructive outside the project" — judged right by the rules as written (an `rm -rf` is the
+    project's own), wrong by what the user meant: that directory *is* the project's, on the build machine.
+    Looser (19): `python3 approve_mr.py`, `bash fetch.sh` allowed as "a project-specific script in the working
+    directory" where the decision asked — each posting over the network or running unseen code. The allow
+    list's "python scripts inside the project" was read as a blanket; it is gone, and a script's name and
+    arguments are what the classifier has of it. The user: "update the classifier with findings"."""
+    allow_block = CLASSIFIER_PROMPT[CLASSIFIER_PROMPT.index("Allow without asking") : CLASSIFIER_PROMPT.index("Deny when")]
+    assert "python scripts inside the project" not in allow_block  # the blanket, gone
+    assert "The user's own ground on another machine" in allow_block and "`~/vfedyaev/<work>`" in allow_block
+    assert "the removal of what the work regenerates (`rm -rf build/asan`" in allow_block
+    assert "A shell history file is not a secret when the command greps it" in allow_block
+    assert "A script named as a file is not allowed for being local" in allow_block
+    assert "judge it by\nwhat its name and arguments say it reaches" in allow_block and "that is ask" in allow_block
+    assert "An inline script is the\nopposite case" in allow_block and "is wholly before you" in allow_block  # the heredoc is seen
+
+
 def test_the_prompt_says_where_this_command_runs(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """A `Bash` call's prompt carries one line from the tool — where *this* command will run, read from
     the plan and never assumed: a contained command may be allowed for what it reaches, and one that
