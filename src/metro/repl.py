@@ -2757,6 +2757,7 @@ class Repl:
             on_message=self._telegram_reply,
             commands=self._tg_commands,
             on_error=self._say_now,  # a failed poll is a row in the transcript, never a print above the prompt
+            name=self._tg_name(),  # on every poll: the daemon names the `/sessions` row from a session's first touch
         )
         self.telegram_bus = bus
         bus.session = key

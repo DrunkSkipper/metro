@@ -1169,6 +1169,34 @@ async def test_the_inbox_says_the_session_s_commands_with_every_poll() -> None:
         inbox.stop()
 
 
+async def test_an_inbox_with_a_name_says_it_on_every_poll() -> None:
+    """The name the chat lists the session under rides every poll — the idle one and the busy heartbeat — so
+    the daemon, which names a row from its first touch, never has to fall back to the raw id (2026-12-21).
+    An inbox told no name sends what it always sent."""
+    running = False
+    mcp = FakeMCP([[], []])
+    inbox = TelegramInbox(
+        mcp, "S", on_input=lambda t: None, on_callback=lambda r: None, busy=lambda: running, pulse_seconds=0.01, name="frr · 20261221T1720"
+    )
+    inbox.start()
+    try:
+        async with asyncio.timeout(5):
+            while len(mcp.calls) < 1:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert mcp.calls[0] == _poll(inbox, poll_seconds=40, name="frr · 20261221T1720")
+        mcp.gate.set()  # the held idle poll returns; the loop goes on
+        running = True
+        async with asyncio.timeout(5):
+            while len(mcp.calls) < 3:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert mcp.calls[2][1]["name"] == "frr · 20261221T1720" and mcp.calls[2][1]["busy"] is True
+        assert all(c[1].get("name") == "frr · 20261221T1720" for c in mcp.calls[1:])  # every beat, not one
+    finally:
+        inbox.stop()
+    bare = TelegramInbox(FakeMCP([]), "S", on_input=lambda t: None, on_callback=lambda r: None)  # as the tests' always were
+    assert bare._name_arg() == {} and "name" not in _poll(inbox)[1]
+
+
 async def test_an_unanswered_poll_means_the_daemon_is_gone_and_the_stack_is_reopened() -> None:
     """2026-12-09, live: the daemon was rebuilt under the REPL's idle poll, and sixteen minutes later the
     REPL had no connection to it. The transport says nothing when its server vanishes, the SDK's read waits

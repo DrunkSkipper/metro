@@ -1015,9 +1015,14 @@ class TelegramInbox:
         pulse_seconds: int = 30,
         commands: Callable[[], list[tuple[str, str]]] | None = None,
         on_error: Callable[[str], None] | None = None,
+        name: str | None = None,
     ) -> None:
         self.mcp = mcp  # the REPL's MCPManager
         self.session = session
+        # what the chat knows the session as (`session_label`), said with every poll: the daemon names a row
+        # from its first touch, and a poll that carried none left a terminal session in `/sessions` as its
+        # raw id (the user, 2026-12-21: a frr session was "metro"). None: nothing is said — the daemon's own
+        self.name = (name or "").strip() or None
         self.on_input = on_input
         self.on_record = on_record  # a message whole, when the REPL keeps its id beside the words (`Repl._telegram_record`)
         self.photos: dict[str, list[ImageBlock]] = {}  # a taken message's picture, by its words: the turn it starts carries it (2026-12-08)
@@ -1136,7 +1141,13 @@ class TelegramInbox:
                     back()
                     continue
                 out = await self._poll_call(
-                    {"session": self.session, "poll_seconds": self.poll_seconds, "client": self.client, **self._commands_arg()}
+                    {
+                        "session": self.session,
+                        "poll_seconds": self.poll_seconds,
+                        "client": self.client,
+                        **self._name_arg(),
+                        **self._commands_arg(),
+                    }
                 )
                 if out is None:  # the daemon did not answer in time: it went under the poll — reopen, then ask again
                     self.mcp.mark_dead("telegram", "no answer — reconnecting")
@@ -1237,6 +1248,11 @@ class TelegramInbox:
         except TimeoutError:
             return None
 
+    def _name_arg(self) -> dict[str, Any]:
+        """The session's name on a poll, when it has one: left out, as `commands` is, so a client that says
+        nothing sends what it always did."""
+        return {"name": self.name} if self.name else {}
+
     async def _heartbeat(self) -> None:
         """One busy heartbeat: a long poll for a tap on the turn's own ask — the call keeps the session in
         `/sessions` and the typing indicator going — raced against `kick`: a turn that ends under it sends
@@ -1251,7 +1267,14 @@ class TelegramInbox:
             self.mcp.call(
                 "telegram",
                 "poll_telegram",
-                {"session": self.session, "poll_seconds": self.pulse_seconds, "busy": True, "client": self.client, **self._commands_arg()},
+                {
+                    "session": self.session,
+                    "poll_seconds": self.pulse_seconds,
+                    "busy": True,
+                    "client": self.client,
+                    **self._name_arg(),
+                    **self._commands_arg(),
+                },
             )
         )
         self._poll = poll

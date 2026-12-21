@@ -4842,3 +4842,21 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
   the only bare string. A garbled row is read back from its words: they named the one line composed with them.
 - broke: nothing now; the frr move itself was whole (10 files) — only its note.
 - next: none.
+
+## 2026-12-21 (19:00) — a session is named on its poll; `docker logs` asks for nothing
+
+- did: "tg bot does not list frr metro session as frr" — the daemon names a `/sessions` row from its first touch,
+  and a terminal session's first touch is its inbox's poll, which carried no name: the row was its raw id (or
+  `metro`, when an unheaded send got there first). The inbox says `_tg_name()` on every poll (`name=` ctor arg,
+  `_name_arg()`), the daemon's `poll_telegram` takes a `name`. The architecture sweep over the change found
+  its first cut wrong the other way (`send_telegram` with no header renamed a row back to `metro`; a poll's
+  offered name then barred a send's chosen header): the row carries `chosen` (`Sessions.beat(chosen=)`), `named()`
+  fills an unchosen row only — one rule, one writer, three call sites. Tests on both sides; two image rebuilds.
+- learned: three refused edit batches in one turn, every one an `old_string` composed from memory instead of
+  copied from the Read — a bad anchor loses the whole batch, so after a refusal each hunk goes in alone, on the
+  exact text. And a sweep over a change is worth running before the rebuild, not after: its test was red on
+  the first cut. `docker logs`/`inspect` pass the sandbox's Docker gate read-only — the ask earlier was my
+  `host: true`, not the rule (the user: "docker logs should not require explicit approval").
+- broke: nothing; the first rebuild carried the first cut for 56 minutes (a send with no header would have
+  renamed a poll-named row back to `metro` — the pre-fix behaviour, no worse).
+- next: the sweep's A2 (drop the `"metro"` sentinel once `chosen=` has shipped a week).

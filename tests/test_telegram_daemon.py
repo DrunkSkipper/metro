@@ -953,6 +953,35 @@ async def test_a_file_keeps_the_name_its_session_gave(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_a_poll_names_the_session_the_daemon_never_heard_of(tmp_path: Path) -> None:
+    """A terminal session's first touch of the daemon is its inbox's poll, which carries no header: until
+    2026-12-21 the row was born as its raw id (or "metro", when an unnamed send got there first) and stayed so
+    until the session sent something. The poll's `name` is taken for a nameless row and replaces a fallback;
+    a name a send chose is never overwritten (the user: a frr session listed as "metro")."""
+    api = FakeAPI()
+    tg.Store(tmp_path).write("chats.json", {"1": "1"})
+    d = tg.TelegramDaemon(api, store_dir=tmp_path, seed_users=("1",))  # type: ignore[arg-type]
+    await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "frr-1", "client": "c", "name": "frr · 20261221T1720"})
+    assert d.sessions.table["frr-1"]["name"] == "frr · 20261221T1720"  # born from the poll, under its name
+    await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "bare", "client": "c"})  # an older client: no name
+    assert d.sessions.table["bare"]["name"] == "bare"  # what it always was
+    await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "bare", "client": "c", "name": "pt-ngfw · 20261221T1719"})
+    assert d.sessions.table["bare"]["name"] == "pt-ngfw · 20261221T1719"  # the fallback replaced at the next beat
+    await _tool(d, "send_telegram", {"text": "hi", "session": "unnamed"})  # a send that named itself nothing
+    assert d.sessions.table["unnamed"]["name"] == "metro"
+    await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "unnamed", "client": "c", "name": "metro · a"})
+    assert d.sessions.table["unnamed"]["name"] == "metro · a"  # "metro" is a fallback too, not a choice
+    await _tool(d, "send_telegram", {"text": "hi", "header": "chosen by the sender", "session": "frr-1"})
+    await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "frr-1", "client": "c", "name": "late poll's name"})
+    assert d.sessions.table["frr-1"]["name"] == "chosen by the sender"  # a send's name stands
+    await _tool(d, "send_telegram", {"text": "hi", "session": "frr-1"})  # the model's own send, no header: was "metro" again
+    assert d.sessions.table["frr-1"]["name"] == "chosen by the sender"  # the fallback no longer over a chosen name
+    await _tool(d, "poll_telegram", {"poll_seconds": 0, "session": "poll-born", "client": "c", "name": "frr · poll"})
+    await _tool(d, "send_telegram", {"text": "hi", "session": "poll-born"})
+    assert d.sessions.table["poll-born"]["name"] == "frr · poll"  # nor over the name the poll gave
+
+
+@pytest.mark.asyncio
 async def test_send_file_is_one_document_and_a_reply_to_it_routes_home(tmp_path: Path) -> None:
     """`send_file` (2026-12-12, `/diff` to the chat): the text as one document — never a message in parts — with
     its name; `session` records the send as `send_telegram` does, so a reply to the file comes back to the

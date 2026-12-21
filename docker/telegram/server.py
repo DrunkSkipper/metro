@@ -434,7 +434,16 @@ class Sessions:
         self.ttl = ttl
         self.table: dict[str, dict[str, Any]] = {}
 
-    def beat(self, session: str, name: str, chat_id: str, *, busy: bool = False, commands: list[tuple[str, str]] | None = None) -> None:
+    def beat(
+        self,
+        session: str,
+        name: str,
+        chat_id: str,
+        *,
+        busy: bool = False,
+        commands: list[tuple[str, str]] | None = None,
+        chosen: bool = False,
+    ) -> None:
         row = self.table.get(session)
         was_busy = bool(row and row.get("busy"))
         busy = busy or was_busy
@@ -449,6 +458,7 @@ class Sessions:
             since = None if row is None else time.monotonic()
         self.table[session] = {
             "name": name,
+            "chosen": bool(chosen),  # a send's header chose it; False: offered by a poll, or a fallback
             "chat_id": chat_id,
             "last_seen": time.monotonic(),
             "busy": busy,
@@ -489,11 +499,22 @@ def _touch(
     *,
     busy: bool = False,
     commands: list[tuple[str, str]] | None = None,
+    chosen: bool = False,
 ) -> None:
     """A session is live in a chat: its heartbeat, and — the first of a chat — its default (until
     `/sessions` says otherwise). What every tool with a `session` does first."""
     router.register(session, chat)
-    sessions.beat(session, name, chat, busy=busy, commands=commands)
+    sessions.beat(session, name, chat, busy=busy, commands=commands, chosen=chosen)
+
+
+def named(sessions: Sessions, session: str, offered: str) -> str:
+    """The name a session is touched under when the touch has none of its own (a poll's, a send with no
+    header): what the row has, unless that is a fallback — its raw id, the daemon's default — then the
+    offered one. A name a send *chose* is kept by its caller (`chosen=True`), never through here. Until
+    2026-12-21 a row born from a poll (the first touch of every terminal session, which carries no header)
+    stayed its raw id in `/sessions`, and one born from an unnamed send stayed "metro"."""
+    current = sessions.table.get(session, {}).get("name") or ""
+    return current if current and current not in (session, "metro") else offered
 
 
 class Daemon(TelegramState):
@@ -992,7 +1013,16 @@ class TelegramDaemon:
             so a reply to it comes back to this instance."""
             summary = await daemon.send(text, header)
             if session:
-                _touch(router, sessions, session, (header or "metro").strip(), daemon.current_chat_id() or "")
+                # a header the sender chose is the row's name, over whatever a poll offered; none, and the row
+                # keeps its name (until 2026-12-21 an unheaded send named it "metro" again)
+                _touch(
+                    router,
+                    sessions,
+                    session,
+                    daemon.header_for(header) if header else named(sessions, session, "metro"),
+                    daemon.current_chat_id() or "",
+                    chosen=bool(header),
+                )
             return summary
 
         @self.mcp.tool(name="send_file", description="Send a file to the chat as a document (a turn's diff): its name, its text.")
@@ -1004,7 +1034,7 @@ class TelegramDaemon:
                     router,
                     sessions,
                     session,
-                    sessions.table.get(session, {}).get("name") or (daemon.header_for(None) or "metro").strip(),
+                    named(sessions, session, daemon.header_for(None) or "metro"),
                     daemon.current_chat_id() or "",
                 )
             return summary
@@ -1018,17 +1048,24 @@ class TelegramDaemon:
 
         @self.mcp.tool(name="poll_telegram", description=POLL_DESCRIPTION)
         async def poll_telegram(
-            poll_seconds: int = 50, session: str = "", busy: bool = False, client: str = "", commands: list[list[str]] | None = None
+            poll_seconds: int = 50,
+            session: str = "",
+            busy: bool = False,
+            client: str = "",
+            commands: list[list[str]] | None = None,
+            name: str = "",
         ) -> str:
             """`client`: the caller's own id, one per connection (a process that restarts is a new one) —
             what a poll takes is kept until the same client asks again, and given to a new one.
             `commands`: the session's commands for the chat's `/` menu, `[[name, description], …]` — its
-            MCP prompts as `server_prompt` — said on every poll; left out, the last said ones stand."""
+            MCP prompts as `server_prompt` — said on every poll; left out, the last said ones stand.
+            `name`: what the caller is called in `/sessions` — taken for a row that has none, or a fallback
+            (its raw id, the daemon's default); never over a name a send chose."""
             chat = daemon.current_chat_id() or ""
             if session:  # an empty session is a receiver before its first message: it claims unclaimed
                 # updates only (`Router.take`), registers no default, and binds itself on the first one
                 _touch(
-                    router, sessions, session, sessions.table.get(session, {}).get("name") or session, chat, busy=busy, commands=commands
+                    router, sessions, session, named(sessions, session, name or session), chat, busy=busy, commands=commands, chosen=False
                 )
                 # the chat's `/` menu follows its default session's prompts: pushed when they changed
                 # (`Daemon.refresh_chat_menu`); a failure is retried on a later beat, never said to the poller
