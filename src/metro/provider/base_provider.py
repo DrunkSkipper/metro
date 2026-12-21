@@ -78,6 +78,8 @@ class BaseProvider(Provider):
         self.json_schema: dict[str, Any] | None = None  # a schema the server is asked to force (`response_format`: the
         # openai wire's, `OpenAIProvider._params`) — set on a local shadow classifier's own provider (`app.attach_shadow`);
         # a provider the loop talks through never carries one
+        self.temperature: float | None = None  # the sampling temperature, sent when set (the openai wire's): None is the
+        # server's own. A shadow classifier's is 0 — a verdict that flips between runs measures nothing (2026-12-21)
         self.timeout = timeout or httpx2.Timeout(600.0, connect=10.0, read=180.0, write=30.0)
         self._client: httpx2.AsyncClient = http_client or httpx2.AsyncClient(timeout=self.timeout)
         self._own_client = http_client is None

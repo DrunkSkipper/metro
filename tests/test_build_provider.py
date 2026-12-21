@@ -95,6 +95,7 @@ async def test_a_shadow_forces_the_verdict_s_json_when_asked(tmp_path: Path, mon
     assert notes == [] and local is not None and local.model == "qwen3:4b" and local.timeout == 120.0
     assert local.provider is forced and forced is not None
     assert forced.json_schema == VERDICT_SCHEMA and forced.utility_effort == "none"
+    assert forced.temperature == 0.0  # pinned (2026-12-21): a verdict that flips between runs measures nothing
     await forced.close()
     plain = await shadow(Config(auto_mode_shadow="ollama"), notes)
     assert plain is not None and plain.json_schema is None and plain.utility_effort == "low"  # the mode off: as sent

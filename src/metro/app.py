@@ -385,6 +385,10 @@ def attach_shadow(
             # the answer forced (`response_format`) and no thinking before it: `complete()` reads `utility_effort`
             provider.json_schema = VERDICT_SCHEMA
             provider.utility_effort = "none"
+            # pinned: at ollama's default the shadow held the same verdict on 62% of repeats of one prompt, 50%
+            # on the ones that disagreed with the decision — two re-judges of the same rows differed on half
+            # (2026-12-21, `notes/tools/shadow_stability.py`); at 0 it held every one, 120 of 120, same latency
+            provider.temperature = 0.0
         else:
             notes.append(f"auto-mode shadow: {name} is not on the openai wire — auto_mode_shadow_json does nothing there")
     auto.attach_shadow(provider, model)

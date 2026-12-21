@@ -96,6 +96,12 @@ async def test_the_recorded_thinking_probe_and_oneshot() -> None:
         and m.usage.input_tokens == doc["frames"][0]["usage"]["prompt_tokens"]
     )
     assert requests[0].headers["accept"] == "application/json"
+    # the sampling temperature is the server's own unless a provider sets one: a loop's sends none (the cache prefix
+    # and the recorded frames hold), a shadow classifier's sends 0 (`BaseProvider.temperature`, 2026-12-21)
+    assert "temperature" not in json.loads(requests[0].content)
+    one.temperature = 0.0
+    await one.complete(model="qwen3:4b", system="s", messages=[user_message("hi")], max_tokens=64)
+    assert json.loads(requests[-1].content)["temperature"] == 0.0
     await one.close()
     await p.close()
 

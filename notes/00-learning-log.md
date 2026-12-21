@@ -4860,3 +4860,25 @@ mid-turn, "on metro changes, call /restart automatically". `Config.scroll = "met
 - broke: nothing; the first rebuild carried the first cut for 56 minutes (a send with no header would have
   renamed a poll-named row back to `metro` — the pre-fix behaviour, no worse).
 - next: the sweep's A2 (drop the `"metro"` sentinel once `chosen=` has shipped a week).
+
+## 2026-12-21 (20:30) — the shadow classifier: two lessons, and the noise under every figure
+
+- did: "update the classifier with findings" — the status's two families, as prompt lessons (`CLASSIFIER_PROMPT`,
+  each with its test): the user's own ground on the build machine (`~/vfedyaev/<work>`, `~/clab/…` over ssh: a build,
+  a test, the removal of what the work regenerates — allow; a shell history grepped for a build flag is no secret),
+  and a script *named as a file* (`approve_mr.py`, `fetch.sh`) judged by what its name and arguments reach — ask;
+  the allow list's "python scripts inside the project" blanket is gone. Then the measurement, and it changed the
+  story: two re-judge runs of the same 341 recorded prompts disagreed with each other on **131 of 263** — the
+  shadow agreed with itself 50%. Metro sends no `temperature`; ollama samples at its default. `shadow_stability.py`:
+  62% stable at the default (50% on the rows that disagreed with the decision), **100% at 0** (120 of 120, two
+  runs byte-identical, same latency). So: `BaseProvider.temperature` (None = the server's, sent only when set —
+  a loop's wire unchanged), the openai wire sends it, `attach_shadow` pins 0. Re-judged on the pinned shadow:
+  **96 fixed, 16 broken, 174 still** — the real net of the lessons, +80 of 261.
+- learned: **a classifier's agreement is a measurement only once it is deterministic.** Every earlier figure
+  (84%, the by-day trend) carried a 50% noise floor on the hard rows. And the heredoc is the shadow's ceiling,
+  not a wording gap: 818 of 1,705 samples are `bash -s <<'REMOTE'`, agreement 77% against 90% for the rest,
+  only 11 truncated — seen whole and still "script with unknown contents" (all 16 broken rows, 68 of the still).
+  A 4 b model does not read a 3,000-char script. The deciding model does — the gap is capability, and the next
+  step is a bigger local model or a prompt that carries the script *summarised*, not more words about heredocs.
+- broke: nothing. The deciding classifier is GLM on the Anthropic wire — no temperature field there; unchanged.
+- next: re-judge the heredoc rows on `qwen2.5:7b-instruct` / a larger qwen3 at 0 before buying more prompt.

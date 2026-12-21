@@ -265,6 +265,8 @@ class OpenAIProvider(BaseProvider):
                 "type": "json_schema",
                 "json_schema": {"name": "verdict", "schema": self.json_schema, "strict": True},
             }
+        if self.temperature is not None:
+            params["temperature"] = self.temperature
         return params
 
     def _stream_params(self, params: dict[str, Any]) -> dict[str, Any]:
